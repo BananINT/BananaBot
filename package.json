@@ -11,6 +11,7 @@
   "dependencies": {
     "discord.js": "^14.18.0",
     "dotenv": "^16.5.0",
-    "ollama": "^0.5.14"
+    "ollama": "^0.5.14",
+    "undici": "^8.3.0"
   }
 }

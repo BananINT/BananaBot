@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import { Client, GatewayIntentBits, ActivityType, REST, Routes, SlashCommandBuilder, EmbedBuilder, Partials } from 'discord.js';
 import { Ollama } from 'ollama';
+import { Agent, fetch } from 'undici';
 
 // ── Config ──────────────────────────────────────────────────────────────
 if (!process.env.DISCORD_TOKEN) {
@@ -23,7 +24,21 @@ const TRANSLATE_PROMPT = process.env.TRANSLATE_PROMPT;
 const BANANA_REACTION_PROMPT = process.env.BANANA_REACTION_PROMPT;
 const SUMMARY_REACTION_PROMPT = process.env.SUMMARY_REACTION_PROMPT;
 
-const ollamaClient = new Ollama({ host: OLLAMA_HOST });
+const RESPONSE_TIMEOUT_MINUTES = parseInt(process.env.RESPONSE_TIMEOUT_MINUTES || '1', 10);
+const RESPONSE_TIMEOUT_MS = RESPONSE_TIMEOUT_MINUTES * 60 * 1000;
+
+const ollamaAgent = new Agent({
+  headersTimeout: 0, // Disable timeout waiting for Ollama to load models & start responding
+  bodyTimeout: 0,    // Disable timeout during long token streaming sessions
+});
+
+const ollamaClient = new Ollama({
+  host: OLLAMA_HOST,
+  fetch: (url, init) => fetch(url, { ...init, dispatcher: ollamaAgent }),
+});
+
+// ── Active Operations Tracker ──────────────────────────────────────────
+const activeOperations = new Map(); // channelId -> { controller, username, abortedBy }
 
 // ── Command definitions ─────────────────────────────────────────────────
 const commands = [
@@ -46,7 +61,7 @@ const commands = [
     )
     .addBooleanOption(opt =>
       opt.setName('private')
-        .setDescription('Hide the response from others? (Default: true)')
+        .setDescription('Hide the response from others? (Default: false)')
     )
     .setIntegrationTypes([0, 1])
     .setContexts([0, 1, 2]),
@@ -89,6 +104,11 @@ const commands = [
     )
     .setIntegrationTypes([0, 1])
     .setContexts([0, 1, 2]),
+  new SlashCommandBuilder()
+    .setName('ftg')
+    .setDescription('Forget This Garbage — Cancel the ongoing operation in this channel')
+    .setIntegrationTypes([0, 1])
+    .setContexts([0, 1, 2]),
 ].map(cmd => cmd.toJSON());
 
 async function registerGlobalCommands(clientId) {
@@ -116,7 +136,7 @@ function pickModel(prompt) {
 }
 
 // ── Ollama chat ─────────────────────────────────────────────────────────
-async function generateResponse(systemPrompt, userMessages, username, forceModel = null) {
+async function generateResponse(systemPrompt, userMessages, username, forceModel = null, onUpdate = null, signal = null) {
   let promptText = '';
   const messages = [{ role: 'system', content: systemPrompt }];
 
@@ -136,21 +156,48 @@ async function generateResponse(systemPrompt, userMessages, username, forceModel
     num_gpu: isFast ? FAST_GPU_LAYERS : SMART_GPU_LAYERS,
   };
 
-  const response = await ollamaClient.chat({
+  const localClient = new Ollama({
+    host: OLLAMA_HOST,
+    fetch: (url, init) => fetch(url, { ...init, signal: signal || init.signal, dispatcher: ollamaAgent }),
+  });
+
+  const response = await localClient.chat({
     model,
     messages,
     think: false,
     options,
+    stream: true,
   });
 
-  let reply = response.message.content;
+  let reply = '';
+  let lastUpdate = Date.now();
+  const startTime = Date.now();
+
+  for await (const part of response) {
+    if (Date.now() - startTime > RESPONSE_TIMEOUT_MS) {
+      const minutesText = RESPONSE_TIMEOUT_MINUTES === 1 ? '1 minute' : `${RESPONSE_TIMEOUT_MINUTES} minutes`;
+      reply += `\n\n⚠️ *(Response cut short: ${minutesText} limit reached)*`;
+      break;
+    }
+
+    reply += part.message.content;
+
+    if (onUpdate && Date.now() - lastUpdate > 1500) {
+      const cleanReply = reply.replace(/<think>[\s\S]*?(?:<\/think>|$)/g, '').trim();
+      if (cleanReply) {
+        await onUpdate(cleanReply, model).catch(() => { });
+        lastUpdate = Date.now();
+      }
+    }
+  }
+
+  reply = reply.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
 
   const tag = model === FAST_MODEL ? '⚡' : '🧠';
   const logPrompt = typeof promptText === 'string' ? promptText : '';
   console.log(`${tag} [${username}] "${logPrompt.slice(0, 80).replace(/\n/g, ' ')}${logPrompt.length > 80 ? '...' : ''}"`);
   console.log(`  → ${model} (${reply.length} chars)`);
 
-  reply = reply.replace(/<think>[\s\S]*?<\/think>/g, '').trim();
   return { reply, model };
 }
 
@@ -208,10 +255,27 @@ client.on('messageCreate', async (message) => {
 
   if (!prompt) {
     prompt = "(The user pinged you without saying anything. Say hello or acknowledge them.)";
+  } else if (prompt.length > 1000) {
+    prompt = prompt.slice(0, 1000);
   }
+
+  if (activeOperations.has(message.channelId)) {
+    await message.reply("⚠️ There is already an ongoing operation in this channel. Use `/ftg` to cancel it first.").catch(() => {});
+    return;
+  }
+
+  console.log(`[REQUEST] Mention/DM from ${message.author.tag}: ${prompt}`);
 
   await message.channel.sendTyping();
   const typingInterval = setInterval(() => message.channel.sendTyping(), 8000);
+
+  let replyMessage = null;
+  const controller = new AbortController();
+  activeOperations.set(message.channelId, {
+    controller,
+    username: message.author.tag,
+    abortedBy: null,
+  });
 
   try {
     // Fetch recent messages for context
@@ -240,24 +304,64 @@ client.on('messageCreate', async (message) => {
     });
 
     const selectedModel = pickModel(prompt);
-    const { reply, model } = await generateResponse(SYSTEM_PROMPT, userMessages, message.author.tag, selectedModel);
+    const { reply, model } = await generateResponse(
+      SYSTEM_PROMPT,
+      userMessages,
+      message.author.tag,
+      selectedModel,
+      async (partialText, currentModel) => {
+        if (!partialText.trim()) return;
+        const full = partialText.slice(0, 1950);
+        if (!replyMessage) {
+          replyMessage = await message.reply(full).catch(() => { });
+        } else {
+          await replyMessage.edit(full).catch(() => { });
+        }
+      },
+      controller.signal
+    );
 
     const fullReply = reply + getMessageFooter(model);
 
-    if (fullReply.length <= 2000) {
-      await message.reply(fullReply);
+    if (replyMessage) {
+      if (fullReply.length <= 2000) {
+        await replyMessage.edit(fullReply);
+      } else {
+        const chunks = splitMessage(reply, 1950);
+        chunks[chunks.length - 1] += getMessageFooter(model);
+        await replyMessage.edit(chunks[0]);
+        for (let i = 1; i < chunks.length; i++) {
+          await message.channel.send(chunks[i]);
+        }
+      }
     } else {
-      const chunks = splitMessage(reply, 1950);
-      chunks[chunks.length - 1] += getMessageFooter(model);
-      for (let i = 0; i < chunks.length; i++) {
-        if (i === 0) await message.reply(chunks[i]);
-        else await message.channel.send(chunks[i]);
+      if (fullReply.length <= 2000) {
+        await message.reply(fullReply);
+      } else {
+        const chunks = splitMessage(reply, 1950);
+        chunks[chunks.length - 1] += getMessageFooter(model);
+        await message.reply(chunks[0]);
+        for (let i = 1; i < chunks.length; i++) {
+          await message.channel.send(chunks[i]);
+        }
       }
     }
   } catch (err) {
-    console.error('Mention error:', err);
-    await message.reply(ollamaErrorMsg(err));
+    const op = activeOperations.get(message.channelId);
+    const isAbort = err.name === 'AbortError' || err.message?.includes('aborted') || err.message?.includes('AbortError');
+    if (isAbort && op && op.abortedBy) {
+      const cancelMsg = `🗑️ **Forget This Garbage!** Operation cancelled by ${op.abortedBy}.`;
+      if (replyMessage) {
+        await replyMessage.edit(cancelMsg).catch(() => {});
+      } else {
+        await message.reply(cancelMsg).catch(() => {});
+      }
+    } else {
+      console.error('Mention error:', err);
+      await message.reply(ollamaErrorMsg(err));
+    }
   } finally {
+    activeOperations.delete(message.channelId);
     clearInterval(typingInterval);
   }
 });
@@ -272,9 +376,10 @@ function buildHelpEmbed() {
       {
         name: '💬 Commands',
         value: [
-          '`/ask [prompt] [model] [private]` — Ask me anything. Private by default.',
+          '`/ask [prompt] [model] [private] [hide_prompt]` — Ask me anything. Public by default.',
           '`/tldr [count] [private]` — Summarize the last N messages. Private by default.',
           '`/translate [text] [language] [private]` — Translate text. Private by default.',
+          '`/ftg` — Forget This Garbage. Cancel the ongoing operation in this channel.',
           '`/help` — This message.',
         ].join('\n'),
       },
@@ -294,7 +399,35 @@ function buildHelpEmbed() {
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
 
+  console.log(`[REQUEST] Slash command /${interaction.commandName} from ${interaction.user.tag}`);
+
   const { commandName } = interaction;
+
+  if (commandName === 'ftg') {
+    const channelId = interaction.channelId;
+    const op = activeOperations.get(channelId);
+    if (!op) {
+      return interaction.reply({
+        content: '⚠️ There is no ongoing operation in this channel.',
+        flags: 64, // ephemeral
+      });
+    }
+
+    op.abortedBy = interaction.user;
+    op.controller.abort();
+
+    return interaction.reply({
+      content: '🗑️ **Forget This Garbage!** Cancelling the ongoing operation...',
+      flags: 64, // ephemeral
+    });
+  }
+
+  if (['ask', 'translate', 'tldr'].includes(commandName) && activeOperations.has(interaction.channelId)) {
+    return interaction.reply({
+      content: "⚠️ There is already an ongoing operation in this channel. Use `/ftg` to cancel it first.",
+      flags: 64,
+    });
+  }
 
   if (commandName === 'tldr') {
     const count = interaction.options.getInteger('count') || 15;
@@ -302,6 +435,13 @@ client.on('interactionCreate', async (interaction) => {
     const replyOptions = isPrivate ? { flags: 64 } : {};
 
     await interaction.deferReply(replyOptions);
+
+    const controller = new AbortController();
+    activeOperations.set(interaction.channelId, {
+      controller,
+      username: interaction.user.tag,
+      abortedBy: null,
+    });
 
     try {
       // Fetch recent messages from the channel
@@ -312,6 +452,7 @@ client.on('interactionCreate', async (interaction) => {
         .slice(0, count);
 
       if (msgs.length < 2) {
+        activeOperations.delete(interaction.channelId);
         return interaction.editReply('⚠️ Not enough messages to summarize.');
       }
 
@@ -321,7 +462,21 @@ client.on('interactionCreate', async (interaction) => {
 
       const sysPrompt = TLDR_PROMPT;
 
-      const { reply, model } = await generateResponse(sysPrompt, conversation, interaction.user.tag, SMART_MODEL);
+      const { reply, model } = await generateResponse(
+        sysPrompt,
+        conversation,
+        interaction.user.tag,
+        SMART_MODEL,
+        async (partialText, currentModel) => {
+          if (!partialText.trim()) return;
+          const embed = new EmbedBuilder()
+            .setColor(0x2196F3)
+            .setTitle(`📋 TL;DR — Last ${msgs.length} messages`)
+            .setDescription(partialText.slice(0, 4096));
+          await interaction.editReply({ embeds: [embed] }).catch(() => { });
+        },
+        controller.signal
+      );
 
       const embed = new EmbedBuilder()
         .setColor(0x2196F3)
@@ -331,8 +486,20 @@ client.on('interactionCreate', async (interaction) => {
 
       await interaction.editReply({ embeds: [embed] });
     } catch (err) {
-      console.error('TL;DR error:', err);
-      await interaction.editReply(ollamaErrorMsg(err));
+      const op = activeOperations.get(interaction.channelId);
+      const isAbort = err.name === 'AbortError' || err.message?.includes('aborted') || err.message?.includes('AbortError');
+      if (isAbort && op && op.abortedBy) {
+        const embed = new EmbedBuilder()
+          .setColor(0xd32f2f)
+          .setTitle('🗑️ Operation Cancelled')
+          .setDescription(`Forget This Garbage! Operation cancelled by ${op.abortedBy}.`);
+        await interaction.editReply({ embeds: [embed] }).catch(() => {});
+      } else {
+        console.error('TL;DR error:', err);
+        await interaction.editReply(ollamaErrorMsg(err));
+      }
+    } finally {
+      activeOperations.delete(interaction.channelId);
     }
   }
 
@@ -341,19 +508,40 @@ client.on('interactionCreate', async (interaction) => {
   }
 
   if (commandName === 'ask') {
-    const prompt = interaction.options.getString('prompt');
+    let prompt = interaction.options.getString('prompt');
+    if (prompt && prompt.length > 1000) {
+      prompt = prompt.slice(0, 1000);
+    }
     const modelChoice = interaction.options.getString('model');
-    const isPrivate = interaction.options.getBoolean('private') !== false; // defaults to true
+    const isPrivate = interaction.options.getBoolean('private') == true; // defaults to false
     const replyOptions = isPrivate ? { flags: 64 } : {};
 
     await interaction.deferReply(replyOptions);
+
+    const controller = new AbortController();
+    activeOperations.set(interaction.channelId, {
+      controller,
+      username: interaction.user.tag,
+      abortedBy: null,
+    });
 
     try {
       let forceModel = null;
       if (modelChoice === 'fast') forceModel = FAST_MODEL;
       if (modelChoice === 'smart') forceModel = SMART_MODEL;
 
-      const { reply, model } = await generateResponse(SYSTEM_PROMPT, prompt, interaction.user.tag, forceModel);
+      const { reply, model } = await generateResponse(
+        SYSTEM_PROMPT,
+        prompt,
+        interaction.user.tag,
+        forceModel,
+        async (partialText, currentModel) => {
+          if (!partialText.trim()) return;
+          const full = partialText.slice(0, 1950);
+          await interaction.editReply(full).catch(() => { });
+        },
+        controller.signal
+      );
 
       const fullReply = reply + getMessageFooter(model);
 
@@ -368,25 +556,55 @@ client.on('interactionCreate', async (interaction) => {
         }
       }
     } catch (err) {
-      console.error('Ollama error:', err);
-      await interaction.editReply(ollamaErrorMsg(err));
+      const op = activeOperations.get(interaction.channelId);
+      const isAbort = err.name === 'AbortError' || err.message?.includes('aborted') || err.message?.includes('AbortError');
+      if (isAbort && op && op.abortedBy) {
+        await interaction.editReply(`🗑️ **Forget This Garbage!** Operation cancelled by ${op.abortedBy}.`).catch(() => {});
+      } else {
+        console.error('Ollama error:', err);
+        await interaction.editReply(ollamaErrorMsg(err));
+      }
+    } finally {
+      activeOperations.delete(interaction.channelId);
     }
   }
 
   if (commandName === 'translate') {
-    const text = interaction.options.getString('text');
+    let text = interaction.options.getString('text');
+    if (text && text.length > 1000) {
+      text = text.slice(0, 1000);
+    }
     const language = interaction.options.getString('language');
     const isPrivate = interaction.options.getBoolean('private') !== false;
     const replyOptions = isPrivate ? { flags: 64 } : {};
 
     await interaction.deferReply(replyOptions);
 
+    const controller = new AbortController();
+    activeOperations.set(interaction.channelId, {
+      controller,
+      username: interaction.user.tag,
+      abortedBy: null,
+    });
+
     try {
       const { reply: translated, model } = await generateResponse(
         TRANSLATE_PROMPT.replace('{LANGUAGE}', language),
         text,
         interaction.user.tag,
-        SMART_MODEL
+        SMART_MODEL,
+        async (partialText, currentModel) => {
+          if (!partialText.trim()) return;
+          const embed = new EmbedBuilder()
+            .setColor(0x4CAF50)
+            .setTitle(`🌐 Translation → ${language}`)
+            .addFields(
+              { name: 'Original', value: text.slice(0, 1024) },
+              { name: `${language}`, value: partialText.slice(0, 1024) },
+            );
+          await interaction.editReply({ embeds: [embed] }).catch(() => { });
+        },
+        controller.signal
       );
 
       const embed = new EmbedBuilder()
@@ -400,8 +618,20 @@ client.on('interactionCreate', async (interaction) => {
 
       await interaction.editReply({ embeds: [embed] });
     } catch (err) {
-      console.error('Translate error:', err);
-      await interaction.editReply(ollamaErrorMsg(err));
+      const op = activeOperations.get(interaction.channelId);
+      const isAbort = err.name === 'AbortError' || err.message?.includes('aborted') || err.message?.includes('AbortError');
+      if (isAbort && op && op.abortedBy) {
+        const embed = new EmbedBuilder()
+          .setColor(0xd32f2f)
+          .setTitle('🗑️ Operation Cancelled')
+          .setDescription(`Forget This Garbage! Operation cancelled by ${op.abortedBy}.`);
+        await interaction.editReply({ embeds: [embed] }).catch(() => {});
+      } else {
+        console.error('Translate error:', err);
+        await interaction.editReply(ollamaErrorMsg(err));
+      }
+    } finally {
+      activeOperations.delete(interaction.channelId);
     }
   }
 });
@@ -426,20 +656,72 @@ client.on('messageReactionAdd', async (reaction, user) => {
 
   if (isBanana && message.author.bot) return;
 
+  if (activeOperations.has(message.channelId)) {
+    return; // Ignore silently if there is already an active operation in this channel
+  }
+
+  let requestContent = message.content;
+  if (requestContent.length > 1000) {
+    requestContent = requestContent.slice(0, 1000);
+  }
+
+  console.log(`[REQUEST] Reaction ${reaction.emoji.name} from ${user.tag} on message: ${requestContent.substring(0, 50)}...`);
+
   await message.channel.sendTyping();
   const typingInterval = setInterval(() => message.channel.sendTyping(), 8000);
+
+  let replyMessage = null;
+  const controller = new AbortController();
+  activeOperations.set(message.channelId, {
+    controller,
+    username: user.tag,
+    abortedBy: null,
+  });
 
   try {
     if (isBanana) {
       const sysPrompt = BANANA_REACTION_PROMPT;
-      const { reply, model } = await generateResponse(sysPrompt, message.content, user.tag, FAST_MODEL);
+      const { reply, model } = await generateResponse(
+        sysPrompt,
+        requestContent,
+        user.tag,
+        FAST_MODEL,
+        async (partialText, currentModel) => {
+          if (!partialText.trim()) return;
+          const full = partialText.slice(0, 1950);
+          if (!replyMessage) {
+            replyMessage = await message.reply(full).catch(() => { });
+          } else {
+            await replyMessage.edit(full).catch(() => { });
+          }
+        },
+        controller.signal
+      );
 
       const fullReply = reply + getMessageFooter(model, `Reacted by ${user.displayName}`);
-      await message.reply(fullReply);
+      await replyMessage.edit(fullReply);
     } else if (isNotepad) {
       const sysPrompt = SUMMARY_REACTION_PROMPT;
 
-      const { reply, model } = await generateResponse(sysPrompt, message.content, user.tag, FAST_MODEL);
+      const { reply, model } = await generateResponse(
+        sysPrompt,
+        requestContent,
+        user.tag,
+        FAST_MODEL,
+        async (partialText, currentModel) => {
+          if (!partialText.trim()) return;
+          const embed = new EmbedBuilder()
+            .setColor(0x2196F3)
+            .setTitle(`📝 Message Summary`)
+            .setDescription(partialText.slice(0, 4096));
+          if (!replyMessage) {
+            replyMessage = await message.reply({ embeds: [embed] }).catch(() => { });
+          } else {
+            await replyMessage.edit({ embeds: [embed] }).catch(() => { });
+          }
+        },
+        controller.signal
+      );
 
       const embed = new EmbedBuilder()
         .setColor(0x2196F3)
@@ -447,12 +729,24 @@ client.on('messageReactionAdd', async (reaction, user) => {
         .setDescription(reply.slice(0, 4096))
         .setFooter({ text: getFooterText(model, `Requested by ${user.displayName}`) });
 
-      await message.reply({ embeds: [embed] });
+      await replyMessage.edit({ embeds: [embed] });
     }
   } catch (err) {
-    console.error('Reaction error:', err);
-    await message.reply(ollamaErrorMsg(err));
+    const op = activeOperations.get(message.channelId);
+    const isAbort = err.name === 'AbortError' || err.message?.includes('aborted') || err.message?.includes('AbortError');
+    if (isAbort && op && op.abortedBy) {
+      const cancelMsg = `🗑️ **Forget This Garbage!** Operation cancelled by ${op.abortedBy}.`;
+      if (replyMessage) {
+        await replyMessage.edit(cancelMsg).catch(() => {});
+      } else {
+        await message.reply(cancelMsg).catch(() => {});
+      }
+    } else {
+      console.error('Reaction error:', err);
+      await message.reply(ollamaErrorMsg(err));
+    }
   } finally {
+    activeOperations.delete(message.channelId);
     clearInterval(typingInterval);
   }
 });
