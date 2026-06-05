@@ -9,7 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot.config import config
-from bananabot.lms import list_loaded_models, active_ops, vision_capable_models
+from bananabot.lms import list_available_models, list_loaded_models, vision_capable_models
 from bananabot.lms_launcher import is_lms_reachable
 
 
@@ -22,31 +22,16 @@ class StatusCog(commands.Cog):
 
     @app_commands.command(
         name="status",
-        description="Check the status of the bot, LM Studio connection, loaded models, and active tasks."
+        description="Check model availability."
     )
     async def status(self, interaction: discord.Interaction) -> None:
-        """Show the bot status and LM Studio information."""
+        """Show model availability."""
         await interaction.response.defer(ephemeral=True)
 
         lms_ok = await is_lms_reachable()
         
-        # Uptime calculation
-        uptime_seconds = int(time.time() - getattr(self.bot, "start_time", time.time()))
-        days, remainder = divmod(uptime_seconds, 86400)
-        hours, remainder = divmod(remainder, 3600)
-        minutes, seconds = divmod(remainder, 60)
-        
-        uptime_parts = []
-        if days > 0:
-            uptime_parts.append(f"{days}d")
-        if hours > 0:
-            uptime_parts.append(f"{hours}h")
-        if minutes > 0:
-            uptime_parts.append(f"{minutes}m")
-        uptime_parts.append(f"{seconds}s")
-        uptime_str = " ".join(uptime_parts)
-
-        # Loaded models
+        # Model lists
+        available_models = await list_available_models()
         loaded_models = await list_loaded_models()
         
         # Build embed
@@ -56,48 +41,64 @@ class StatusCog(commands.Cog):
             timestamp=discord.utils.utcnow()
         )
         
-        # Overall connectivity
-        connection_status = "✅ Connected" if lms_ok else "❌ Disconnected"
-        embed.add_field(name="LM Studio API", value=f"`{config.lms_host}`\n{connection_status}", inline=True)
-        embed.add_field(name="Bot Uptime", value=uptime_str, inline=True)
-        embed.add_field(name="Active Tasks", value=f"{len(active_ops)} stream(s)", inline=True)
-        
         # Configured models status
         def get_model_status(model_id: str) -> str:
             if not model_id:
                 return "Not set"
-            status_icon = "✅" if model_id in loaded_models else "❌ Not Loaded"
+            
+            is_available = model_id in available_models
+            is_loaded = model_id in loaded_models
+            
+            if is_loaded:
+                status = "✅ Loaded"
+            elif is_available:
+                status = "⏳ Available (Auto-load)"
+            else:
+                status = "❌ Not Found"
+                
             vision_icon = " 👁️" if model_id in vision_capable_models else ""
-            return f"`{model_id}`\nStatus: {status_icon}{vision_icon}"
+            return f"`{model_id}`\nStatus: {status}{vision_icon}"
             
         embed.add_field(name="⚡ Fast Model", value=get_model_status(config.fast_model), inline=True)
         embed.add_field(name="🧠 Smart Model", value=get_model_status(config.smart_model), inline=True)
-        embed.add_field(name="\u200b", value="\u200b", inline=True) # spacer
         
-        # All loaded models list
-        if loaded_models:
-            models_list = []
-            for m in loaded_models:
-                is_fast = m == config.fast_model
-                is_smart = m == config.smart_model
-                is_vision = m in vision_capable_models
-                
-                labels = []
-                if is_fast:
-                    labels.append("⚡ fast")
-                if is_smart:
-                    labels.append("🧠 smart")
-                if is_vision:
-                    labels.append("👁️ vision")
-                    
-                label_str = f" ({', '.join(labels)})" if labels else ""
-                models_list.append(f"• `{m}`{label_str}")
+        # All available models list (summary)
+        if available_models:
+            other_models = [
+                m for m in available_models 
+                if m != config.fast_model and m != config.smart_model
+            ]
             
-            embed.add_field(name="📦 Loaded Models in LM Studio", value="\n".join(models_list), inline=False)
+            if other_models:
+                models_list = []
+                # Sort: loaded first, then others
+                sorted_others = sorted(other_models, key=lambda x: (x not in loaded_models, x))
+                
+                for m in sorted_others:
+                    is_loaded = m in loaded_models
+                    is_vision = m in vision_capable_models
+                    
+                    labels = []
+                    if is_loaded:
+                        labels.append("✅")
+                    if is_vision:
+                        labels.append("👁️")
+                        
+                    label_str = f" {''.join(labels)}" if labels else ""
+                    models_list.append(f"• `{m}`{label_str}")
+                
+                # Limit models list if too long
+                if len(models_list) > 10:
+                    display_list = models_list[:10]
+                    display_list.append(f"*... and {len(models_list) - 10} more (see `/models`)*")
+                else:
+                    display_list = models_list
+                    
+                embed.add_field(name="📦 Other Available Models", value="\n".join(display_list), inline=False)
         else:
             embed.add_field(
-                name="📦 Loaded Models in LM Studio",
-                value="*No models currently loaded or host unreachable.*",
+                name="📦 Available Models",
+                value="*No models found or host unreachable.*",
                 inline=False
             )
             

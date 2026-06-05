@@ -8,7 +8,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot.config import config
-from bananabot.lms import list_loaded_models
+from bananabot.lms import list_available_models, list_loaded_models
 
 
 def _build_help_embed() -> discord.Embed:
@@ -21,11 +21,11 @@ def _build_help_embed() -> discord.Embed:
         .add_field(
             name="💬 Commands",
             value="\n".join([
-                "`/ask [prompt] [model] [context] [private] [show_tokens] [system_prompt]` — Ask me anything. Public by default.",
-                "`/tldr [count] [private] [show_tokens]` — Summarize the last N messages. Private by default.",
-                "`/translate [text] [language] [private] [show_tokens]` — Translate text. Private by default.",
-                "`/status` — Check bot health, loaded models, active tasks, and uptime.",
-                "`/models` — List loaded models in LM Studio.",
+                "`/ask` — Ask me anything. Public by default.",
+                "`/tldr` — Summarize the last N messages. Private by default.",
+                "`/translate` — Translate text. Private by default.",
+                "`/status` — Check bot health, model availability, and active tasks.",
+                "`/models` — List all available models in LM Studio.",
                 "`/ftg` — Forget This Garbage. Cancel the ongoing operation.",
                 "`/help` — This message.",
             ]),
@@ -58,18 +58,19 @@ class HelpCog(commands.Cog):
     async def help_cmd(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_message(embeds=[_build_help_embed()], ephemeral=True)
 
-    @app_commands.command(name="models", description="List all models currently loaded in LM Studio")
+    @app_commands.command(name="models", description="List all available models in LM Studio")
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     async def models_cmd(self, interaction: discord.Interaction) -> None:
         await interaction.response.defer(ephemeral=True)
 
+        available = await list_available_models()
         loaded = await list_loaded_models()
 
-        if not loaded:
+        if not available:
             await interaction.followup.send(
-                f"⚠️ No models are currently loaded in LM Studio at `{config.lms_host}`.\n"
-                "Load at least one model in LM Studio and try again.",
+                f"⚠️ No models are available in LM Studio at `{config.lms_host}`.\n"
+                "Download at least one model in LM Studio and try again.",
                 ephemeral=True,
             )
             return
@@ -77,21 +78,26 @@ class HelpCog(commands.Cog):
         from bananabot.lms import vision_capable_models
 
         lines = []
-        for m in loaded:
+        for m in available:
             tags = []
+            is_loaded = m in loaded or any(m == l for l in loaded)
+            
+            if is_loaded:
+                tags.append("✅ loaded")
             if config.fast_model and m == config.fast_model:
                 tags.append("⚡ fast")
             if config.smart_model and m == config.smart_model:
                 tags.append("🧠 smart")
             if m in vision_capable_models:
                 tags.append("👁️ vision")
+            
             suffix = f"  *({', '.join(tags)})*" if tags else ""
             lines.append(f"• `{m}`{suffix}")
 
         embed = (
             discord.Embed(
                 color=0xFFE135,
-                title="🤖 Loaded LM Studio Models",
+                title="🤖 Available LM Studio Models",
                 description="\n".join(lines),
             )
             .set_footer(text=f"LM Studio • {config.lms_host}")

@@ -30,7 +30,7 @@ from bananabot.lms import (
     LmsMessage,
     active_ops,
     generate_response,
-    list_loaded_models,
+    list_available_models,
 )
 from bananabot.cogs.ftg import FtgCog
 from bananabot.command_params import SHARED_DESCRIBES, pre_flight
@@ -401,9 +401,9 @@ class AskCog(commands.Cog):
     async def model_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
-        loaded = await list_loaded_models()
+        available = await list_available_models()
         choices: list[app_commands.Choice[str]] = []
-        for m in loaded:
+        for m in available:
             label = m
             if config.fast_model and m == config.fast_model:
                 label = f"⚡ {m}"

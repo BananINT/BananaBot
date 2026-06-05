@@ -29,36 +29,73 @@ log = get_logger(__name__)
 # Track loaded models capable of vision
 vision_capable_models: set[str] = set()
 
-# ── Complexity heuristic ──────────────────────────────────────────────────────
+# ── Complexity heuristics (Language Agnostic) ────────────────────────────────
 
-_COMPLEX_PATTERN = re.compile(
-    r"\b(explain|how does|how do|why does|why do|compare|analyze|analyse|write|create|"
-    r"build|implement|debug|fix|refactor|code|script|program|function|class|algorithm|"
-    r"summarize|summarise|essay|translate|describe in detail|step by step|pros and cons|"
-    r"plan|architecture|philosophy|meaning|evaluate|criticize|criticise|theory|"
-    r"mathematics|physics|equation|regex)\b",
-    re.IGNORECASE,
-)
+def _is_complex(prompt: str, has_images: bool = False) -> bool:
+    """
+    Determine if a prompt is complex based on structural signals.
+    Works across languages by looking for formatting and punctuation patterns.
+    """
+    # 0. Vision intent (if images exist in context, and user refers to them)
+    if has_images and re.search(r"\b(look|see|describe|image|picture|photo|this|that|view|analyze|analyse|what is)\b", prompt, re.I):
+        return True
+
+    # 1. Code block detection (High signal for technical/coding queries)
+    if "```" in prompt:
+        return True
+
+    # 2. List/Structure detection (Instructions or structured data)
+    # Looks for lines starting with bullets or numbers
+    if re.search(r"(?m)^\s*[-*•\d+[.)]]\s+", prompt):
+        return True
+
+    # 3. Multi-question detection (Interrogative depth)
+    if prompt.count("?") >= 2:
+        return True
+
+    # 4. Verticality (Many lines usually mean structured input)
+    if prompt.count("\n") >= 4:
+        return True
+
+    # 5. Symbol density (Technical/Math markers)
+    # If more than 4% of the text is technical symbols, it's likely complex
+    technical_symbols = re.findall(r"[{}<>=\[\]/+*^|]", prompt)
+    if len(prompt) > 20 and (len(technical_symbols) / len(prompt)) > 0.04:
+        return True
+
+    # 6. Length and sentence count fallback
+    if len(prompt) > 300:
+        return True
+    if len(re.findall(r"[.!?]\s", prompt)) > 3:
+        return True
+
+    return False
 
 
 def pick_model(prompt: str, has_images: bool = False) -> str:
     """Return the model identifier best suited for this request."""
     if has_images:
+        # 1. Check configured models first
         if config.smart_model in vision_capable_models:
             return config.smart_model
         if config.fast_model in vision_capable_models:
             return config.fast_model
+
+        # 2. If configured models aren't vision-capable, find ANY available vision model
+        if vision_capable_models:
+            all_vision = sorted(list(vision_capable_models))
+            return all_vision[0]
+
         return config.smart_model or config.fast_model or ""
+
     if not config.fast_model:
         return config.smart_model or ""
     if not config.smart_model:
         return config.fast_model
-    if len(prompt) > 250:
+
+    if _is_complex(prompt, has_images):
         return config.smart_model
-    if _COMPLEX_PATTERN.search(prompt):
-        return config.smart_model
-    if len(re.findall(r"[.!?]", prompt)) > 3:
-        return config.smart_model
+
     return config.fast_model
 
 
@@ -90,43 +127,53 @@ class LmsMessage:
 # ── Utility: list loaded LLM model IDs ───────────────────────────────────────
 
 async def refresh_model_capabilities() -> None:
-    """Query LM Studio to detect which loaded models support vision."""
+    """Query LM Studio to detect which models support vision."""
     global vision_capable_models
     try:
         async with lms.AsyncClient(api_host=config.lms_host) as client:
-            models = await client.llm.list_loaded()
+            models = await client.llm.list_downloaded()
             new_vision_capable = set()
             for m in models:
-                try:
-                    info = await m.get_info()
-                    if getattr(info, "vision", False):
-                        new_vision_capable.add(m.identifier)
-                except Exception as e:
-                    log.warning(f"Failed to get info for model {m.identifier}: {e}")
+                if getattr(m, "vision", False):
+                    # Prioritize identifier (model_key) for SDK inference calls
+                    mid = getattr(m, "identifier", getattr(m, "model_key", getattr(m, "path", "")))
+                    if mid:
+                        new_vision_capable.add(mid)
             vision_capable_models = new_vision_capable
             log.info(f"Refreshed vision models. Vision capable: {list(vision_capable_models)}")
     except Exception as exc:
         log.warning(f"Could not refresh model capabilities: {exc}")
 
 
-async def list_loaded_models() -> list[str]:
-    """Return identifiers of all LLM models currently loaded in LM Studio."""
+async def list_available_models() -> list[str]:
+    """Return identifiers of all LLM models downloaded in LM Studio."""
     try:
         async with lms.AsyncClient(api_host=config.lms_host) as client:
-            models = await client.llm.list_loaded()
-            new_vision_capable = set()
+            models = await client.llm.list_downloaded()
             identifiers = []
+            new_vision_capable = set()
             for m in models:
-                identifiers.append(m.identifier)
-                try:
-                    info = await m.get_info()
-                    if getattr(info, "vision", False):
-                        new_vision_capable.add(m.identifier)
-                except Exception:
-                    pass
+                # Prioritize identifier (model_key) for SDK inference calls
+                mid = getattr(m, "identifier", getattr(m, "model_key", getattr(m, "path", "")))
+                if mid:
+                    identifiers.append(mid)
+                    if getattr(m, "vision", False):
+                        new_vision_capable.add(mid)
+            
             global vision_capable_models
             vision_capable_models = new_vision_capable
             return identifiers
+    except Exception as exc:
+        log.error(f"Could not list available models: {exc}")
+        return []
+
+
+async def list_loaded_models() -> list[str]:
+    """Return identifiers of LLM models currently loaded in LM Studio."""
+    try:
+        async with lms.AsyncClient(api_host=config.lms_host) as client:
+            models = await client.llm.list_loaded()
+            return [m.identifier for m in models]
     except Exception as exc:
         log.error(f"Could not list loaded models: {exc}")
         return []
@@ -187,10 +234,19 @@ async def generate_response(
 
         try:
             async with lms.AsyncClient(api_host=config.lms_host) as client:
+                # Merge consecutive messages of the same role
+                merged_messages: list[LmsMessage] = []
+                for m in messages:
+                    if merged_messages and merged_messages[-1].role == m.role:
+                        merged_messages[-1].content += f"\n\n{m.content}"
+                        merged_messages[-1].images.extend(m.images)
+                    else:
+                        merged_messages.append(m)
+
                 # Build a Chat object for the SDK
                 chat = Chat(system_prompt)
 
-                for m in messages:
+                for m in merged_messages:
                     if m.role == "user":
                         if m.images:
                             # Upload each image to LM Studio and get a FileHandle
@@ -208,7 +264,8 @@ async def generate_response(
 
                 model_handle = await client.llm.model(model_id)
 
-                stream = await model_handle.respond_stream(
+                # Initialize the stream (must be awaited in v1.5.0+)
+                prediction_stream = await model_handle.respond_stream(
                     chat,
                     response_format=response_format,
                     config={"contextLength": config.fast_ctx if model_id == config.fast_model else config.smart_ctx},
@@ -216,32 +273,36 @@ async def generate_response(
 
                 # Register stream for cancellation via /ftg
                 if channel_id is not None and channel_id in active_ops:
-                    active_ops[channel_id].stream = stream
+                    active_ops[channel_id].stream = prediction_stream
 
-                async with stream:
-                    async for fragment in stream:
-                        # Enforce response timeout
-                        if time.monotonic() - start_time > config.response_timeout_seconds:
-                            minutes_label = (
-                                "1 minute"
-                                if config.response_timeout_minutes == 1
-                                else f"{config.response_timeout_minutes} minutes"
-                            )
-                            reply += f"\n\n⚠️ *(Response cut short: {minutes_label} limit reached)*"
-                            await stream.cancel()
-                            break
+                # Iterate over the fragments as they arrive
+                async for fragment in prediction_stream:
+                    # Enforce response timeout
+                    if time.monotonic() - start_time > config.response_timeout_seconds:
+                        minutes_label = (
+                            "1 minute"
+                            if config.response_timeout_minutes == 1
+                            else f"{config.response_timeout_minutes} minutes"
+                        )
+                        reply += f"\n\n⚠️ *(Response cut short: {minutes_label} limit reached)*"
+                        await prediction_stream.cancel()
+                        break
 
-                        reply += fragment.content
+                    reply += fragment.content
 
-                        # Throttled live updates
-                        if on_update and time.monotonic() - last_update_time >= 1.5:
-                            last_update_time = time.monotonic()
-                            clean = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", reply).strip()
-                            if clean:
-                                try:
-                                    await on_update(clean, model_id)
-                                except Exception:
-                                    pass
+                    # Throttled live updates
+                    if on_update and time.monotonic() - last_update_time >= 1.5:
+                        last_update_time = time.monotonic()
+                        clean = re.sub(r"<think>[\s\S]*?(?:</think>|$)", "", reply).strip()
+                        if clean:
+                            try:
+                                await on_update(clean, model_id)
+                            except Exception:
+                                pass
+
+                # Verification: If we got absolutely nothing, maybe the model is struggling
+                if not reply.strip():
+                    log.warning(f"Model {model_id} returned an empty response.")
 
             # Break out of attempt loop if successfully completed
             break

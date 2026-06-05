@@ -34,19 +34,37 @@ def discover_lms_executable() -> str | None:
     if config.lms_executable and os.path.exists(config.lms_executable):
         return config.lms_executable
 
-    # 2. Check standard Windows Local AppData path
+    # 2. Linux specific paths
+    if sys.platform == "linux":
+        # Check ~/.lmstudio/bin/lms
+        home_lms = os.path.expanduser("~/.lmstudio/bin/lms")
+        if os.path.exists(home_lms):
+            return home_lms
+
+        # Check standard AppImage locations
+        apps_dir = os.path.expanduser("~/Applications")
+        if os.path.exists(apps_dir):
+            try:
+                for file in os.listdir(apps_dir):
+                    if file.startswith("LM_Studio") and file.endswith(".AppImage"):
+                        return os.path.join(apps_dir, file)
+            except OSError:
+                pass
+
+    # 3. Windows standard path
     local_appdata = os.environ.get("LOCALAPPDATA")
     if local_appdata:
         path = os.path.join(local_appdata, "Programs", "LM Studio", "LM Studio.exe")
         if os.path.exists(path):
             return path
 
-    # 3. Check PATH
+    # 4. Check PATH
     path_dirs = os.environ.get("PATH", "").split(os.pathsep)
-    for directory in path_dirs:
-        for name in ["LM Studio.exe", "lmstudio.exe", "lms.exe"]:
+    # Search for CLI then GUI names
+    for name in ["lms", "lms.exe", "LM Studio.exe", "lmstudio.exe", "lmstudio"]:
+        for directory in path_dirs:
             full_path = os.path.join(directory, name)
-            if os.path.exists(full_path):
+            if os.path.exists(full_path) and os.access(full_path, os.X_OK):
                 return full_path
 
     return None
@@ -64,15 +82,36 @@ async def start_lms_if_needed() -> None:
         log.error("Please start LM Studio manually, or set LMS_EXECUTABLE in your .env file.")
         sys.exit(1)
 
-    log.info(f"Starting LM Studio from: {exe_path}")
+    # Check if it's the CLI tool
+    is_cli = os.path.basename(exe_path).lower() in ["lms", "lms.exe"]
+
+    cmd = [exe_path]
+    if is_cli:
+        cmd.extend(["server", "start"])
+        try:
+            from urllib.parse import urlparse
+            host_str = config.lms_host
+            if "://" not in host_str:
+                host_str = f"http://{host_str}"
+            parsed = urlparse(host_str)
+            if parsed.port:
+                cmd.extend(["--port", str(parsed.port)])
+        except Exception:
+            pass
+
+    log.info(f"Starting LM Studio via: {' '.join(cmd)}")
     try:
         # Launch LM Studio in a separate process
-        subprocess.Popen(
-            [exe_path],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            close_fds=True
-        )
+        kwargs = {
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+            "close_fds": True,
+        }
+        # Use start_new_session on Unix-like systems to decouple the process
+        if sys.platform != "win32":
+            kwargs["start_new_session"] = True
+
+        subprocess.Popen(cmd, **kwargs)
     except Exception as exc:
         log.error(f"Failed to launch LM Studio: {exc}")
         sys.exit(1)
