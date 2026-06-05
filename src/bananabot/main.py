@@ -1,0 +1,126 @@
+"""
+main.py — BananaBot entry point.
+
+Boots the Discord bot, loads all cogs, registers global slash commands,
+and clears stale guild-level commands on startup.
+"""
+from __future__ import annotations
+
+import asyncio
+import sys
+
+import discord
+from discord.ext import commands
+
+from bananabot.config import config
+from bananabot.log import get_logger
+from bananabot.lms_launcher import start_lms_if_needed, health_loop
+from lmstudio import configure_default_client
+
+log = get_logger(__name__)
+
+COGS = [
+    "bananabot.cogs.ftg",
+    "bananabot.cogs.help",
+    "bananabot.cogs.ask",
+    "bananabot.cogs.tldr",
+    "bananabot.cogs.translate",
+    "bananabot.cogs.reactions",
+    "bananabot.cogs.status",
+]
+
+
+class BananaBot(commands.Bot):
+    def __init__(self) -> None:
+        intents = discord.Intents.default()
+        intents.message_content = True
+        intents.guild_messages = True
+        intents.dm_messages = True
+        intents.guild_reactions = True
+        intents.dm_reactions = True
+
+        super().__init__(
+            command_prefix="!",  # Required even for slash-only bots
+            intents=intents,
+            allowed_mentions=discord.AllowedMentions.none(),
+        )
+        self._synced = False
+        import time
+        self.start_time = time.time()
+
+    async def setup_hook(self) -> None:
+        for cog in COGS:
+            await self.load_extension(cog)
+            log.info(f"Loaded cog: {cog.split('.')[-1]}")
+
+    async def on_ready(self) -> None:
+        log.info(f"BananaBot online as {self.user}")
+        log.info(f"  ⚡ Fast  : {config.fast_model or '(not set)'}")
+        log.info(f"  🧠 Smart : {config.smart_model or '(not set)'}")
+        log.info(f"  LM Studio: {config.lms_host}")
+
+        # Start health check and capabilities refresh loops in background
+        self.loop.create_task(health_loop(self))
+        from bananabot.lms import refresh_model_capabilities
+        self.loop.create_task(refresh_model_capabilities())
+
+        if not self._synced:
+            # Clear stale guild-level commands
+            log.info("Clearing legacy guild commands…")
+            for guild in self.guilds:
+                try:
+                    await self.http.bulk_upsert_guild_commands(self.application_id, guild.id, [])
+                except Exception:
+                    pass
+
+            # Register global commands (includes User Install / DM contexts)
+            log.info("Syncing global app commands…")
+            synced = await self.tree.sync()
+            log.info(f"Synced {len(synced)} global command(s).")
+            self._synced = True
+
+        await self.change_presence(
+            activity=discord.Activity(type=discord.ActivityType.listening, name="/help")
+        )
+
+    async def on_guild_join(self, guild: discord.Guild) -> None:
+        log.info(f"Joined guild: {guild.name}")
+        # Sync commands immediately to this guild so they're available right away
+        try:
+            await self.tree.sync(guild=guild)
+        except Exception as exc:
+            log.warning(f"Could not sync to {guild.name}: {exc}")
+
+    async def close(self) -> None:
+        from bananabot.lms import active_ops
+        log.info("Shutting down... Cancelling active streams.")
+        for channel_id, op in list(active_ops.items()):
+            if op.stream:
+                try:
+                    await op.stream.cancel()
+                except Exception:
+                    pass
+        await super().close()
+
+
+def main() -> None:
+    # Auto-start LM Studio if not running
+    configure_default_client(config.lms_host)
+    try:
+        asyncio.run(start_lms_if_needed())
+    except Exception as exc:
+        log.error(f"Failed to verify/start LM Studio: {exc}")
+        sys.exit(1)
+
+    bot = BananaBot()
+    try:
+        bot.run(config.discord_token, log_handler=None)
+    except discord.LoginFailure:
+        log.error("Invalid DISCORD_TOKEN. Check your .env file.")
+        sys.exit(1)
+    except KeyboardInterrupt:
+        pass
+
+
+if __name__ == "__main__":
+    main()
