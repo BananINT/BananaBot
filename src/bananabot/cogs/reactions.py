@@ -14,12 +14,9 @@ from bananabot.helpers import (
     ensure_closed_markdown,
     get_message_footer,
     get_footer_text,
-    is_abort_error,
     lms_error_msg,
-    split_message,
 )
-from bananabot.lms import ActiveOp, LmsMessage, active_ops, generate_response
-from bananabot.cogs.ftg import FtgCog
+from bananabot.lms import LmsMessage, run_managed_request
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
 
@@ -80,25 +77,12 @@ class ReactionsCog(commands.Cog):
                     pass
             return
 
-        channel_id = channel.id
-        if channel_id in active_ops:
-            return  # Silently skip when busy
-
         log.info(f"Reaction {emoji} from {payload.member or payload.user_id} on: {message.content[:50]}…")
 
         # Truncate content
-        request_content = message.content[:1000] if message.content else ""
+        request_content = message.content[:config.max_llm_input_length] if message.content else ""
         img_atts = [a for a in message.attachments if a.content_type and a.content_type.startswith("image/")]
         has_images = bool(img_atts)
-
-        op = ActiveOp(
-            requester_id=payload.user_id,
-            requester_name=(payload.member.display_name if payload.member else str(payload.user_id)),
-        )
-        active_ops[channel_id] = op
-
-        typing_task = asyncio.create_task(self._keep_typing(channel))
-        sent_message: discord.Message | None = None
 
         try:
             content_for_llm = request_content or ("(User sent an image with no text)" if has_images else "")
@@ -110,40 +94,33 @@ class ReactionsCog(commands.Cog):
                     return_exceptions=True,
                 )
                 user_msg.images = [r for r in results if isinstance(r, str)]
+                if len(user_msg.images) < len(img_atts):
+                    try:
+                        await message.reply("⚠️ Some images failed to process, sending remaining content.")
+                    except Exception:
+                        pass
 
             if emoji == BANANA:
                 await self._handle_banana(
                     message=message,
                     user_msg=user_msg,
                     has_images=has_images,
-                    payload=payload,
-                    channel_id=channel_id,
-                    op=op,
+                    requester_name=(payload.member.display_name if payload.member else str(payload.user_id)),
                 )
             else:
                 await self._handle_notepad(
                     message=message,
                     user_msg=user_msg,
                     has_images=has_images,
-                    payload=payload,
-                    channel_id=channel_id,
-                    op=op,
+                    requester_name=(payload.member.display_name if payload.member else str(payload.user_id)),
                 )
 
         except Exception as err:
-            if is_abort_error(err) and op.aborted_by_id:
-                ftg: FtgCog | None = self.bot.cogs.get("FtgCog")  # type: ignore[assignment]
-                if ftg:
-                    await ftg.send_cancellation_dms(op, channel)
-            else:
-                log.error(f"Error in reaction handler: {err}")
-                try:
-                    await message.reply(lms_error_msg(err))
-                except Exception:
-                    pass
-        finally:
-            active_ops.pop(channel_id, None)
-            typing_task.cancel()
+            log.error(f"Error in reaction handler: {err}")
+            try:
+                await message.reply(lms_error_msg(err))
+            except Exception:
+                pass
 
     # ── Banana 🍌 ─────────────────────────────────────────────────────────────
 
@@ -152,39 +129,36 @@ class ReactionsCog(commands.Cog):
         message: discord.Message,
         user_msg: LmsMessage,
         has_images: bool,
-        payload: discord.RawReactionActionEvent,
-        channel_id: int,
-        op: ActiveOp,
+        requester_name: str,
     ) -> None:
-        sent_message: discord.Message | None = None
-        send_lock = asyncio.Lock()
-
-        async def on_update(partial: str, model: str) -> None:
-            nonlocal sent_message
+        async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
             if not partial.strip():
-                return
+                return sent
+            
             text = partial[:1950]
-            async with send_lock:
-                if sent_message is None:
-                    sent_message = await message.reply(text)
-                else:
-                    await sent_message.edit(content=text)
 
-        requester_name = op.requester_name
-        reply, model, used_vision = await generate_response(
+            if sent is None:
+                return await message.reply(text)
+            else:
+                await sent.edit(content=text)
+                return sent
+
+        async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None) -> None:
+            full = reply + get_message_footer(model, used_vision, f"Reacted by {requester_name}", tokens, tps)
+            if sent:
+                await sent.edit(content=full)
+            else:
+                await message.reply(full)
+
+        await run_managed_request(
+            bot=self.bot,
+            target=message,
             system_prompt=config.banana_reaction_prompt,
             messages=[user_msg],
-            username=requester_name,
             force_model=None if has_images else config.fast_model,
-            on_update=on_update,
-            channel_id=channel_id,
+            on_update_callback=on_update,
+            on_finalize_callback=on_finalize,
         )
-
-        full = reply + get_message_footer(model, used_vision, f"Reacted by {requester_name}")
-        if sent_message:
-            await sent_message.edit(content=full)
-        else:
-            await message.reply(full)
 
     # ── Notepad 📝 ────────────────────────────────────────────────────────────
 
@@ -193,55 +167,41 @@ class ReactionsCog(commands.Cog):
         message: discord.Message,
         user_msg: LmsMessage,
         has_images: bool,
-        payload: discord.RawReactionActionEvent,
-        channel_id: int,
-        op: ActiveOp,
+        requester_name: str,
     ) -> None:
-        sent_message: discord.Message | None = None
-        send_lock = asyncio.Lock()
+        async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
+            desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
 
-        async def on_update(partial: str, model: str) -> None:
-            nonlocal sent_message
             embed = (
                 discord.Embed(color=0x2196F3, title="📝 Message Summary")
-                .set_description(ensure_closed_markdown(partial[:4096]))
+                .set_description(desc)
             )
-            async with send_lock:
-                if sent_message is None:
-                    sent_message = await message.reply(embeds=[embed])
-                else:
-                    await sent_message.edit(embeds=[embed])
+            if sent is None:
+                return await message.reply(embeds=[embed])
+            else:
+                await sent.edit(embeds=[embed])
+                return sent
 
-        requester_name = op.requester_name
-        reply, model, used_vision = await generate_response(
+        async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None) -> None:
+            embed = (
+                discord.Embed(color=0x2196F3, title="📝 Message Summary")
+                .set_description(ensure_closed_markdown(reply[:config.max_discord_embed_length]))
+                .set_footer(text=get_footer_text(model, used_vision, f"Requested by {requester_name}", tokens, tps))
+            )
+            if sent:
+                await sent.edit(embeds=[embed])
+            else:
+                await message.reply(embeds=[embed])
+
+        await run_managed_request(
+            bot=self.bot,
+            target=message,
             system_prompt=config.summary_reaction_prompt,
             messages=[user_msg],
-            username=requester_name,
             force_model=None if has_images else config.fast_model,
-            on_update=on_update,
-            channel_id=channel_id,
+            on_update_callback=on_update,
+            on_finalize_callback=on_finalize,
         )
-
-        embed = (
-            discord.Embed(color=0x2196F3, title="📝 Message Summary")
-            .set_description(ensure_closed_markdown(reply[:4096]))
-            .set_footer(text=get_footer_text(model, used_vision, f"Requested by {requester_name}"))
-        )
-        if sent_message:
-            await sent_message.edit(embeds=[embed])
-        else:
-            await message.reply(embeds=[embed])
-
-    @staticmethod
-    async def _keep_typing(channel: discord.abc.Messageable) -> None:
-        try:
-            while True:
-                await channel.typing()
-                await asyncio.sleep(8)
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            pass
 
 
 async def setup(bot: commands.Bot) -> None:

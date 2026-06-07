@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING  # noqa: F401
 
 import discord
 from discord import app_commands
@@ -19,20 +19,13 @@ from discord.ext import commands
 from bananabot.config import config
 from bananabot.helpers import (
     download_image_as_base64,
-    ensure_closed_markdown,
-    get_message_footer,
-    is_abort_error,
     lms_error_msg,
-    split_message,
 )
 from bananabot.lms import (
-    ActiveOp,
     LmsMessage,
-    active_ops,
-    generate_response,
     list_available_models,
+    run_managed_request,
 )
-from bananabot.cogs.ftg import FtgCog
 from bananabot.command_params import SHARED_DESCRIBES, pre_flight
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
@@ -58,7 +51,11 @@ async def _build_context_messages(
             if m.id != exclude_id and (m.content.strip() or m.attachments)
         ][-take:]
 
-        for m in filtered:
+        # Collect all image download tasks first to run them in parallel
+        download_tasks = []
+        message_attachments = [] # List of (message_index, attachments)
+
+        for i, m in enumerate(filtered):
             is_self = m.author.id == bot_id
             if is_self:
                 content = re.sub(r"\n-# [\s\S]*$", "", m.content).strip()
@@ -71,95 +68,29 @@ async def _build_context_messages(
                 role = "user"
 
             msg = LmsMessage(role=role, content=content)
+            messages.append(msg)
 
-            # Download any image attachments
             img_atts = [a for a in m.attachments if a.content_type and a.content_type.startswith("image/")]
             if img_atts:
-                results = await asyncio.gather(
-                    *(download_image_as_base64(a.url) for a in img_atts),
-                    return_exceptions=True,
-                )
-                msg.images = [r for r in results if isinstance(r, str)]
+                message_attachments.append((i, img_atts))
+                for a in img_atts:
+                    download_tasks.append(download_image_as_base64(a.url))
 
-            messages.append(msg)
+        if download_tasks:
+            results = await asyncio.gather(*download_tasks, return_exceptions=True)
+            
+            # Re-map results back to their messages
+            res_idx = 0
+            for msg_idx, atts in message_attachments:
+                for _ in atts:
+                    res = results[res_idx]
+                    if isinstance(res, str):
+                        messages[msg_idx].images.append(res)
+                    res_idx += 1
+
     except Exception as exc:
         log.error(f"Failed to fetch channel history: {exc}")
     return messages
-
-
-# ── Streaming helper ──────────────────────────────────────────────────────────
-
-async def _stream_to_message(
-    *,
-    reply_target,           # discord.Message or discord.Interaction
-    is_interaction: bool,
-    system_prompt: str,
-    messages: list[LmsMessage],
-    username: str,
-    force_model: str | None,
-    channel_id: int,
-    ephemeral_opts: dict,
-    extra_info: str = "",
-) -> None:
-    """
-    Run generate_response, stream partial replies, and finalize.
-    Works for both regular messages (reply) and slash command interactions (edit_original_response).
-    """
-    op = active_ops.get(channel_id)
-
-    sent_message: discord.Message | None = None
-    send_lock = asyncio.Lock()
-    send_pending: bool = False
-
-    async def on_update(partial: str, model: str) -> None:
-        nonlocal sent_message, send_pending
-        if not partial.strip():
-            return
-        text = partial[:1950]
-        async with send_lock:
-            if is_interaction:
-                await reply_target.edit_original_response(content=text)
-            else:
-                if sent_message is None:
-                    sent_message = await reply_target.reply(text)
-                else:
-                    await sent_message.edit(content=text)
-
-    reply, model, used_vision = await generate_response(
-        system_prompt=system_prompt,
-        messages=messages,
-        username=username,
-        force_model=force_model,
-        on_update=on_update,
-        channel_id=channel_id,
-    )
-
-    full_reply = reply + get_message_footer(model, used_vision, extra_info)
-
-    if is_interaction:
-        if len(full_reply) <= 2000:
-            await reply_target.edit_original_response(content=full_reply)
-        else:
-            chunks = split_message(reply, 1950)
-            chunks[-1] += get_message_footer(model, used_vision, extra_info)
-            await reply_target.edit_original_response(content=chunks[0])
-            for chunk in chunks[1:]:
-                await reply_target.followup.send(content=chunk, **ephemeral_opts)
-    else:
-        if len(full_reply) <= 2000:
-            if sent_message:
-                await sent_message.edit(content=full_reply)
-            else:
-                await reply_target.reply(full_reply)
-        else:
-            chunks = split_message(reply, 1950)
-            chunks[-1] += get_message_footer(model, used_vision, extra_info)
-            if sent_message:
-                await sent_message.edit(content=chunks[0])
-            else:
-                sent_message = await reply_target.reply(chunks[0])
-            for chunk in chunks[1:]:
-                await reply_target.channel.send(chunk)
 
 
 # ── Cog ───────────────────────────────────────────────────────────────────────
@@ -177,7 +108,6 @@ class AskCog(commands.Cog):
         image="Optional image attachment",
         context="Load recent chat history for context? (default: true)",
         private=SHARED_DESCRIBES["private"],
-        show_tokens=SHARED_DESCRIBES["show_tokens"],
         system_prompt=SHARED_DESCRIBES["system_prompt"],
     )
     @app_commands.allowed_installs(guilds=True, users=True)
@@ -190,7 +120,6 @@ class AskCog(commands.Cog):
         image: discord.Attachment | None = None,
         context: bool | None = None,
         private: bool = False,
-        show_tokens: bool = False,
         system_prompt: str | None = None,
     ) -> None:
         # Check rate limit
@@ -202,26 +131,11 @@ class AskCog(commands.Cog):
             )
             return
 
-        channel_id = interaction.channel_id
-
-        if channel_id in active_ops:
-            await interaction.response.send_message(
-                "⚠️ There is already an ongoing operation in this channel. Use `/ftg` to cancel it first.",
-                ephemeral=True,
-            )
-            return
-
-        if len(prompt) > 1000:
-            prompt = prompt[:1000]
+        if len(prompt) > config.max_llm_input_length:
+            prompt = prompt[:config.max_llm_input_length]
 
         ephemeral_opts = {"ephemeral": True} if private else {}
-        await interaction.response.defer(**ephemeral_opts)
-
-        op = ActiveOp(
-            requester_id=interaction.user.id,
-            requester_name=interaction.user.display_name,
-        )
-        active_ops[channel_id] = op
+        await interaction.response.defer(thinking=True, **ephemeral_opts)
 
         try:
             load_ctx = context if context is not None else config.load_chat_context
@@ -240,6 +154,8 @@ class AskCog(commands.Cog):
                 b64 = await download_image_as_base64(image.url)
                 if b64:
                     current.images = [b64]
+                else:
+                    await interaction.followup.send("⚠️ Failed to process image, sending text only.", ephemeral=True)
             user_messages.append(current)
 
             # Pick model for pre_flight token calculation
@@ -251,7 +167,6 @@ class AskCog(commands.Cog):
             # Run preflight check
             await pre_flight(
                 interaction,
-                show_tokens=show_tokens,
                 model_id=model_id,
                 messages=user_messages,
                 system_prompt=active_sys_prompt,
@@ -259,28 +174,18 @@ class AskCog(commands.Cog):
 
             extra_info = "🔧 custom prompt" if system_prompt is not None else ""
 
-            await _stream_to_message(
-                reply_target=interaction,
-                is_interaction=True,
+            await run_managed_request(
+                bot=self.bot,
+                target=interaction,
                 system_prompt=active_sys_prompt,
                 messages=user_messages,
-                username=interaction.user.display_name,
                 force_model=model,
-                channel_id=channel_id,
-                ephemeral_opts=ephemeral_opts,
                 extra_info=extra_info,
             )
 
         except Exception as err:
-            if is_abort_error(err) and op.aborted_by_id:
-                ftg: FtgCog | None = self.bot.cogs.get("FtgCog")  # type: ignore[assignment]
-                if ftg:
-                    await ftg.send_cancellation_dms(op, interaction.channel)
-            else:
-                log.error(f"Error in ask command: {err}")
-                await interaction.followup.send(lms_error_msg(err), ephemeral=True)
-        finally:
-            active_ops.pop(channel_id, None)
+            log.error(f"Error in ask command: {err}")
+            await interaction.followup.send(lms_error_msg(err), ephemeral=True)
 
     # ── @mention + DM ─────────────────────────────────────────────────────────
 
@@ -290,7 +195,13 @@ class AskCog(commands.Cog):
             return
 
         is_dm = not message.guild or isinstance(message.channel, discord.DMChannel)
-        is_mentioned = self.bot.user in message.mentions
+        
+        # More robust mention detection
+        is_mentioned = (
+            self.bot.user in message.mentions 
+            or f"<@{self.bot.user.id}>" in message.content 
+            or f"<@!{self.bot.user.id}>" in message.content
+        )
 
         if not is_dm and not is_mentioned:
             return
@@ -299,19 +210,14 @@ class AskCog(commands.Cog):
         prompt = message.content
         if is_mentioned:
             prompt = re.sub(rf"<@!?{self.bot.user.id}>", "", prompt).strip()
+            log.debug("Ping detected from %s", message.author.display_name)
 
         has_attachments = bool(message.attachments)
 
         if not prompt and not has_attachments:
             prompt = "(The user pinged you without saying anything. Say hello or acknowledge them.)"
-        elif len(prompt) > 1000:
-            prompt = prompt[:1000]
-
-        channel_id = message.channel.id
-
-        if channel_id in active_ops:
-            await message.reply("⚠️ There is already an ongoing operation in this channel. Use `/ftg` to cancel it first.")
-            return
+        elif len(prompt) > config.max_llm_input_length:
+            prompt = prompt[:config.max_llm_input_length]
 
         # Check rate limit
         allowed, retry_after = await check_rate_limit(message.author.id)
@@ -320,14 +226,6 @@ class AskCog(commands.Cog):
             return
 
         log.info(f"Mention/DM from {message.author.display_name}: {prompt or '(image only)'}")
-
-        op = ActiveOp(
-            requester_id=message.author.id,
-            requester_name=message.author.display_name,
-        )
-        active_ops[channel_id] = op
-
-        typing_task = asyncio.create_task(self._keep_typing(message.channel))
 
         try:
             user_messages: list[LmsMessage] = []
@@ -357,43 +255,24 @@ class AskCog(commands.Cog):
                     return_exceptions=True,
                 )
                 current.images = [r for r in results if isinstance(r, str)]
+                if len(current.images) < len(img_atts):
+                    await message.reply("⚠️ Some images failed to process, sending remaining content.")
 
             user_messages.append(current)
 
-            await _stream_to_message(
-                reply_target=message,
-                is_interaction=False,
+            await run_managed_request(
+                bot=self.bot,
+                target=message,
                 system_prompt=config.system_prompt,
                 messages=user_messages,
-                username=message.author.display_name,
                 force_model=None,
-                channel_id=channel_id,
-                ephemeral_opts={},
+                extra_info="",
             )
 
         except Exception as err:
-            if is_abort_error(err) and op.aborted_by_id:
-                ftg: FtgCog | None = self.bot.cogs.get("FtgCog")  # type: ignore[assignment]
-                if ftg:
-                    await ftg.send_cancellation_dms(op, message.channel)
-            else:
-                log.error(f"Error in mention/DM: {err}")
-                await message.reply(lms_error_msg(err))
-        finally:
-            active_ops.pop(channel_id, None)
-            typing_task.cancel()
+            log.error(f"Error in mention/DM: {err}")
+            await message.reply(lms_error_msg(err))
 
-    @staticmethod
-    async def _keep_typing(channel: discord.abc.Messageable) -> None:
-        """Send typing indicator repeatedly until cancelled."""
-        try:
-            while True:
-                await channel.typing()
-                await asyncio.sleep(8)
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            pass
 
     # ── Dynamic model autocomplete ────────────────────────────────────────────
 
@@ -401,7 +280,7 @@ class AskCog(commands.Cog):
     async def model_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
-        available = await list_available_models()
+        available = await list_available_models(self.bot.lms_client)
         choices: list[app_commands.Choice[str]] = []
         for m in available:
             label = m

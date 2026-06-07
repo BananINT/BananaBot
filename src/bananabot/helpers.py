@@ -4,12 +4,16 @@ helpers.py — Stateless utility functions shared across cogs.
 from __future__ import annotations
 
 import re
+import aiohttp
+import discord
+from typing import TYPE_CHECKING
 
 from bananabot.log import get_logger
 
-log = get_logger(__name__)
+if TYPE_CHECKING:
+    from bananabot.lms import ActiveOp
 
-import aiohttp
+log = get_logger(__name__)
 
 
 # ── Image downloading ─────────────────────────────────────────────────────────
@@ -86,7 +90,13 @@ def ensure_closed_markdown(text: str) -> str:
 
 # ── Footer helpers ────────────────────────────────────────────────────────────
 
-def get_footer_text(model: str, used_vision: bool = False, extra_info: str = "") -> str:
+def get_footer_text(
+    model: str,
+    used_vision: bool = False,
+    extra_info: str = "",
+    tokens: int | None = None,
+    tps: float | None = None,
+) -> str:
     from bananabot.config import config
     if used_vision:
         tag = "👁️"
@@ -94,12 +104,26 @@ def get_footer_text(model: str, used_vision: bool = False, extra_info: str = "")
         tag = "⚡"
     else:
         tag = "🧠"
-    base = f"{tag} {model}"
-    return f"{base} • {extra_info}" if extra_info else base
+    
+    parts = [f"{tag} {model}"]
+    if tokens is not None:
+        parts.append(f"{tokens} tok")
+    if tps is not None and tps > 0:
+        parts.append(f"{tps:.1f} tok/s")
+    if extra_info:
+        parts.append(extra_info)
+    
+    return " • ".join(parts)
 
 
-def get_message_footer(model: str, used_vision: bool = False, extra_info: str = "") -> str:
-    return f"\n-# {get_footer_text(model, used_vision, extra_info)}"
+def get_message_footer(
+    model: str,
+    used_vision: bool = False,
+    extra_info: str = "",
+    tokens: int | None = None,
+    tps: float | None = None,
+) -> str:
+    return f"\n-# {get_footer_text(model, used_vision, extra_info, tokens, tps)}"
 
 
 # ── Error messages ────────────────────────────────────────────────────────────
@@ -111,6 +135,50 @@ def lms_error_msg(err: Exception) -> str:
     if is_connection:
         return f"⚠️ Can't reach LM Studio at `{config.lms_host}`. Is it running with the local server enabled?"
     return f"⚠️ Something went wrong: `{msg}`"
+
+
+async def send_cancellation_dms(
+    bot: discord.Client,
+    op: "ActiveOp",
+    channel: discord.abc.Messageable,
+) -> None:
+    """DM the requester and the aborter about the cancellation."""
+    if not op.aborted_by_id:
+        return
+
+    channel_name = getattr(channel, "name", None)
+    guild = getattr(channel, "guild", None)
+
+    if channel_name and guild:
+        location = f"in #{channel_name} of \"{guild.name}\""
+    else:
+        location = "in DM"
+
+    # DM requester
+    try:
+        requester = await bot.fetch_user(op.requester_id)
+        if op.requester_id == op.aborted_by_id:
+            await requester.send(
+                f"🗑️ **Forget This Garbage!** Your active operation {location} has been cancelled."
+            )
+        else:
+            await requester.send(
+                f"🗑️ **Forget This Garbage!** Your active operation {location} "
+                f"was cancelled by **{op.aborted_by_name}**."
+            )
+    except Exception:
+        pass
+
+    # DM aborter (if different)
+    if op.aborted_by_id != op.requester_id:
+        try:
+            aborter = await bot.fetch_user(op.aborted_by_id)
+            await aborter.send(
+                f"🗑️ **Forget This Garbage!** You cancelled the active operation "
+                f"requested by **{op.requester_name}** {location}."
+            )
+        except Exception:
+            pass
 
 
 def is_abort_error(err: Exception) -> bool:

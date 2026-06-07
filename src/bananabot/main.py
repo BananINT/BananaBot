@@ -15,6 +15,7 @@ from discord.ext import commands
 from bananabot.config import config
 from bananabot.log import get_logger
 from bananabot.lms_launcher import start_lms_if_needed, health_loop
+import lmstudio as lms
 from lmstudio import configure_default_client
 
 log = get_logger(__name__)
@@ -42,13 +43,19 @@ class BananaBot(commands.Bot):
         super().__init__(
             command_prefix="!",  # Required even for slash-only bots
             intents=intents,
-            allowed_mentions=discord.AllowedMentions.none(),
+            allowed_mentions=discord.AllowedMentions(users=True, replied_user=True),
         )
         self._synced = False
         import time
         self.start_time = time.time()
+        self.lms_client: lms.AsyncClient | None = None
 
     async def setup_hook(self) -> None:
+        # Create global LM Studio client for connection pooling
+        self.lms_client = lms.AsyncClient(api_host=config.lms_host)
+        await self.lms_client.__aenter__()
+        log.info(f"Initialized global LMS client: {config.lms_host}")
+
         for cog in COGS:
             await self.load_extension(cog)
             log.info(f"Loaded cog: {cog.split('.')[-1]}")
@@ -100,6 +107,11 @@ class BananaBot(commands.Bot):
                     await op.stream.cancel()
                 except Exception:
                     pass
+        
+        if self.lms_client:
+            await self.lms_client.__aexit__(None, None, None)
+            log.info("Closed global LMS client.")
+
         await super().close()
 
 

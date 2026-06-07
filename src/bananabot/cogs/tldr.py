@@ -8,9 +8,8 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot.config import config
-from bananabot.helpers import ensure_closed_markdown, get_footer_text, lms_error_msg, is_abort_error
-from bananabot.lms import active_ops, ActiveOp, generate_response, LmsMessage
-from bananabot.cogs.ftg import FtgCog
+from bananabot.helpers import ensure_closed_markdown, get_footer_text, lms_error_msg
+from bananabot.lms import LmsMessage, run_managed_request
 from bananabot.command_params import SHARED_DESCRIBES, pre_flight
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
@@ -50,7 +49,6 @@ class TldrCog(commands.Cog):
     @app_commands.describe(
         count="Number of messages to summarize (default: 15, max: 50)",
         private=SHARED_DESCRIBES["private"],
-        show_tokens=SHARED_DESCRIBES["show_tokens"],
     )
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -59,7 +57,6 @@ class TldrCog(commands.Cog):
         interaction: discord.Interaction,
         count: app_commands.Range[int, 2, 50] = 15,
         private: bool = True,
-        show_tokens: bool = False,
     ) -> None:
         # Check rate limit
         allowed, retry_after = await check_rate_limit(interaction.user.id)
@@ -70,22 +67,7 @@ class TldrCog(commands.Cog):
             )
             return
 
-        channel_id = interaction.channel_id
-
-        if channel_id in active_ops:
-            await interaction.response.send_message(
-                "⚠️ There is already an ongoing operation in this channel. Use `/ftg` to cancel it first.",
-                ephemeral=True,
-            )
-            return
-
-        await interaction.response.defer(ephemeral=private)
-
-        op = ActiveOp(
-            requester_id=interaction.user.id,
-            requester_name=interaction.user.display_name,
-        )
-        active_ops[channel_id] = op
+        await interaction.response.defer(thinking=True, ephemeral=private)
 
         try:
             fetched = [m async for m in interaction.channel.history(limit=count + 1)]
@@ -107,36 +89,25 @@ class TldrCog(commands.Cog):
             model_id = config.smart_model or config.fast_model or ""
             await pre_flight(
                 interaction,
-                show_tokens=show_tokens,
                 model_id=model_id,
                 messages=[LmsMessage(role="user", content=conversation)],
                 system_prompt=config.tldr_prompt,
             )
 
-            # Streaming embed update
-            async def on_update(partial: str, model: str) -> None:
+            async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
                 if partial.strip().startswith("{"):
                     desc = f"```json\n{ensure_closed_markdown(partial[:4000])}\n```"
                 else:
-                    desc = ensure_closed_markdown(partial[:4096])
+                    desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
+                
                 embed = (
                     discord.Embed(color=0x2196F3, title=f"📋 TL;DR — Last {len(msgs)} messages")
                     .set_description(desc)
                 )
                 await interaction.edit_original_response(embeds=[embed])
+                return None
 
-            try:
-                # Try structured generation
-                reply, model, used_vision = await generate_response(
-                    system_prompt=config.tldr_prompt,
-                    messages=[LmsMessage(role="user", content=conversation)],
-                    username=interaction.user.display_name,
-                    force_model=config.smart_model or None,
-                    on_update=on_update,
-                    channel_id=channel_id,
-                    response_format=TLDR_JSON_SCHEMA,
-                )
-
+            async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None) -> None:
                 import json
                 try:
                     data = json.loads(reply)
@@ -163,40 +134,30 @@ class TldrCog(commands.Cog):
                             value="\n".join(f"• {dec}" for dec in key_decisions),
                             inline=False
                         )
-                    embed.set_footer(text=get_footer_text(model, used_vision, "Structured TL;DR"))
+                    embed.set_footer(text=get_footer_text(model, used_vision, "Structured TL;DR", tokens, tps))
                     await interaction.edit_original_response(embeds=[embed])
-                    return
-                except json.JSONDecodeError:
-                    log.warning("Structured TL;DR reply was not valid JSON, using plain text formatting.")
-            except Exception as exc:
-                log.warning(f"Structured TL;DR failed or unsupported: {exc}. Falling back to plain text...")
-                # Run standard generation without schema
-                reply, model, used_vision = await generate_response(
-                    system_prompt=config.tldr_prompt,
-                    messages=[LmsMessage(role="user", content=conversation)],
-                    username=interaction.user.display_name,
-                    force_model=config.smart_model or None,
-                    on_update=on_update,
-                    channel_id=channel_id,
-                )
+                except Exception:
+                    embed = (
+                        discord.Embed(color=0x2196F3, title=f"📋 TL;DR — Last {len(msgs)} messages")
+                        .set_description(ensure_closed_markdown(reply[:config.max_discord_embed_length]))
+                        .set_footer(text=get_footer_text(model, used_vision, "Summarized", tokens, tps))
+                    )
+                    await interaction.edit_original_response(embeds=[embed])
 
-            embed = (
-                discord.Embed(color=0x2196F3, title=f"📋 TL;DR — Last {len(msgs)} messages")
-                .set_description(ensure_closed_markdown(reply[:4096]))
-                .set_footer(text=get_footer_text(model, used_vision, "Summarized"))
+            await run_managed_request(
+                bot=self.bot,
+                target=interaction,
+                system_prompt=config.tldr_prompt,
+                messages=[LmsMessage(role="user", content=conversation)],
+                force_model=config.smart_model or None,
+                response_format=TLDR_JSON_SCHEMA,
+                on_update_callback=on_update,
+                on_finalize_callback=on_finalize,
             )
-            await interaction.edit_original_response(embeds=[embed])
 
         except Exception as err:
-            if is_abort_error(err) and op.aborted_by_id:
-                ftg: FtgCog | None = self.bot.cogs.get("FtgCog")  # type: ignore[assignment]
-                if ftg:
-                    await ftg.send_cancellation_dms(op, interaction.channel)
-            else:
-                log.error(f"Error in tldr command: {err}")
-                await interaction.followup.send(lms_error_msg(err), ephemeral=True)
-        finally:
-            active_ops.pop(channel_id, None)
+            log.error(f"Error in tldr command: {err}")
+            await interaction.followup.send(lms_error_msg(err), ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:

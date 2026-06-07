@@ -8,9 +8,8 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot.config import config
-from bananabot.helpers import ensure_closed_markdown, get_footer_text, lms_error_msg, is_abort_error
-from bananabot.lms import active_ops, ActiveOp, generate_response, LmsMessage
-from bananabot.cogs.ftg import FtgCog
+from bananabot.helpers import ensure_closed_markdown, get_footer_text, lms_error_msg
+from bananabot.lms import LmsMessage, run_managed_request
 from bananabot.command_params import SHARED_DESCRIBES, pre_flight
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
@@ -27,7 +26,6 @@ class TranslateCog(commands.Cog):
         text="Text to translate",
         language="Target language (e.g. French, Spanish, Japanese)",
         private=SHARED_DESCRIBES["private"],
-        show_tokens=SHARED_DESCRIBES["show_tokens"],
     )
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -37,7 +35,6 @@ class TranslateCog(commands.Cog):
         text: str,
         language: str,
         private: bool = True,
-        show_tokens: bool = False,
     ) -> None:
         # Check rate limit
         allowed, retry_after = await check_rate_limit(interaction.user.id)
@@ -48,25 +45,10 @@ class TranslateCog(commands.Cog):
             )
             return
 
-        channel_id = interaction.channel_id
+        if len(text) > config.max_llm_input_length:
+            text = text[:config.max_llm_input_length]
 
-        if channel_id in active_ops:
-            await interaction.response.send_message(
-                "⚠️ There is already an ongoing operation in this channel. Use `/ftg` to cancel it first.",
-                ephemeral=True,
-            )
-            return
-
-        if len(text) > 1000:
-            text = text[:1000]
-
-        await interaction.response.defer(ephemeral=private)
-
-        op = ActiveOp(
-            requester_id=interaction.user.id,
-            requester_name=interaction.user.display_name,
-        )
-        active_ops[channel_id] = op
+        await interaction.response.defer(thinking=True, ephemeral=private)
 
         try:
             sys_prompt = config.translate_prompt.replace("{LANGUAGE}", language)
@@ -75,55 +57,52 @@ class TranslateCog(commands.Cog):
             model_id = config.smart_model or config.fast_model or ""
             await pre_flight(
                 interaction,
-                show_tokens=show_tokens,
                 model_id=model_id,
                 messages=[LmsMessage(role="user", content=text)],
                 system_prompt=sys_prompt,
             )
 
-            async def on_update(partial: str, model: str) -> None:
+            async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
+                desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
+
                 embed = (
                     discord.Embed(color=0x4CAF50, title=f"🌐 Translation → {language}")
-                    .add_field(name="Original", value=text[:1024], inline=False)
+                    .add_field(name="Original", value=text[:config.max_discord_embed_length], inline=False)
                     .add_field(
                         name=language,
-                        value=ensure_closed_markdown(partial[:1024]),
+                        value=desc,
                         inline=False,
                     )
                 )
                 await interaction.edit_original_response(embeds=[embed])
+                return None
 
-            translated, model, used_vision = await generate_response(
+            async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None) -> None:
+                embed = (
+                    discord.Embed(color=0x4CAF50, title=f"🌐 Translation → {language}")
+                    .add_field(name="Original", value=text[:config.max_discord_embed_length], inline=False)
+                    .add_field(
+                        name=language,
+                        value=ensure_closed_markdown(reply[:config.max_discord_embed_length]),
+                        inline=False,
+                    )
+                    .set_footer(text=get_footer_text(model, used_vision, "Translation", tokens, tps))
+                )
+                await interaction.edit_original_response(embeds=[embed])
+
+            await run_managed_request(
+                bot=self.bot,
+                target=interaction,
                 system_prompt=sys_prompt,
                 messages=[LmsMessage(role="user", content=text)],
-                username=interaction.user.display_name,
                 force_model=config.smart_model or None,
-                on_update=on_update,
-                channel_id=channel_id,
+                on_update_callback=on_update,
+                on_finalize_callback=on_finalize,
             )
-
-            embed = (
-                discord.Embed(color=0x4CAF50, title=f"🌐 Translation → {language}")
-                .add_field(name="Original", value=text[:1024], inline=False)
-                .add_field(
-                    name=language,
-                    value=ensure_closed_markdown(translated[:1024]),
-                    inline=False,
-                )
-                .set_footer(text=get_footer_text(model, used_vision, "Translation"))
-            )
-            await interaction.edit_original_response(embeds=[embed])
 
         except Exception as err:
-            if is_abort_error(err) and op.aborted_by_id:
-                ftg: FtgCog | None = self.bot.cogs.get("FtgCog")  # type: ignore[assignment]
-                if ftg:
-                    await ftg.send_cancellation_dms(op, interaction.channel)
-            else:
-                log.error(f"Error in translate command: {err}")
-                await interaction.followup.send(lms_error_msg(err), ephemeral=True)
-        finally:
-            active_ops.pop(channel_id, None)
+            log.error(f"Error in translate command: {err}")
+            await interaction.followup.send(lms_error_msg(err), ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:

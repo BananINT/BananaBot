@@ -80,7 +80,7 @@ class HelpCog(commands.Cog):
         lines = []
         for m in available:
             tags = []
-            is_loaded = m in loaded or any(m == l for l in loaded)
+            is_loaded = m in loaded or any(m == loaded_id for loaded_id in loaded)
             
             if is_loaded:
                 tags.append("✅ loaded")

@@ -80,6 +80,7 @@ class Config:
     # ── Behaviour ─────────────────────────────────────────────────────────
     load_chat_context: bool
     response_timeout_minutes: int
+    max_parallel_requests: int
 
     # ── Rate limiting ─────────────────────────────────────────────────────
     rate_limit_requests: int
@@ -87,6 +88,11 @@ class Config:
 
     # ── Logging ───────────────────────────────────────────────────────────
     log_level: str  # INFO | DEBUG | WARNING | ERROR
+
+    # ── Constants ─────────────────────────────────────────────────────────
+    max_llm_input_length: int = 1000
+    max_discord_embed_length: int = 1000
+    reasoning_regex: str = r"(?i)<thought>([\s\S]*?)(?:</thought>|$)|(?:\[THOUGHT\]|\[REASONING\])([\s\S]*?)(?:\[/THOUGHT\]|\[/REASONING\]|$)"
 
     @property
     def response_timeout_seconds(self) -> float:
@@ -114,6 +120,7 @@ def load_config() -> Config:
         smart_ctx=_get_int("SMART_CTX", 8192),
         load_chat_context=_get_bool("LOAD_CHAT_CONTEXT", True),
         response_timeout_minutes=_get_int("RESPONSE_TIMEOUT_MINUTES", 1),
+        max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),
         rate_limit_requests=_get_int("RATE_LIMIT_REQUESTS", 5),
         rate_limit_window_seconds=_get_int("RATE_LIMIT_WINDOW_SECONDS", 60),
         log_level=_get("LOG_LEVEL", "INFO").upper(),
