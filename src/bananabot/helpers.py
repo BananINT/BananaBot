@@ -5,10 +5,12 @@ from __future__ import annotations
 
 import re
 import aiohttp
+import asyncio
 import discord
 from typing import TYPE_CHECKING
 
 from bananabot.log import get_logger
+from bananabot.lms import LmsMessage
 
 if TYPE_CHECKING:
     from bananabot.lms import ActiveOp
@@ -30,6 +32,175 @@ async def download_image_as_base64(url: str) -> str | None:
     except Exception as exc:
         log.error(f"Failed to download image {url}: {exc}")
         return None
+
+
+# ── File processing ───────────────────────────────────────────────────────────
+
+def get_environment_context(target: discord.Interaction | discord.Message | discord.TextChannel | discord.Thread | discord.abc.Messageable) -> str:
+    """Return a string containing Discord context for the LLM system prompt."""
+    if isinstance(target, discord.Interaction):
+        user = target.user
+        channel = target.channel
+        guild = target.guild
+    elif isinstance(target, discord.Message):
+        user = target.author
+        channel = target.channel
+        guild = target.guild
+    else:
+        user = None
+        channel = target
+        guild = getattr(target, "guild", None)
+
+    ctx = ["\n\n--- Current Environment Context ---"]
+    if user:
+        ctx.append(f"Requesting User: {user.display_name} (ID: {user.id})")
+    else:
+        ctx.append("Requesting User: Unknown")
+
+    if guild:
+        ctx.append(f"Server Name: {guild.name}")
+    else:
+        ctx.append("Server Name: Direct Message (No Server)")
+
+    if channel:
+        if hasattr(channel, "name"):
+            ctx.append(f"Channel Name: #{channel.name}")
+        if hasattr(channel, "type"):
+            ctx.append(f"Channel Type: {channel.type.name}")
+
+    ctx.append("--- End of Environment Context ---")
+    return "\n".join(ctx)
+
+async def _build_context_messages(
+    channel: discord.abc.Messageable,
+    bot_id: int,
+    exclude_id: int | None = None,
+    limit: int = 15,
+    take: int = 10,
+) -> list[LmsMessage]:
+    """Fetch recent channel messages and convert them to LmsMessage objects."""
+    messages: list[LmsMessage] = []
+    try:
+        history = [m async for m in channel.history(limit=limit)]
+        filtered = [
+            m for m in reversed(history)
+            if m.id != exclude_id and (m.content.strip() or m.attachments)
+        ][-take:]
+
+        # Collect all attachment processing tasks
+        processing_tasks = []
+        message_attachments = [] # List of (message_index, attachments)
+
+        for i, m in enumerate(filtered):
+            is_self = m.author.id == bot_id
+            if is_self:
+                content = re.sub(r"\n-# [\s\S]*$", "", m.content).strip()
+                role = "assistant"
+            else:
+                if not m.content.strip() and m.attachments:
+                    content = f"{m.author.display_name} sent an attachment."
+                else:
+                    content = f"{m.author.display_name} said: {m.content}"
+                role = "user"
+
+            msg = LmsMessage(role=role, content=content)
+            messages.append(msg)
+
+            if m.attachments:
+                message_attachments.append((i, m.attachments))
+                for a in m.attachments:
+                    processing_tasks.append(process_attachment(a))
+
+        if processing_tasks:
+            results = await asyncio.gather(*processing_tasks, return_exceptions=True)
+            
+            # Re-map results back to their messages
+            res_idx = 0
+            for msg_idx, atts in message_attachments:
+                for _ in atts:
+                    res = results[res_idx]
+                    if isinstance(res, tuple):
+                        extracted_text, b64 = res
+                        if extracted_text:
+                            messages[msg_idx].content += f"\n\n{extracted_text}"
+                        if b64:
+                            messages[msg_idx].images.append(b64)
+                    res_idx += 1
+
+    except Exception as exc:
+        log.error(f"Failed to fetch channel history: {exc}")
+    return messages
+
+async def process_attachment(attachment: discord.Attachment) -> tuple[str | None, str | None]:
+    """
+    Process a Discord attachment based on its type.
+    Returns a tuple: (extracted_text, image_b64)
+    """
+    if not attachment.content_type:
+        return None, None
+
+    try:
+        if attachment.content_type.startswith("image/"):
+            b64 = await download_image_as_base64(attachment.url)
+            
+            # Optional: Try OCR if tesseract is available
+            extracted_text = None
+            try:
+                import io
+                import base64
+                from PIL import Image
+                import pytesseract
+                
+                img_bytes = base64.b64decode(b64)
+                img = Image.open(io.BytesIO(img_bytes))
+                # Check if tesseract is installed by running a dummy call
+                # We do this once or just try-except
+                ocr_text = pytesseract.image_to_string(img).strip()
+                if ocr_text:
+                    extracted_text = f"--- OCR from Image ({attachment.filename}) ---\n{ocr_text}\n--- End of OCR ---"
+            except Exception:
+                # Silently fail if tesseract is not installed or image is invalid
+                pass
+                
+            return extracted_text, b64
+
+        elif attachment.content_type == "application/pdf":
+            async with aiohttp.ClientSession() as session:
+                async with session.get(attachment.url) as resp:
+                    resp.raise_for_status()
+                    data = await resp.read()
+                    
+                    import io
+                    from pypdf import PdfReader
+                    
+                    reader = PdfReader(io.BytesIO(data))
+                    text = ""
+                    for page in reader.pages:
+                        page_text = page.extract_text()
+                        if page_text:
+                            text += page_text + "\n"
+                    
+                    if text.strip():
+                        return f"--- Attached PDF Content ({attachment.filename}) ---\n{text.strip()}\n--- End of PDF ---", None
+                    return f"(The PDF file {attachment.filename} appeared to be empty or only contained images)", None
+
+        elif (
+            attachment.content_type.startswith("text/") 
+            or attachment.filename.endswith((".py", ".js", ".ts", ".md", ".json", ".yaml", ".yml", ".txt", ".c", ".cpp", ".h", ".rs", ".go"))
+        ):
+            async with aiohttp.ClientSession() as session:
+                async with session.get(attachment.url) as resp:
+                    resp.raise_for_status()
+                    text = await resp.text()
+                    if text.strip():
+                        return f"--- Attached File Content ({attachment.filename}) ---\n{text.strip()}\n--- End of File ---", None
+                    return f"(The file {attachment.filename} is empty)", None
+
+    except Exception as exc:
+        log.error(f"Failed to process attachment {attachment.filename}: {exc}")
+        return f"(Error processing attachment {attachment.filename}: {exc})", None
+
+    return None, None
 
 
 # ── Message formatting ────────────────────────────────────────────────────────

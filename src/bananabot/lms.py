@@ -104,6 +104,7 @@ async def run_managed_request(
     force_model: str | None = None,
     response_format: dict | None = None,
     extra_info: str = "",
+    tools: list[Callable] | None = None,
     # Hooks for customization
     on_update_callback: Optional[Callable[[str, str, str, Optional[discord.Message]], Awaitable[Optional[discord.Message]]]] = None,
     on_finalize_callback: Optional[Callable[[str, str, bool, int, float, str, Optional[discord.Message]], Awaitable[None]]] = None,
@@ -113,6 +114,7 @@ async def run_managed_request(
     Handles ActiveOp registration, typing indicators, queuing, and streaming.
     """
     from bananabot.helpers import (
+        get_environment_context,
         get_message_footer,
         is_abort_error,
         lms_error_msg,
@@ -125,6 +127,10 @@ async def run_managed_request(
     requester_id = target.user.id if is_interaction else target.author.id
     requester_name = target.user.display_name if is_interaction else target.author.display_name
     channel = target.channel
+
+    # Inject environment context into the system prompt
+    env_context = get_environment_context(target)
+    active_sys_prompt = system_prompt + env_context
 
     # 1. Setup typing management
     op: ActiveOp | None = None
@@ -182,18 +188,19 @@ async def run_managed_request(
             )
             active_ops[channel_id] = op
 
-            # If we were in native thinking state, we can optionally update to "... thinking" 
+            # If we were in native thinking state, we can optionally update to "... thinking"
             # now or wait for the model to signal it. We'll wait for generate_response.
-            
+
             reply, model, used_vision, tokens, tps, reasoning = await generate_response(
                 client=bot.lms_client,
-                system_prompt=system_prompt,
+                system_prompt=active_sys_prompt,
                 messages=messages,
                 username=requester_name,
                 force_model=force_model,
                 on_update=wrapped_on_update,
                 channel_id=channel_id,
                 response_format=response_format,
+                tools=tools,
             )
 
         # 5. Finalize
@@ -423,6 +430,7 @@ async def generate_response(
     on_update: Callable[[str, str, str], Awaitable[None]] | None = None,
     channel_id: int | None = None,
     response_format: dict | None = None,
+    tools: list[Callable] | None = None,
 ) -> tuple[str, str, bool, int, float, str]:
     """
     Stream a chat completion from LM Studio.
@@ -479,54 +487,124 @@ async def generate_response(
 
             model_handle = await client.llm.model(model_id)
 
-            prediction_stream = await model_handle.respond_stream(
-                chat,
-                response_format=response_format,
-                config={"contextLength": config.fast_ctx if model_id == config.fast_model else config.smart_ctx},
-            )
-
-            if channel_id is not None and channel_id in active_ops:
-                active_ops[channel_id].stream = prediction_stream
-
             token_count = 0
-            state = "thinking"
-            async for fragment in prediction_stream:
-                if time.monotonic() - start_time > config.response_timeout_seconds:
-                    reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
-                    await prediction_stream.cancel()
-                    break
+            state = "writing"
+            reply = ""
+            reasoning = ""
+            start_time = time.monotonic()
+            last_update_time = time.monotonic()
 
-                # Handle reasoning fragments
-                if fragment.reasoning_type in ("reasoning", "reasoningStartTag"):
-                    reasoning += fragment.content
-                    state = "thinking"
-                elif fragment.reasoning_type == "reasoningEndTag":
-                    state = "writing"
-                else:
-                    # Standard content fragment
-                    reply += fragment.content
-                    if reply.strip():
-                        state = "writing"
-                
-                token_count += 1
+            if tools:
+                # Use act() with a queue to bridge callbacks to our streaming loop
+                queue = asyncio.Queue()
 
-                # Throttled live updates
-                if on_update and time.monotonic() - last_update_time >= 1.5:
-                    last_update_time = time.monotonic()
-                    current_text = reasoning if state == "thinking" else reply
-                    if current_text.strip():
+                async def on_fragment(fragment, round_idx):
+                    await queue.put(fragment)
+
+                # Start act() in a separate task
+                act_task = asyncio.create_task(
+                    model_handle.act(
+                        chat,
+                        tools=tools,
+                        config={"contextLength": config.fast_ctx if model_id == config.fast_model else config.smart_ctx},
+                        on_prediction_fragment=on_fragment,
+                    )
+                )
+
+                try:
+                    while not act_task.done() or not queue.empty():
                         try:
-                            await on_update(current_text, model_id, state)
-                        except Exception:
-                            pass
-            
+                            # Wait for a fragment with a small timeout to check act_task status
+                            fragment = await asyncio.wait_for(queue.get(), timeout=0.1)
+                        except asyncio.TimeoutError:
+                            continue
+
+                        if time.monotonic() - start_time > config.response_timeout_seconds:
+                            reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
+                            act_task.cancel()
+                            break
+
+                        # Handle reasoning fragments (some models might still use these in act)
+                        if fragment.reasoning_type in ("reasoning", "reasoningStartTag"):
+                            reasoning += fragment.content
+                            state = "thinking"
+                        elif fragment.reasoning_type == "reasoningEndTag":
+                            state = "writing"
+                        else:
+                            if fragment.content:
+                                reply += fragment.content
+                                if reply.strip():
+                                    state = "writing"
+                        
+                        token_count += 1
+
+                        # Throttled live updates
+                        if on_update and time.monotonic() - last_update_time >= 1.5:
+                            last_update_time = time.monotonic()
+                            current_text = reasoning if state == "thinking" else reply
+                            if current_text.strip():
+                                try:
+                                    await on_update(current_text, model_id, state)
+                                except Exception:
+                                    pass
+
+                    # Ensure we re-raise any exceptions from the act task
+                    if act_task.done() and not act_task.cancelled():
+                        await act_task
+
+                except asyncio.CancelledError:
+                    act_task.cancel()
+                    raise
+                except Exception as e:
+                    log.error(f"Error in act loop: {e}")
+                    raise
+
+            else:
+                # Standard respond_stream for non-tool requests
+                prediction_stream = await model_handle.respond_stream(
+                    chat,
+                    response_format=response_format,
+                    config={"contextLength": config.fast_ctx if model_id == config.fast_model else config.smart_ctx},
+                )
+
+                if channel_id is not None and channel_id in active_ops:
+                    active_ops[channel_id].stream = prediction_stream
+
+                async for fragment in prediction_stream:
+                    if time.monotonic() - start_time > config.response_timeout_seconds:
+                        reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
+                        await prediction_stream.cancel()
+                        break
+
+                    if fragment.reasoning_type in ("reasoning", "reasoningStartTag"):
+                        reasoning += fragment.content
+                        state = "thinking"
+                    elif fragment.reasoning_type == "reasoningEndTag":
+                        state = "writing"
+                    else:
+                        if fragment.content:
+                            reply += fragment.content
+                            if reply.strip():
+                                state = "writing"
+                    
+                    token_count += 1
+
+                    if on_update and time.monotonic() - last_update_time >= 1.5:
+                        last_update_time = time.monotonic()
+                        current_text = reasoning if state == "thinking" else reply
+                        if current_text.strip():
+                            try:
+                                await on_update(current_text, model_id, state)
+                            except Exception:
+                                pass
+
             duration = time.monotonic() - start_time
             tps = token_count / duration if duration > 0 else 0
 
             if not reply.strip() and not reasoning.strip():
                 log.warning(f"Model {model_id} returned an empty response.")
 
-            break
+            break # Exit retry loop on success
 
         except asyncio.CancelledError:
             log.debug("Generation cancelled.")

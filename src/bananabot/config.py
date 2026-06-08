@@ -90,7 +90,6 @@ class Config:
     log_level: str  # INFO | DEBUG | WARNING | ERROR
 
     # ── Constants ─────────────────────────────────────────────────────────
-    max_llm_input_length: int = 1000
     max_discord_embed_length: int = 1000
     reasoning_regex: str = r"(?i)<thought>([\s\S]*?)(?:</thought>|$)|(?:\[THOUGHT\]|\[REASONING\])([\s\S]*?)(?:\[/THOUGHT\]|\[/REASONING\]|$)"
 

@@ -18,80 +18,21 @@ from discord.ext import commands
 
 from bananabot.config import config
 from bananabot.helpers import (
-    download_image_as_base64,
+    process_attachment,
     lms_error_msg,
+    _build_context_messages,
 )
 from bananabot.lms import (
     LmsMessage,
     list_available_models,
     run_managed_request,
 )
+from bananabot.tools import get_all_tools
 from bananabot.command_params import SHARED_DESCRIBES, pre_flight
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
-
-
-# ── Context builder ───────────────────────────────────────────────────────────
-
-async def _build_context_messages(
-    channel: discord.abc.Messageable,
-    bot_id: int,
-    exclude_id: int | None = None,
-    limit: int = 15,
-    take: int = 10,
-) -> list[LmsMessage]:
-    """Fetch recent channel messages and convert them to LmsMessage objects."""
-    messages: list[LmsMessage] = []
-    try:
-        history = [m async for m in channel.history(limit=limit)]
-        filtered = [
-            m for m in reversed(history)
-            if m.id != exclude_id and (m.content.strip() or m.attachments)
-        ][-take:]
-
-        # Collect all image download tasks first to run them in parallel
-        download_tasks = []
-        message_attachments = [] # List of (message_index, attachments)
-
-        for i, m in enumerate(filtered):
-            is_self = m.author.id == bot_id
-            if is_self:
-                content = re.sub(r"\n-# [\s\S]*$", "", m.content).strip()
-                role = "assistant"
-            else:
-                if not m.content.strip() and m.attachments:
-                    content = f"{m.author.display_name} sent an image."
-                else:
-                    content = f"{m.author.display_name} said: {m.content}"
-                role = "user"
-
-            msg = LmsMessage(role=role, content=content)
-            messages.append(msg)
-
-            img_atts = [a for a in m.attachments if a.content_type and a.content_type.startswith("image/")]
-            if img_atts:
-                message_attachments.append((i, img_atts))
-                for a in img_atts:
-                    download_tasks.append(download_image_as_base64(a.url))
-
-        if download_tasks:
-            results = await asyncio.gather(*download_tasks, return_exceptions=True)
-            
-            # Re-map results back to their messages
-            res_idx = 0
-            for msg_idx, atts in message_attachments:
-                for _ in atts:
-                    res = results[res_idx]
-                    if isinstance(res, str):
-                        messages[msg_idx].images.append(res)
-                    res_idx += 1
-
-    except Exception as exc:
-        log.error(f"Failed to fetch channel history: {exc}")
-    return messages
-
 
 # ── Cog ───────────────────────────────────────────────────────────────────────
 
@@ -105,7 +46,7 @@ class AskCog(commands.Cog):
     @app_commands.describe(
         prompt="Your question or message",
         model="Force a specific loaded model (optional)",
-        image="Optional image attachment",
+        file="Optional file attachment (image, PDF, text, etc.)",
         context="Load recent chat history for context? (default: true)",
         private=SHARED_DESCRIBES["private"],
         system_prompt=SHARED_DESCRIBES["system_prompt"],
@@ -117,7 +58,7 @@ class AskCog(commands.Cog):
         interaction: discord.Interaction,
         prompt: str,
         model: str | None = None,
-        image: discord.Attachment | None = None,
+        file: discord.Attachment | None = None,
         context: bool | None = None,
         private: bool = False,
         system_prompt: str | None = None,
@@ -130,9 +71,6 @@ class AskCog(commands.Cog):
                 ephemeral=True,
             )
             return
-
-        if len(prompt) > config.max_llm_input_length:
-            prompt = prompt[:config.max_llm_input_length]
 
         ephemeral_opts = {"ephemeral": True} if private else {}
         await interaction.response.defer(thinking=True, **ephemeral_opts)
@@ -150,12 +88,16 @@ class AskCog(commands.Cog):
                 )
 
             current = LmsMessage(role="user", content=prompt)
-            if image and image.content_type and image.content_type.startswith("image/"):
-                b64 = await download_image_as_base64(image.url)
+            if file:
+                extracted_text, b64 = await process_attachment(file)
+                if extracted_text:
+                    current.content += f"\n\n{extracted_text}"
                 if b64:
                     current.images = [b64]
-                else:
-                    await interaction.followup.send("⚠️ Failed to process image, sending text only.", ephemeral=True)
+                
+                if not extracted_text and not b64:
+                    await interaction.followup.send(f"⚠️ Failed to process file `{file.filename}`, sending text only.", ephemeral=True)
+            
             user_messages.append(current)
 
             # Pick model for pre_flight token calculation
@@ -181,6 +123,7 @@ class AskCog(commands.Cog):
                 messages=user_messages,
                 force_model=model,
                 extra_info=extra_info,
+                tools=get_all_tools(),
             )
 
         except Exception as err:
@@ -216,8 +159,6 @@ class AskCog(commands.Cog):
 
         if not prompt and not has_attachments:
             prompt = "(The user pinged you without saying anything. Say hello or acknowledge them.)"
-        elif len(prompt) > config.max_llm_input_length:
-            prompt = prompt[:config.max_llm_input_length]
 
         # Check rate limit
         allowed, retry_after = await check_rate_limit(message.author.id)
@@ -241,22 +182,28 @@ class AskCog(commands.Cog):
 
             current_content = prompt
             if not current_content and has_attachments:
-                current_content = "(User sent an image with no text)"
+                current_content = "(User sent an attachment with no text)"
 
             current = LmsMessage(
                 role="user",
                 content=f"{message.author.display_name} said: {current_content}",
             )
 
-            img_atts = [a for a in message.attachments if a.content_type and a.content_type.startswith("image/")]
-            if img_atts:
+            if has_attachments:
                 results = await asyncio.gather(
-                    *(download_image_as_base64(a.url) for a in img_atts),
+                    *(process_attachment(a) for a in message.attachments),
                     return_exceptions=True,
                 )
-                current.images = [r for r in results if isinstance(r, str)]
-                if len(current.images) < len(img_atts):
-                    await message.reply("⚠️ Some images failed to process, sending remaining content.")
+                for res in results:
+                    if isinstance(res, tuple):
+                        extracted_text, b64 = res
+                        if extracted_text:
+                            current.content += f"\n\n{extracted_text}"
+                        if b64:
+                            current.images.append(b64)
+                
+                if not current.content.strip() and not current.images:
+                    await message.reply("⚠️ Failed to process any attachments.")
 
             user_messages.append(current)
 
@@ -267,6 +214,7 @@ class AskCog(commands.Cog):
                 messages=user_messages,
                 force_model=None,
                 extra_info="",
+                tools=get_all_tools(),
             )
 
         except Exception as err:

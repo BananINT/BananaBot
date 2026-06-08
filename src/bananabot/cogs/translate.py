@@ -23,8 +23,8 @@ class TranslateCog(commands.Cog):
 
     @app_commands.command(name="translate", description="Translate text to another language")
     @app_commands.describe(
-        text="Text to translate",
-        language="Target language (e.g. French, Spanish, Japanese)",
+        text="The text to translate",
+        to_lang="Target language (e.g., 'French', 'es', 'Japanese')",
         private=SHARED_DESCRIBES["private"],
     )
     @app_commands.allowed_installs(guilds=True, users=True)
@@ -33,9 +33,10 @@ class TranslateCog(commands.Cog):
         self,
         interaction: discord.Interaction,
         text: str,
-        language: str,
+        to_lang: str,
         private: bool = True,
     ) -> None:
+
         # Check rate limit
         allowed, retry_after = await check_rate_limit(interaction.user.id)
         if not allowed:
@@ -45,13 +46,10 @@ class TranslateCog(commands.Cog):
             )
             return
 
-        if len(text) > config.max_llm_input_length:
-            text = text[:config.max_llm_input_length]
-
         await interaction.response.defer(thinking=True, ephemeral=private)
 
         try:
-            sys_prompt = config.translate_prompt.replace("{LANGUAGE}", language)
+            sys_prompt = config.translate_prompt.replace("{LANGUAGE}", to_lang)
 
             # Run preflight check
             model_id = config.smart_model or config.fast_model or ""
@@ -66,10 +64,10 @@ class TranslateCog(commands.Cog):
                 desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
 
                 embed = (
-                    discord.Embed(color=0x4CAF50, title=f"🌐 Translation → {language}")
+                    discord.Embed(color=0x4CAF50, title=f"🌐 Translation → {to_lang}")
                     .add_field(name="Original", value=text[:config.max_discord_embed_length], inline=False)
                     .add_field(
-                        name=language,
+                        name=to_lang,
                         value=desc,
                         inline=False,
                     )
@@ -79,10 +77,10 @@ class TranslateCog(commands.Cog):
 
             async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None) -> None:
                 embed = (
-                    discord.Embed(color=0x4CAF50, title=f"🌐 Translation → {language}")
+                    discord.Embed(color=0x4CAF50, title=f"🌐 Translation → {to_lang}")
                     .add_field(name="Original", value=text[:config.max_discord_embed_length], inline=False)
                     .add_field(
-                        name=language,
+                        name=to_lang,
                         value=ensure_closed_markdown(reply[:config.max_discord_embed_length]),
                         inline=False,
                     )

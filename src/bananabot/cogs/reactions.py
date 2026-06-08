@@ -79,8 +79,7 @@ class ReactionsCog(commands.Cog):
 
         log.info(f"Reaction {emoji} from {payload.member or payload.user_id} on: {message.content[:50]}…")
 
-        # Truncate content
-        request_content = message.content[:config.max_llm_input_length] if message.content else ""
+        request_content = message.content if message.content else ""
         img_atts = [a for a in message.attachments if a.content_type and a.content_type.startswith("image/")]
         has_images = bool(img_atts)
 

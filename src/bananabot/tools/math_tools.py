@@ -1,0 +1,30 @@
+"""
+tools/math_tools.py — Mathematical and computational tools for BananaBot.
+"""
+from __future__ import annotations
+import math
+
+def calculate(expression: str) -> str:
+    """
+    Evaluates a mathematical expression.
+    Supported: basic arithmetic (+, -, *, /), powers (**), and constants like pi.
+    Example: "2 + 2 * (10 / 5)"
+    """
+    try:
+        # Use a very restricted environment for safety
+        allowed_names = {
+            k: v for k, v in math.__dict__.items() if not k.startswith("__")
+        }
+        # Add basic ops if not present
+        allowed_names.update({"__builtins__": {}})
+        
+        # Strip potentially dangerous characters just in case
+        clean_expr = expression.replace("__", "")
+        
+        result = eval(clean_expr, {"__builtins__": {}}, allowed_names)
+        return str(result)
+    except Exception as e:
+        return f"Error evaluating expression: {e}"
+
+# List of tools to be exported by this module
+TOOLS = [calculate]
