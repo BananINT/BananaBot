@@ -498,8 +498,8 @@ async def generate_response(
                 # Use act() with a queue to bridge callbacks to our streaming loop
                 queue = asyncio.Queue()
 
-                async def on_fragment(fragment, round_idx):
-                    await queue.put(fragment)
+                def on_fragment(fragment, round_idx):
+                    queue.put_nowait(fragment)
 
                 # Start act() in a separate task
                 act_task = asyncio.create_task(
