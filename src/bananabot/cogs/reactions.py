@@ -142,8 +142,10 @@ class ReactionsCog(commands.Cog):
                 await sent.edit(content=text)
                 return sent
 
-        async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None) -> None:
-            full = reply + get_message_footer(model, used_vision, f"Reacted by {requester_name}", tokens, tps)
+        async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None, used_tools: list[dict] | None) -> None:
+            from bananabot.helpers import format_tool_events
+            prefix = format_tool_events(used_tools)
+            full = prefix + reply + get_message_footer(model, used_vision, f"Reacted by {requester_name}", tokens, tps)
             if sent:
                 await sent.edit(content=full)
             else:
@@ -171,9 +173,10 @@ class ReactionsCog(commands.Cog):
         async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
             desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
 
-            embed = (
-                discord.Embed(color=0x2196F3, title="📝 Message Summary")
-                .set_description(desc)
+            embed = discord.Embed(
+                color=0x2196F3, 
+                title="📝 Message Summary",
+                description=desc
             )
             if sent is None:
                 return await message.reply(embeds=[embed])
@@ -181,12 +184,16 @@ class ReactionsCog(commands.Cog):
                 await sent.edit(embeds=[embed])
                 return sent
 
-        async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None) -> None:
-            embed = (
-                discord.Embed(color=0x2196F3, title="📝 Message Summary")
-                .set_description(ensure_closed_markdown(reply[:config.max_discord_embed_length]))
-                .set_footer(text=get_footer_text(model, used_vision, f"Requested by {requester_name}", tokens, tps))
+        async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None, used_tools: list[dict] | None) -> None:
+            from bananabot.helpers import format_tool_events
+            prefix = format_tool_events(used_tools)
+            embed = discord.Embed(
+                color=0x2196F3, 
+                title="📝 Message Summary",
+                description=prefix + ensure_closed_markdown(reply[:config.max_discord_embed_length])
             )
+            embed.set_footer(text=get_footer_text(model, used_vision, f"Requested by {requester_name}", tokens, tps))
+
             if sent:
                 await sent.edit(embeds=[embed])
             else:

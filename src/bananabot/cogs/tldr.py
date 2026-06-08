@@ -100,15 +100,18 @@ class TldrCog(commands.Cog):
                 else:
                     desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
                 
-                embed = (
-                    discord.Embed(color=0x2196F3, title=f"📋 TL;DR — Last {len(msgs)} messages")
-                    .set_description(desc)
+                embed = discord.Embed(
+                    color=0x2196F3, 
+                    title=f"📋 TL;DR — Last {len(msgs)} messages",
+                    description=desc
                 )
                 await interaction.edit_original_response(embeds=[embed])
                 return None
 
-            async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None) -> None:
+            async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None, used_tools: list[dict] | None) -> None:
                 import json
+                from bananabot.helpers import format_tool_events
+                prefix = format_tool_events(used_tools)
                 try:
                     data = json.loads(reply)
                     summary = data.get("summary", "")
@@ -121,7 +124,7 @@ class TldrCog(commands.Cog):
                         timestamp=discord.utils.utcnow()
                     )
                     if summary:
-                        embed.add_field(name="📝 Summary", value=summary, inline=False)
+                        embed.add_field(name="📝 Summary", value=prefix + summary, inline=False)
                     if action_items:
                         embed.add_field(
                             name="✅ Action Items",
@@ -137,11 +140,12 @@ class TldrCog(commands.Cog):
                     embed.set_footer(text=get_footer_text(model, used_vision, "Structured TL;DR", tokens, tps))
                     await interaction.edit_original_response(embeds=[embed])
                 except Exception:
-                    embed = (
-                        discord.Embed(color=0x2196F3, title=f"📋 TL;DR — Last {len(msgs)} messages")
-                        .set_description(ensure_closed_markdown(reply[:config.max_discord_embed_length]))
-                        .set_footer(text=get_footer_text(model, used_vision, "Summarized", tokens, tps))
+                    embed = discord.Embed(
+                        color=0x2196F3, 
+                        title=f"📋 TL;DR — Last {len(msgs)} messages",
+                        description=prefix + ensure_closed_markdown(reply[:config.max_discord_embed_length])
                     )
+                    embed.set_footer(text=get_footer_text(model, used_vision, "Summarized", tokens, tps))
                     await interaction.edit_original_response(embeds=[embed])
 
             await run_managed_request(

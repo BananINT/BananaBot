@@ -107,7 +107,7 @@ async def run_managed_request(
     tools: list[Callable] | None = None,
     # Hooks for customization
     on_update_callback: Optional[Callable[[str, str, str, Optional[discord.Message]], Awaitable[Optional[discord.Message]]]] = None,
-    on_finalize_callback: Optional[Callable[[str, str, bool, int, float, str, Optional[discord.Message]], Awaitable[None]]] = None,
+    on_finalize_callback: Optional[Callable[[str, str, bool, int, float, str, Optional[discord.Message], Optional[list[dict]]], Awaitable[None]]] = None,
 ) -> None:
     """
     Centralized lifecycle for an LLM request.
@@ -120,6 +120,7 @@ async def run_managed_request(
         lms_error_msg,
         send_cancellation_dms,
         split_message,
+        format_tool_events,
     )
 
     is_interaction = isinstance(target, discord.Interaction)
@@ -191,7 +192,7 @@ async def run_managed_request(
             # If we were in native thinking state, we can optionally update to "... thinking"
             # now or wait for the model to signal it. We'll wait for generate_response.
 
-            reply, model, used_vision, tokens, tps, reasoning = await generate_response(
+            reply, model, used_vision, tokens, tps, reasoning, tool_events = await generate_response(
                 client=bot.lms_client,
                 system_prompt=active_sys_prompt,
                 messages=messages,
@@ -205,14 +206,15 @@ async def run_managed_request(
 
         # 5. Finalize
         if on_finalize_callback:
-            await on_finalize_callback(reply, model, used_vision, tokens, tps, reasoning, sent_message)
+            await on_finalize_callback(reply, model, used_vision, tokens, tps, reasoning, sent_message, tool_events)
         else:
-            full_reply = reply + get_message_footer(model, used_vision, extra_info, tokens, tps)
+            formatted_tools = format_tool_events(tool_events)
+            full_reply = formatted_tools + reply + get_message_footer(model, used_vision, extra_info, tokens, tps)
             if is_interaction:
                 if len(full_reply) <= 2000:
                     await target.edit_original_response(content=full_reply)
                 else:
-                    chunks = split_message(reply, 1950)
+                    chunks = split_message(formatted_tools + reply, 1950)
                     chunks[-1] += get_message_footer(model, used_vision, extra_info, tokens, tps)
                     await target.edit_original_response(content=chunks[0])
                     for chunk in chunks[1:]:
@@ -224,7 +226,7 @@ async def run_managed_request(
                     else:
                         await target.reply(full_reply)
                 else:
-                    chunks = split_message(reply, 1950)
+                    chunks = split_message(formatted_tools + reply, 1950)
                     chunks[-1] += get_message_footer(model, used_vision, extra_info, tokens, tps)
                     if sent_message:
                         await sent_message.edit(content=chunks[0])
@@ -431,11 +433,11 @@ async def generate_response(
     channel_id: int | None = None,
     response_format: dict | None = None,
     tools: list[Callable] | None = None,
-) -> tuple[str, str, bool, int, float, str]:
+) -> tuple[str, str, bool, int, float, str, list[dict]]:
     """
     Stream a chat completion from LM Studio.
 
-    Returns (reply_text, model_used, used_vision, token_count, tokens_per_second, reasoning).
+    Returns (reply_text, model_used, used_vision, token_count, tokens_per_second, reasoning, tool_events).
     `on_update(accumulated_text, model, state)` is called with state being 'thinking' or 'writing'.
     """
     # Determine prompt text for routing
@@ -456,6 +458,7 @@ async def generate_response(
         start_time = time.monotonic()
         last_update_time = time.monotonic()
         used_vision = False
+        tool_events = [] # List of { "type": "call"|"result", "id": str, ... }
 
         try:
             # Merge consecutive messages of the same role
@@ -500,6 +503,31 @@ async def generate_response(
 
                 def on_fragment(fragment, round_idx):
                     queue.put_nowait(fragment)
+                
+                def on_call(call):
+                    # Capture tool call info
+                    try:
+                        tool_events.append({
+                            "type": "call",
+                            "id": getattr(call, "id", "unknown"),
+                            "name": getattr(call, "name", "unknown"),
+                            "args": getattr(call, "arguments", {})
+                        })
+                    except Exception:
+                        pass
+
+                def on_msg(msg):
+                    # Capture tool results
+                    try:
+                        if getattr(msg, "role", None) == "tool":
+                            for result in getattr(msg, "content", []):
+                                tool_events.append({
+                                    "type": "result",
+                                    "id": getattr(result, "tool_call_id", "unknown"),
+                                    "content": getattr(result, "content", "")
+                                })
+                    except Exception:
+                        pass
 
                 # Start act() in a separate task
                 act_task = asyncio.create_task(
@@ -508,6 +536,8 @@ async def generate_response(
                         tools=tools,
                         config={"contextLength": config.fast_ctx if model_id == config.fast_model else config.smart_ctx},
                         on_prediction_fragment=on_fragment,
+                        on_call_tool=on_call,
+                        on_message=on_msg,
                     )
                 )
 
@@ -639,4 +669,4 @@ async def generate_response(
     tag = "⚡" if model_id == config.fast_model else "🧠"
     log.info(f'{tag} [{username}] → {model_id} ({token_count} tokens, {tps:.1f} tps)')
 
-    return reply, model_id, used_vision, token_count, tps, reasoning
+    return reply, model_id, used_vision, token_count, tps, reasoning, tool_events

@@ -75,17 +75,20 @@ class TranslateCog(commands.Cog):
                 await interaction.edit_original_response(embeds=[embed])
                 return None
 
-            async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None) -> None:
+            async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None, used_tools: list[dict] | None) -> None:
+                from bananabot.helpers import format_tool_events
+                prefix = format_tool_events(used_tools)
                 embed = (
                     discord.Embed(color=0x4CAF50, title=f"🌐 Translation → {to_lang}")
                     .add_field(name="Original", value=text[:config.max_discord_embed_length], inline=False)
                     .add_field(
                         name=to_lang,
-                        value=ensure_closed_markdown(reply[:config.max_discord_embed_length]),
+                        value=prefix + ensure_closed_markdown(reply[:config.max_discord_embed_length]),
                         inline=False,
                     )
-                    .set_footer(text=get_footer_text(model, used_vision, "Translation", tokens, tps))
+                    .set_footer(text=get_footer_text(model, used_vision, "", tokens, tps))
                 )
+
                 await interaction.edit_original_response(embeds=[embed])
 
             await run_managed_request(
