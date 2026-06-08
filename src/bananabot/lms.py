@@ -504,39 +504,41 @@ async def generate_response(
                 def on_fragment(fragment, round_idx):
                     queue.put_nowait(fragment)
                 
-                def on_call(call):
-                    # Capture tool call info
-                    try:
-                        tool_events.append({
-                            "type": "call",
-                            "id": getattr(call, "id", "unknown"),
-                            "name": getattr(call, "name", "unknown"),
-                            "args": getattr(call, "arguments", {})
-                        })
-                    except Exception:
-                        pass
-
                 def on_msg(msg):
-                    # Capture tool results
+                    # Capture tool calls and results
                     try:
-                        if getattr(msg, "role", None) == "tool":
+                        role = getattr(msg, "role", None)
+                        if role == "assistant":
+                            # Look for tool call requests in assistant responses
+                            for item in getattr(msg, "content", []):
+                                if getattr(item, "type", None) == "toolCallRequest":
+                                    call = getattr(item, "tool_call_request", None)
+                                    if call:
+                                        tool_events.append({
+                                            "type": "call",
+                                            "id": getattr(call, "id", "unknown"),
+                                            "name": getattr(call, "name", "unknown"),
+                                            "args": getattr(call, "arguments", {})
+                                        })
+                        elif role == "tool":
+                            # Look for tool results
                             for result in getattr(msg, "content", []):
                                 tool_events.append({
                                     "type": "result",
                                     "id": getattr(result, "tool_call_id", "unknown"),
                                     "content": getattr(result, "content", "")
                                 })
-                    except Exception:
-                        pass
+                    except Exception as e:
+                        log.debug(f"Error in on_msg tool tracking: {e}")
 
                 # Start act() in a separate task
+                act_task = asyncio.current_task() # Placeholder for correct task creation below
                 act_task = asyncio.create_task(
                     model_handle.act(
                         chat,
                         tools=tools,
                         config={"contextLength": config.fast_ctx if model_id == config.fast_model else config.smart_ctx},
                         on_prediction_fragment=on_fragment,
-                        on_call_tool=on_call,
                         on_message=on_msg,
                     )
                 )
