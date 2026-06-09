@@ -56,6 +56,10 @@ class BananaBot(commands.Bot):
         await self.lms_client.__aenter__()
         log.info(f"Initialized global LMS client: {config.lms_host}")
 
+        # Initialize MCP Client
+        from bananabot.mcp_client import init_mcp
+        await init_mcp()
+
         for cog in COGS:
             await self.load_extension(cog)
             log.info(f"Loaded cog: {cog.split('.')[-1]}")
@@ -111,6 +115,10 @@ class BananaBot(commands.Bot):
         if self.lms_client:
             await self.lms_client.__aexit__(None, None, None)
             log.info("Closed global LMS client.")
+
+        # Shutdown MCP Client
+        from bananabot.mcp_client import mcp_manager
+        await mcp_manager.shutdown()
 
         await super().close()
 

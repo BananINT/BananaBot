@@ -105,6 +105,7 @@ async def run_managed_request(
     response_format: dict | None = None,
     extra_info: str = "",
     tools: list[Callable] | None = None,
+    show_tools: bool = False,
     # Hooks for customization
     on_update_callback: Optional[Callable[[str, str, str, Optional[discord.Message]], Awaitable[Optional[discord.Message]]]] = None,
     on_finalize_callback: Optional[Callable[[str, str, bool, int, float, str, Optional[discord.Message], Optional[list[dict]]], Awaitable[None]]] = None,
@@ -208,32 +209,60 @@ async def run_managed_request(
         if on_finalize_callback:
             await on_finalize_callback(reply, model, used_vision, tokens, tps, reasoning, sent_message, tool_events)
         else:
-            formatted_tools = format_tool_events(tool_events)
+            # If show_tools is True and we're in a guild, we put tools in a thread
+            guild = target.guild if is_interaction else target.guild
+            should_thread = show_tools and guild and tool_events
+            
+            # Message body only (tools go to thread if should_thread)
+            formatted_tools = ""
+            if show_tools and not should_thread:
+                formatted_tools = format_tool_events(tool_events)
+                
             full_reply = formatted_tools + reply + get_message_footer(model, used_vision, extra_info, tokens, tps)
+            
+            main_sent = None
             if is_interaction:
                 if len(full_reply) <= 2000:
                     await target.edit_original_response(content=full_reply)
+                    main_sent = await target.original_response()
                 else:
                     chunks = split_message(formatted_tools + reply, 1950)
                     chunks[-1] += get_message_footer(model, used_vision, extra_info, tokens, tps)
                     await target.edit_original_response(content=chunks[0])
+                    main_sent = await target.original_response()
                     for chunk in chunks[1:]:
                         await target.followup.send(content=chunk)
             else:
                 if len(full_reply) <= 2000:
                     if sent_message:
                         await sent_message.edit(content=full_reply)
+                        main_sent = sent_message
                     else:
-                        await target.reply(full_reply)
+                        main_sent = await target.reply(full_reply)
                 else:
                     chunks = split_message(formatted_tools + reply, 1950)
                     chunks[-1] += get_message_footer(model, used_vision, extra_info, tokens, tps)
                     if sent_message:
                         await sent_message.edit(content=chunks[0])
+                        main_sent = sent_message
                     else:
-                        sent_message = await target.reply(chunks[0])
+                        main_sent = await target.reply(chunks[0])
                     for chunk in chunks[1:]:
                         await target.channel.send(chunk)
+
+            # Create thread for tool logs if requested
+            if should_thread and main_sent:
+                try:
+                    thread = await main_sent.create_thread(
+                        name="🔧 Tool Execution Logs",
+                        auto_archive_duration=60
+                    )
+                    logs = format_tool_events(tool_events)
+                    # Send logs in chunks if needed
+                    for chunk in split_message(logs, 2000):
+                        await thread.send(content=chunk)
+                except Exception as e:
+                    log.warning(f"Failed to create tool log thread: {e}")
 
     except Exception as err:
         if is_abort_error(err) and op and op.aborted_by_id:

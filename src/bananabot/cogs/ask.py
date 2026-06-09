@@ -50,6 +50,8 @@ class AskCog(commands.Cog):
         context="Load recent chat history for context? (default: true)",
         private=SHARED_DESCRIBES["private"],
         system_prompt=SHARED_DESCRIBES["system_prompt"],
+        show_tools="Show tool calls and results in the message? (default: false)",
+        chaos="Enable chaos mode? Adds funny/dumb tools and encourages chaotic behavior. (default: false)",
     )
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -62,6 +64,8 @@ class AskCog(commands.Cog):
         context: bool | None = None,
         private: bool = False,
         system_prompt: str | None = None,
+        show_tools: bool = False,
+        chaos: bool = False,
     ) -> None:
         # Check rate limit
         allowed, retry_after = await check_rate_limit(interaction.user.id)
@@ -105,6 +109,9 @@ class AskCog(commands.Cog):
             has_images = bool(current.images)
             model_id = model or pick_model(prompt, has_images)
             active_sys_prompt = system_prompt or config.system_prompt
+            
+            if chaos:
+                active_sys_prompt += "\n\n--- CHAOS MODE ACTIVE ---\nYou are encouraged to be chaotic, funny, and slightly unhinged. Use the 'funny' tools (brain_rot_translator, vibe_auditor, over_engineer) whenever plausible. Sound like a Gen Alpha sigma from Ohio with peak rizz. fr fr no cap."
 
             # Run preflight check
             await pre_flight(
@@ -115,6 +122,11 @@ class AskCog(commands.Cog):
             )
 
             extra_info = "🔧 custom prompt" if system_prompt is not None else ""
+            if chaos:
+                extra_info += " 🤪 chaos"
+
+            # Restrict tools to guilds only
+            tools = get_all_tools(include_funny=chaos) if interaction.guild else None
 
             await run_managed_request(
                 bot=self.bot,
@@ -123,7 +135,8 @@ class AskCog(commands.Cog):
                 messages=user_messages,
                 force_model=model,
                 extra_info=extra_info,
-                tools=get_all_tools(),
+                tools=tools,
+                show_tools=show_tools,
             )
 
         except Exception as err:
@@ -207,6 +220,9 @@ class AskCog(commands.Cog):
 
             user_messages.append(current)
 
+            # Restrict tools to guilds only
+            tools = get_all_tools() if message.guild else None
+
             await run_managed_request(
                 bot=self.bot,
                 target=message,
@@ -214,7 +230,8 @@ class AskCog(commands.Cog):
                 messages=user_messages,
                 force_model=None,
                 extra_info="",
-                tools=get_all_tools(),
+                tools=tools,
+                show_tools=False,
             )
 
         except Exception as err:

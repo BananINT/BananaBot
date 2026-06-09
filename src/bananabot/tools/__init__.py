@@ -7,6 +7,8 @@ from typing import Callable
 from .math_tools import TOOLS as MATH_TOOLS
 from .time_tools import get_current_time
 from .web_tools import web_search, fetch_webpage
+from .funny_tools import FUNNY_TOOLS
+from bananabot.mcp_client import get_mcp_tools
 
 # Aggregate all tools from various modules here
 ALL_TOOLS: list[Callable] = [
@@ -16,6 +18,11 @@ ALL_TOOLS: list[Callable] = [
     fetch_webpage,
 ]
 
-def get_all_tools() -> list[Callable]:
-    """Return a list of all registered tool functions."""
-    return ALL_TOOLS
+def get_all_tools(include_funny: bool = False) -> list[Callable]:
+    """Return a list of all registered tool functions, including MCP tools."""
+    mcp_tools = get_mcp_tools()
+    
+    base = ALL_TOOLS + mcp_tools
+    if include_funny:
+        return base + FUNNY_TOOLS
+    return base
