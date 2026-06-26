@@ -4,13 +4,17 @@ Handles connecting to MCP servers, discovering tools, and executing them.
 """
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
+import logging
 import os
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List
+from inspect import Parameter, Signature
+from typing import Any, Callable, Dict, List, Optional
 
 from mcp import ClientSession, StdioServerParameters
-from mcp.client.stdio import stdio_client
 
 from bananabot.log import get_logger
 
@@ -18,40 +22,65 @@ log = get_logger(__name__)
 
 @dataclass
 class McpServerConfig:
-    command: str
+    command: Optional[str] = None
     args: List[str] = field(default_factory=list)
     env: Dict[str, str] = field(default_factory=dict)
+    url: Optional[str] = None
+    headers: Dict[str, str] = field(default_factory=dict)
 
 class McpManager:
     def __init__(self):
         self.sessions: Dict[str, ClientSession] = {}
+        self.configs: Dict[str, McpServerConfig] = {}
         self.tool_map: Dict[str, tuple[str, Any]] = {} # tool_name -> (server_name, mcp_tool_obj)
-        self._exit_stack = None
+        self.exit_stack = AsyncExitStack()
 
     async def connect_to_server(self, name: str, config: McpServerConfig):
         """Connect to an MCP server and discover its tools."""
-        log.info(f"Connecting to MCP server: {name}")
-        
-        server_params = StdioServerParameters(
-            command=config.command,
-            args=config.args,
-            env={**os.environ, **config.env}
-        )
+        # Store config for possible reconnections
+        self.configs[name] = config
+        await self._establish_connection(name)
 
+    async def _establish_connection(self, name: str):
+        config = self.configs.get(name)
+        if not config:
+            return
+
+        log.info(f"Establishing connection to MCP server: {name}")
         try:
-            # We use a long-lived connection
-            transport_ctx = stdio_client(server_params)
-            read, write = await transport_ctx.__aenter__()
+            if config.url:
+                from mcp.client.sse import sse_client
+                log.info(f"Using SSE transport for {name} at {config.url}")
+                transport_ctx = sse_client(config.url, headers=config.headers)
+            elif config.command:
+                from mcp.client.stdio import stdio_client
+                log.info(f"Using stdio transport for {name} with command: {config.command}")
+                server_params = StdioServerParameters(
+                    command=config.command,
+                    args=config.args,
+                    env={**os.environ, **config.env}
+                )
+                transport_ctx = stdio_client(server_params)
+            else:
+                log.error(f"MCP server {name} has neither command nor url configured")
+                return
+
+            log.debug(f"Entering transport context for {name}...")
+            read, write = await self.exit_stack.enter_async_context(transport_ctx)
             session = ClientSession(read, write)
-            await session.initialize()
+            
+            log.info(f"Entering MCP session context for {name}...")
+            await self.exit_stack.enter_async_context(session)
+            
+            log.info(f"Initializing MCP session for {name}...")
+            await asyncio.wait_for(session.initialize(), timeout=15.0)
+            log.info(f"MCP session for {name} initialized successfully.")
             
             self.sessions[name] = session
             
             # Discover tools
             tools_result = await session.list_tools()
             for tool in tools_result.tools:
-                # Store tool and which server it belongs to
-                # We might need to handle name collisions if multiple servers have same tool name
                 unique_name = f"{name}_{tool.name}" if tool.name in self.tool_map else tool.name
                 self.tool_map[unique_name] = (name, tool)
                 log.debug(f"Discovered MCP tool: {unique_name} from {name}")
@@ -59,24 +88,43 @@ class McpManager:
         except Exception as e:
             log.error(f"Failed to connect to MCP server {name}: {e}")
 
+    async def ensure_session(self, server_name: str) -> ClientSession:
+        """Ensure a session is active, reconnecting if necessary."""
+        session = self.sessions.get(server_name)
+        if not session:
+            await self._establish_connection(server_name)
+            session = self.sessions.get(server_name)
+            if not session:
+                raise RuntimeError(f"Could not establish session for {server_name}")
+        return session
+
     async def call_tool(self, tool_name: str, arguments: Dict[str, Any]) -> str:
         """Execute an MCP tool."""
         if tool_name not in self.tool_map:
             raise ValueError(f"Tool {tool_name} not found in MCP registry")
             
         server_name, tool_obj = self.tool_map[tool_name]
-        session = self.sessions.get(server_name)
         
-        if not session:
-            raise RuntimeError(f"Session for server {server_name} is not active")
-            
-        log.info(f"Calling MCP tool {tool_name} on server {server_name}")
-        result = await session.call_tool(tool_obj.name, arguments)
+        try:
+            session = await self.ensure_session(server_name)
+            log.info(f"Calling MCP tool {tool_name} on server {server_name}")
+            result = await session.call_tool(tool_obj.name, arguments)
+        except Exception as e:
+            # If it failed with a resource error, try to reconnect ONCE
+            if "ClosedResourceError" in str(e) or "stream is closed" in str(e).lower():
+                log.warning(f"MCP session for {server_name} seems closed. Attempting reconnect...")
+                self.sessions.pop(server_name, None)
+                session = await self.ensure_session(server_name)
+                # Refresh tool object in case it changed (though usually names are stable)
+                _, tool_obj = self.tool_map[tool_name]
+                result = await session.call_tool(tool_obj.name, arguments)
+            else:
+                raise
         
         # Check for error in result
         prefix = "⚠️ MCP Tool Error: " if getattr(result, "isError", False) else ""
         
-        # MCP results can have multiple content items (Text, Image, or Resource)
+        # MCP results can have multiple content items
         text_parts = []
         for item in result.content:
             if hasattr(item, "text"):
@@ -90,29 +138,89 @@ class McpManager:
 
     async def shutdown(self):
         """Shutdown all MCP sessions."""
-        for name, session in self.sessions.items():
-            log.info(f"Closing MCP session: {name}")
-            # ClientSession doesn't have an explicit close, the transport context handles it.
-            # But we should probably cleanup if we were using a real ExitStack.
-            # For now, we'll just clear the sessions.
+        log.info("Shutting down all MCP sessions...")
+        await self.exit_stack.aclose()
         self.sessions.clear()
+        self.tool_map.clear()
+        self.configs.clear()
+        log.info("All MCP sessions closed.")
+
+    async def get_all_prompts(self) -> str:
+        """Fetch all prompts from all servers and combine them into a single guide."""
+        combined_prompts = []
+        for name in list(self.sessions.keys()):
+            try:
+                session = await self.ensure_session(name)
+                prompts_result = await session.list_prompts()
+                for prompt in prompts_result.prompts:
+                    log.debug(f"Fetching MCP prompt '{prompt.name}' from {name}")
+                    content = await session.get_prompt(prompt.name)
+                    for msg in content.messages:
+                        if hasattr(msg.content, "text"):
+                            combined_prompts.append(f"### {name} - {prompt.name}\n{msg.content.text}")
+                        elif isinstance(msg.content, dict) and "text" in msg.content:
+                            combined_prompts.append(f"### {name} - {prompt.name}\n{msg.content['text']}")
+            except Exception as e:
+                log.warning(f"Failed to fetch prompts from {name}: {e}")
+        
+        return "\n\n".join(combined_prompts)
 
 # Global singleton
 mcp_manager = McpManager()
 
+# Set logging levels for MCP and HTTPX
+logging.getLogger("mcp").setLevel(logging.DEBUG)
+logging.getLogger("httpx").setLevel(logging.DEBUG)
+
 def wrap_mcp_tool(unique_name: str, mcp_tool_obj: Any) -> Callable:
     """
     Wrap an MCP tool into a Python function that model_handle.act() can understand.
-    It needs to have a docstring and type hints (or at least looks like it).
+    It dynamically reconstructs the function signature from the MCP inputSchema.
     """
-    # We use a closure to capture the tool name
     async def wrapper(**kwargs):
         return await mcp_manager.call_tool(unique_name, kwargs)
 
     # Set metadata for the LLM
     wrapper.__name__ = unique_name
     wrapper.__doc__ = mcp_tool_obj.description or f"MCP tool: {unique_name}"
-    # In a more advanced version, we could reconstruct the signature from tool_obj.inputSchema
+
+    # Reconstruct signature from inputSchema
+    try:
+        schema = mcp_tool_obj.inputSchema
+        if schema.get("type") == "object":
+            properties = schema.get("properties", {})
+            required = schema.get("required", [])
+            
+            parameters = []
+            for param_name, param_info in properties.items():
+                # Map JSON Schema types to Python types
+                json_type = param_info.get("type")
+                py_type = Any
+                if json_type == "string": py_type = str
+                elif json_type == "integer": py_type = int
+                elif json_type == "number": py_type = float
+                elif json_type == "boolean": py_type = bool
+                elif json_type == "array": py_type = list
+                elif json_type == "object": py_type = dict
+
+                default = Parameter.empty if param_name in required else None
+                
+                parameters.append(
+                    Parameter(
+                        name=param_name,
+                        kind=Parameter.KEYWORD_ONLY, # MCP tools usually expect named args
+                        default=default,
+                        annotation=py_type
+                    )
+                )
+            
+            wrapper.__signature__ = Signature(parameters)
+            # Also set __annotations__ for older tools that might check it directly
+            wrapper.__annotations__ = {p.name: p.annotation for p in parameters}
+            wrapper.__annotations__["return"] = str
+            
+    except Exception as e:
+        log.warning(f"Failed to reconstruct signature for {unique_name}: {e}")
     
     return wrapper
 
@@ -131,7 +239,9 @@ async def init_mcp(config_path: str = "mcp_servers.json"):
                 config = McpServerConfig(
                     command=srv_data.get("command"),
                     args=srv_data.get("args", []),
-                    env=srv_data.get("env", {})
+                    env=srv_data.get("env", {}),
+                    url=srv_data.get("url"),
+                    headers=srv_data.get("headers", {})
                 )
                 await mcp_manager.connect_to_server(name, config)
     except Exception as e:

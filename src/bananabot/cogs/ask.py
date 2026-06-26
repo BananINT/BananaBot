@@ -125,8 +125,26 @@ class AskCog(commands.Cog):
             if chaos:
                 extra_info += " 🤪 chaos"
 
-            # Restrict tools to guilds only
-            tools = get_all_tools(include_funny=chaos) if interaction.guild else None
+            # Enable tools for everyone
+            tools = get_all_tools(include_funny=chaos)
+
+            # Augment system prompt with Tool Guide and MCP Prompts
+            if tools:
+                import os
+                from bananabot.mcp_client import mcp_manager
+                
+                # 1. Local Guide
+                guide_path = os.path.join(os.path.dirname(__file__), "..", "GUIDE.md")
+                try:
+                    with open(guide_path, "r") as f:
+                        active_sys_prompt += f"\n\n{f.read()}"
+                except Exception as e:
+                    log.warning(f"Could not load local tool guide: {e}")
+                
+                # 2. MCP Prompts (Server-side guides)
+                mcp_prompts = await mcp_manager.get_all_prompts()
+                if mcp_prompts:
+                    active_sys_prompt += f"\n\n## MCP Server Instructions\n{mcp_prompts}"
 
             await run_managed_request(
                 bot=self.bot,
@@ -220,13 +238,33 @@ class AskCog(commands.Cog):
 
             user_messages.append(current)
 
-            # Restrict tools to guilds only
-            tools = get_all_tools() if message.guild else None
+            # Enable tools for everyone
+            tools = get_all_tools()
+            
+            active_sys_prompt = config.system_prompt
+            
+            # Augment system prompt with Tool Guide and MCP Prompts
+            if tools:
+                import os
+                from bananabot.mcp_client import mcp_manager
+                
+                # 1. Local Guide
+                guide_path = os.path.join(os.path.dirname(__file__), "..", "GUIDE.md")
+                try:
+                    with open(guide_path, "r") as f:
+                        active_sys_prompt += f"\n\n{f.read()}"
+                except Exception as e:
+                    log.warning(f"Could not load local tool guide: {e}")
+                
+                # 2. MCP Prompts (Server-side guides)
+                mcp_prompts = await mcp_manager.get_all_prompts()
+                if mcp_prompts:
+                    active_sys_prompt += f"\n\n## MCP Server Instructions\n{mcp_prompts}"
 
             await run_managed_request(
                 bot=self.bot,
                 target=message,
-                system_prompt=config.system_prompt,
+                system_prompt=active_sys_prompt,
                 messages=user_messages,
                 force_model=None,
                 extra_info="",

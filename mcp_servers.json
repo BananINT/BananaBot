@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "palantint": {
+      "url": "http://localhost:8001/api/mcp/sse",
+      "headers": {
+        "Authorization": "Bearer internal_mcp_secret_change_me"
+      }
+    }
+  }
+}
