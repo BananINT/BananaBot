@@ -108,6 +108,7 @@ def _get_embedding_client() -> AsyncOpenAI:
         _embedding_client = AsyncOpenAI(
             api_key=config.inference_api_key,
             base_url=config.inference_base_url,
+            timeout=60.0,
         )
     return _embedding_client
 

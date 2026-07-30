@@ -340,13 +340,11 @@ def get_message_footer(
 # ── Error messages ────────────────────────────────────────────────────────────
 
 def lms_error_msg(err: Exception) -> str:
-    from bananabot.config import config
+    from bananabot.engines import engine
     msg = str(err)
     is_connection = "Connection" in type(err).__name__ or "connect" in msg.lower() or "refused" in msg.lower()
     if is_connection:
-        if config.inference_engine == "openai":
-            return f"⚠️ Can't reach API endpoint at `{config.inference_base_url}`. Please check your network or credentials."
-        return f"⚠️ Can't reach LM Studio at `{config.inference_host}`. Is it running with the local server enabled?"
+        return engine.connection_error_hint()
     return f"⚠️ Something went wrong: `{msg}`"
 
 

@@ -8,10 +8,9 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bananabot.config import config
-from bananabot.lms import list_available_models, list_loaded_models, vision_capable_models
-from bananabot.lms_launcher import is_lms_reachable
-from bananabot.model_state import get_active_model
+from bananabot.engines import engine
+from bananabot.lms import list_available_models, list_loaded_models
+from bananabot.model_state import get_active_model, get_vision_capable_models
 
 
 class StatusCog(commands.Cog):
@@ -29,11 +28,12 @@ class StatusCog(commands.Cog):
         """Show model availability."""
         await interaction.response.defer(ephemeral=True)
 
-        lms_ok = await is_lms_reachable() if config.inference_engine == "lms" else True
-        
+        lms_ok = await engine.is_reachable(self.bot.client)
+
         # Model lists
         available_models = await list_available_models()
         loaded_models = await list_loaded_models()
+        vision_capable_models = get_vision_capable_models()
         
         # Build embed
         embed = discord.Embed(

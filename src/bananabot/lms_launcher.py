@@ -1,35 +1,29 @@
 """
-lms_launcher.py — LM Studio health check.
+lms_launcher.py — Inference-engine health check.
 
-Pings LM Studio on a schedule to ensure it's reachable.
+Periodically checks the active engine is reachable and cleans up stale
+in-flight requests. Works the same regardless of which engine is configured —
+reachability itself is defined by the engine (see engines.py).
 """
 from __future__ import annotations
 
 import asyncio
 import time
 import discord
-import lmstudio as lms
 
 from bananabot.config import config
+from bananabot.engines import engine
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
 
-async def is_lms_reachable() -> bool:
-    """Check if the LM Studio API host is reachable using the SDK."""
-    try:
-        return await lms.AsyncClient.is_valid_api_host(config.inference_host)
-    except Exception:
-        return False
-
-
 async def health_loop(bot: discord.Client) -> None:
     """
-    Periodically checks if LM Studio is reachable, and cleans up stale ActiveOps.
+    Periodically checks if the inference engine is reachable, and cleans up stale ActiveOps.
     """
-    from bananabot.lms import active_ops, refresh_model_capabilities
-    
+    from bananabot.lms import active_ops
+
     while True:
         await asyncio.sleep(60.0)
         try:
@@ -44,16 +38,14 @@ async def health_loop(bot: discord.Client) -> None:
                 log.warning(f"Cleaning up stale ActiveOp in channel {cid}")
                 active_ops.pop(cid, None)
 
-            # 2. LM Studio Health Check (only relevant when actually using LM Studio)
-            if config.inference_engine == "lms":
-                if not await is_lms_reachable():
-                    log.warning("LM Studio is unreachable!")
-                else:
-                    # 3. Refresh capabilities if reachable
-                    client = getattr(bot, "lms_client", None)
-                    await refresh_model_capabilities(client)
+            # 2. Engine reachability check
+            if not await engine.is_reachable(bot.client):
+                log.warning(f"Inference engine unreachable: {engine.describe()}")
+            else:
+                # 3. Refresh capabilities if reachable
+                await engine.refresh_model_capabilities(bot.client)
 
         except asyncio.CancelledError:
             break
         except Exception as exc:
-            log.error(f"Error in LM Studio health loop: {exc}")
+            log.error(f"Error in inference engine health loop: {exc}")

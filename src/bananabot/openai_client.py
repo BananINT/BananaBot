@@ -81,6 +81,7 @@ async def list_openai_models(client: Optional[AsyncOpenAI] = None) -> list[str]:
             client = AsyncOpenAI(
                 api_key=config.inference_api_key,
                 base_url=config.inference_base_url,
+                timeout=30.0,
             )
             close_client = True
 
@@ -181,10 +182,20 @@ async def generate_openai_response(
 
         current_tool_calls: dict[int, dict[str, Any]] = {}
         assistant_content = ""
+        stream_iter = stream.__aiter__()
 
-        async for chunk in stream:
-            if time.monotonic() - start_time > config.response_timeout_seconds:
+        while True:
+            remaining = config.response_timeout_seconds - (time.monotonic() - start_time)
+            if remaining <= 0:
                 reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
+                break
+
+            try:
+                chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=remaining)
+            except asyncio.TimeoutError:
+                reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
+                break
+            except StopAsyncIteration:
                 break
 
             delta = chunk.choices[0].delta if chunk.choices else None

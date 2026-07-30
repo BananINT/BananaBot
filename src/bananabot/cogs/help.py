@@ -83,7 +83,8 @@ class HelpCog(commands.Cog):
             )
             return
 
-        from bananabot.lms import vision_capable_models
+        from bananabot.model_state import get_vision_capable_models
+        vision_capable_models = get_vision_capable_models()
 
         lines = []
         for m in available:

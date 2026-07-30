@@ -7,6 +7,7 @@ and clears stale guild-level commands on startup.
 from __future__ import annotations
 
 import sys
+from typing import Any
 
 import discord
 from discord.ext import commands
@@ -14,8 +15,7 @@ from discord.ext import commands
 from bananabot.config import config
 from bananabot.log import get_logger
 from bananabot.lms_launcher import health_loop
-import lmstudio as lms
-from lmstudio import configure_default_client
+from bananabot.engines import engine
 
 log = get_logger(__name__)
 
@@ -49,23 +49,14 @@ class BananaBot(commands.Bot):
         self._synced = False
         import time
         self.start_time = time.time()
-        self.lms_client: lms.AsyncClient | None = None
+        self.client: Any = None
 
     async def setup_hook(self) -> None:
-        # Create global client for connection pooling
-        if config.inference_engine == "openai":
-            from openai import AsyncOpenAI
-            self.openai_client = AsyncOpenAI(
-                api_key=config.inference_api_key,
-                base_url=config.inference_base_url,
-            )
-            self.lms_client = None
-            log.info(f"Initialized global OpenAI client: {config.inference_base_url}")
-        else:
-            self.lms_client = lms.AsyncClient(api_host=config.inference_host)
-            await self.lms_client.__aenter__()
-            self.openai_client = None
-            log.info(f"Initialized global LMS client: {config.inference_host}")
+        # Create the single long-lived client for the active inference engine
+        # (connection pooling). Which engine this is stays entirely inside
+        # `engine` — this file never branches on it.
+        self.client = await engine.create_client()
+        log.info(f"Initialized inference client: {engine.describe()}")
 
         # Initialize MCP Client
         from bananabot.mcp_client import init_mcp
@@ -79,15 +70,11 @@ class BananaBot(commands.Bot):
         from bananabot.model_state import get_active_model
         log.info(f"BananaBot online as {self.user}")
         log.info(f"  🤖 Model : {get_active_model() or '(none loaded — admin: /admin load)'}")
-        if config.inference_engine == "openai":
-            log.info(f"  Provider : OpenAI API ({config.inference_base_url})")
-        else:
-            log.info(f"  LM Studio: {config.inference_host}")
+        log.info(f"  Engine  : {engine.describe()}")
 
         # Start health check and capabilities refresh loops in background
         self.loop.create_task(health_loop(self))
-        from bananabot.lms import refresh_model_capabilities
-        self.loop.create_task(refresh_model_capabilities())
+        self.loop.create_task(engine.refresh_model_capabilities(self.client))
 
         if not self._synced:
             # Clear stale guild-level commands
@@ -126,12 +113,9 @@ class BananaBot(commands.Bot):
                 except Exception:
                     pass
         
-        if getattr(self, "openai_client", None):
-            await self.openai_client.close()
-            log.info("Closed global OpenAI client.")
-        if self.lms_client:
-            await self.lms_client.__aexit__(None, None, None)
-            log.info("Closed global LMS client.")
+        if self.client is not None:
+            await engine.close_client(self.client)
+            log.info("Closed inference client.")
 
         # Shutdown MCP Client
         from bananabot.mcp_client import mcp_manager
@@ -141,8 +125,7 @@ class BananaBot(commands.Bot):
 
 
 def main() -> None:
-    if config.inference_engine == "lms":
-        configure_default_client(config.inference_host)
+    engine.configure()
 
     bot = BananaBot()
     try:

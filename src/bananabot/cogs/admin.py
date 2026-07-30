@@ -10,7 +10,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bananabot.config import config
+from bananabot.engines import engine
 from bananabot.permissions import is_admin
 from bananabot.model_state import get_active_model, set_active_model
 from bananabot.lms import list_available_models
@@ -34,19 +34,7 @@ class AdminCog(commands.Cog):
         await interaction.response.defer(ephemeral=True)
 
         try:
-            if config.inference_engine == "lms":
-                handle = await self.bot.lms_client.llm.model(
-                    model, config={"contextLength": config.context_length}
-                )
-                del handle
-            else:
-                # No standard "load" endpoint over the OpenAI-compatible API —
-                # a minimal completion forces the backend to JIT-load it.
-                await self.bot.openai_client.chat.completions.create(
-                    model=model,
-                    messages=[{"role": "user", "content": "hi"}],
-                    max_tokens=1,
-                )
+            await engine.load_model(self.bot.client, model)
             set_active_model(model)
             log.info(f"🤖 Admin {interaction.user} loaded model: {model}")
             await interaction.followup.send(f"✅ Loaded `{model}`.", ephemeral=True)
@@ -67,21 +55,14 @@ class AdminCog(commands.Cog):
             return
 
         try:
-            if config.inference_engine == "lms":
-                handle = await self.bot.lms_client.llm.model(active)
-                await handle.unload()
-                set_active_model(None)
+            warning = await engine.unload_model(self.bot.client, active)
+            set_active_model(None)
+            if warning:
+                log.info(f"🤖 Admin {interaction.user} cleared active model: {active}")
+                await interaction.followup.send(f"⚠️ {warning}", ephemeral=True)
+            else:
                 log.info(f"🤖 Admin {interaction.user} unloaded model: {active}")
                 await interaction.followup.send(f"✅ Unloaded `{active}`.", ephemeral=True)
-            else:
-                set_active_model(None)
-                log.info(f"🤖 Admin {interaction.user} cleared active model: {active}")
-                await interaction.followup.send(
-                    f"⚠️ Cleared `{active}` as the active model, but the OpenAI-compatible "
-                    "backend has no standard unload endpoint — whether VRAM is actually freed "
-                    "depends on your server. Check its own UI/API if it needs a manual unload.",
-                    ephemeral=True,
-                )
         except Exception as exc:
             log.error(f"Model unload failed: {exc}")
             await interaction.followup.send(f"⚠️ Failed to unload: {exc}", ephemeral=True)
