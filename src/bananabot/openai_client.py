@@ -29,6 +29,17 @@ def _tools_unsupported(exc: BadRequestError) -> bool:
     return "tool" in msg and ("template" in msg or "unsupported" in msg)
 
 
+def _context_length_exceeded(exc: BadRequestError) -> bool:
+    """True if the backend rejected the request because the prompt doesn't
+    fit the model's context window."""
+    body = getattr(exc, "body", None) or {}
+    error = body.get("error", {}) if isinstance(body, dict) else {}
+    if error.get("code") == "context_length_exceeded":
+        return True
+    msg = str(exc).lower()
+    return "context" in msg and ("exceed" in msg or "too long" in msg or "too many tokens" in msg)
+
+
 def func_to_openai_tool(func: Callable) -> dict[str, Any]:
     """Convert a Python function into an OpenAI function tool definition."""
     name = getattr(func, "__name__", "tool")
@@ -190,15 +201,25 @@ async def generate_openai_response(
         if response_format:
             kwargs["response_format"] = response_format
 
-        try:
-            stream = await client.chat.completions.create(**kwargs)
-        except BadRequestError as exc:
-            if "tools" in kwargs and _tools_unsupported(exc):
-                log.warning(f"Model {model_id} doesn't support tool calling; retrying without tools.")
-                tools_supported = False
-                kwargs.pop("tools")
+        stream = None
+        while stream is None:
+            try:
                 stream = await client.chat.completions.create(**kwargs)
-            else:
+            except BadRequestError as exc:
+                if "tools" in kwargs and _tools_unsupported(exc):
+                    log.warning(f"Model {model_id} doesn't support tool calling; retrying without tools.")
+                    tools_supported = False
+                    kwargs.pop("tools")
+                    continue
+                # Keep the system prompt (index 0) and the most recent message
+                # (the actual request); drop the oldest context message first.
+                if _context_length_exceeded(exc) and len(formatted_messages) > 2:
+                    dropped = formatted_messages.pop(1)
+                    log.warning(
+                        f"Context too long for {model_id}; dropped oldest message "
+                        f"({dropped.get('role')}) and retrying with {len(formatted_messages)} messages left."
+                    )
+                    continue
                 raise
 
         current_tool_calls: dict[int, dict[str, Any]] = {}
