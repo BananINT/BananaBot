@@ -23,18 +23,14 @@ log = get_logger(__name__)
 async def is_lms_reachable() -> bool:
     """Check if the LM Studio API host is reachable using the SDK."""
     try:
-        return await lms.AsyncClient.is_valid_api_host(config.lms_host)
+        return await lms.AsyncClient.is_valid_api_host(config.inference_host)
     except Exception:
         return False
 
 
 def discover_lms_executable() -> str | None:
     """Try to find the LM Studio executable on the system."""
-    # 1. Check config / env
-    if config.lms_executable and os.path.exists(config.lms_executable):
-        return config.lms_executable
-
-    # 2. Linux specific paths
+    # 1. Linux specific paths
     if sys.platform == "linux":
         # Check ~/.lmstudio/bin/lms
         home_lms = os.path.expanduser("~/.lmstudio/bin/lms")
@@ -51,14 +47,14 @@ def discover_lms_executable() -> str | None:
             except OSError:
                 pass
 
-    # 3. Windows standard path
+    # 2. Windows standard path
     local_appdata = os.environ.get("LOCALAPPDATA")
     if local_appdata:
         path = os.path.join(local_appdata, "Programs", "LM Studio", "LM Studio.exe")
         if os.path.exists(path):
             return path
 
-    # 4. Check PATH
+    # 3. Check PATH
     path_dirs = os.environ.get("PATH", "").split(os.pathsep)
     # Search for CLI then GUI names
     for name in ["lms", "lms.exe", "LM Studio.exe", "lmstudio.exe", "lmstudio"]:
@@ -79,7 +75,7 @@ async def start_lms_if_needed() -> None:
     exe_path = discover_lms_executable()
     if not exe_path:
         log.error("LM Studio is not running, and could not auto-discover the executable.")
-        log.error("Please start LM Studio manually, or set LMS_EXECUTABLE in your .env file.")
+        log.error("Please start LM Studio manually.")
         sys.exit(1)
 
     # Check if it's the CLI tool
@@ -90,7 +86,7 @@ async def start_lms_if_needed() -> None:
         cmd.extend(["server", "start"])
         try:
             from urllib.parse import urlparse
-            host_str = config.lms_host
+            host_str = config.inference_host
             if "://" not in host_str:
                 host_str = f"http://{host_str}"
             parsed = urlparse(host_str)

@@ -86,7 +86,8 @@ class TldrCog(commands.Cog):
             )
 
             # Run preflight check
-            model_id = config.smart_model or config.fast_model or ""
+            from bananabot.model_state import get_active_model
+            model_id = get_active_model() or ""
             await pre_flight(
                 interaction,
                 model_id=model_id,
@@ -137,7 +138,7 @@ class TldrCog(commands.Cog):
                             value="\n".join(f"• {dec}" for dec in key_decisions),
                             inline=False
                         )
-                    embed.set_footer(text=get_footer_text(model, used_vision, "Structured TL;DR", tokens, tps))
+                    embed.set_footer(text=get_footer_text(model, used_vision, "Structured TL;DR", tokens, tps, reasoning, used_tools))
                     await interaction.edit_original_response(embeds=[embed])
                 except Exception:
                     embed = discord.Embed(
@@ -145,7 +146,7 @@ class TldrCog(commands.Cog):
                         title=f"📋 TL;DR — Last {len(msgs)} messages",
                         description=prefix + ensure_closed_markdown(reply[:config.max_discord_embed_length])
                     )
-                    embed.set_footer(text=get_footer_text(model, used_vision, "Summarized", tokens, tps))
+                    embed.set_footer(text=get_footer_text(model, used_vision, "Summarized", tokens, tps, reasoning, used_tools))
                     await interaction.edit_original_response(embeds=[embed])
 
             await run_managed_request(
@@ -153,7 +154,6 @@ class TldrCog(commands.Cog):
                 target=interaction,
                 system_prompt=config.tldr_prompt,
                 messages=[LmsMessage(role="user", content=conversation)],
-                force_model=config.smart_model or None,
                 response_format=TLDR_JSON_SCHEMA,
                 on_update_callback=on_update,
                 on_finalize_callback=on_finalize,

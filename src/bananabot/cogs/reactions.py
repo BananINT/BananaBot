@@ -145,7 +145,7 @@ class ReactionsCog(commands.Cog):
         async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None, used_tools: list[dict] | None) -> None:
             from bananabot.helpers import format_tool_events
             prefix = format_tool_events(used_tools)
-            full = prefix + reply + get_message_footer(model, used_vision, f"Reacted by {requester_name}", tokens, tps)
+            full = prefix + reply + get_message_footer(model, used_vision, f"Reacted by {requester_name}", tokens, tps, reasoning, used_tools)
             if sent:
                 await sent.edit(content=full)
             else:
@@ -156,7 +156,7 @@ class ReactionsCog(commands.Cog):
             target=message,
             system_prompt=config.banana_reaction_prompt,
             messages=[user_msg],
-            force_model=None if has_images else config.fast_model,
+            force_model=None,
             on_update_callback=on_update,
             on_finalize_callback=on_finalize,
         )
@@ -192,7 +192,7 @@ class ReactionsCog(commands.Cog):
                 title="📝 Message Summary",
                 description=prefix + ensure_closed_markdown(reply[:config.max_discord_embed_length])
             )
-            embed.set_footer(text=get_footer_text(model, used_vision, f"Requested by {requester_name}", tokens, tps))
+            embed.set_footer(text=get_footer_text(model, used_vision, f"Requested by {requester_name}", tokens, tps, reasoning, used_tools))
 
             if sent:
                 await sent.edit(embeds=[embed])
@@ -204,7 +204,7 @@ class ReactionsCog(commands.Cog):
             target=message,
             system_prompt=config.summary_reaction_prompt,
             messages=[user_msg],
-            force_model=None if has_images else config.fast_model,
+            force_model=None,
             on_update_callback=on_update,
             on_finalize_callback=on_finalize,
         )

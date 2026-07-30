@@ -55,20 +55,40 @@ def _get_bool(key: str, default: bool = True) -> bool:
     return default
 
 
+def _require_int(key: str) -> int:
+    raw = _require(key)
+    try:
+        return int(raw)
+    except ValueError:
+        log.error(f"{key} must be an integer Discord user ID, got '{raw}'.")
+        sys.exit(1)
+
+
 # ── Config dataclass ──────────────────────────────────────────────────────────
 
 @dataclass
 class Config:
     # ── Discord ──────────────────────────────────────────────────────────
     discord_token: str
+    admin_user_id: int  # only this user can load/unload models
 
-    # ── LM Studio ────────────────────────────────────────────────────────
-    lms_host: str
-    lms_executable: str  # Path to LM Studio exe; empty = auto-discover
-    fast_model: str
-    smart_model: str
-    fast_ctx: int
-    smart_ctx: int
+    # ── Inference Engine ─────────────────────────────────────────────────
+    # LM Studio and Unsloth Studio both run on this same machine — only the
+    # engine (which client talks to it) and the port differ between them.
+    inference_engine: str  # "lms" | "openai"
+    inference_host: str  # host:port, e.g. "localhost:1234"
+    inference_api_key: str  # sent as bearer token when inference_engine == "openai"
+
+    # ── RAG / Knowledge base ──────────────────────────────────────────────
+    # Embeddings are always fetched over the OpenAI-compatible REST API,
+    # from the same inference_host, regardless of inference_engine.
+    embedding_model: str
+    rag_db_path: str
+
+    # ── Model ────────────────────────────────────────────────────────────
+    # No model is loaded automatically — an admin picks one at runtime via
+    # /admin load. This is just the default context length used for that load.
+    context_length: int
 
     # ── Prompts ───────────────────────────────────────────────────────────
     system_prompt: str
@@ -97,6 +117,11 @@ class Config:
     def response_timeout_seconds(self) -> float:
         return self.response_timeout_minutes * 60.0
 
+    @property
+    def inference_base_url(self) -> str:
+        """OpenAI-compatible base URL derived from inference_host, for the openai engine and embeddings."""
+        return f"http://{self.inference_host}/v1"
+
 
 # ── Factory ───────────────────────────────────────────────────────────────────
 
@@ -104,19 +129,20 @@ def load_config() -> Config:
     return Config(
         # Required
         discord_token=_require("DISCORD_TOKEN"),
+        admin_user_id=_require_int("ADMIN_USER_ID"),
         system_prompt=_require("SYSTEM_PROMPT"),
         tldr_prompt=_require("TLDR_PROMPT"),
         translate_prompt=_require("TRANSLATE_PROMPT"),
         banana_reaction_prompt=_require("BANANA_REACTION_PROMPT"),
         summary_reaction_prompt=_require("SUMMARY_REACTION_PROMPT"),
-        fast_model=_require("FAST_MODEL"),
-        smart_model=_require("SMART_MODEL"),
 
         # Optional with safe defaults
-        lms_host=_get("LMS_HOST", "http://localhost:1234"),
-        lms_executable=_get("LMS_EXECUTABLE", ""),
-        fast_ctx=_get_int("FAST_CTX", 4096),
-        smart_ctx=_get_int("SMART_CTX", 8192),
+        inference_engine=_get("INFERENCE_ENGINE", "openai").lower(),
+        inference_host=_get("INFERENCE_HOST", "localhost:1234"),
+        inference_api_key=_get("INFERENCE_API_KEY", "lm-studio"),
+        embedding_model=_get("EMBEDDING_MODEL", "nomic-embed-text-v1.5"),
+        rag_db_path=_get("RAG_DB_PATH", "data/rag/knowledge.db"),
+        context_length=_get_int("CONTEXT_LENGTH", 8192),
         load_chat_context=_get_bool("LOAD_CHAT_CONTEXT", True),
         response_timeout_minutes=_get_int("RESPONSE_TIMEOUT_MINUTES", 1),
         max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),

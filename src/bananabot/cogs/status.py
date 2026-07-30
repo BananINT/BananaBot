@@ -8,9 +8,9 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bananabot.config import config
 from bananabot.lms import list_available_models, list_loaded_models, vision_capable_models
 from bananabot.lms_launcher import is_lms_reachable
+from bananabot.model_state import get_active_model
 
 
 class StatusCog(commands.Cog):
@@ -41,32 +41,25 @@ class StatusCog(commands.Cog):
             timestamp=discord.utils.utcnow()
         )
         
+        active_model = get_active_model()
+
         # Configured models status
-        def get_model_status(model_id: str) -> str:
+        def get_model_status(model_id: str | None) -> str:
             if not model_id:
-                return "Not set"
-            
-            is_available = model_id in available_models
+                return "Not loaded — admin: `/admin load`"
+
             is_loaded = model_id in loaded_models
-            
-            if is_loaded:
-                status = "✅ Loaded"
-            elif is_available:
-                status = "⏳ Available (Auto-load)"
-            else:
-                status = "❌ Not Found"
-                
+            status = "✅ Loaded" if is_loaded else "❌ Not Found"
             vision_icon = " 👁️" if model_id in vision_capable_models else ""
             return f"`{model_id}`\nStatus: {status}{vision_icon}"
-            
-        embed.add_field(name="⚡ Fast Model", value=get_model_status(config.fast_model), inline=True)
-        embed.add_field(name="🧠 Smart Model", value=get_model_status(config.smart_model), inline=True)
-        
+
+        embed.add_field(name="🤖 Model", value=get_model_status(active_model), inline=True)
+
         # All available models list (summary)
         if available_models:
             other_models = [
-                m for m in available_models 
-                if m != config.fast_model and m != config.smart_model
+                m for m in available_models
+                if m != active_model
             ]
             
             if other_models:

@@ -287,21 +287,33 @@ def format_tool_events(events: list[dict] | None) -> str:
 
 # ── Footer helpers ────────────────────────────────────────────────────────────
 
+def capability_badges(
+    used_vision: bool = False,
+    reasoning: str = "",
+    tool_events: list | None = None,
+) -> str:
+    """Emoji badges for capabilities actually engaged by this response."""
+    badges = []
+    if used_vision:
+        badges.append("👁️")
+    if reasoning and reasoning.strip():
+        badges.append("💭")
+    if tool_events:
+        badges.append("🧰")
+    return "".join(badges) or "💬"
+
+
 def get_footer_text(
     model: str,
     used_vision: bool = False,
     extra_info: str = "",
     tokens: int | None = None,
     tps: float | None = None,
+    reasoning: str = "",
+    tool_events: list | None = None,
 ) -> str:
-    from bananabot.config import config
-    if used_vision:
-        tag = "👁️"
-    elif model == config.fast_model:
-        tag = "⚡"
-    else:
-        tag = "🧠"
-    
+    tag = capability_badges(used_vision, reasoning, tool_events)
+
     parts = [f"{tag} {model}"]
     if tokens is not None:
         parts.append(f"{tokens} tok")
@@ -309,7 +321,7 @@ def get_footer_text(
         parts.append(f"{tps:.1f} tok/s")
     if extra_info:
         parts.append(extra_info)
-    
+
     return " • ".join(parts)
 
 
@@ -319,8 +331,10 @@ def get_message_footer(
     extra_info: str = "",
     tokens: int | None = None,
     tps: float | None = None,
+    reasoning: str = "",
+    tool_events: list | None = None,
 ) -> str:
-    return f"\n-# {get_footer_text(model, used_vision, extra_info, tokens, tps)}"
+    return f"\n-# {get_footer_text(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)}"
 
 
 # ── Error messages ────────────────────────────────────────────────────────────
@@ -330,7 +344,9 @@ def lms_error_msg(err: Exception) -> str:
     msg = str(err)
     is_connection = "Connection" in type(err).__name__ or "connect" in msg.lower() or "refused" in msg.lower()
     if is_connection:
-        return f"⚠️ Can't reach LM Studio at `{config.lms_host}`. Is it running with the local server enabled?"
+        if config.inference_engine == "openai":
+            return f"⚠️ Can't reach API endpoint at `{config.inference_base_url}`. Please check your network or credentials."
+        return f"⚠️ Can't reach LM Studio at `{config.inference_host}`. Is it running with the local server enabled?"
     return f"⚠️ Something went wrong: `{msg}`"
 
 

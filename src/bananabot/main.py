@@ -28,6 +28,8 @@ COGS = [
     "bananabot.cogs.translate",
     "bananabot.cogs.reactions",
     "bananabot.cogs.status",
+    "bananabot.cogs.knowledge",
+    "bananabot.cogs.admin",
 ]
 
 
@@ -51,10 +53,20 @@ class BananaBot(commands.Bot):
         self.lms_client: lms.AsyncClient | None = None
 
     async def setup_hook(self) -> None:
-        # Create global LM Studio client for connection pooling
-        self.lms_client = lms.AsyncClient(api_host=config.lms_host)
-        await self.lms_client.__aenter__()
-        log.info(f"Initialized global LMS client: {config.lms_host}")
+        # Create global client for connection pooling
+        if config.inference_engine == "openai":
+            from openai import AsyncOpenAI
+            self.openai_client = AsyncOpenAI(
+                api_key=config.inference_api_key,
+                base_url=config.inference_base_url,
+            )
+            self.lms_client = None
+            log.info(f"Initialized global OpenAI client: {config.inference_base_url}")
+        else:
+            self.lms_client = lms.AsyncClient(api_host=config.inference_host)
+            await self.lms_client.__aenter__()
+            self.openai_client = None
+            log.info(f"Initialized global LMS client: {config.inference_host}")
 
         # Initialize MCP Client
         from bananabot.mcp_client import init_mcp
@@ -65,10 +77,13 @@ class BananaBot(commands.Bot):
             log.info(f"Loaded cog: {cog.split('.')[-1]}")
 
     async def on_ready(self) -> None:
+        from bananabot.model_state import get_active_model
         log.info(f"BananaBot online as {self.user}")
-        log.info(f"  ⚡ Fast  : {config.fast_model or '(not set)'}")
-        log.info(f"  🧠 Smart : {config.smart_model or '(not set)'}")
-        log.info(f"  LM Studio: {config.lms_host}")
+        log.info(f"  🤖 Model : {get_active_model() or '(none loaded — admin: /admin load)'}")
+        if config.inference_engine == "openai":
+            log.info(f"  Provider : OpenAI API ({config.inference_base_url})")
+        else:
+            log.info(f"  LM Studio: {config.inference_host}")
 
         # Start health check and capabilities refresh loops in background
         self.loop.create_task(health_loop(self))
@@ -112,6 +127,9 @@ class BananaBot(commands.Bot):
                 except Exception:
                     pass
         
+        if getattr(self, "openai_client", None):
+            await self.openai_client.close()
+            log.info("Closed global OpenAI client.")
         if self.lms_client:
             await self.lms_client.__aexit__(None, None, None)
             log.info("Closed global LMS client.")
@@ -124,13 +142,14 @@ class BananaBot(commands.Bot):
 
 
 def main() -> None:
-    # Auto-start LM Studio if not running
-    configure_default_client(config.lms_host)
-    try:
-        asyncio.run(start_lms_if_needed())
-    except Exception as exc:
-        log.error(f"Failed to verify/start LM Studio: {exc}")
-        sys.exit(1)
+    if config.inference_engine == "lms":
+        # Auto-start LM Studio if not running
+        configure_default_client(config.inference_host)
+        try:
+            asyncio.run(start_lms_if_needed())
+        except Exception as exc:
+            log.error(f"Failed to verify/start LM Studio: {exc}")
+            sys.exit(1)
 
     bot = BananaBot()
     try:

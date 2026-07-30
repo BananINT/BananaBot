@@ -9,26 +9,33 @@ from discord.ext import commands
 
 from bananabot.config import config
 from bananabot.lms import list_available_models, list_loaded_models
+from bananabot.model_state import get_active_model
+from bananabot.permissions import is_admin
 
 
-def _build_help_embed() -> discord.Embed:
+def _build_help_embed(show_admin: bool = False) -> discord.Embed:
+    commands_list = [
+        "`/ask` — Ask me anything. Public by default.",
+        "`/tldr` — Summarize the last N messages. Private by default.",
+        "`/translate` — Translate text. Private by default.",
+        "`/status` — Check bot health, model availability, and active tasks.",
+        "`/models` — List all available models on the inference server.",
+        "`/knowledge` — Manage the long-term knowledge base.",
+        "`/ftg` — Forget This Garbage. Cancel the ongoing operation.",
+        "`/help` — This message.",
+    ]
+    if show_admin:
+        commands_list.append("`/admin load` / `/admin unload` — Load/unload a model (admin only).")
+
     return (
         discord.Embed(
             color=0xFFE135,
             title="🍌 BananaBot — Help",
-            description="Your AI assistant powered by local LLMs via **LM Studio**.",
+            description="Your AI assistant powered by local LLMs.",
         )
         .add_field(
             name="💬 Commands",
-            value="\n".join([
-                "`/ask` — Ask me anything. Public by default.",
-                "`/tldr` — Summarize the last N messages. Private by default.",
-                "`/translate` — Translate text. Private by default.",
-                "`/status` — Check bot health, model availability, and active tasks.",
-                "`/models` — List all available models in LM Studio.",
-                "`/ftg` — Forget This Garbage. Cancel the ongoing operation.",
-                "`/help` — This message.",
-            ]),
+            value="\n".join(commands_list),
             inline=False,
         )
         .add_field(
@@ -44,7 +51,7 @@ def _build_help_embed() -> discord.Embed:
             ),
             inline=False,
         )
-        .set_footer(text="BananaBot • Powered by LM Studio")
+        .set_footer(text="BananaBot")
     )
 
 
@@ -56,9 +63,10 @@ class HelpCog(commands.Cog):
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     async def help_cmd(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_message(embeds=[_build_help_embed()], ephemeral=True)
+        embed = _build_help_embed(show_admin=is_admin(interaction.user.id))
+        await interaction.response.send_message(embeds=[embed], ephemeral=True)
 
-    @app_commands.command(name="models", description="List all available models in LM Studio")
+    @app_commands.command(name="models", description="List all available models on the inference server")
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     async def models_cmd(self, interaction: discord.Interaction) -> None:
@@ -69,8 +77,8 @@ class HelpCog(commands.Cog):
 
         if not available:
             await interaction.followup.send(
-                f"⚠️ No models are available in LM Studio at `{config.lms_host}`.\n"
-                "Download at least one model in LM Studio and try again.",
+                f"⚠️ No models are available at `{config.inference_host}`.\n"
+                "An admin needs to make sure the inference server has a model downloaded.",
                 ephemeral=True,
             )
             return
@@ -84,10 +92,8 @@ class HelpCog(commands.Cog):
             
             if is_loaded:
                 tags.append("✅ loaded")
-            if config.fast_model and m == config.fast_model:
-                tags.append("⚡ fast")
-            if config.smart_model and m == config.smart_model:
-                tags.append("🧠 smart")
+            if m == get_active_model():
+                tags.append("🤖 active")
             if m in vision_capable_models:
                 tags.append("👁️ vision")
             
@@ -97,10 +103,10 @@ class HelpCog(commands.Cog):
         embed = (
             discord.Embed(
                 color=0xFFE135,
-                title="🤖 Available LM Studio Models",
+                title="🤖 Available Models",
                 description="\n".join(lines),
             )
-            .set_footer(text=f"LM Studio • {config.lms_host}")
+            .set_footer(text=f"{config.inference_engine} • {config.inference_host}")
         )
         await interaction.followup.send(embed=embed, ephemeral=True)
 

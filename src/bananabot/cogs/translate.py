@@ -52,7 +52,8 @@ class TranslateCog(commands.Cog):
             sys_prompt = config.translate_prompt.replace("{LANGUAGE}", to_lang)
 
             # Run preflight check
-            model_id = config.smart_model or config.fast_model or ""
+            from bananabot.model_state import get_active_model
+            model_id = get_active_model() or ""
             await pre_flight(
                 interaction,
                 model_id=model_id,
@@ -86,7 +87,7 @@ class TranslateCog(commands.Cog):
                         value=prefix + ensure_closed_markdown(reply[:config.max_discord_embed_length]),
                         inline=False,
                     )
-                    .set_footer(text=get_footer_text(model, used_vision, "", tokens, tps))
+                    .set_footer(text=get_footer_text(model, used_vision, "", tokens, tps, reasoning, used_tools))
                 )
 
                 await interaction.edit_original_response(embeds=[embed])
@@ -96,7 +97,6 @@ class TranslateCog(commands.Cog):
                 target=interaction,
                 system_prompt=sys_prompt,
                 messages=[LmsMessage(role="user", content=text)],
-                force_model=config.smart_model or None,
                 on_update_callback=on_update,
                 on_finalize_callback=on_finalize,
             )

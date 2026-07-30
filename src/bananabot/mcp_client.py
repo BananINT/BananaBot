@@ -5,7 +5,6 @@ Handles connecting to MCP servers, discovering tools, and executing them.
 from __future__ import annotations
 
 import asyncio
-import inspect
 import json
 import logging
 import os
@@ -196,12 +195,18 @@ def wrap_mcp_tool(unique_name: str, mcp_tool_obj: Any) -> Callable:
                 # Map JSON Schema types to Python types
                 json_type = param_info.get("type")
                 py_type = Any
-                if json_type == "string": py_type = str
-                elif json_type == "integer": py_type = int
-                elif json_type == "number": py_type = float
-                elif json_type == "boolean": py_type = bool
-                elif json_type == "array": py_type = list
-                elif json_type == "object": py_type = dict
+                if json_type == "string":
+                    py_type = str
+                elif json_type == "integer":
+                    py_type = int
+                elif json_type == "number":
+                    py_type = float
+                elif json_type == "boolean":
+                    py_type = bool
+                elif json_type == "array":
+                    py_type = list
+                elif json_type == "object":
+                    py_type = dict
 
                 default = Parameter.empty if param_name in required else None
                 

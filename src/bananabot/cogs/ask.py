@@ -1,10 +1,5 @@
 """
 cogs/ask.py — /ask slash command, @mention handler, and DM handler.
-
-Upgrades vs JS version:
-  - /ask model choice is populated dynamically from loaded LM Studio models
-  - Streaming live-edit every ~1.5 s
-  - Proper asyncio cancellation via LM Studio PredictionAbortHandle
 """
 from __future__ import annotations
 
@@ -24,7 +19,6 @@ from bananabot.helpers import (
 )
 from bananabot.lms import (
     LmsMessage,
-    list_available_models,
     run_managed_request,
 )
 from bananabot.tools import get_all_tools
@@ -45,7 +39,6 @@ class AskCog(commands.Cog):
     @app_commands.command(name="ask", description="Ask BananaBot anything")
     @app_commands.describe(
         prompt="Your question or message",
-        model="Force a specific loaded model (optional)",
         file="Optional file attachment (image, PDF, text, etc.)",
         context="Load recent chat history for context? (default: true)",
         private=SHARED_DESCRIBES["private"],
@@ -59,7 +52,6 @@ class AskCog(commands.Cog):
         self,
         interaction: discord.Interaction,
         prompt: str,
-        model: str | None = None,
         file: discord.Attachment | None = None,
         context: bool | None = None,
         private: bool = False,
@@ -104,10 +96,8 @@ class AskCog(commands.Cog):
             
             user_messages.append(current)
 
-            # Pick model for pre_flight token calculation
-            from bananabot.lms import pick_model
-            has_images = bool(current.images)
-            model_id = model or pick_model(prompt, has_images)
+            from bananabot.model_state import get_active_model
+            model_id = get_active_model() or ""
             active_sys_prompt = system_prompt or config.system_prompt
             
             if chaos:
@@ -151,7 +141,6 @@ class AskCog(commands.Cog):
                 target=interaction,
                 system_prompt=active_sys_prompt,
                 messages=user_messages,
-                force_model=model,
                 extra_info=extra_info,
                 tools=tools,
                 show_tools=show_tools,
@@ -275,25 +264,6 @@ class AskCog(commands.Cog):
         except Exception as err:
             log.error(f"Error in mention/DM: {err}")
             await message.reply(lms_error_msg(err))
-
-
-    # ── Dynamic model autocomplete ────────────────────────────────────────────
-
-    @ask.autocomplete("model")
-    async def model_autocomplete(
-        self, interaction: discord.Interaction, current: str
-    ) -> list[app_commands.Choice[str]]:
-        available = await list_available_models(self.bot.lms_client)
-        choices: list[app_commands.Choice[str]] = []
-        for m in available:
-            label = m
-            if config.fast_model and m == config.fast_model:
-                label = f"⚡ {m}"
-            elif config.smart_model and m == config.smart_model:
-                label = f"🧠 {m}"
-            if current.lower() in m.lower():
-                choices.append(app_commands.Choice(name=label, value=m))
-        return choices[:25]
 
 
 async def setup(bot: commands.Bot) -> None:

@@ -221,3 +221,6 @@ __marimo__/
 
 # Other
 .env
+
+# Local RAG knowledge base
+data/rag/

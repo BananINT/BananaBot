@@ -4,7 +4,6 @@ lms.py — Async LM Studio client wrapper.
 Responsibilities:
   - Connect to LM Studio via the official async SDK (lmstudio.AsyncClient)
   - Enumerate loaded models
-  - Route requests to fast vs. smart model automatically
   - Stream responses with live chunk callbacks and timeout enforcement
   - Expose a cancel handle per-request via AsyncPredictionStream.cancel()
 """
@@ -16,7 +15,7 @@ import io
 import re
 import time
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable, Optional
+from typing import Any, Awaitable, Callable, Optional
 
 import discord
 import lmstudio as lms
@@ -130,6 +129,18 @@ async def run_managed_request(
     requester_name = target.user.display_name if is_interaction else target.author.display_name
     channel = target.channel
 
+    # No model is loaded automatically — refuse rather than silently trigger a JIT load.
+    from bananabot.model_state import get_active_model
+    effective_model = force_model or get_active_model()
+    if not effective_model:
+        no_model_msg = "⚠️ No model is currently loaded. Ask an admin to run `/admin load`."
+        if is_interaction:
+            await target.followup.send(no_model_msg, ephemeral=True)
+        else:
+            await target.reply(no_model_msg)
+        return
+    force_model = effective_model
+
     # Inject environment context into the system prompt
     env_context = get_environment_context(target)
     active_sys_prompt = system_prompt + env_context
@@ -194,7 +205,7 @@ async def run_managed_request(
             # now or wait for the model to signal it. We'll wait for generate_response.
 
             reply, model, used_vision, tokens, tps, reasoning, tool_events = await generate_response(
-                client=bot.lms_client,
+                client=getattr(bot, "openai_client", None) or bot.lms_client,
                 system_prompt=active_sys_prompt,
                 messages=messages,
                 username=requester_name,
@@ -218,7 +229,7 @@ async def run_managed_request(
             if show_tools and not should_thread:
                 formatted_tools = format_tool_events(tool_events)
                 
-            full_reply = formatted_tools + reply + get_message_footer(model, used_vision, extra_info, tokens, tps)
+            full_reply = formatted_tools + reply + get_message_footer(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
             
             main_sent = None
             if is_interaction:
@@ -227,7 +238,7 @@ async def run_managed_request(
                     main_sent = await target.original_response()
                 else:
                     chunks = split_message(formatted_tools + reply, 1950)
-                    chunks[-1] += get_message_footer(model, used_vision, extra_info, tokens, tps)
+                    chunks[-1] += get_message_footer(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
                     await target.edit_original_response(content=chunks[0])
                     main_sent = await target.original_response()
                     for chunk in chunks[1:]:
@@ -241,7 +252,7 @@ async def run_managed_request(
                         main_sent = await target.reply(full_reply)
                 else:
                     chunks = split_message(formatted_tools + reply, 1950)
-                    chunks[-1] += get_message_footer(model, used_vision, extra_info, tokens, tps)
+                    chunks[-1] += get_message_footer(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
                     if sent_message:
                         await sent_message.edit(content=chunks[0])
                         main_sent = sent_message
@@ -286,74 +297,20 @@ async def run_managed_request(
 # Track loaded models capable of vision
 vision_capable_models: set[str] = set()
 
-# ── Complexity heuristics (Language Agnostic) ────────────────────────────────
 
-def _is_complex(prompt: str, has_images: bool = False) -> bool:
-    """
-    Determine if a prompt is complex based on structural signals.
-    Works across languages by looking for formatting and punctuation patterns.
-    """
-    # 0. Vision intent (if images exist in context, and user refers to them)
-    if has_images and re.search(r"\b(look|see|describe|image|picture|photo|this|that|view|analyze|analyse|what is)\b", prompt, re.I):
-        return True
+def pick_model(prompt: str, has_images: bool = False) -> Optional[str]:
+    """Return the currently admin-loaded model, or None if nothing is loaded.
+    Falls back to another loaded vision model if the active one can't see."""
+    from bananabot.model_state import get_active_model
 
-    # 1. Code block detection (High signal for technical/coding queries)
-    if "```" in prompt:
-        return True
+    active = get_active_model()
+    if not active:
+        return None
 
-    # 2. List/Structure detection (Instructions or structured data)
-    # Looks for lines starting with bullets or numbers
-    if re.search(r"(?m)^\s*[-*•\d+[.)]]\s+", prompt):
-        return True
+    if has_images and active not in vision_capable_models and vision_capable_models:
+        return sorted(vision_capable_models)[0]
 
-    # 3. Multi-question detection (Interrogative depth)
-    if prompt.count("?") >= 2:
-        return True
-
-    # 4. Verticality (Many lines usually mean structured input)
-    if prompt.count("\n") >= 4:
-        return True
-
-    # 5. Symbol density (Technical/Math markers)
-    # If more than 4% of the text is technical symbols, it's likely complex
-    technical_symbols = re.findall(r"[{}<>=\[\]/+*^|]", prompt)
-    if len(prompt) > 20 and (len(technical_symbols) / len(prompt)) > 0.04:
-        return True
-
-    # 6. Length and sentence count fallback
-    if len(prompt) > 300:
-        return True
-    if len(re.findall(r"[.!?]\s", prompt)) > 3:
-        return True
-
-    return False
-
-
-def pick_model(prompt: str, has_images: bool = False) -> str:
-    """Return the model identifier best suited for this request."""
-    if has_images:
-        # 1. Check configured models first
-        if config.smart_model in vision_capable_models:
-            return config.smart_model
-        if config.fast_model in vision_capable_models:
-            return config.fast_model
-
-        # 2. If configured models aren't vision-capable, find ANY available vision model
-        if vision_capable_models:
-            all_vision = sorted(list(vision_capable_models))
-            return all_vision[0]
-
-        return config.smart_model or config.fast_model or ""
-
-    if not config.fast_model:
-        return config.smart_model or ""
-    if not config.smart_model:
-        return config.fast_model
-
-    if _is_complex(prompt, has_images):
-        return config.smart_model
-
-    return config.fast_model
+    return active
 
 
 # ── Active operations registry ────────────────────────────────────────────────
@@ -385,14 +342,16 @@ class LmsMessage:
 
 # ── Utility: list loaded LLM model IDs ───────────────────────────────────────
 
-async def refresh_model_capabilities(client: Optional[lms.AsyncClient] = None) -> None:
+async def refresh_model_capabilities(client: Optional[Any] = None) -> None:
+    if config.inference_engine == "openai":
+        return
     """Query LM Studio to detect which models support vision."""
     global vision_capable_models
     try:
         if client:
             models = await client.llm.list_downloaded()
         else:
-            async with lms.AsyncClient(api_host=config.lms_host) as c:
+            async with lms.AsyncClient(api_host=config.inference_host) as c:
                 models = await c.llm.list_downloaded()
         
         new_vision_capable = set()
@@ -408,13 +367,17 @@ async def refresh_model_capabilities(client: Optional[lms.AsyncClient] = None) -
         log.warning(f"Could not refresh model capabilities: {exc}")
 
 
-async def list_available_models(client: Optional[lms.AsyncClient] = None) -> list[str]:
+async def list_available_models(client: Optional[Any] = None) -> list[str]:
+    if config.inference_engine == "openai":
+        from bananabot.openai_client import list_openai_models
+        openai_client = getattr(client, "openai_client", None) if client else None
+        return await list_openai_models(openai_client)
     """Return identifiers of all LLM models downloaded in LM Studio."""
     try:
         if client:
             models = await client.llm.list_downloaded()
         else:
-            async with lms.AsyncClient(api_host=config.lms_host) as c:
+            async with lms.AsyncClient(api_host=config.inference_host) as c:
                 models = await c.llm.list_downloaded()
         
         identifiers = []
@@ -435,13 +398,17 @@ async def list_available_models(client: Optional[lms.AsyncClient] = None) -> lis
         return []
 
 
-async def list_loaded_models(client: Optional[lms.AsyncClient] = None) -> list[str]:
+async def list_loaded_models(client: Optional[Any] = None) -> list[str]:
+    if config.inference_engine == "openai":
+        from bananabot.openai_client import list_openai_models
+        openai_client = getattr(client, "openai_client", None) if client else None
+        return await list_openai_models(openai_client)
     """Return identifiers of LLM models currently loaded in LM Studio."""
     try:
         if client:
             models = await client.llm.list_loaded()
         else:
-            async with lms.AsyncClient(api_host=config.lms_host) as c:
+            async with lms.AsyncClient(api_host=config.inference_host) as c:
                 models = await c.llm.list_loaded()
         return [m.identifier for m in models]
     except Exception as exc:
@@ -475,6 +442,21 @@ async def generate_response(
         "",
     )
     has_images = any(m.images for m in messages)
+
+    if config.inference_engine == "openai":
+        from bananabot.openai_client import generate_openai_response
+        openai_client = getattr(client, "openai_client", client)
+        return await generate_openai_response(
+            client=openai_client,
+            system_prompt=system_prompt,
+            messages=messages,
+            username=username,
+            force_model=force_model,
+            on_update=on_update,
+            channel_id=channel_id,
+            response_format=response_format,
+            tools=tools,
+        )
 
     model_id = force_model or pick_model(prompt_text, has_images)
 
@@ -566,7 +548,7 @@ async def generate_response(
                     model_handle.act(
                         chat,
                         tools=tools,
-                        config={"contextLength": config.fast_ctx if model_id == config.fast_model else config.smart_ctx},
+                        config={"contextLength": config.context_length},
                         on_prediction_fragment=on_fragment,
                         on_message=on_msg,
                     )
@@ -625,7 +607,7 @@ async def generate_response(
                 prediction_stream = await model_handle.respond_stream(
                     chat,
                     response_format=response_format,
-                    config={"contextLength": config.fast_ctx if model_id == config.fast_model else config.smart_ctx},
+                    config={"contextLength": config.context_length},
                 )
 
                 if channel_id is not None and channel_id in active_ops:
@@ -697,7 +679,8 @@ async def generate_response(
     if channel_id is not None and channel_id in active_ops:
         active_ops[channel_id].stream = None
 
-    tag = "⚡" if model_id == config.fast_model else "🧠"
+    from bananabot.helpers import capability_badges
+    tag = capability_badges(used_vision, reasoning, tool_events)
     log.info(f'{tag} [{username}] → {model_id} ({token_count} tokens, {tps:.1f} tps)')
 
     return reply, model_id, used_vision, token_count, tps, reasoning, tool_events
