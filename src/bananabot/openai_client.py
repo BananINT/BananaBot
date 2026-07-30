@@ -10,12 +10,23 @@ import json
 import time
 from typing import Any, Awaitable, Callable, Optional
 
-from openai import AsyncOpenAI
+from openai import AsyncOpenAI, BadRequestError
 
 from bananabot.config import config
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
+
+
+def _tools_unsupported(exc: BadRequestError) -> bool:
+    """True if the backend rejected the request specifically because the
+    loaded model/chat-template doesn't support tool calling."""
+    body = getattr(exc, "body", None) or {}
+    error = body.get("error", {}) if isinstance(body, dict) else {}
+    if error.get("param") == "tools":
+        return True
+    msg = str(exc).lower()
+    return "tool" in msg and ("template" in msg or "unsupported" in msg)
 
 
 def func_to_openai_tool(func: Callable) -> dict[str, Any]:
@@ -165,6 +176,7 @@ async def generate_openai_response(
 
     max_rounds = 5
     round_count = 0
+    tools_supported = True
 
     while round_count < max_rounds:
         round_count += 1
@@ -173,12 +185,21 @@ async def generate_openai_response(
             "messages": formatted_messages,
             "stream": True,
         }
-        if openai_tools:
+        if openai_tools and tools_supported:
             kwargs["tools"] = openai_tools
         if response_format:
             kwargs["response_format"] = response_format
 
-        stream = await client.chat.completions.create(**kwargs)
+        try:
+            stream = await client.chat.completions.create(**kwargs)
+        except BadRequestError as exc:
+            if "tools" in kwargs and _tools_unsupported(exc):
+                log.warning(f"Model {model_id} doesn't support tool calling; retrying without tools.")
+                tools_supported = False
+                kwargs.pop("tools")
+                stream = await client.chat.completions.create(**kwargs)
+            else:
+                raise
 
         current_tool_calls: dict[int, dict[str, Any]] = {}
         assistant_content = ""
