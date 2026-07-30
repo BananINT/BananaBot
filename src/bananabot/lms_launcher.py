@@ -1,15 +1,11 @@
 """
-lms_launcher.py — LM Studio auto-start and health check.
+lms_launcher.py — LM Studio health check.
 
-Finds and starts LM Studio on Windows if not already running,
-and pings it on a schedule to ensure health.
+Pings LM Studio on a schedule to ensure it's reachable.
 """
 from __future__ import annotations
 
 import asyncio
-import os
-import subprocess
-import sys
 import time
 import discord
 import lmstudio as lms
@@ -26,103 +22,6 @@ async def is_lms_reachable() -> bool:
         return await lms.AsyncClient.is_valid_api_host(config.inference_host)
     except Exception:
         return False
-
-
-def discover_lms_executable() -> str | None:
-    """Try to find the LM Studio executable on the system."""
-    # 1. Linux specific paths
-    if sys.platform == "linux":
-        # Check ~/.lmstudio/bin/lms
-        home_lms = os.path.expanduser("~/.lmstudio/bin/lms")
-        if os.path.exists(home_lms):
-            return home_lms
-
-        # Check standard AppImage locations
-        apps_dir = os.path.expanduser("~/Applications")
-        if os.path.exists(apps_dir):
-            try:
-                for file in os.listdir(apps_dir):
-                    if file.startswith("LM_Studio") and file.endswith(".AppImage"):
-                        return os.path.join(apps_dir, file)
-            except OSError:
-                pass
-
-    # 2. Windows standard path
-    local_appdata = os.environ.get("LOCALAPPDATA")
-    if local_appdata:
-        path = os.path.join(local_appdata, "Programs", "LM Studio", "LM Studio.exe")
-        if os.path.exists(path):
-            return path
-
-    # 3. Check PATH
-    path_dirs = os.environ.get("PATH", "").split(os.pathsep)
-    # Search for CLI then GUI names
-    for name in ["lms", "lms.exe", "LM Studio.exe", "lmstudio.exe", "lmstudio"]:
-        for directory in path_dirs:
-            full_path = os.path.join(directory, name)
-            if os.path.exists(full_path) and os.access(full_path, os.X_OK):
-                return full_path
-
-    return None
-
-
-async def start_lms_if_needed() -> None:
-    """Start LM Studio if it's not already running."""
-    if await is_lms_reachable():
-        log.info("LM Studio is already running and reachable.")
-        return
-
-    exe_path = discover_lms_executable()
-    if not exe_path:
-        log.error("LM Studio is not running, and could not auto-discover the executable.")
-        log.error("Please start LM Studio manually.")
-        sys.exit(1)
-
-    # Check if it's the CLI tool
-    is_cli = os.path.basename(exe_path).lower() in ["lms", "lms.exe"]
-
-    cmd = [exe_path]
-    if is_cli:
-        cmd.extend(["server", "start"])
-        try:
-            from urllib.parse import urlparse
-            host_str = config.inference_host
-            if "://" not in host_str:
-                host_str = f"http://{host_str}"
-            parsed = urlparse(host_str)
-            if parsed.port:
-                cmd.extend(["--port", str(parsed.port)])
-        except Exception:
-            pass
-
-    log.info(f"Starting LM Studio via: {' '.join(cmd)}")
-    try:
-        # Launch LM Studio in a separate process
-        kwargs = {
-            "stdout": subprocess.DEVNULL,
-            "stderr": subprocess.DEVNULL,
-            "close_fds": True,
-        }
-        # Use start_new_session on Unix-like systems to decouple the process
-        if sys.platform != "win32":
-            kwargs["start_new_session"] = True
-
-        subprocess.Popen(cmd, **kwargs)
-    except Exception as exc:
-        log.error(f"Failed to launch LM Studio: {exc}")
-        sys.exit(1)
-
-    # Poll until reachable (up to 30 seconds)
-    log.info("Waiting for LM Studio to start (up to 30s)...")
-    start_time = time.monotonic()
-    while time.monotonic() - start_time < 30:
-        if await is_lms_reachable():
-            log.info("LM Studio started successfully and is now reachable.")
-            return
-        await asyncio.sleep(1.0)
-
-    log.error("LM Studio took too long to start (timeout 30s).")
-    sys.exit(1)
 
 
 async def health_loop(bot: discord.Client) -> None:
@@ -147,8 +46,7 @@ async def health_loop(bot: discord.Client) -> None:
 
             # 2. LM Studio Health Check
             if not await is_lms_reachable():
-                log.warning("LM Studio is unreachable! Attempting to restart...")
-                await start_lms_if_needed()
+                log.warning("LM Studio is unreachable!")
             else:
                 # 3. Refresh capabilities if reachable
                 client = getattr(bot, "lms_client", None)

@@ -224,3 +224,6 @@ __marimo__/
 
 # Local RAG knowledge base
 data/rag/
+
+# MCP server configuration (local, may contain secrets)
+mcp_servers.json

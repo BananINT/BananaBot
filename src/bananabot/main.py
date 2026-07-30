@@ -6,7 +6,6 @@ and clears stale guild-level commands on startup.
 """
 from __future__ import annotations
 
-import asyncio
 import sys
 
 import discord
@@ -14,7 +13,7 @@ from discord.ext import commands
 
 from bananabot.config import config
 from bananabot.log import get_logger
-from bananabot.lms_launcher import start_lms_if_needed, health_loop
+from bananabot.lms_launcher import health_loop
 import lmstudio as lms
 from lmstudio import configure_default_client
 
@@ -143,13 +142,7 @@ class BananaBot(commands.Bot):
 
 def main() -> None:
     if config.inference_engine == "lms":
-        # Auto-start LM Studio if not running
         configure_default_client(config.inference_host)
-        try:
-            asyncio.run(start_lms_if_needed())
-        except Exception as exc:
-            log.error(f"Failed to verify/start LM Studio: {exc}")
-            sys.exit(1)
 
     bot = BananaBot()
     try:
