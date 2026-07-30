@@ -44,13 +44,14 @@ async def health_loop(bot: discord.Client) -> None:
                 log.warning(f"Cleaning up stale ActiveOp in channel {cid}")
                 active_ops.pop(cid, None)
 
-            # 2. LM Studio Health Check
-            if not await is_lms_reachable():
-                log.warning("LM Studio is unreachable!")
-            else:
-                # 3. Refresh capabilities if reachable
-                client = getattr(bot, "lms_client", None)
-                await refresh_model_capabilities(client)
+            # 2. LM Studio Health Check (only relevant when actually using LM Studio)
+            if config.inference_engine == "lms":
+                if not await is_lms_reachable():
+                    log.warning("LM Studio is unreachable!")
+                else:
+                    # 3. Refresh capabilities if reachable
+                    client = getattr(bot, "lms_client", None)
+                    await refresh_model_capabilities(client)
 
         except asyncio.CancelledError:
             break

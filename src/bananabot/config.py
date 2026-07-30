@@ -77,6 +77,7 @@ class Config:
     # engine (which client talks to it) and the port differ between them.
     inference_engine: str  # "lms" | "openai"
     inference_host: str  # host:port, e.g. "localhost:1234"
+    inference_scheme: str  # "http" | "https", used for the openai-compatible base URL
     inference_api_key: str  # sent as bearer token when inference_engine == "openai"
 
     # ── RAG / Knowledge base ──────────────────────────────────────────────
@@ -120,7 +121,7 @@ class Config:
     @property
     def inference_base_url(self) -> str:
         """OpenAI-compatible base URL derived from inference_host, for the openai engine and embeddings."""
-        return f"http://{self.inference_host}/v1"
+        return f"{self.inference_scheme}://{self.inference_host}/v1"
 
 
 # ── Factory ───────────────────────────────────────────────────────────────────
@@ -139,6 +140,7 @@ def load_config() -> Config:
         # Optional with safe defaults
         inference_engine=_get("INFERENCE_ENGINE", "openai").lower(),
         inference_host=_get("INFERENCE_HOST", "localhost:1234"),
+        inference_scheme=_get("INFERENCE_SCHEME", "http").lower(),
         inference_api_key=_get("INFERENCE_API_KEY", "lm-studio"),
         embedding_model=_get("EMBEDDING_MODEL", "nomic-embed-text-v1.5"),
         rag_db_path=_get("RAG_DB_PATH", "data/rag/knowledge.db"),
