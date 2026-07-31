@@ -52,6 +52,25 @@ def _response_format_unsupported(exc: BadRequestError) -> bool:
     return "response_format" in msg
 
 
+def _image_data_url(b64: str) -> str:
+    """Build a data: URL for a base64-encoded image, detecting the real
+    MIME type from the decoded bytes. Mislabeling e.g. a PNG as image/jpeg
+    causes some OpenAI-compatible backends to fail to decode it."""
+    mime = "image/jpeg"
+    try:
+        import base64
+        import io
+
+        from PIL import Image
+
+        fmt = Image.open(io.BytesIO(base64.b64decode(b64))).format
+        if fmt:
+            mime = f"image/{fmt.lower()}"
+    except Exception:
+        pass
+    return f"data:{mime};base64,{b64}"
+
+
 def _openai_response_format(schema: dict | None, level: int) -> dict | None:
     """Build the OpenAI-shaped response_format for a given degrade level.
 
@@ -275,7 +294,7 @@ async def generate_openai_response(
                 content_array.append(
                     {
                         "type": "image_url",
-                        "image_url": {"url": f"data:image/jpeg;base64,{b64}"},
+                        "image_url": {"url": _image_data_url(b64)},
                     }
                 )
             formatted_messages.append({"role": role, "content": content_array})
