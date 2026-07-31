@@ -370,11 +370,11 @@ THINKING_EMOJIS = ["✢", "✳", "✻", "✽", "❀", "✿", "❃", "✦"]
 
 def thinking_status() -> str:
     """A live "model is thinking" status line: a blooming star/flower frame
-    + gerund (Claude Code style). The frame cycles faster than the word."""
+    + gerund (Claude Code style). The frame cycles 3x for every word change."""
     now = time.monotonic()
-    emoji = THINKING_EMOJIS[int(now / 2.5) % len(THINKING_EMOJIS)]
-    word = THINKING_WORDS[int(now / 9.0) % len(THINKING_WORDS)]
-    return f"{emoji} {word}:"
+    emoji = THINKING_EMOJIS[int(now / 1.0) % len(THINKING_EMOJIS)]
+    word = THINKING_WORDS[int(now / 3.0) % len(THINKING_WORDS)]
+    return f"{emoji} {word}."
 
 
 # ── Footer helpers ────────────────────────────────────────────────────────────
