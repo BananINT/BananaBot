@@ -44,7 +44,9 @@ class AskCog(commands.Cog):
         private=SHARED_DESCRIBES["private"],
         system_prompt=SHARED_DESCRIBES["system_prompt"],
         show_tools="Show tool calls and results in the message? (default: false)",
-        chaos="Enable chaos mode? Adds funny/dumb tools and encourages chaotic behavior. (default: false)",
+        tools="Enable tool calling for this request? (default: true)",
+        mcp="Enable MCP server tools? Requires tools enabled. (default: true)",
+        chaos_tools="Enable chaos mode? Adds funny/dumb tools and encourages chaotic behavior. (default: false)",
     )
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -57,7 +59,9 @@ class AskCog(commands.Cog):
         private: bool = False,
         system_prompt: str | None = None,
         show_tools: bool = False,
-        chaos: bool = False,
+        tools: bool | None = None,
+        mcp: bool | None = None,
+        chaos_tools: bool = False,
     ) -> None:
         # Check rate limit
         allowed, retry_after = await check_rate_limit(interaction.user.id)
@@ -99,8 +103,8 @@ class AskCog(commands.Cog):
             from bananabot.model_state import get_active_model
             model_id = get_active_model() or ""
             active_sys_prompt = system_prompt or config.system_prompt
-            
-            if chaos:
+
+            if chaos_tools:
                 active_sys_prompt += "\n\n--- CHAOS MODE ACTIVE ---\nYou are encouraged to be chaotic, funny, and slightly unhinged. Use the 'funny' tools (brain_rot_translator, vibe_auditor, over_engineer) whenever plausible. Sound like a Gen Alpha sigma from Ohio with peak rizz. fr fr no cap."
 
             # Run preflight check
@@ -112,17 +116,18 @@ class AskCog(commands.Cog):
             )
 
             extra_info = "🔧 custom prompt" if system_prompt is not None else ""
-            if chaos:
+            if chaos_tools:
                 extra_info += " 🤪 chaos"
 
-            # Enable tools for everyone
-            tools = get_all_tools(include_funny=chaos)
+            use_tools = tools if tools is not None else config.enable_tools
+            use_mcp = mcp if mcp is not None else config.enable_mcp
+            active_tools = get_all_tools(include_funny=chaos_tools, include_mcp=use_mcp) if use_tools else []
 
             # Augment system prompt with Tool Guide and MCP Prompts
-            if tools:
+            if active_tools:
                 import os
                 from bananabot.mcp_client import mcp_manager
-                
+
                 # 1. Local Guide
                 guide_path = os.path.join(os.path.dirname(__file__), "..", "GUIDE.md")
                 try:
@@ -130,11 +135,12 @@ class AskCog(commands.Cog):
                         active_sys_prompt += f"\n\n{f.read()}"
                 except Exception as e:
                     log.warning(f"Could not load local tool guide: {e}")
-                
+
                 # 2. MCP Prompts (Server-side guides)
-                mcp_prompts = await mcp_manager.get_all_prompts()
-                if mcp_prompts:
-                    active_sys_prompt += f"\n\n## MCP Server Instructions\n{mcp_prompts}"
+                if use_mcp:
+                    mcp_prompts = await mcp_manager.get_all_prompts()
+                    if mcp_prompts:
+                        active_sys_prompt += f"\n\n## MCP Server Instructions\n{mcp_prompts}"
 
             await run_managed_request(
                 bot=self.bot,
@@ -142,7 +148,7 @@ class AskCog(commands.Cog):
                 system_prompt=active_sys_prompt,
                 messages=user_messages,
                 extra_info=extra_info,
-                tools=tools,
+                tools=active_tools,
                 show_tools=show_tools,
             )
 
@@ -227,16 +233,15 @@ class AskCog(commands.Cog):
 
             user_messages.append(current)
 
-            # Enable tools for everyone
-            tools = get_all_tools()
-            
+            active_tools = get_all_tools(include_mcp=config.enable_mcp) if config.enable_tools else []
+
             active_sys_prompt = config.system_prompt
-            
+
             # Augment system prompt with Tool Guide and MCP Prompts
-            if tools:
+            if active_tools:
                 import os
                 from bananabot.mcp_client import mcp_manager
-                
+
                 # 1. Local Guide
                 guide_path = os.path.join(os.path.dirname(__file__), "..", "GUIDE.md")
                 try:
@@ -244,11 +249,12 @@ class AskCog(commands.Cog):
                         active_sys_prompt += f"\n\n{f.read()}"
                 except Exception as e:
                     log.warning(f"Could not load local tool guide: {e}")
-                
+
                 # 2. MCP Prompts (Server-side guides)
-                mcp_prompts = await mcp_manager.get_all_prompts()
-                if mcp_prompts:
-                    active_sys_prompt += f"\n\n## MCP Server Instructions\n{mcp_prompts}"
+                if config.enable_mcp:
+                    mcp_prompts = await mcp_manager.get_all_prompts()
+                    if mcp_prompts:
+                        active_sys_prompt += f"\n\n## MCP Server Instructions\n{mcp_prompts}"
 
             await run_managed_request(
                 bot=self.bot,
@@ -257,7 +263,7 @@ class AskCog(commands.Cog):
                 messages=user_messages,
                 force_model=None,
                 extra_info="",
-                tools=tools,
+                tools=active_tools,
                 show_tools=False,
             )
 

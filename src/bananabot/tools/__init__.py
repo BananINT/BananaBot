@@ -21,11 +21,9 @@ ALL_TOOLS: list[Callable] = [
     recall_facts,
 ]
 
-def get_all_tools(include_funny: bool = False) -> list[Callable]:
-    """Return a list of all registered tool functions, including MCP tools."""
-    mcp_tools = get_mcp_tools()
-    
-    base = ALL_TOOLS + mcp_tools
+def get_all_tools(include_funny: bool = False, include_mcp: bool = True) -> list[Callable]:
+    """Return a list of all registered tool functions, optionally including MCP tools."""
+    base = ALL_TOOLS + (get_mcp_tools() if include_mcp else [])
     if include_funny:
         return base + FUNNY_TOOLS
     return base
