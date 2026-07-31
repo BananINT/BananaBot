@@ -15,6 +15,7 @@ from bananabot.config import config
 from bananabot.helpers import (
     process_attachment,
     lms_error_msg,
+    send_private_error,
     _build_context_messages,
 )
 from bananabot.lms import (
@@ -269,7 +270,7 @@ class AskCog(commands.Cog):
 
         except Exception as err:
             log.error(f"Error in mention/DM: {err}")
-            await message.reply(lms_error_msg(err))
+            await send_private_error(self.bot, message.author.id, lms_error_msg(err), fallback=message)
 
 
 async def setup(bot: commands.Bot) -> None:

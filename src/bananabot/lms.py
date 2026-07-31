@@ -117,6 +117,7 @@ async def run_managed_request(
         is_abort_error,
         lms_error_msg,
         send_cancellation_dms,
+        send_private_error,
         split_message,
         format_tool_events,
     )
@@ -135,7 +136,7 @@ async def run_managed_request(
         if is_interaction:
             await target.followup.send(no_model_msg, ephemeral=True)
         else:
-            await target.reply(no_model_msg)
+            await send_private_error(bot, requester_id, no_model_msg, fallback=target)
         return
     force_model = effective_model
 
@@ -283,7 +284,7 @@ async def run_managed_request(
                 if is_interaction:
                     await target.followup.send(error_text, ephemeral=True)
                 else:
-                    await target.reply(error_text)
+                    await send_private_error(bot, requester_id, error_text, fallback=target)
             except Exception:
                 pass
     finally:

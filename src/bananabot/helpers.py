@@ -348,6 +348,26 @@ def lms_error_msg(err: Exception) -> str:
     return f"⚠️ Something went wrong: `{msg}`"
 
 
+async def send_private_error(
+    bot: discord.Client,
+    user_id: int,
+    error_text: str,
+    fallback: discord.Message | None = None,
+) -> None:
+    """DM the calling user with an error instead of posting it publicly in the
+    channel. Falls back to a channel reply only if the DM itself fails (e.g.
+    the user has DMs disabled), so the error isn't silently dropped."""
+    try:
+        user = bot.get_user(user_id) or await bot.fetch_user(user_id)
+        await user.send(error_text)
+    except Exception:
+        if fallback is not None:
+            try:
+                await fallback.reply(error_text)
+            except Exception:
+                pass
+
+
 async def send_cancellation_dms(
     bot: discord.Client,
     op: "ActiveOp",
