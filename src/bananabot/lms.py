@@ -130,8 +130,21 @@ async def run_managed_request(
     channel = target.channel
 
     # No model is loaded automatically — refuse rather than silently trigger a JIT load.
-    from bananabot.model_state import get_active_model
+    from bananabot.model_state import get_active_model, set_active_model
     effective_model = force_model or get_active_model()
+
+    if not effective_model and config.inference_engine == "openai":
+        # OpenAI-compatible backends (e.g. llama-server) don't have a real
+        # "no model loaded" state — /v1/models reports whatever is already
+        # loaded first, and if nothing is loaded, the first one listed is as
+        # good a default as any. Cache it so we don't re-query every request.
+        from bananabot.engines import engine
+        available = await engine.list_available_models(bot.client)
+        if available:
+            effective_model = available[0]
+            set_active_model(effective_model)
+            log.info(f"No active model tracked; picked '{effective_model}' from the backend's model list.")
+
     if not effective_model:
         no_model_msg = "⚠️ No model is currently loaded. Ask an admin to run `/admin load`."
         if is_interaction:
