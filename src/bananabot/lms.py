@@ -169,32 +169,57 @@ async def run_managed_request(
     sent_message: discord.Message | None = None
     send_lock = asyncio.Lock()
 
-    async def default_on_update(partial: str, model: str, state: str) -> None:
-        nonlocal sent_message, typing_task
+    # Messages created for the plain-text default reply, in order. Once a
+    # message's chunk is "full" (would exceed Discord's 2000-char cap), it's
+    # locked in and a new message is appended instead of endlessly truncating
+    # the same edit — otherwise a long generation just displays a frozen
+    # first-N-chars prefix until the whole reply dumps out at finalize time.
+    sent_messages: list[discord.Message] = []
+    committed_len = 0
+    CHUNK_LIMIT = 1900
 
-        # Start typing if it hasn't started yet (e.g. for interactions)
+    async def _edit_or_create_last(text: str) -> None:
+        nonlocal typing_task
         if typing_task is None:
             typing_task = asyncio.create_task(_keep_typing(channel))
+        if not sent_messages:
+            if is_interaction:
+                await target.edit_original_response(content=text)
+                sent_messages.append(await target.original_response())
+            else:
+                sent_messages.append(await target.reply(text))
+        else:
+            await sent_messages[-1].edit(content=text)
+
+    async def _append_new_message(text: str) -> None:
+        if is_interaction:
+            sent_messages.append(await target.followup.send(content=text, wait=True))
+        else:
+            sent_messages.append(await target.channel.send(text))
+
+    async def default_on_update(partial: str, model: str, state: str) -> None:
+        nonlocal committed_len
 
         from bananabot.helpers import thinking_status
 
-        if state == "thinking":
-            text = thinking_status()
-        elif state == "acting":
-            text = "..."
-        else:
-            if not partial.strip():
-                return
-            text = f"{partial[:1900]}\n\n{thinking_status()}"
-
         async with send_lock:
-            if is_interaction:
-                await target.edit_original_response(content=text)
+            if state == "thinking":
+                await _edit_or_create_last(thinking_status())
+            elif state == "acting":
+                await _edit_or_create_last("...")
             else:
-                if sent_message is None:
-                    sent_message = await target.reply(text)
-                else:
-                    await sent_message.edit(content=text)
+                if not partial.strip():
+                    return
+                remaining = partial[committed_len:]
+                while len(remaining) > CHUNK_LIMIT:
+                    split_at = remaining.rfind("\n", 0, CHUNK_LIMIT)
+                    if split_at <= 0:
+                        split_at = CHUNK_LIMIT
+                    await _edit_or_create_last(remaining[:split_at])
+                    committed_len += split_at
+                    remaining = partial[committed_len:]
+                    await _append_new_message("...")
+                await _edit_or_create_last(f"{remaining}\n\n{thinking_status()}")
 
     # Wrap the update callback to handle sent_message and typing
     async def wrapped_on_update(partial: str, model: str, state: str) -> None:
@@ -264,37 +289,26 @@ async def run_managed_request(
             if show_tools and not should_thread:
                 formatted_tools = format_tool_events(display_events)
 
-            full_reply = formatted_tools + reply + get_message_footer(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
-            
-            main_sent = None
-            if is_interaction:
-                if len(full_reply) <= 2000:
-                    await target.edit_original_response(content=full_reply)
-                    main_sent = await target.original_response()
+            footer = get_message_footer(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
+
+            # Only the tail that wasn't already committed to earlier messages
+            # during streaming needs to land in the (still-live) last message;
+            # anything before `committed_len` is already final on Discord.
+            remaining = reply[committed_len:]
+            tail_text = remaining + footer
+            if committed_len == 0 and formatted_tools:
+                tail_text = formatted_tools + tail_text
+
+            async with send_lock:
+                if len(tail_text) <= 2000:
+                    await _edit_or_create_last(tail_text)
                 else:
-                    chunks = split_message(formatted_tools + reply, 1950)
-                    chunks[-1] += get_message_footer(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
-                    await target.edit_original_response(content=chunks[0])
-                    main_sent = await target.original_response()
+                    chunks = split_message(tail_text, 1950)
+                    await _edit_or_create_last(chunks[0])
                     for chunk in chunks[1:]:
-                        await target.followup.send(content=chunk)
-            else:
-                if len(full_reply) <= 2000:
-                    if sent_message:
-                        await sent_message.edit(content=full_reply)
-                        main_sent = sent_message
-                    else:
-                        main_sent = await target.reply(full_reply)
-                else:
-                    chunks = split_message(formatted_tools + reply, 1950)
-                    chunks[-1] += get_message_footer(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
-                    if sent_message:
-                        await sent_message.edit(content=chunks[0])
-                        main_sent = sent_message
-                    else:
-                        main_sent = await target.reply(chunks[0])
-                    for chunk in chunks[1:]:
-                        await target.channel.send(chunk)
+                        await _append_new_message(chunk)
+
+            main_sent = sent_messages[0] if sent_messages else None
 
             # Create a thread with the reasoning + tool-call trace, in order
             if should_thread and main_sent:
