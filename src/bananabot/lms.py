@@ -165,7 +165,7 @@ async def run_managed_request(
 
         if state == "thinking":
             from bananabot.helpers import thinking_status
-            text = thinking_status()
+            text = thinking_status(partial)
         else:
             if not partial.strip():
                 return

@@ -435,8 +435,11 @@ async def generate_openai_response(
                         if tc.function.arguments:
                             current_tool_calls[idx]["arguments"] += tc.function.arguments
 
-            # Throttled live update callback
-            if on_update and time.monotonic() - last_update_time >= 1.5:
+            # Throttled live update callback — the thinking indicator (word +
+            # spinner frame) changes each call, so it gets a slower cadence
+            # than the normal reply-streaming updates.
+            min_interval = 3.0 if state == "thinking" else 1.5
+            if on_update and time.monotonic() - last_update_time >= min_interval:
                 last_update_time = time.monotonic()
                 current_text = reasoning if state == "thinking" else reply
                 if current_text.strip():

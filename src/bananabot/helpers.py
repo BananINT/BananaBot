@@ -362,12 +362,22 @@ THINKING_WORDS = [
 ]
 
 
-def thinking_status() -> str:
-    """A live "model is thinking" status line with a randomly picked gerund,
-    refreshed every time this is called (the caller is already throttled to
-    a couple of seconds between live-update calls)."""
+# Blooming star/flower frames, cycled alongside the word — similar in spirit
+# to Claude Code's CLI spinner.
+THINKING_EMOJIS = ["✢", "✳", "✻", "✽", "❀", "✿", "❃", "✦"]
+
+
+def thinking_status(partial_reasoning: str = "") -> str:
+    """A live "model is thinking" status line: a randomly picked flower/star
+    frame + gerund (Claude Code style), followed by the reasoning streamed
+    so far. Refreshed every time this is called (the caller is already
+    throttled between live-update calls)."""
     import random
-    return f"🤔 {random.choice(THINKING_WORDS)}:"
+    text = f"{random.choice(THINKING_EMOJIS)} {random.choice(THINKING_WORDS)}:"
+    partial_reasoning = partial_reasoning.strip()
+    if partial_reasoning:
+        text += f" {partial_reasoning}"
+    return text[:1950]
 
 
 # ── Footer helpers ────────────────────────────────────────────────────────────

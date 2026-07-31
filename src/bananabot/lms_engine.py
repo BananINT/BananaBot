@@ -181,7 +181,8 @@ async def generate_lms_response(
                         token_count += 1
 
                         # Throttled live updates
-                        if on_update and time.monotonic() - last_update_time >= 1.5:
+                        min_interval = 3.0 if state == "thinking" else 1.5
+                        if on_update and time.monotonic() - last_update_time >= min_interval:
                             last_update_time = time.monotonic()
                             current_text = reasoning if state == "thinking" else reply
                             if current_text.strip():
@@ -241,7 +242,8 @@ async def generate_lms_response(
 
                     token_count += 1
 
-                    if on_update and time.monotonic() - last_update_time >= 1.5:
+                    min_interval = 3.0 if state == "thinking" else 1.5
+                    if on_update and time.monotonic() - last_update_time >= min_interval:
                         last_update_time = time.monotonic()
                         current_text = reasoning if state == "thinking" else reply
                         if current_text.strip():
