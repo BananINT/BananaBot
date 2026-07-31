@@ -60,7 +60,8 @@ async def generate_lms_response(
         start_time = time.monotonic()
         last_update_time = time.monotonic()
         used_vision = False
-        tool_events = []  # List of { "type": "call"|"result", "id": str, ... }
+        tool_events = []  # List of { "type": "thinking"|"call"|"result", ... }
+        reasoning_flushed_len = 0
 
         try:
             # Merge consecutive messages of the same role
@@ -108,6 +109,7 @@ async def generate_lms_response(
 
                 def on_msg(msg):
                     # Capture tool calls and results
+                    nonlocal reasoning_flushed_len
                     try:
                         role = getattr(msg, "role", None)
                         if role == "assistant":
@@ -116,6 +118,13 @@ async def generate_lms_response(
                                 if getattr(item, "type", None) == "toolCallRequest":
                                     call = getattr(item, "tool_call_request", None)
                                     if call:
+                                        # Record the reasoning that led up to this
+                                        # call before the call itself, so the
+                                        # trace reads in order.
+                                        new_reasoning = reasoning[reasoning_flushed_len:]
+                                        if new_reasoning.strip():
+                                            tool_events.append({"type": "thinking", "content": new_reasoning})
+                                            reasoning_flushed_len = len(reasoning)
                                         tool_events.append({
                                             "type": "call",
                                             "id": getattr(call, "id", "unknown"),
@@ -241,6 +250,13 @@ async def generate_lms_response(
                             except Exception:
                                 pass
 
+            # Flush any reasoning that wasn't already recorded ahead of a tool
+            # call (e.g. the final stretch, or no tool calls at all).
+            trailing_reasoning = reasoning[reasoning_flushed_len:]
+            if trailing_reasoning.strip():
+                tool_events.append({"type": "thinking", "content": trailing_reasoning})
+                reasoning_flushed_len = len(reasoning)
+
             duration = time.monotonic() - start_time
             tps = token_count / duration if duration > 0 else 0
 
@@ -269,6 +285,8 @@ async def generate_lms_response(
         reasoning = (match.group(1) or match.group(2) or "").strip()
         # Remove reasoning from reply
         reply = re.sub(config.reasoning_regex, "", reply).strip()
+        if reasoning:
+            tool_events.append({"type": "thinking", "content": reasoning})
 
     if on_update:
         try:

@@ -120,6 +120,7 @@ async def run_managed_request(
         send_private_error,
         split_message,
         format_tool_events,
+        format_thinking_trace,
     )
 
     is_interaction = isinstance(target, discord.Interaction)
@@ -157,14 +158,18 @@ async def run_managed_request(
 
     async def default_on_update(partial: str, model: str, state: str) -> None:
         nonlocal sent_message, typing_task
-        if not partial.strip() or state == "thinking":
-            return
-        
+
         # Start typing if it hasn't started yet (e.g. for interactions)
         if typing_task is None:
             typing_task = asyncio.create_task(_keep_typing(channel))
 
-        text = partial[:1950]
+        if state == "thinking":
+            from bananabot.helpers import thinking_status
+            text = thinking_status()
+        else:
+            if not partial.strip():
+                return
+            text = partial[:1950]
 
         async with send_lock:
             if is_interaction:
@@ -178,10 +183,14 @@ async def run_managed_request(
     # Wrap the update callback to handle sent_message and typing
     async def wrapped_on_update(partial: str, model: str, state: str) -> None:
         nonlocal sent_message, typing_task
-        if state == "writing" and typing_task is None:
+        if typing_task is None:
             typing_task = asyncio.create_task(_keep_typing(channel))
 
         if state == "thinking":
+            # Custom callbacks (embed-based cogs) don't render a thinking
+            # placeholder — only the plain-text default reply does.
+            if on_update_callback is None:
+                await default_on_update(partial, model, state)
             return
 
         if on_update_callback:
@@ -219,15 +228,26 @@ async def run_managed_request(
         if on_finalize_callback:
             await on_finalize_callback(reply, model, used_vision, tokens, tps, reasoning, sent_message, tool_events)
         else:
-            # If show_tools is True and we're in a guild, we put tools in a thread
             guild = target.guild if is_interaction else target.guild
-            should_thread = show_tools and guild and tool_events
-            
+
+            # Strip the reasoning trace out entirely when thinking display is
+            # disabled — only tool calls/results remain in the trace.
+            display_events = tool_events if config.show_thinking else [
+                e for e in tool_events if e.get("type") != "thinking"
+            ]
+            has_thinking = any(e.get("type") == "thinking" for e in display_events)
+
+            # Thinking (when enabled) always goes to a thread, and any tool
+            # calls join it there too so the trace reads in the order it
+            # happened. Without a guild (e.g. DMs) threads aren't possible,
+            # so tool calls fall back to inline display if show_tools was asked.
+            should_thread = bool(guild) and bool(display_events) and (show_tools or has_thinking)
+
             # Message body only (tools go to thread if should_thread)
             formatted_tools = ""
             if show_tools and not should_thread:
-                formatted_tools = format_tool_events(tool_events)
-                
+                formatted_tools = format_tool_events(display_events)
+
             full_reply = formatted_tools + reply + get_message_footer(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
             
             main_sent = None
@@ -260,19 +280,20 @@ async def run_managed_request(
                     for chunk in chunks[1:]:
                         await target.channel.send(chunk)
 
-            # Create thread for tool logs if requested
+            # Create a thread with the reasoning + tool-call trace, in order
             if should_thread and main_sent:
                 try:
+                    thread_name = "💭 Thinking" if has_thinking else "🔧 Tool Execution Logs"
                     thread = await main_sent.create_thread(
-                        name="🔧 Tool Execution Logs",
+                        name=thread_name,
                         auto_archive_duration=60
                     )
-                    logs = format_tool_events(tool_events)
+                    logs = format_thinking_trace(display_events)
                     # Send logs in chunks if needed
                     for chunk in split_message(logs, 2000):
                         await thread.send(content=chunk)
                 except Exception as e:
-                    log.warning(f"Failed to create tool log thread: {e}")
+                    log.warning(f"Failed to create thinking/tool log thread: {e}")
 
     except Exception as err:
         if is_abort_error(err) and op and op.aborted_by_id:

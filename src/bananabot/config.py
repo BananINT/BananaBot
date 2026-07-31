@@ -102,6 +102,7 @@ class Config:
     load_chat_context: bool
     enable_tools: bool
     enable_mcp: bool
+    show_thinking: bool
     response_timeout_minutes: int
     max_parallel_requests: int
 
@@ -150,6 +151,7 @@ def load_config() -> Config:
         load_chat_context=_get_bool("LOAD_CHAT_CONTEXT", True),
         enable_tools=_get_bool("ENABLE_TOOLS", True),
         enable_mcp=_get_bool("ENABLE_MCP", True),
+        show_thinking=_get_bool("SHOW_THINKING", True),
         response_timeout_minutes=_get_int("RESPONSE_TIMEOUT_MINUTES", 1),
         max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),
         rate_limit_requests=_get_int("RATE_LIMIT_REQUESTS", 5),

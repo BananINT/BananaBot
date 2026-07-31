@@ -325,6 +325,7 @@ async def generate_openai_response(
     tool_events: list[dict] = []
     reply = ""
     reasoning = ""
+    reasoning_flushed_len = 0
     token_count = 0
     start_time = time.monotonic()
     last_update_time = time.monotonic()
@@ -464,6 +465,13 @@ async def generate_openai_response(
                 )
             formatted_messages.append(assistant_msg)
 
+            # Record the reasoning that led up to this round's tool calls
+            # before the calls themselves, so the trace reads in order.
+            new_reasoning = reasoning[reasoning_flushed_len:]
+            if new_reasoning.strip():
+                tool_events.append({"type": "thinking", "content": new_reasoning})
+                reasoning_flushed_len = len(reasoning)
+
             for tc_data in current_tool_calls.values():
                 tool_id = tc_data["id"]
                 fn_name = tc_data["name"]
@@ -516,6 +524,13 @@ async def generate_openai_response(
         else:
             # No tool calls; completed generation
             break
+
+    # Flush any reasoning that wasn't already recorded ahead of a tool call
+    # (e.g. the final round, or a request with no tool calls at all).
+    trailing_reasoning = reasoning[reasoning_flushed_len:]
+    if trailing_reasoning.strip():
+        tool_events.append({"type": "thinking", "content": trailing_reasoning})
+        reasoning_flushed_len = len(reasoning)
 
     duration = time.monotonic() - start_time
     tps = token_count / duration if duration > 0 else 0

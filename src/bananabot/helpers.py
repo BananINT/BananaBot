@@ -260,29 +260,114 @@ def ensure_closed_markdown(text: str) -> str:
 
 
 def format_tool_events(events: list[dict] | None) -> str:
-    """Format tool calls and results into a CLI-like string for the message body."""
+    """Format tool calls and results into a CLI-like string for the message
+    body. Ignores any "thinking" (reasoning trace) entries — those are only
+    ever meant for the thread built by format_thinking_trace()."""
     if not events:
         return ""
-    
+
     lines = []
     # Map for matching results to calls
     results = {e["id"]: e["content"] for e in events if e["type"] == "result"}
-    
+
     for e in events:
         if e["type"] == "call":
             name = e.get("name", "unknown")
             args = e.get("args", {})
             arg_strs = [f"{k}={v}" for k, v in args.items()]
             lines.append(f"🔧 **{name}**({', '.join(arg_strs)})")
-            
+
             result_content = results.get(e["id"])
             if result_content:
                 # Truncate very long results
                 if len(result_content) > 1000:
                     result_content = result_content[:997] + "..."
                 lines.append(f"```\n{result_content}\n```")
-    
+
     return "\n".join(lines) + "\n\n" if lines else ""
+
+
+def format_thinking_trace(events: list[dict] | None) -> str:
+    """Format a reasoning + tool-call trace for the "thinking" thread, in
+    whatever order the events occurred during generation: "thinking"
+    (reasoning text), "call", and "result" entries all interleaved."""
+    if not events:
+        return ""
+
+    lines = []
+    results = {e["id"]: e["content"] for e in events if e["type"] == "result"}
+
+    for e in events:
+        if e["type"] == "thinking":
+            content = e.get("content", "").strip()
+            if content:
+                lines.append(f"💭 {content}")
+        elif e["type"] == "call":
+            name = e.get("name", "unknown")
+            args = e.get("args", {})
+            arg_strs = [f"{k}={v}" for k, v in args.items()]
+            lines.append(f"🔧 **{name}**({', '.join(arg_strs)})")
+
+            result_content = results.get(e["id"])
+            if result_content:
+                if len(result_content) > 1000:
+                    result_content = result_content[:997] + "..."
+                lines.append(f"```\n{result_content}\n```")
+
+    return "\n\n".join(lines)
+
+
+# ── Thinking indicator ────────────────────────────────────────────────────────
+
+THINKING_WORDS = [
+    "Accomplishing", "Actioning", "Actualizing", "Architecting", "Baking",
+    "Beaming", "Beboppin'", "Befuddling", "Billowing", "Blanching",
+    "Bloviating", "Boogieing", "Boondoggling", "Booping", "Bootstrapping",
+    "Brewing", "Burrowing", "Calculating", "Canoodling", "Caramelizing",
+    "Cascading", "Catapulting", "Cerebrating", "Channeling", "Channelling",
+    "Choreographing", "Churning", "Clauding", "Coalescing", "Cogitating",
+    "Combobulating", "Composing", "Computing", "Concocting", "Considering",
+    "Contemplating", "Cooking", "Crafting", "Creating", "Crunching",
+    "Crystallizing", "Cultivating", "Deciphering", "Deliberating",
+    "Determining", "Dilly-dallying", "Discombobulating", "Doing", "Doodling",
+    "Drizzling", "Ebbing", "Effecting", "Elucidating", "Embellishing",
+    "Enchanting", "Envisioning", "Evaporating", "Fermenting",
+    "Fiddle-faddling", "Finagling", "Flambeing", "Flibbertigibbeting",
+    "Flowing", "Flummoxing", "Fluttering", "Forging", "Forming",
+    "Frolicking", "Frosting", "Gallivanting", "Galloping", "Garnishing",
+    "Generating", "Germinating", "Gitifying", "Grooving", "Gusting",
+    "Harmonizing", "Hashing", "Hatching", "Herding", "Honking",
+    "Hullaballooing", "Hyperspacing", "Ideating", "Imagining", "Improvising",
+    "Incubating", "Inferring", "Infusing", "Ionizing", "Jitterbugging",
+    "Julienning", "Kneading", "Leavening", "Levitating", "Lollygagging",
+    "Manifesting", "Marinating", "Meandering", "Metamorphosing", "Misting",
+    "Moonwalking", "Moseying", "Mulling", "Mustering", "Musing",
+    "Nebulizing", "Nesting", "Newspapering", "Noodling", "Nucleating",
+    "Orbiting", "Orchestrating", "Osmosing", "Perambulating", "Percolating",
+    "Perusing", "Philosophising", "Photosynthesizing", "Pollinating",
+    "Pondering", "Pontificating", "Pouncing", "Precipitating",
+    "Prestidigitating", "Processing", "Proofing", "Propagating",
+    "Puttering", "Puzzling", "Quantumizing", "Razzle-dazzling",
+    "Razzmatazzing", "Recombobulating", "Reticulating", "Roosting",
+    "Ruminating", "Sauteing", "Scampering", "Schlepping", "Scurrying",
+    "Seasoning", "Shenaniganing", "Shimmying", "Simmering", "Skedaddling",
+    "Sketching", "Slithering", "Smooshing", "Sock-hopping", "Spelunking",
+    "Spinning", "Sprouting", "Stewing", "Sublimating", "Swirling",
+    "Swooping", "Symbioting", "Synthesizing", "Tempering", "Thinking",
+    "Thundering", "Tinkering", "Tomfoolering", "Topsy-turvying",
+    "Transfiguring", "Transmuting", "Twisting", "Undulating", "Unfurling",
+    "Unravelling", "Vibing", "Waddling", "Wandering", "Warping",
+    "Whatchamacalliting", "Whirlpooling", "Whirring", "Whisking",
+    "Wibbling", "Working", "Wrangling", "Zesting", "Zigzagging",
+]
+
+
+def thinking_status() -> str:
+    """A live "model is thinking" status line with a randomly picked gerund,
+    refreshed every time this is called (the caller is already throttled to
+    a couple of seconds between live-update calls)."""
+    import random
+    return f"🤔 {random.choice(THINKING_WORDS)}:"
 
 
 # ── Footer helpers ────────────────────────────────────────────────────────────
