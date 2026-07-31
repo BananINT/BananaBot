@@ -53,22 +53,33 @@ def _response_format_unsupported(exc: BadRequestError) -> bool:
 
 
 def _image_data_url(b64: str) -> str:
-    """Build a data: URL for a base64-encoded image, detecting the real
-    MIME type from the decoded bytes. Mislabeling e.g. a PNG as image/jpeg
-    causes some OpenAI-compatible backends to fail to decode it."""
-    mime = "image/jpeg"
+    """Build a data: URL for a base64-encoded image, re-encoded to a format
+    every OpenAI-compatible backend can decode. Many local servers (e.g.
+    llama-server's stb_image-based loader) can't handle WebP, animated GIF,
+    CMYK JPEG, or 16-bit PNG, so passing the original bytes through
+    (correctly labeled or not) can still fail to load. Re-encoding to PNG
+    (when alpha is needed) or JPEG sidesteps all of that."""
     try:
         import base64
         import io
 
         from PIL import Image
 
-        fmt = Image.open(io.BytesIO(base64.b64decode(b64))).format
-        if fmt:
-            mime = f"image/{fmt.lower()}"
-    except Exception:
-        pass
-    return f"data:{mime};base64,{b64}"
+        img = Image.open(io.BytesIO(base64.b64decode(b64)))
+        img.load()
+
+        buf = io.BytesIO()
+        if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+            img.convert("RGBA").save(buf, format="PNG")
+            mime = "image/png"
+        else:
+            img.convert("RGB").save(buf, format="JPEG", quality=92)
+            mime = "image/jpeg"
+        b64 = base64.b64encode(buf.getvalue()).decode("utf-8")
+        return f"data:{mime};base64,{b64}"
+    except Exception as exc:
+        log.warning(f"Failed to re-encode image for openai engine; sending as-is: {exc}")
+        return f"data:image/jpeg;base64,{b64}"
 
 
 def _openai_response_format(schema: dict | None, level: int) -> dict | None:
