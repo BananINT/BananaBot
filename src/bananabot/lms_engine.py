@@ -193,10 +193,20 @@ async def generate_lms_response(
                     raise
 
             else:
-                # Standard respond_stream for non-tool requests
+                # Standard respond_stream for non-tool requests.
+                # `response_format` arrives as the engine-agnostic
+                # {"name": ..., "schema": ...} shape; translate it to the
+                # lmstudio SDK's own {"type": "json", "jsonSchema": ...} form.
+                lms_response_format = None
+                if response_format:
+                    lms_response_format = {
+                        "type": "json",
+                        "jsonSchema": response_format.get("schema", response_format),
+                    }
+
                 prediction_stream = await model_handle.respond_stream(
                     chat,
-                    response_format=response_format,
+                    response_format=lms_response_format,
                     config={"contextLength": config.context_length},
                 )
 

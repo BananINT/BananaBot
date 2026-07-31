@@ -8,7 +8,7 @@ import asyncio
 import inspect
 import json
 import time
-from typing import Any, Awaitable, Callable, Optional
+from typing import Annotated, Any, Awaitable, Callable, Optional, get_args, get_origin, get_type_hints
 
 from openai import AsyncOpenAI, BadRequestError
 
@@ -40,10 +40,122 @@ def _context_length_exceeded(exc: BadRequestError) -> bool:
     return "context" in msg and ("exceed" in msg or "too long" in msg or "too many tokens" in msg)
 
 
+def _response_format_unsupported(exc: BadRequestError) -> bool:
+    """True if the backend rejected the request because of the
+    response_format field itself (e.g. an older llama.cpp server that only
+    accepts "text"/"json_object" and not "json_schema")."""
+    body = getattr(exc, "body", None) or {}
+    error = body.get("error", {}) if isinstance(body, dict) else {}
+    if error.get("param") == "response_format":
+        return True
+    msg = str(exc).lower()
+    return "response_format" in msg
+
+
+def _openai_response_format(schema: dict | None, level: int) -> dict | None:
+    """Build the OpenAI-shaped response_format for a given degrade level.
+
+    `schema` is the engine-agnostic {"name": ..., "schema": ...} shape used
+    across the codebase (see cogs/tldr.py). Level 2 asks for a fully
+    constrained json_schema, level 1 falls back to a plain json_object (no
+    schema — some OpenAI-compatible servers, e.g. older llama.cpp builds,
+    reject the "json_schema" type), and level 0 disables structured output
+    entirely.
+    """
+    if not schema or level <= 0:
+        return None
+    if level == 1:
+        return {"type": "json_object"}
+    return {
+        "type": "json_schema",
+        "json_schema": {
+            "name": schema.get("name", "response"),
+            "schema": schema.get("schema", schema),
+            "strict": False,
+        },
+    }
+
+
+_TYPE_TO_JSON_TYPE = {
+    int: "integer",
+    float: "number",
+    bool: "boolean",
+    str: "string",
+    list: "array",
+    dict: "object",
+}
+
+
+def _json_schema_for_annotation(annotation: Any) -> dict[str, Any]:
+    """Best-effort mapping from a Python type annotation to a JSON Schema
+    fragment. Handles bare types plus simple generics like list[str], and
+    always fills "items" for arrays — some backends reject an "array" schema
+    that's missing it."""
+    origin = get_origin(annotation)
+    base = origin if origin in (list, dict) else annotation
+
+    json_type = _TYPE_TO_JSON_TYPE.get(base, "string")
+    schema: dict[str, Any] = {"type": json_type}
+
+    if json_type == "array":
+        args = get_args(annotation)
+        schema["items"] = _json_schema_for_annotation(args[0]) if args else {"type": "string"}
+
+    return schema
+
+
+def _parse_docstring_args(doc: str) -> dict[str, str]:
+    """Best-effort extraction of per-parameter descriptions from a
+    Google-style "Args:" docstring section — the convention used across
+    bananabot/tools/*.py. `inspect.getdoc` dedents the docstring first, so
+    "Args:"/"Returns:" sit at column 0 and each parameter line is indented
+    one level under it."""
+    descriptions: dict[str, str] = {}
+    in_args = False
+    current: str | None = None
+    for line in doc.splitlines():
+        if not in_args:
+            if line.strip() == "Args:":
+                in_args = True
+            continue
+        if not line.strip():
+            continue
+        if not line[:1].isspace():
+            break  # left the Args: section (e.g. hit "Returns:")
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if indent <= 4 and ":" in stripped:
+            param_name, _, text = stripped.partition(":")
+            param_name = param_name.strip()
+            if param_name.isidentifier():
+                current = param_name
+                descriptions[current] = text.strip()
+                continue
+        if current:
+            descriptions[current] = f"{descriptions[current]} {stripped}".strip()
+    return descriptions
+
+
 def func_to_openai_tool(func: Callable) -> dict[str, Any]:
     """Convert a Python function into an OpenAI function tool definition."""
+    # MCP tools carry their original JSON Schema (see mcp_client.wrap_mcp_tool)
+    # — use it directly rather than re-deriving one from the reconstructed
+    # Python signature below, which can't represent "items"/"enum" precisely.
+    raw_schema = getattr(func, "__tool_json_schema__", None)
+    if raw_schema:
+        return {
+            "type": "function",
+            "function": {
+                "name": raw_schema.get("name", getattr(func, "__name__", "tool")),
+                "description": raw_schema.get("description", ""),
+                "parameters": raw_schema.get("parameters") or {"type": "object", "properties": {}},
+            },
+        }
+
     name = getattr(func, "__name__", "tool")
-    description = inspect.getdoc(func) or f"Tool: {name}"
+    doc = inspect.getdoc(func) or ""
+    description = doc or f"Tool: {name}"
+    arg_descriptions = _parse_docstring_args(doc)
 
     # Check if signature was attached (e.g. for MCP tools or custom wrapped tools)
     sig = getattr(func, "__signature__", None)
@@ -53,6 +165,11 @@ def func_to_openai_tool(func: Callable) -> dict[str, Any]:
         except Exception:
             sig = None
 
+    try:
+        type_hints = get_type_hints(func, include_extras=True)
+    except Exception:
+        type_hints = {}
+
     properties: dict[str, Any] = {}
     required: list[str] = []
 
@@ -61,22 +178,20 @@ def func_to_openai_tool(func: Callable) -> dict[str, Any]:
             if param_name in ("self", "cls"):
                 continue
 
-            param_type = "string"
-            if param.annotation is int:
-                param_type = "integer"
-            elif param.annotation is float:
-                param_type = "number"
-            elif param.annotation is bool:
-                param_type = "boolean"
-            elif param.annotation is list:
-                param_type = "array"
-            elif param.annotation is dict:
-                param_type = "object"
+            annotation = type_hints.get(param_name, param.annotation)
+            annotated_desc = None
+            if get_origin(annotation) is Annotated:
+                args = get_args(annotation)
+                annotation = args[0]
+                annotated_desc = next((m for m in args[1:] if isinstance(m, str)), None)
 
-            properties[param_name] = {
-                "type": param_type,
-                "description": f"Parameter {param_name}",
-            }
+            prop = _json_schema_for_annotation(annotation)
+            prop["description"] = (
+                annotated_desc
+                or arg_descriptions.get(param_name)
+                or f"Parameter {param_name}"
+            )
+            properties[param_name] = prop
 
             if param.default == inspect.Parameter.empty:
                 required.append(param_name)
@@ -188,6 +303,7 @@ async def generate_openai_response(
     max_rounds = 5
     round_count = 0
     tools_supported = True
+    format_level = 2 if response_format else 0
 
     while round_count < max_rounds:
         round_count += 1
@@ -198,8 +314,9 @@ async def generate_openai_response(
         }
         if openai_tools and tools_supported:
             kwargs["tools"] = openai_tools
-        if response_format:
-            kwargs["response_format"] = response_format
+        request_format = _openai_response_format(response_format, format_level)
+        if request_format:
+            kwargs["response_format"] = request_format
 
         stream = None
         while stream is None:
@@ -210,6 +327,18 @@ async def generate_openai_response(
                     log.warning(f"Model {model_id} doesn't support tool calling; retrying without tools.")
                     tools_supported = False
                     kwargs.pop("tools")
+                    continue
+                if "response_format" in kwargs and _response_format_unsupported(exc):
+                    format_level -= 1
+                    log.warning(
+                        f"Model {model_id} rejected response_format {kwargs['response_format']!r}; "
+                        f"downgrading to level {format_level}."
+                    )
+                    downgraded = _openai_response_format(response_format, format_level)
+                    if downgraded:
+                        kwargs["response_format"] = downgraded
+                    else:
+                        kwargs.pop("response_format")
                     continue
                 # Keep the system prompt (index 0) and the most recent message
                 # (the actual request); drop the oldest context message first.

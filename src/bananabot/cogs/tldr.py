@@ -16,9 +16,14 @@ from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
+# Engine-agnostic schema: {"name": ..., "schema": <JSON schema>}. Each
+# inference engine (lms_engine.py / openai_client.py) translates this into
+# whatever shape its own API expects — don't hardcode a backend-specific
+# response_format here, that's how the "json" vs "json_object"/"json_schema"
+# mismatch bug happened before.
 TLDR_JSON_SCHEMA = {
-    "type": "json",
-    "jsonSchema": {
+    "name": "tldr_summary",
+    "schema": {
         "type": "object",
         "properties": {
             "summary": {

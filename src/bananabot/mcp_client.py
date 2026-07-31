@@ -11,7 +11,7 @@ import os
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from inspect import Parameter, Signature
-from typing import Any, Callable, Dict, List, Optional
+from typing import Annotated, Any, Callable, Dict, List, Optional
 
 from mcp import ClientSession, StdioServerParameters
 
@@ -189,7 +189,7 @@ def wrap_mcp_tool(unique_name: str, mcp_tool_obj: Any) -> Callable:
         if schema.get("type") == "object":
             properties = schema.get("properties", {})
             required = schema.get("required", [])
-            
+
             parameters = []
             for param_name, param_info in properties.items():
                 # Map JSON Schema types to Python types
@@ -208,22 +208,43 @@ def wrap_mcp_tool(unique_name: str, mcp_tool_obj: Any) -> Callable:
                 elif json_type == "object":
                     py_type = dict
 
+                # Carry the MCP server's own description (and enum values,
+                # since a bare Python type can't express those) through as
+                # Annotated metadata, so tool-calling engines that read it
+                # (see openai_client.func_to_openai_tool) don't fall back to
+                # a generic "Parameter {name}" description.
+                desc = param_info.get("description", "")
+                if "enum" in param_info:
+                    enum_text = f"One of: {', '.join(str(v) for v in param_info['enum'])}."
+                    desc = f"{desc} {enum_text}".strip()
+                annotation = Annotated[py_type, desc] if desc else py_type
+
                 default = Parameter.empty if param_name in required else None
-                
+
                 parameters.append(
                     Parameter(
                         name=param_name,
                         kind=Parameter.KEYWORD_ONLY, # MCP tools usually expect named args
                         default=default,
-                        annotation=py_type
+                        annotation=annotation
                     )
                 )
-            
+
             wrapper.__signature__ = Signature(parameters)
             # Also set __annotations__ for older tools that might check it directly
             wrapper.__annotations__ = {p.name: p.annotation for p in parameters}
             wrapper.__annotations__["return"] = str
-            
+
+            # Preserve the exact JSON Schema too, so OpenAI-compatible
+            # backends get precise "items"/"enum" info instead of a lossy
+            # reconstruction from the Python signature above (which can't
+            # represent e.g. array item types or enum constraints).
+            wrapper.__tool_json_schema__ = {
+                "name": unique_name,
+                "description": mcp_tool_obj.description or f"MCP tool: {unique_name}",
+                "parameters": schema,
+            }
+
     except Exception as e:
         log.warning(f"Failed to reconstruct signature for {unique_name}: {e}")
     
