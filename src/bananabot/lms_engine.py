@@ -103,13 +103,14 @@ async def generate_lms_response(
             if tools:
                 # Use act() with a queue to bridge callbacks to our streaming loop
                 queue: asyncio.Queue = asyncio.Queue()
+                pending_action = False
 
                 def on_fragment(fragment, round_idx):
                     queue.put_nowait(fragment)
 
                 def on_msg(msg):
                     # Capture tool calls and results
-                    nonlocal reasoning_flushed_len
+                    nonlocal reasoning_flushed_len, pending_action
                     try:
                         role = getattr(msg, "role", None)
                         if role == "assistant":
@@ -131,6 +132,7 @@ async def generate_lms_response(
                                             "name": getattr(call, "name", "unknown"),
                                             "args": getattr(call, "arguments", {})
                                         })
+                                        pending_action = True
                         elif role == "tool":
                             # Look for tool results
                             for result in getattr(msg, "content", []):
@@ -159,6 +161,16 @@ async def generate_lms_response(
                             # Wait for a fragment with a small timeout to check act_task status
                             fragment = await asyncio.wait_for(queue.get(), timeout=0.1)
                         except asyncio.TimeoutError:
+                            fragment = None
+
+                        if pending_action and on_update:
+                            pending_action = False
+                            try:
+                                await on_update(reply, model_id, "acting")
+                            except Exception:
+                                pass
+
+                        if fragment is None:
                             continue
 
                         if time.monotonic() - start_time > config.response_timeout_seconds:

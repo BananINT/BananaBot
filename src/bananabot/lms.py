@@ -176,13 +176,16 @@ async def run_managed_request(
         if typing_task is None:
             typing_task = asyncio.create_task(_keep_typing(channel))
 
+        from bananabot.helpers import thinking_status
+
         if state == "thinking":
-            from bananabot.helpers import thinking_status
             text = thinking_status()
+        elif state == "acting":
+            text = "..."
         else:
             if not partial.strip():
                 return
-            text = partial[:1950]
+            text = f"{partial[:1900]}\n\n{thinking_status()}"
 
         async with send_lock:
             if is_interaction:
@@ -199,9 +202,9 @@ async def run_managed_request(
         if typing_task is None:
             typing_task = asyncio.create_task(_keep_typing(channel))
 
-        if state == "thinking":
-            # Custom callbacks (embed-based cogs) don't render a thinking
-            # placeholder — only the plain-text default reply does.
+        if state in ("thinking", "acting"):
+            # Custom callbacks (embed-based cogs) don't render a thinking /
+            # acting placeholder — only the plain-text default reply does.
             if on_update_callback is None:
                 await default_on_update(partial, model, state)
             return

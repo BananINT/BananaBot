@@ -475,6 +475,12 @@ async def generate_openai_response(
                 tool_events.append({"type": "thinking", "content": new_reasoning})
                 reasoning_flushed_len = len(reasoning)
 
+            if on_update:
+                try:
+                    await on_update(reply, model_id, "acting")
+                except Exception:
+                    pass
+
             for tc_data in current_tool_calls.values():
                 tool_id = tc_data["id"]
                 fn_name = tc_data["name"]
