@@ -4,6 +4,7 @@ helpers.py — Stateless utility functions shared across cogs.
 from __future__ import annotations
 
 import re
+import time
 import aiohttp
 import asyncio
 import discord
@@ -367,17 +368,13 @@ THINKING_WORDS = [
 THINKING_EMOJIS = ["✢", "✳", "✻", "✽", "❀", "✿", "❃", "✦"]
 
 
-def thinking_status(partial_reasoning: str = "") -> str:
-    """A live "model is thinking" status line: a randomly picked flower/star
-    frame + gerund (Claude Code style), followed by the reasoning streamed
-    so far. Refreshed every time this is called (the caller is already
-    throttled between live-update calls)."""
-    import random
-    text = f"{random.choice(THINKING_EMOJIS)} {random.choice(THINKING_WORDS)}:"
-    partial_reasoning = partial_reasoning.strip()
-    if partial_reasoning:
-        text += f" {partial_reasoning}"
-    return text[:1950]
+def thinking_status() -> str:
+    """A live "model is thinking" status line: a blooming star/flower frame
+    + gerund (Claude Code style). The frame cycles faster than the word."""
+    now = time.monotonic()
+    emoji = THINKING_EMOJIS[int(now / 2.5) % len(THINKING_EMOJIS)]
+    word = THINKING_WORDS[int(now / 9.0) % len(THINKING_WORDS)]
+    return f"{emoji} {word}:"
 
 
 # ── Footer helpers ────────────────────────────────────────────────────────────
