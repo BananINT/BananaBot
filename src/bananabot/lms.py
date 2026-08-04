@@ -197,6 +197,24 @@ async def run_managed_request(
         else:
             sent_messages.append(await target.channel.send(text))
 
+    async def _mark_cancelled_message() -> None:
+        """Replace the frozen thinking/acting/partial-reply status on the
+        last live message with a visible cancellation marker, instead of
+        leaving it stuck exactly where /ftg caught it (possibly one of
+        several paginated messages)."""
+        try:
+            async with send_lock:
+                if not sent_messages:
+                    return
+                last = sent_messages[-1]
+                marker = "\n\n🗑️ *Cancelled.*"
+                current = last.content or ""
+                if len(current) + len(marker) > 2000:
+                    current = current[: 2000 - len(marker)]
+                await last.edit(content=current + marker)
+        except Exception:
+            pass
+
     async def default_on_update(partial: str, model: str, state: str) -> None:
         nonlocal committed_len
 
@@ -329,8 +347,21 @@ async def run_managed_request(
                 except Exception as e:
                     log.warning(f"Failed to create thinking/tool log thread: {e}")
 
+    except asyncio.CancelledError:
+        # asyncio.CancelledError is a BaseException, not an Exception, so it
+        # never reaches the `except Exception` below — /ftg's `op.task.cancel()`
+        # fallback (used whenever the engine doesn't expose a stream to cancel
+        # directly: the openai engine entirely, and LM Studio's tool-calling
+        # path) raises exactly this. Without this handler, cancelling one of
+        # those requests sent no cancellation DM and left the live message(s)
+        # frozen on their last thinking/acting/partial-reply state forever.
+        if op and op.aborted_by_id:
+            await _mark_cancelled_message()
+            await send_cancellation_dms(bot, op, channel)
+        raise
     except Exception as err:
         if is_abort_error(err) and op and op.aborted_by_id:
+            await _mark_cancelled_message()
             await send_cancellation_dms(bot, op, channel)
         else:
             log.error(f"Error in managed request: {err}")
