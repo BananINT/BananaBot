@@ -296,7 +296,11 @@ async def run_managed_request(
             # anything before `committed_len` is already final on Discord.
             remaining = reply[committed_len:]
             tail_text = remaining + footer
-            if committed_len == 0 and formatted_tools:
+            if formatted_tools:
+                # Ideally this leads the whole reply, but once streaming has
+                # already committed earlier chunks to sent messages (committed_len > 0)
+                # there's no way to retroactively prepend it there — so it
+                # rides with the tail instead of being silently dropped.
                 tail_text = formatted_tools + tail_text
 
             async with send_lock:

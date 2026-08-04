@@ -285,8 +285,17 @@ async def generate_lms_response(
                 active_ops[channel_id].stream = None
             raise
         except Exception as exc:
-            if attempt == max_attempts:
-                log.error(f"Generation failed after {max_attempts} attempts: {exc}")
+            # Once any content has already been streamed to the user (via
+            # on_update, which lms.py has used to commit live Discord message
+            # edits — possibly across several paginated messages), silently
+            # restarting the attempt would reset `reply`/`reasoning` to ""
+            # here while lms.py's `committed_len` (an offset into the *old*
+            # attempt's text) stays put, desyncing the two and leaving stale
+            # committed messages on screen. Only retry transparently while
+            # nothing has been shown yet; otherwise surface the failure.
+            already_streamed = bool(reply.strip() or reasoning.strip() or tool_events)
+            if attempt == max_attempts or already_streamed:
+                log.error(f"Generation failed after {attempt} attempt(s): {exc}")
                 raise
             log.warning(f"Attempt {attempt} failed: {exc}. Retrying...")
             await asyncio.sleep(backoff)
