@@ -62,7 +62,13 @@ class TranslateCog(commands.Cog):
             )
 
             async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
-                desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
+                from bananabot.helpers import thinking_status
+                if state == "thinking":
+                    desc = thinking_status()
+                elif state == "acting":
+                    desc = "..."
+                else:
+                    desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
 
                 embed = (
                     discord.Embed(color=0x4CAF50, title=f"🌐 Translation → {to_lang}")

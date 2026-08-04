@@ -131,10 +131,15 @@ class ReactionsCog(commands.Cog):
         requester_name: str,
     ) -> None:
         async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
-            if not partial.strip():
+            from bananabot.helpers import thinking_status
+            if state == "thinking":
+                text = thinking_status()
+            elif state == "acting":
+                text = "..."
+            elif not partial.strip():
                 return sent
-            
-            text = partial[:1950]
+            else:
+                text = partial[:1950]
 
             if sent is None:
                 return await message.reply(text)
@@ -171,10 +176,16 @@ class ReactionsCog(commands.Cog):
         requester_name: str,
     ) -> None:
         async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
-            desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
+            from bananabot.helpers import thinking_status
+            if state == "thinking":
+                desc = thinking_status()
+            elif state == "acting":
+                desc = "..."
+            else:
+                desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
 
             embed = discord.Embed(
-                color=0x2196F3, 
+                color=0x2196F3,
                 title="📝 Message Summary",
                 description=desc
             )

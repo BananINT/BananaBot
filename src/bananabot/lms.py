@@ -263,13 +263,10 @@ async def run_managed_request(
         if typing_task is None:
             typing_task = asyncio.create_task(_keep_typing(channel))
 
-        if state in ("thinking", "acting"):
-            # Custom callbacks (embed-based cogs) don't render a thinking /
-            # acting placeholder — only the plain-text default reply does.
-            if on_update_callback is None:
-                await default_on_update(partial, model, state)
-            return
-
+        # Custom callbacks (embed-based cogs) get "thinking"/"acting" too,
+        # same as the plain-text default — they already receive `state` and
+        # can render their own indicator. `partial` is `reasoning` (not the
+        # reply-so-far) while state == "thinking", same as the default path.
         if on_update_callback:
             sent_message = await on_update_callback(partial, model, state, sent_message)
         else:

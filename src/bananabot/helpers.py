@@ -321,59 +321,42 @@ def format_thinking_trace(events: list[dict] | None) -> str:
 # ── Thinking indicator ────────────────────────────────────────────────────────
 
 THINKING_WORDS = [
-    "Accomplishing", "Actioning", "Actualizing", "Architecting", "Baking",
-    "Beaming", "Beboppin'", "Befuddling", "Billowing", "Blanching",
-    "Bloviating", "Boogieing", "Boondoggling", "Booping", "Bootstrapping",
-    "Brewing", "Burrowing", "Calculating", "Canoodling", "Caramelizing",
-    "Cascading", "Catapulting", "Cerebrating", "Channeling", "Channelling",
-    "Choreographing", "Churning", "Clauding", "Coalescing", "Cogitating",
-    "Combobulating", "Composing", "Computing", "Concocting", "Considering",
-    "Contemplating", "Cooking", "Crafting", "Creating", "Crunching",
-    "Crystallizing", "Cultivating", "Deciphering", "Deliberating",
-    "Determining", "Dilly-dallying", "Discombobulating", "Doing", "Doodling",
-    "Drizzling", "Ebbing", "Effecting", "Elucidating", "Embellishing",
-    "Enchanting", "Envisioning", "Evaporating", "Fermenting",
-    "Fiddle-faddling", "Finagling", "Flambeing", "Flibbertigibbeting",
-    "Flowing", "Flummoxing", "Fluttering", "Forging", "Forming",
-    "Frolicking", "Frosting", "Gallivanting", "Galloping", "Garnishing",
-    "Generating", "Germinating", "Gitifying", "Grooving", "Gusting",
-    "Harmonizing", "Hashing", "Hatching", "Herding", "Honking",
-    "Hullaballooing", "Hyperspacing", "Ideating", "Imagining", "Improvising",
-    "Incubating", "Inferring", "Infusing", "Ionizing", "Jitterbugging",
-    "Julienning", "Kneading", "Leavening", "Levitating", "Lollygagging",
-    "Manifesting", "Marinating", "Meandering", "Metamorphosing", "Misting",
-    "Moonwalking", "Moseying", "Mulling", "Mustering", "Musing",
-    "Nebulizing", "Nesting", "Newspapering", "Noodling", "Nucleating",
-    "Orbiting", "Orchestrating", "Osmosing", "Perambulating", "Percolating",
-    "Perusing", "Philosophising", "Photosynthesizing", "Pollinating",
-    "Pondering", "Pontificating", "Pouncing", "Precipitating",
-    "Prestidigitating", "Processing", "Proofing", "Propagating",
-    "Puttering", "Puzzling", "Quantumizing", "Razzle-dazzling",
-    "Razzmatazzing", "Recombobulating", "Reticulating", "Roosting",
-    "Ruminating", "Sauteing", "Scampering", "Schlepping", "Scurrying",
-    "Seasoning", "Shenaniganing", "Shimmying", "Simmering", "Skedaddling",
-    "Sketching", "Slithering", "Smooshing", "Sock-hopping", "Spelunking",
-    "Spinning", "Sprouting", "Stewing", "Sublimating", "Swirling",
-    "Swooping", "Symbioting", "Synthesizing", "Tempering", "Thinking",
-    "Thundering", "Tinkering", "Tomfoolering", "Topsy-turvying",
-    "Transfiguring", "Transmuting", "Twisting", "Undulating", "Unfurling",
-    "Unravelling", "Vibing", "Waddling", "Wandering", "Warping",
-    "Whatchamacalliting", "Whirlpooling", "Whirring", "Whisking",
-    "Wibbling", "Working", "Wrangling", "Zesting", "Zigzagging",
+    "Peeling", "Unpeeling", "Ripening", "Overripening", "Bruising",
+    "Spotting", "Freckling", "Browning", "Yellowing", "Mashing",
+    "Mushing", "Squishing", "Pulping", "Puréeing", "Blending",
+    "Smoothie-ing", "Slicing", "Dicing", "Bunching", "Splitting",
+    "Husking", "Zesting", "Caramelizing", "Flambéing", "Baking",
+    "Frying", "Bread-ing", "Chip-ing", "Dehydrating", "Freezing",
+    "Fermenting", "Distilling", "Composting", "Sprouting", "Harvesting",
+    "Foraging", "Vine-swinging", "Jungle-swinging", "Tree-climbing",
+    "Canopy-hopping", "Rainforest-romping", "Palm-swaying", "Tropicalizing",
+    "Island-hopping", "Reef-diving", "Equator-crossing", "Monkeying",
+    "Ape-ing", "Chimping", "Gorilla-ing", "Baboon-ing", "Troop-gathering",
+    "Barrel-rolling", "Peel-slipping", "Pratfalling", "Clowning",
+    "Going-bananas", "Bananas-going", "Bonkers-going", "Unhinging",
+    "Chaos-summoning", "Potassium-boosting", "Electrolyte-replenishing",
+    "Snack-prepping", "Lunchbox-packing", "Bunch-hoarding", "Stockpiling",
+    "Rotting", "Fossilizing", "Curving", "Freckle-counting",
+    "Ripeness-checking", "Machete-swinging", "Safari-ing",
+    "Trellis-climbing", "Photosynthesizing", "Pollinating", "Sap-drizzling",
+    "Nectar-sipping", "Pith-peeling", "Bunch-splitting", "Cluster-forming",
+    "Stem-snapping", "Leaf-rustling", "Banana-boating", "Sundae-topping",
+    "Split-assembling",
 ]
 
 
-# Blooming star/flower frames, cycled alongside the word — similar in spirit
-# to Claude Code's CLI spinner.
-THINKING_EMOJIS = ["✢", "✳", "✻", "✽", "❀", "✿", "❃", "✦"]
+# Banana/monkey/tropical frames, cycled alongside the word — same spinner
+# structure as Claude Code's CLI, just reskinned for BananaBot.
+THINKING_EMOJIS = ["🍌", "🐒", "🙈", "🙉", "🙊", "🌴", "🍃", "💛"]
 
 
 def thinking_status() -> str:
-    """A live "model is thinking" status line: a blooming star/flower frame
-    + gerund (Claude Code style). The frame cycles 3x for every word change."""
+    """A live "model is thinking" status line: a banana/monkey/tropical
+    frame + gerund. The frame cycles 3x for every word change; both cycle
+    faster than a plain 1-frame-per-second spinner so it reads as more alive."""
     now = time.monotonic()
-    emoji = THINKING_EMOJIS[int(now / 1.0) % len(THINKING_EMOJIS)]
-    word = THINKING_WORDS[int(now / 3.0) % len(THINKING_WORDS)]
+    emoji = THINKING_EMOJIS[int(now / 0.5) % len(THINKING_EMOJIS)]
+    word = THINKING_WORDS[int(now / 1.5) % len(THINKING_WORDS)]
     return f"{emoji} {word}."
 
 

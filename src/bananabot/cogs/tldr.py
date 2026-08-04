@@ -101,11 +101,16 @@ class TldrCog(commands.Cog):
             )
 
             async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
-                if partial.strip().startswith("{"):
+                from bananabot.helpers import thinking_status
+                if state == "thinking":
+                    desc = thinking_status()
+                elif state == "acting":
+                    desc = "..."
+                elif partial.strip().startswith("{"):
                     desc = f"```json\n{ensure_closed_markdown(partial[:4000])}\n```"
                 else:
                     desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
-                
+
                 embed = discord.Embed(
                     color=0x2196F3, 
                     title=f"📋 TL;DR — Last {len(msgs)} messages",
