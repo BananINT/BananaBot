@@ -1,27 +1,40 @@
 # 🍌 BananaBot
 
-Discord AI bot powered by **LM Studio** — Python rewrite using the official `lmstudio-python` SDK.
+Discord AI bot backed by a local (or self-hosted) LLM. Talks to either the native
+**LM Studio** SDK or any **OpenAI-compatible** REST endpoint (LM Studio's own
+server, Unsloth Studio, Ollama, vLLM, OpenRouter, DeepSeek, real OpenAI, …) —
+pick one via `INFERENCE_ENGINE`.
 
 ## Features
 
 | Feature | Detail |
 |---|---|
-| `/ask` | Ask anything. Streams partial responses live. Dynamic model choice from loaded models. |
-| `/tldr` | Summarize last N channel messages. Streaming embed. |
+| `/ask` | Ask anything. Streams partial responses live, paginating into new messages as a reply grows. Dynamic model choice from loaded models. Tool-calling (built-in tools + MCP) when enabled. |
+| `/tldr` | Summarize last N channel messages into a structured embed (summary / action items / key decisions). |
 | `/translate` | Translate text to any language. Streaming embed. |
-| `/models` | List all models currently loaded in LM Studio. |
-| `/ftg` | Forget This Garbage — cancel an in-progress generation. |
+| `/knowledge add/search/forget/stats` | Long-term RAG knowledge base (sqlite-vec), searchable by the bot's tools and by admins directly. |
+| `/status` | Model availability, loaded/available model lists, vision capability. |
+| `/admin load/unload` | Admin-only: load or unload a model at runtime. No model is ever loaded automatically. |
+| `/models` | List all available models on the inference server. |
+| `/ftg` | Forget This Garbage — cancel an in-progress generation for the channel. |
 | `/help` | Show all commands. |
 | `@mention` / DM | Chat publicly by mentioning BananaBot or sliding into its DMs. |
 | 🍌 Reaction | Chaotic banana-themed roast of any message. |
 | 📝 Reaction | Concise summary of any message. |
 
+While generating, the bot shows a live "thinking" indicator (animated spinner +
+gerund, e.g. "✢ Pondering."), an "acting" placeholder during tool calls, and
+streams the reply live — splitting into additional messages instead of
+freezing if it grows past Discord's length limit. Reasoning traces and tool
+call logs are posted to a thread on the reply when enabled.
+
 ## Requirements
 
 - Python 3.11+
 - [uv](https://docs.astral.sh/uv/) — `pip install uv`
-- [LM Studio](https://lmstudio.ai) running locally with **Local Server** enabled (Settings → Local Server → Start)
-- At least one model loaded in LM Studio
+- A running inference backend — either [LM Studio](https://lmstudio.ai) with
+  **Local Server** enabled, or any OpenAI-compatible server — with at least
+  one model available
 
 ## Setup
 
@@ -40,37 +53,62 @@ uv sync
 uv run bananabot
 ```
 
+No model is loaded automatically — an admin (`ADMIN_USER_ID`) runs `/admin load`
+once the bot is up.
+
 ## Configuration (`.env`)
+
+See `.env.example` for the full annotated list with defaults. Highlights:
 
 | Variable | Required | Default | Description |
 |---|---|---|---|
 | `DISCORD_TOKEN` | ✅ | — | Bot token from Discord Developer Portal |
-| `LMS_HOST` | | `localhost:1234` | LM Studio local server URL |
-| `FAST_MODEL` | | — | Model identifier for simple/fast queries |
-| `SMART_MODEL` | | — | Model identifier for complex/vision queries |
-| `FAST_CTX` | | `4096` | Context window for fast model |
-| `SMART_CTX` | | `8192` | Context window for smart model |
-| `SYSTEM_PROMPT` | | (built-in) | Main bot persona |
-| `TLDR_PROMPT` | | (built-in) | Prompt for /tldr |
-| `TRANSLATE_PROMPT` | | (built-in) | Prompt for /translate |
-| `BANANA_REACTION_PROMPT` | | (built-in) | Prompt for 🍌 reactions |
-| `SUMMARY_REACTION_PROMPT` | | (built-in) | Prompt for 📝 reactions |
-| `LOAD_CHAT_CONTEXT` | | `true` | Load recent messages as context |
-| `RESPONSE_TIMEOUT_MINUTES` | | `1` | Hard cut-off for streaming |
+| `ADMIN_USER_ID` | ✅ | — | Discord user ID allowed to `/admin load`/`unload` |
+| `SYSTEM_PROMPT` / `TLDR_PROMPT` / `TRANSLATE_PROMPT` / `BANANA_REACTION_PROMPT` / `SUMMARY_REACTION_PROMPT` | ✅ | — | Prompts for each feature |
+| `INFERENCE_ENGINE` | | `openai` | `lms` (native LM Studio SDK) or `openai` (OpenAI-compatible REST) |
+| `INFERENCE_HOST` | | `localhost:1234` | `host:port` of the inference server |
+| `INFERENCE_SCHEME` | | `http` | `http`/`https`, used for the openai-engine base URL |
+| `INFERENCE_API_KEY` | | `lm-studio` | Bearer token, only used by the `openai` engine |
+| `EMBEDDING_MODEL` | | `nomic-embed-text-v1.5` | Embedding model for `/knowledge`, served from `INFERENCE_HOST` |
+| `RAG_DB_PATH` | | `data/rag/knowledge.db` | Local sqlite-vec knowledge store path |
+| `CONTEXT_LENGTH` | | `16384` | Default context length used when a model is loaded |
+| `LOAD_CHAT_CONTEXT` | | `true` | Load recent channel messages as context |
+| `ENABLE_TOOLS` | | `true` | Give the model tool-calling access (built-in tools + MCP) |
+| `ENABLE_MCP` | | `true` | Include MCP server tools specifically (only matters if `ENABLE_TOOLS=true`) |
+| `SHOW_THINKING` | | `true` | Post the reasoning/tool-call trace to a thread once generation finishes |
+| `RESPONSE_TIMEOUT_MINUTES` | | `5` | Hard cut-off for streaming responses |
+| `MAX_PARALLEL_REQUESTS` | | `1` | Max parallel requests globally before queuing |
+| `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | | `5` / `60` | Per-user sliding-window rate limit |
+| `LOG_LEVEL` | | `INFO` | `DEBUG`/`INFO`/`WARNING`/`ERROR` |
+
+MCP servers are configured separately in `mcp_servers.json` (see
+`mcp_servers.json.example`).
 
 ## Project Structure
 
 ```
 src/bananabot/
-├── main.py          # Entry point
-├── config.py        # Typed .env loader
-├── lms.py           # LM Studio async wrapper + model routing
-├── helpers.py       # Shared utilities (split, markdown, footers)
+├── main.py            # Entry point
+├── config.py          # Typed .env loader
+├── engines.py          # Pluggable inference-engine abstraction (lms / openai)
+├── lms.py              # Request orchestration: queuing, live-message lifecycle, cancellation
+├── lms_engine.py        # LM Studio SDK-specific streaming generation
+├── openai_client.py     # OpenAI-compatible REST streaming generation + tool schema conversion
+├── model_state.py       # Runtime active-model / vision-capability tracking
+├── mcp_client.py         # MCP server integration (SSE, auto-reconnect, tool wrapping)
+├── rag.py                # sqlite-vec knowledge base for /knowledge
+├── rate_limiter.py       # Per-user sliding-window rate limiting
+├── permissions.py        # Admin check
+├── helpers.py            # Shared utilities (message splitting, markdown, footers, thinking indicator)
+├── tools/                # Built-in tool-calling functions (math, time, web, knowledge, funny)
 └── cogs/
-    ├── ask.py       # /ask + @mention + DM
-    ├── tldr.py      # /tldr
-    ├── translate.py # /translate
-    ├── reactions.py # 🍌 📝
-    ├── ftg.py       # /ftg cancel
-    └── help.py      # /help + /models
+    ├── ask.py            # /ask + @mention + DM
+    ├── tldr.py           # /tldr
+    ├── translate.py      # /translate
+    ├── knowledge.py       # /knowledge add/search/forget/stats
+    ├── status.py          # /status
+    ├── admin.py           # /admin load/unload
+    ├── reactions.py       # 🍌 📝
+    ├── ftg.py             # /ftg cancel
+    └── help.py            # /help + /models
 ```

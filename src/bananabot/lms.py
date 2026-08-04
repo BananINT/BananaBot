@@ -201,17 +201,35 @@ async def run_managed_request(
         """Replace the frozen thinking/acting/partial-reply status on the
         last live message with a visible cancellation marker, instead of
         leaving it stuck exactly where /ftg caught it (possibly one of
-        several paginated messages)."""
+        several paginated messages). Covers all three ways a live message
+        gets tracked across the codebase: the default plain-text pagination
+        list (`sent_messages`), a custom on_update_callback's own tracked
+        message (`sent_message` — e.g. cogs/reactions.py, which may be plain
+        content or an embed), and cogs like tldr/translate that never track
+        either and only ever call target.edit_original_response() directly."""
+        marker = "🗑️ *Cancelled.*"
         try:
             async with send_lock:
-                if not sent_messages:
-                    return
-                last = sent_messages[-1]
-                marker = "\n\n🗑️ *Cancelled.*"
-                current = last.content or ""
-                if len(current) + len(marker) > 2000:
-                    current = current[: 2000 - len(marker)]
-                await last.edit(content=current + marker)
+                if sent_messages:
+                    last = sent_messages[-1]
+                    full_marker = f"\n\n{marker}"
+                    current = last.content or ""
+                    if len(current) + len(full_marker) > 2000:
+                        current = current[: 2000 - len(full_marker)]
+                    await last.edit(content=current + full_marker)
+                elif sent_message is not None:
+                    full_marker = f"\n\n{marker}"
+                    current = sent_message.content or ""
+                    if len(current) + len(full_marker) > 2000:
+                        current = current[: 2000 - len(full_marker)]
+                    await sent_message.edit(content=current + full_marker)
+                elif is_interaction:
+                    # Nothing tracked locally (tldr/translate): the only
+                    # live handle is the interaction's own response, and its
+                    # embed shape is cog-specific — adding plain `content`
+                    # alongside it (embeds are left untouched when omitted)
+                    # is the only generic way to surface this.
+                    await target.edit_original_response(content=marker)
         except Exception:
             pass
 
