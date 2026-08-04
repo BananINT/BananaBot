@@ -321,43 +321,72 @@ def format_thinking_trace(events: list[dict] | None) -> str:
 # ── Thinking indicator ────────────────────────────────────────────────────────
 
 THINKING_WORDS = [
-    "Peeling", "Unpeeling", "Ripening", "Overripening", "Bruising",
-    "Spotting", "Freckling", "Browning", "Yellowing", "Mashing",
-    "Mushing", "Squishing", "Pulping", "Puréeing", "Blending",
+    # Prep / food
+    "Peeling", "Unpeeling", "A-peeling", "Appealing", "Ripening",
+    "Overripening", "Bruising", "Spotting", "Freckling", "Browning",
+    "Yellowing", "Mashing", "Mushing", "Squishing", "Blending",
     "Smoothie-ing", "Slicing", "Dicing", "Bunching", "Splitting",
-    "Husking", "Zesting", "Caramelizing", "Flambéing", "Baking",
-    "Frying", "Bread-ing", "Chip-ing", "Dehydrating", "Freezing",
-    "Fermenting", "Distilling", "Composting", "Sprouting", "Harvesting",
-    "Foraging", "Vine-swinging", "Jungle-swinging", "Tree-climbing",
-    "Canopy-hopping", "Rainforest-romping", "Palm-swaying", "Tropicalizing",
-    "Island-hopping", "Reef-diving", "Equator-crossing", "Monkeying",
-    "Ape-ing", "Chimping", "Gorilla-ing", "Baboon-ing", "Troop-gathering",
-    "Barrel-rolling", "Peel-slipping", "Pratfalling", "Clowning",
-    "Going-bananas", "Bananas-going", "Bonkers-going", "Unhinging",
-    "Chaos-summoning", "Potassium-boosting", "Electrolyte-replenishing",
-    "Snack-prepping", "Lunchbox-packing", "Bunch-hoarding", "Stockpiling",
-    "Rotting", "Fossilizing", "Curving", "Freckle-counting",
-    "Ripeness-checking", "Machete-swinging", "Safari-ing",
-    "Trellis-climbing", "Photosynthesizing", "Pollinating", "Sap-drizzling",
-    "Nectar-sipping", "Pith-peeling", "Bunch-splitting", "Cluster-forming",
-    "Stem-snapping", "Leaf-rustling", "Banana-boating", "Sundae-topping",
-    "Split-assembling",
+    "Split-decision-ing", "Caramelizing", "Flambéing",
+    # Banana/peel puns
+    "Bananating", "Bananamorphosing", "Bananalyzing", "Bananarama-ing",
+    "Bananalogueing", "Top-bananaing", "Unbananable-izing",
+    "Bananatomizing", "Bananalicious-ing", "Peel-abrating",
+    "Peel-osophizing", "Peel-grimaging",
+    # Monkey / chaos
+    "Monkeying", "Ape-ing", "Chimping", "Gorilla-ing", "Monkeyshining",
+    "Monkeydoodling", "Troop-gathering", "Gorilla-marketing",
+    "Ape-prehending", "Barrel-rolling", "Peel-slipping", "Slip-slidin'",
+    "Pratfalling", "Clowning", "Going-bananas", "Bonkers-going",
+    "Unhinging", "Chaos-summoning",
+    # Jungle / tropical
+    "Fruit-loopin'", "Junglebogglin'", "Vine-vestigating", "Vine-swinging",
+    "Tree-climbing", "Canopy-hopping", "Rainforest-romping", "Palm-swaying",
+    # Misc
+    "Potassium-boosting", "Electrolyte-replenishing", "Snack-prepping",
+    "Bunch-hoarding", "Rotting", "Machete-swinging", "Leaf-rustling",
+    "Banana-boating", "Sundae-topping",
 ]
 
 
-# Banana/monkey/tropical frames, cycled alongside the word — same spinner
-# structure as Claude Code's CLI, just reskinned for BananaBot.
-THINKING_EMOJIS = ["🍌", "🐒", "🙈", "🙉", "🙊", "🌴", "🍃", "💛"]
+# Short, internally-coherent animated "acts" — each one a shape/density
+# pulse or a two/three-way swap, so it reads as one thing breathing rather
+# than unrelated glyphs flickering. Which act plays rotates on a slow
+# bucket; which frame within it shows rotates on a fast bucket (see
+# thinking_status()).
+THINKING_ACTS: list[list[str]] = [
+    # Banana breathing
+    ["🍌", "🍌🍌", "🍌🍌🍌", "🍌🍌🍌🍌", "🍌🍌🍌", "🍌🍌"],
+    # Monkey business (matched see/hear/speak-no-evil trio)
+    ["🐒", "🙈", "🙉", "🙊", "🐒"],
+    # Monkey journey through the jungle (ping-pongs so it loops smoothly)
+    ["🐒🌴🌴🌴", "🌴🐒🌴🌴", "🌴🌴🐒🌴", "🌴🌴🌴🐒", "🌴🌴🐒🌴", "🌴🐒🌴🌴"],
+    # Bunch getting eaten — monkey's there from the start, watching its stash shrink
+    ["🐒🍌🍌🍌", "🐒🍌🍌", "🐒🍌", "🐒"],
+    # Troop gathering — same density pulse as the banana breathing, but monkeys
+    ["🐒", "🐒🐒", "🐒🐒🐒", "🐒🐒", "🐒"],
+    # Tree bearing fruit — tree anchors the frame, bananas ripen/multiply beside it
+    ["🌴🍌", "🌴🍌🍌", "🌴🍌🍌🍌", "🌴🍌🍌", "🌴🍌"],
+    # Peekaboo — a face pops out from behind the tree and ducks back
+    ["🌴", "🙈🌴", "🐒🌴", "🙈🌴", "🌴"],
+    # Breeze through the leaves — low-key filler between the busier acts
+    ["🍃", "🍃🍃", "🍃🍃🍃", "🍃🍃", "🍃"],
+]
+
+_ACT_SECONDS = 7.0
+_FRAME_SECONDS = 0.5
+_WORD_SECONDS = 1.5
 
 
 def thinking_status() -> str:
-    """A live "model is thinking" status line: a banana/monkey/tropical
-    frame + gerund. The frame cycles 3x for every word change; both cycle
-    faster than a plain 1-frame-per-second spinner so it reads as more alive."""
+    """A live "model is thinking" status line: a small banana/monkey/jungle
+    animation ("act") + gerund. Which act plays rotates slowly; which frame
+    within it shows cycles quickly, so each act reads as one thing pulsing
+    rather than a flat cycle of unrelated emoji."""
     now = time.monotonic()
-    emoji = THINKING_EMOJIS[int(now / 0.5) % len(THINKING_EMOJIS)]
-    word = THINKING_WORDS[int(now / 1.5) % len(THINKING_WORDS)]
-    return f"{emoji} {word}."
+    act = THINKING_ACTS[int(now / _ACT_SECONDS) % len(THINKING_ACTS)]
+    frame = act[int(now / _FRAME_SECONDS) % len(act)]
+    word = THINKING_WORDS[int(now / _WORD_SECONDS) % len(THINKING_WORDS)]
+    return f"{frame} {word}."
 
 
 # ── Footer helpers ────────────────────────────────────────────────────────────
