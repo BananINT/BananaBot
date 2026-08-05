@@ -177,6 +177,12 @@ async def run_managed_request(
     sent_messages: list[discord.Message] = []
     committed_len = 0
     CHUNK_LIMIT = 1900
+    # Whether a ``` code fence is still open at `committed_len` — tracked
+    # across pagination splits the same way split_message() tracks it
+    # within a single call, but incrementally, since here each chunk is
+    # locked in (sent to Discord) as soon as it's committed rather than
+    # all being sliced from the final text at once.
+    in_code_block = False
 
     async def _edit_or_create_last(text: str) -> None:
         nonlocal typing_task
@@ -234,7 +240,7 @@ async def run_managed_request(
             pass
 
     async def default_on_update(partial: str, model: str, state: str) -> None:
-        nonlocal committed_len
+        nonlocal committed_len, in_code_block
 
         from bananabot.helpers import thinking_status
 
@@ -251,11 +257,25 @@ async def run_managed_request(
                     split_at = remaining.rfind("\n", 0, CHUNK_LIMIT)
                     if split_at <= 0:
                         split_at = CHUNK_LIMIT
-                    await _edit_or_create_last(remaining[:split_at])
+                    chunk = remaining[:split_at]
+                    # Reopen whatever fence was still open when the *previous*
+                    # chunk got locked in, and — if this chunk itself leaves
+                    # one open — close it visually so this message doesn't
+                    # bleed its code formatting into the rest of the reply.
+                    was_open = in_code_block
+                    if chunk.count("```") % 2 != 0:
+                        in_code_block = not in_code_block
+                    display = chunk
+                    if was_open:
+                        display = "```\n" + display
+                    if in_code_block:
+                        display = display + "\n```"
+                    await _edit_or_create_last(display)
                     committed_len += split_at
                     remaining = partial[committed_len:]
                     await _append_new_message("...")
-                await _edit_or_create_last(f"{remaining}\n\n{thinking_status()}")
+                tail = f"```\n{remaining}" if in_code_block else remaining
+                await _edit_or_create_last(f"{tail}\n\n{thinking_status()}")
 
     # Wrap the update callback to handle sent_message and typing
     async def wrapped_on_update(partial: str, model: str, state: str) -> None:
@@ -328,6 +348,12 @@ async def run_managed_request(
             # during streaming needs to land in the (still-live) last message;
             # anything before `committed_len` is already final on Discord.
             remaining = reply[committed_len:]
+            if in_code_block:
+                # A fence was left open in an earlier committed chunk — reopen
+                # it here so this tail renders as code again; split_message()
+                # below will pick up on it (it just counts ``` occurrences)
+                # and close/reopen correctly across any further splits.
+                remaining = f"```\n{remaining}"
             tail_text = remaining + footer
             if formatted_tools:
                 # Ideally this leads the whole reply, but once streaming has
