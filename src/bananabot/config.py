@@ -113,6 +113,20 @@ class Config:
     # ── Logging ───────────────────────────────────────────────────────────
     log_level: str  # INFO | DEBUG | WARNING | ERROR
 
+    # ── Squeeze preview (long-reply anti-spam, /ask + @mention + DM only) ──
+    # Once a live reply passes squeeze_trigger_chars, default_on_update
+    # (lms.py) switches from raw growing text to a compact per-paragraph/
+    # code-block preview. Kept equal to the pagination chunk limit (1900)
+    # by default so squeeze mode is guaranteed to activate before any raw
+    # text has been committed to a real Discord message — see lms.py.
+    squeeze_trigger_chars: int
+    # A single paragraph/code block over this size collapses to a one-line
+    # summary while squeeze mode is active; smaller ones still stream raw.
+    squeeze_unit_chars: int
+    # At finalize (squeeze mode only), a code block over this size gets
+    # saved as a file attachment instead of dumped inline.
+    squeeze_file_chars: int
+
     # ── Constants ─────────────────────────────────────────────────────────
     max_discord_embed_length: int = 1000
     reasoning_regex: str = r"(?i)<thought>([\s\S]*?)(?:</thought>|$)|(?:\[THOUGHT\]|\[REASONING\])([\s\S]*?)(?:\[/THOUGHT\]|\[/REASONING\]|$)"
@@ -156,6 +170,9 @@ def load_config() -> Config:
         max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),
         rate_limit_requests=_get_int("RATE_LIMIT_REQUESTS", 5),
         rate_limit_window_seconds=_get_int("RATE_LIMIT_WINDOW_SECONDS", 60),
+        squeeze_trigger_chars=_get_int("SQUEEZE_TRIGGER_CHARS", 1900),
+        squeeze_unit_chars=_get_int("SQUEEZE_UNIT_CHARS", 400),
+        squeeze_file_chars=_get_int("SQUEEZE_FILE_CHARS", 2000),
         log_level=_get("LOG_LEVEL", "INFO").upper(),
     )
 

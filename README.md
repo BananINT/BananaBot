@@ -9,7 +9,7 @@ pick one via `INFERENCE_ENGINE`.
 
 | Feature | Detail |
 |---|---|
-| `/ask` | Ask anything. Streams partial responses live, paginating into new messages as a reply grows. Dynamic model choice from loaded models. Tool-calling (built-in tools + MCP) when enabled. |
+| `/ask` | Ask anything. Streams partial responses live, paginating into new messages as a reply grows — past a length threshold it switches to a compact preview (long paragraphs/code blocks collapse to a one-line summary until the reply finishes) to avoid spamming the channel. Dynamic model choice from loaded models. Tool-calling (built-in tools + MCP) when enabled. |
 | `/tldr` | Summarize last N channel messages into a structured embed (summary / action items / key decisions). |
 | `/translate` | Translate text to any language. Streaming embed. |
 | `/knowledge add/search/forget/stats` | Long-term RAG knowledge base (sqlite-vec), searchable by the bot's tools and by admins directly. |
@@ -79,6 +79,7 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 | `RESPONSE_TIMEOUT_MINUTES` | | `5` | Hard cut-off for streaming responses |
 | `MAX_PARALLEL_REQUESTS` | | `1` | Max parallel requests globally before queuing |
 | `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | | `5` / `60` | Per-user sliding-window rate limit |
+| `SQUEEZE_TRIGGER_CHARS` / `SQUEEZE_UNIT_CHARS` / `SQUEEZE_FILE_CHARS` | | `1900` / `400` / `2000` | Anti-spam preview for long `/ask`/`@mention`/DM replies — reply length that triggers compact previews, per-paragraph/code-block size that collapses to one line, and code-block size that becomes a file attachment |
 | `LOG_LEVEL` | | `INFO` | `DEBUG`/`INFO`/`WARNING`/`ERROR` |
 
 MCP servers are configured separately in `mcp_servers.json` (see
