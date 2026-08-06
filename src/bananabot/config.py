@@ -109,6 +109,10 @@ class Config:
     # it takes; one that has gone quiet is what actually wedges a channel
     # (the per-channel lock is held for the whole generation).
     stream_idle_timeout_seconds: int
+    # Per tool call. Nothing else bounds tool execution — the idle timeout
+    # above only covers reading from the model — so without this a tool that
+    # never returns holds its channel's lock indefinitely.
+    tool_timeout_seconds: int
     max_parallel_requests: int
 
     # ── Rate limiting ─────────────────────────────────────────────────────
@@ -162,6 +166,7 @@ def load_config() -> Config:
         enable_mcp=_get_bool("ENABLE_MCP", True),
         show_thinking=_get_bool("SHOW_THINKING", True),
         stream_idle_timeout_seconds=_get_int("STREAM_IDLE_TIMEOUT_SECONDS", 60),
+        tool_timeout_seconds=_get_int("TOOL_TIMEOUT_SECONDS", 30),
         max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),
         rate_limit_requests=_get_int("RATE_LIMIT_REQUESTS", 5),
         rate_limit_window_seconds=_get_int("RATE_LIMIT_WINDOW_SECONDS", 60),

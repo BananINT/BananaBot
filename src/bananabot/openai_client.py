@@ -14,6 +14,7 @@ from openai import AsyncOpenAI, BadRequestError
 
 from bananabot.config import config
 from bananabot.log import get_logger
+from bananabot.tool_runner import run_tool
 
 log = get_logger(__name__)
 
@@ -572,17 +573,7 @@ async def generate_openai_response(
                     }
                 )
 
-                tool_fn = tool_map.get(fn_name)
-                if tool_fn:
-                    try:
-                        if asyncio.iscoroutinefunction(tool_fn):
-                            result_str = str(await tool_fn(**args))
-                        else:
-                            result_str = str(tool_fn(**args))
-                    except Exception as e:
-                        result_str = f"Error executing tool {fn_name}: {e}"
-                else:
-                    result_str = f"Tool {fn_name} not found."
+                result_str = await run_tool(tool_map.get(fn_name), fn_name, args)
 
                 tool_events.append(
                     {
