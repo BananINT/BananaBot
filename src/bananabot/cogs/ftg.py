@@ -7,7 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bananabot.lms import active_ops
+from bananabot.generation import active_ops
 
 
 class FtgCog(commands.Cog):

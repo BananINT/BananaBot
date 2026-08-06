@@ -9,7 +9,7 @@ from discord.ext import commands
 
 from bananabot.config import config
 from bananabot.helpers import ensure_closed_markdown, get_footer_text, lms_error_msg
-from bananabot.lms import LmsMessage, run_managed_request
+from bananabot.generation import ChatMessage, run_managed_request
 from bananabot.command_params import SHARED_DESCRIBES, pre_flight
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
@@ -96,7 +96,7 @@ class TldrCog(commands.Cog):
             await pre_flight(
                 interaction,
                 model_id=model_id,
-                messages=[LmsMessage(role="user", content=conversation)],
+                messages=[ChatMessage(role="user", content=conversation)],
                 system_prompt=config.tldr_prompt,
             )
 
@@ -104,10 +104,10 @@ class TldrCog(commands.Cog):
             thinking_act = pick_thinking_act()
 
             async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
-                if state == "thinking":
+                if state == "animation":
                     desc = thinking_status(thinking_act)
-                elif state == "acting":
-                    desc = "..."
+                elif state == "tool_call":
+                    desc = partial or "..."
                 elif partial.strip().startswith("{"):
                     desc = f"```json\n{ensure_closed_markdown(partial[:4000])}\n```"
                 else:
@@ -165,7 +165,7 @@ class TldrCog(commands.Cog):
                 bot=self.bot,
                 target=interaction,
                 system_prompt=config.tldr_prompt,
-                messages=[LmsMessage(role="user", content=conversation)],
+                messages=[ChatMessage(role="user", content=conversation)],
                 response_format=TLDR_JSON_SCHEMA,
                 on_update_callback=on_update,
                 on_finalize_callback=on_finalize,

@@ -22,7 +22,7 @@ async def health_loop(bot: discord.Client) -> None:
     """
     Periodically checks if the inference engine is reachable, and cleans up stale ActiveOps.
     """
-    from bananabot.lms import active_ops
+    from bananabot.generation import active_ops
 
     while True:
         await asyncio.sleep(60.0)

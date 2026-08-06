@@ -1,0 +1,276 @@
+# Generation flow — intended behavior
+
+## Where this lives
+
+Implemented. The engine-agnostic orchestration this document describes
+used to sit inside `lms.py`, alongside a thin API wrapper's worth of
+work; it now lives in two modules:
+
+- `generation.py` — request queuing, the `ActiveOp` registry,
+  `run_managed_request`'s lifecycle, finalize, cancellation.
+- `live_view.py` — the `LiveView`: everything about what the reply
+  *looks like* while it streams (pagination, squeezing placement,
+  snippet files, tool call summaries).
+
+`lms.py` is gone. Each backend now has exactly one thin wrapper —
+`lms_engine.py` (LM Studio SDK) and `openai_client.py`
+(OpenAI-compatible REST) — behind the `engines.py` protocol.
+
+## Scope
+
+The plain-text default reply path (`run_managed_request` → `LiveView`),
+used by `/ask`, `@mention`, and DMs. The thinking-indicator rules also
+apply to `/tldr`, `/translate`, and the 🍌/📝 reactions, which render it
+through their own embed-based `on_update` callbacks.
+
+## States
+
+Every live update carries a `state`: `"animation"` (currently named
+`"thinking"` in code — see rename note below), `"acting"`, or the
+implicit `"writing"`. This is a plain internal Python argument — the
+third positional parameter to `on_update(text, model_id, state)` —
+passed only between our own functions (engine → `wrapped_on_update` →
+`default_on_update`/cog callback). Discord never sees it; Discord only
+ever receives a content string via a plain message edit. It's not a
+formal state machine, just a flag saying what to render instead of the
+normal reply body:
+
+- **animation** — the model is emitting a separated reasoning channel,
+  and we have nothing else worth showing yet, so the thinking indicator
+  (see below) is rendered in place of the reply body. This is just a
+  waiting animation; it is not the reasoning content itself.
+- **tool_call** (currently named `"acting"` in code — see rename note
+  below) — fired once per round, only *after* that round's stream has
+  fully closed and the model's collected tool call(s) are about to be
+  executed. Rendered as a summary message (tool name + arguments), see
+  "Tool call summary" below. Not tied to reasoning — a round can call a
+  tool with no reasoning at all, or with reasoning beforehand; either
+  way this state only announces the gap between "stream done" and "now
+  running the tool." Only shows up in tool-enabled flows, which is why
+  it's rarely seen in a plain chat.
+- **writing** — normal reply content. See "Code-block squeezing" and
+  "Pagination" below.
+
+Both engines throttle updates to ~3s (animation) / ~1.5s (writing) apart.
+
+### Renames
+
+Done. The state value `"thinking"` became `"animation"` and `"acting"`
+became `"tool_call"`, everywhere they're set or compared. The unrelated
+"thinking" naming that refers to actual reasoning content —
+`tool_events` entries typed `"thinking"`, the thread trace in
+`helpers.py`, `THINKING_ACTS`/`THINKING_WORDS`/`thinking_status()` — is
+correctly named and was left alone.
+
+## Thinking indicator
+
+- One `THINKING_ACTS` entry is picked at random **once per generation**
+  (`pick_thinking_act()`) and held fixed for the entire generation — the
+  animation must never switch acts mid-generation.
+- Within that fixed act, the frame cycles every 0.5s.
+- The word (from `THINKING_WORDS`) cycles every 1.5s, independently of
+  which act is showing.
+
+## Code-block squeezing (live, "writing" state)
+
+Applies **only** to fenced code blocks. Plain text is always shown raw,
+live, and unmodified — paragraphs are never squeezed.
+
+For each code block in the accumulated reply so far:
+
+- **Closed, ≤ `SQUEEZE_CODE_CHARS` (400) chars** → shown exactly as
+  generated, real fence untouched.
+- **Still open (unterminated fence), ≤ 400 chars** → shown raw, but with
+  a synthetic closing fence appended for display, so it always renders as
+  valid markdown while it's still being written.
+- **Over 400 chars, open or closed** → collapsed to one line:
+  `💻 \`{lang}\` — {snippet}… *({chars} chars, {lines} lines)*`.
+
+At most one code block can be "open" at a time, and it's always the most
+recently started one.
+
+## Tool call summary (live, "tool_call" state)
+
+- When a tool call fires, a one-line summary message appears — same
+  visual treatment as a squeezed code block — naming the tool and the
+  arguments it was called with.
+- It follows the same placement rule as a squeezed code block in
+  "Pagination" below: if it fits at the end of the message that was
+  open when the tool call fired (that message's length + the summary
+  ≤ 1900), it's appended there. Otherwise it starts a new message.
+
+## Pagination (live, "writing" state)
+
+- The bot edits a single Discord message live as content streams in.
+- Plain text (no code block in play) streams into the current message
+  until it exceeds 1900 characters (`CHUNK_LIMIT`) — that's what
+  triggers a new message with a `"..."` placeholder, same as always.
+- A code block's placement is decided once, the moment its fate becomes
+  known, and never revisited:
+  - **It crosses 400 chars (becomes a squeeze)** — the one-line squeeze
+    summary (preview + "attached as `snippet-N.ext`") is the thing being
+    placed. If it fits at the end of the message that was open when the
+    block started (that message's length + the summary ≤ 1900), it goes
+    there. Otherwise it's the first thing of a new message.
+    - From that point on, the block's remaining streamed content is
+      written progressively straight into the snippet file — the
+      attachment is already fully built by the time the block closes,
+      no separate extraction pass needed later.
+    - The filename (`snippet-N.ext`) is assigned as soon as the block is
+      decided to be a squeeze, and the live summary mentions it from
+      then on — the filename mention isn't something that only appears
+      at finalize.
+  - **It closes at ≤ 400 chars (stays raw)** — once closed, if the whole
+    block fits in the message that was open when it started (that
+    message's length + the full block ≤ 1900), it's appended there as
+    real fenced text. Otherwise it's the first thing of a new message.
+- A code block is never split across a message boundary. Because
+  placement reflects the block's real, final size (squeeze summary or
+  full raw block) rather than a provisional guess, nothing committed
+  needs to be re-locked or re-split later during streaming.
+
+## Finalize (generation complete)
+
+- No full rewrite of message content — each message was already written
+  accounting for the space actually available to it as generation
+  proceeded.
+- No separate pass to re-render code blocks — squeezed/raw rendering
+  happened in place as each block resolved live.
+- No change to tool call summary messages either — they stay exactly as
+  shown live. The only tool-call-related addition at finalize is the
+  thread containing the full tool calls and responses, if that option
+  has been toggled on (see the footer bullet below).
+- File attachment: same squeeze summary + filename mention used live.
+  Attaching the file to whichever message holds its marker is preferred;
+  if that message can't be edited to add an attachment at this point,
+  fall back to attaching it to the last message instead.
+- A footer (capability badges, model, token count, tokens/sec) is
+  appended. If tool calls/reasoning trace are enabled and there's a
+  guild, they go to a thread instead of inline; otherwise a `show_tools`
+  request falls back to inline display.
+
+## Cancellation (`/ftg`)
+
+- Cancelling mid-generation appends a new message with a visible
+  "Cancelled" notice **at the end** of the generation — it must not
+  overwrite or replace the last live message's content.
+- Must DM the requester (and the aborter, if different) — regardless of
+  which inference engine or which of the three live-message-tracking
+  shapes (default pagination list, a custom callback's tracked message,
+  or a bare interaction response) was active.
+- Must work whether the cancellation raises a real
+  `asyncio.CancelledError` (engines/paths with no cancellable stream
+  handle) or an engine-specific abort exception (paths with one).
+
+## Timeout (openai engine)
+
+- A single overall generation budget, `RESPONSE_TIMEOUT_MINUTES`
+  (default 10 minutes) — there's no need to separately distinguish an
+  initial request-creation budget from the token-read-loop budget; one
+  clock covering the whole generation is sufficient.
+- When that budget runs out, the request must be actively cancelled
+  with the provider — not just have its local stream object closed (or
+  left for GC). Closing only the local side can leave the backend still
+  generating against a client that already moved on, which is what
+  leaves things stale today.
+
+---
+
+## Instructions for the implementing AI
+
+1. Rename the `state` value `"thinking"` to `"animation"` everywhere it
+   means "render the waiting animation" — `openai_client.py`,
+   `lms_engine.py`, `lms.py`'s `default_on_update`, and the duplicated
+   `state == "thinking"` checks in `cogs/reactions.py`,
+   `cogs/translate.py`, and `cogs/tldr.py`. Do NOT rename the unrelated
+   "thinking" naming that refers to actual reasoning content:
+   `tool_events` entries typed `"thinking"`, `THINKING_ACTS`,
+   `THINKING_WORDS`, and `thinking_status()` all stay as-is.
+
+2. Rename the `state` value `"acting"` to `"tool_call"` everywhere it's
+   set or compared — `openai_client.py`, `lms_engine.py`, `lms.py`, and
+   the same three cogs.
+
+3. Move the generation-flow orchestration (pagination, squeezing
+   placement, tool call summary, finalize, cancellation handling —
+   everything this document describes except the raw API call) out of
+   `lms.py` into its own module. `lms.py` should end up as a thin
+   LM-Studio API wrapper, the same shape as `openai_client.py` is for
+   OpenAI-compatible endpoints. Update the three cogs' imports
+   accordingly.
+
+4. Implement the tool call summary: on `"tool_call"`, render a one-line
+   summary naming the tool and its arguments, placed using the same
+   rule as a squeezed code block — appended to the message that was
+   open when the tool call fired if it fits under 1900 chars total,
+   otherwise starting a new message.
+
+5. Rewrite the pagination logic per the "Pagination" section: a code
+   block's message placement is decided once, at the moment its fate
+   (squeeze vs. stays-raw) becomes known, by checking whether it fits
+   in the message that was already open when the block started;
+   otherwise it starts a new message. It is never split across a
+   message boundary and never re-locked/re-split afterward. The
+   snippet file for a squeezed block is built progressively as its
+   content streams in, with the filename assigned and mentioned live
+   from the moment the squeeze decision is made — not reconstructed at
+   finalize.
+
+6. Simplify finalize accordingly: no full-content rewrite of messages,
+   no re-rendering of code blocks or tool call summaries (they're
+   already in their final form from steps 4-5) — only the
+   file-attachment step (falling back to the last message if the
+   original target message can't be edited to add an attachment), the
+   tool-call-trace thread (if toggled on), and the footer append
+   remain.
+
+7. Fix cancellation so the "Cancelled" notice is appended as a new
+   message at the end of the generation, never overwriting the last
+   live message.
+
+8. Simplify the timeout to a single overall generation-budget clock
+   (`RESPONSE_TIMEOUT_MINUTES`, default 10) rather than separate
+   request-creation/read-loop budgets, and make timeout actually cancel
+   the in-flight request with the provider (not just close/GC the
+   local stream object), so a timed-out generation doesn't keep
+   running server-side.
+
+9. Check `.env` for `RESPONSE_TIMEOUT_MINUTES` and set it to 10 if it's
+   currently something else.
+
+10. Report what you changed and why, file by file. If any part of this
+    document is ambiguous or you had to make a judgment call, say so
+    explicitly rather than silently picking an interpretation.
+
+## Judgment calls made while implementing the above
+
+- **Module layout (step 3).** `lms.py` couldn't "shrink down to the
+  LM-Studio wrapper" because that wrapper already existed as
+  `lms_engine.py`, and what was left in `lms.py` after the orchestration
+  moved out (the request queue, `ActiveOp`, `ChatMessage`, `pick_model`)
+  isn't LM-Studio-specific either. Resolved by deleting `lms.py`: the
+  orchestration went to `generation.py`, the live rendering to
+  `live_view.py`, and each backend kept exactly one wrapper. `LmsMessage`
+  → `ChatMessage` and `LmsRequestManager` → `RequestManager` followed,
+  since nothing about them is LM Studio's.
+- **Inline tool results at finalize.** "Finalize adds nothing but the
+  attachment, thread and footer" would have dropped tool *results*
+  entirely for a `show_tools` request with no guild to put a thread in.
+  The live one-line summaries stay untouched as specified; the inline
+  result trace is appended after the reply as its own block instead of
+  being prefixed to it as before.
+- **Provider-side cancellation on timeout (step 8).** OpenAI-compatible
+  chat completions have no cancel endpoint — closing the HTTP response
+  *is* the cancel signal, and local backends stop generating when the
+  client disconnects. The fix was therefore to make that close reliable
+  (shielded, so it survives the task cancellation that /ftg raises)
+  rather than to call some cancel API that doesn't exist.
+- **"Written progressively into the snippet file."** The snippet is
+  accumulated in an in-memory buffer as the block streams, not a file on
+  disk — same effect (the attachment is complete the moment the block
+  closes, no extraction pass at finalize) without temp-file cleanup.
+- **Provisional rendering of an undecided code block.** While a block is
+  open and still under the threshold its fate is unknown, so it's shown
+  raw-with-synthetic-fence but not committed. If it wouldn't fit in the
+  page it started in, nothing is shown for it until it resolves — better
+  than displaying half a block that's about to move to another message.

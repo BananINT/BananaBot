@@ -114,11 +114,10 @@ class Config:
     log_level: str  # INFO | DEBUG | WARNING | ERROR
 
     # ── Squeeze preview (long code-block anti-spam, /ask + @mention + DM only) ──
-    # A code block over this size collapses to a one-line summary while
-    # streaming live (default_on_update, lms.py) instead of dumping raw
-    # growing code into the channel; the same threshold applies again at
-    # finalize (extract_oversized_code_blocks, helpers.py), where a block
-    # that squeezed gets saved as a file attachment. Paragraphs are never
+    # The moment a streaming code block passes this size it collapses, for
+    # good, to a one-line summary (live_view.py) instead of dumping raw
+    # growing code into the channel, and the block itself streams into a
+    # snippet file attached when the reply finishes. Paragraphs are never
     # squeezed — only code blocks.
     squeeze_code_chars: int
 

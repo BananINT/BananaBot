@@ -13,7 +13,7 @@ from __future__ import annotations
 import discord
 
 from bananabot.log import get_logger
-from bananabot.lms import LmsMessage
+from bananabot.generation import ChatMessage
 
 log = get_logger(__name__)
 
@@ -32,7 +32,7 @@ async def pre_flight(
     interaction: discord.Interaction,
     *,
     model_id: str,
-    messages: list[LmsMessage],
+    messages: list[ChatMessage],
     system_prompt: str,
 ) -> None:
     """

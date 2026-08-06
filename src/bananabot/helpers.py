@@ -9,13 +9,13 @@ import time
 import aiohttp
 import asyncio
 import discord
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from bananabot.log import get_logger
-from bananabot.lms import LmsMessage
+from bananabot.generation import ChatMessage
 
 if TYPE_CHECKING:
-    from bananabot.lms import ActiveOp
+    from bananabot.generation import ActiveOp
 
 log = get_logger(__name__)
 
@@ -79,9 +79,9 @@ async def _build_context_messages(
     exclude_id: int | None = None,
     limit: int = 15,
     take: int = 10,
-) -> list[LmsMessage]:
-    """Fetch recent channel messages and convert them to LmsMessage objects."""
-    messages: list[LmsMessage] = []
+) -> list[ChatMessage]:
+    """Fetch recent channel messages and convert them to ChatMessage objects."""
+    messages: list[ChatMessage] = []
     try:
         history = [m async for m in channel.history(limit=limit)]
         filtered = [
@@ -105,7 +105,7 @@ async def _build_context_messages(
                     content = f"{m.author.display_name} said: {m.content}"
                 role = "user"
 
-            msg = LmsMessage(role=role, content=content)
+            msg = ChatMessage(role=role, content=content)
             messages.append(msg)
 
             if m.attachments:
@@ -264,14 +264,11 @@ def ensure_closed_markdown(text: str) -> str:
 # ── Squeeze preview (long code-block anti-spam) ─────────────────────────────
 #
 # Only code blocks are ever touched — paragraphs always stream/display raw
-# and unchanged. default_on_update (lms.py) feeds every live "writing"
-# update through build_preview_text(): any code block over
-# config.squeeze_code_chars collapses to a one-line summary, and any code
-# block still being written (unterminated fence) gets its fence auto-closed
-# for display so it always renders as valid markdown while it grows. At
-# finalize, extract_oversized_code_blocks() applies the exact same
-# threshold/rendering to the final text and additionally saves each
-# squeezed block as a file attachment, appending a mention of it.
+# and unchanged. live_view.py decides, the moment a streaming code block
+# crosses config.squeeze_code_chars, that it collapses to the one-line
+# summary rendered here for the rest of its life, and streams the block
+# itself into a snippet-N.<ext> attachment instead. Blocks that close under
+# the threshold are shown exactly as generated.
 
 LANG_TO_EXT = {
     "python": "py", "py": "py", "javascript": "js", "js": "js",
@@ -283,7 +280,7 @@ LANG_TO_EXT = {
 }
 
 
-def _render_code_squeeze(lang: str, content: str) -> str:
+def render_code_squeeze(lang: str, content: str) -> str:
     """One-line summary for a code block over the squeeze threshold.
     Backticks in the snippet are neutralized so they can't break out of the
     inline code span. Uses italics for metadata, never "-# " — that prefix
@@ -300,104 +297,22 @@ def _render_code_squeeze(lang: str, content: str) -> str:
     return f"💻 `{lang_tag}` — {snippet}… *({chars} chars, {lines} lines)*"
 
 
-def _code_spans(text: str) -> list[tuple[int, int, bool]]:
-    """Split `text` into (start, end, is_code) spans on ``` fences. At most
-    one span can be an unterminated ("open") code span, and if present it's
-    always the last one — text spans are never modified downstream, so only
-    code spans matter here."""
-    fence_positions = [m.start() for m in re.finditer(r"```", text)]
-    spans: list[tuple[int, int, bool]] = []
-    cursor = 0
-    i = 0
-    while i < len(fence_positions):
-        fence_start = fence_positions[i]
-        if cursor < fence_start:
-            spans.append((cursor, fence_start, False))
-        if i + 1 < len(fence_positions):
-            fence_end = fence_positions[i + 1]
-            spans.append((fence_start, fence_end + 3, True))
-            cursor = fence_end + 3
-            i += 2
+def format_tool_call_summary(calls: list[tuple[str, Any]]) -> str:
+    """One line per tool about to run — the "tool_call" state's live
+    rendering, given the same visual treatment as a squeezed code block.
+    `calls` is a list of (tool_name, arguments) pairs; arguments may be a
+    dict or the raw JSON string the model streamed."""
+    lines: list[str] = []
+    for name, args in calls:
+        if isinstance(args, dict):
+            rendered = ", ".join(f"{k}={v!r}" for k, v in args.items())
         else:
-            spans.append((fence_start, len(text), True))  # unterminated trailing fence
-            cursor = len(text)
-            i += 1
-    if cursor < len(text):
-        spans.append((cursor, len(text), False))
-    return spans
-
-
-def build_preview_text(partial: str, squeeze_threshold: int) -> tuple[str, int | None]:
-    """Render `partial` for the live view: text passes through completely
-    unchanged; any code block over `squeeze_threshold` chars collapses to a
-    one-line summary; any code block still being written (unterminated
-    fence) gets a synthetic closing fence appended for display, so it
-    always renders as valid markdown while it grows — whether or not it's
-    also over the squeeze threshold. Returns (rendered_text, open_code_start):
-    the offset in the returned text where a still-open code block's
-    rendering begins, or None if there isn't one (so the whole thing is
-    safe to paginate/commit)."""
-    rendered: list[str] = []
-    open_start: int | None = None
-    out_cursor = 0
-    for start, end, is_code in _code_spans(partial):
-        raw = partial[start:end]
-        if not is_code:
-            rendered.append(raw)
-            out_cursor += len(raw)
-            continue
-
-        body = raw[3:]
-        closed = body.endswith("```")
-        if closed:
-            body = body[:-3]
-        first_nl = body.find("\n")
-        if first_nl == -1:
-            lang, content = body, ""
-        else:
-            lang, content = body[:first_nl].strip(), body[first_nl + 1:]
-
-        if len(content) > squeeze_threshold:
-            piece = _render_code_squeeze(lang, content)
-        elif closed:
-            piece = raw  # already valid exactly as generated, nothing to do
-        else:
-            piece = f"```{lang}\n{content}\n```"  # synthetic close for display only
-
-        if not closed:
-            open_start = out_cursor
-        rendered.append(piece)
-        out_cursor += len(piece)
-
-    return "".join(rendered), open_start
-
-
-_CODE_FENCE_RE = re.compile(r"```([^\n`]*)\n(.*?)```", re.DOTALL)
-
-
-def extract_oversized_code_blocks(text: str, threshold: int) -> tuple[str, list[tuple[str, str]]]:
-    """Replace any complete fenced code block over `threshold` chars with
-    the same one-line squeeze summary shown live, plus a mention of the
-    file it's attached as. Returns the rewritten text plus the extracted
-    (filename, content) pairs in order of appearance, meant to be attached
-    as discord.File objects at finalize time. Only ever called on the
-    final, complete reply, so every fence is expected to be closed; a
-    stray unterminated fence just won't match and is left as-is."""
-    extracted: list[tuple[str, str]] = []
-
-    def _replace(match: re.Match) -> str:
-        content = match.group(2)
-        if len(content) <= threshold:
-            return match.group(0)
-        lang = match.group(1).strip()
-        ext = LANG_TO_EXT.get(lang.lower(), "txt")
-        filename = f"snippet-{len(extracted) + 1}.{ext}"
-        extracted.append((filename, content))
-        preview = _render_code_squeeze(lang, content)
-        return f"{preview} — attached as `{filename}`"
-
-    new_text = _CODE_FENCE_RE.sub(_replace, text)
-    return new_text, extracted
+            rendered = str(args or "").strip()
+        rendered = rendered.replace("`", "'").replace("\n", " ")
+        if len(rendered) > 120:
+            rendered = rendered[:119] + "…"
+        lines.append(f"🔧 `{name}({rendered})` — *running…*")
+    return "\n".join(lines)
 
 
 def format_tool_events(events: list[dict] | None) -> str:

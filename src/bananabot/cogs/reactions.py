@@ -16,7 +16,7 @@ from bananabot.helpers import (
     get_footer_text,
     lms_error_msg,
 )
-from bananabot.lms import LmsMessage, run_managed_request
+from bananabot.generation import ChatMessage, run_managed_request
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
 
@@ -85,7 +85,7 @@ class ReactionsCog(commands.Cog):
 
         try:
             content_for_llm = request_content or ("(User sent an image with no text)" if has_images else "")
-            user_msg = LmsMessage(role="user", content=content_for_llm)
+            user_msg = ChatMessage(role="user", content=content_for_llm)
 
             if has_images:
                 results = await asyncio.gather(
@@ -126,7 +126,7 @@ class ReactionsCog(commands.Cog):
     async def _handle_banana(
         self,
         message: discord.Message,
-        user_msg: LmsMessage,
+        user_msg: ChatMessage,
         has_images: bool,
         requester_name: str,
     ) -> None:
@@ -134,10 +134,10 @@ class ReactionsCog(commands.Cog):
         thinking_act = pick_thinking_act()
 
         async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
-            if state == "thinking":
+            if state == "animation":
                 text = thinking_status(thinking_act)
-            elif state == "acting":
-                text = "..."
+            elif state == "tool_call":
+                text = partial or "..."
             elif not partial.strip():
                 return sent
             else:
@@ -173,7 +173,7 @@ class ReactionsCog(commands.Cog):
     async def _handle_notepad(
         self,
         message: discord.Message,
-        user_msg: LmsMessage,
+        user_msg: ChatMessage,
         has_images: bool,
         requester_name: str,
     ) -> None:
@@ -181,10 +181,10 @@ class ReactionsCog(commands.Cog):
         thinking_act = pick_thinking_act()
 
         async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
-            if state == "thinking":
+            if state == "animation":
                 desc = thinking_status(thinking_act)
-            elif state == "acting":
-                desc = "..."
+            elif state == "tool_call":
+                desc = partial or "..."
             else:
                 desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
 

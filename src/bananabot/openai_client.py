@@ -52,6 +52,43 @@ def _response_format_unsupported(exc: BadRequestError) -> bool:
     return "response_format" in msg
 
 
+async def _abort_stream(stream: Any) -> None:
+    """Hang up on an in-flight streamed completion.
+
+    Closing the HTTP response is what actually stops generation on the
+    provider side: OpenAI-compatible chat completions have no cancel
+    endpoint, so the client disconnect *is* the cancel signal (llama.cpp,
+    vLLM and friends drop a request whose client went away). Letting the
+    stream fall out of scope for the GC instead leaves the backend
+    generating tokens nobody will ever read — that's what left a timed-out
+    or cancelled request tying up the server afterwards.
+
+    The close is shielded because this also runs while the surrounding task
+    is itself being cancelled (/ftg), where a bare `await` would be
+    cancelled before the connection ever got closed.
+    """
+    if stream is None:
+        return
+
+    async def _close() -> None:
+        try:
+            await stream.close()
+        except Exception as exc:
+            log.debug(f"Error closing stream: {exc}")
+
+    closer = asyncio.ensure_future(_close())
+    closer.add_done_callback(lambda t: t.cancelled() or t.exception())
+    await asyncio.shield(closer)
+
+
+def _safe_args(raw: str) -> dict[str, Any]:
+    """Parse a streamed tool-call argument blob, tolerating malformed JSON."""
+    try:
+        return json.loads(raw) if raw else {}
+    except Exception:
+        return {}
+
+
 def _image_data_url(b64: str) -> str:
     """Build a data: URL for a base64-encoded image, re-encoded to a format
     every OpenAI-compatible backend can decode. Many local servers (e.g.
@@ -268,7 +305,7 @@ async def generate_openai_response(
     *,
     client: AsyncOpenAI,
     system_prompt: str,
-    messages: list[Any],  # LmsMessage
+    messages: list[Any],  # ChatMessage
     username: str,
     force_model: str | None = None,
     on_update: Callable[[str, str, str], Awaitable[None]] | None = None,
@@ -280,7 +317,7 @@ async def generate_openai_response(
     Stream a response from an OpenAI-compatible endpoint.
     Returns (reply_text, model_used, used_vision, token_count, tokens_per_second, reasoning, tool_events).
     """
-    from bananabot.lms import pick_model
+    from bananabot.generation import pick_model
 
     prompt_text = next(
         (m.content for m in reversed(messages) if getattr(m, "role", "") == "user"),
@@ -331,6 +368,15 @@ async def generate_openai_response(
     last_update_time = time.monotonic()
     state = "writing"
 
+    # One clock for the whole generation. Creating the request and reading
+    # tokens draw from the same RESPONSE_TIMEOUT_MINUTES budget, across every
+    # tool round — so a backend that queues the request and dribbles
+    # keep-alive bytes without ever generating can't outlast it while holding
+    # the global request slot (generation.py's MAX_PARALLEL_REQUESTS
+    # semaphore).
+    deadline = start_time + config.response_timeout_seconds
+    timed_out = False
+
     max_rounds = 5
     round_count = 0
     tools_supported = True
@@ -351,21 +397,14 @@ async def generate_openai_response(
 
         stream = None
         while stream is None:
-            # Bound the request itself, not just the token-by-token read
-            # loop below — previously this await had no timeout of its own
-            # (only the AsyncOpenAI client's blanket timeout applied), so a
-            # backend that queues the request and sends periodic keep-alive
-            # bytes without ever starting to generate could hang here well
-            # past RESPONSE_TIMEOUT_MINUTES, holding the global request lock
-            # (lms.py's MAX_PARALLEL_REQUESTS semaphore) the whole time.
-            remaining = config.response_timeout_seconds - (time.monotonic() - start_time)
+            remaining = deadline - time.monotonic()
             if remaining <= 0:
-                reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
+                timed_out = True
                 break
             try:
                 stream = await asyncio.wait_for(client.chat.completions.create(**kwargs), timeout=remaining)
             except asyncio.TimeoutError:
-                reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
+                timed_out = True
                 break
             except BadRequestError as exc:
                 if "tools" in kwargs and _tools_unsupported(exc):
@@ -397,9 +436,9 @@ async def generate_openai_response(
                 raise
 
         if stream is None:
-            # Timed out waiting for the server to even start responding
-            # (e.g. queued indefinitely behind a slow/stuck model load) —
-            # stop retrying this round and finalize with whatever we have.
+            # Ran out of budget waiting for the server to even start
+            # responding (e.g. queued indefinitely behind a slow/stuck model
+            # load) — finalize with whatever we have.
             break
 
         current_tool_calls: dict[int, dict[str, Any]] = {}
@@ -408,15 +447,15 @@ async def generate_openai_response(
 
         try:
             while True:
-                remaining = config.response_timeout_seconds - (time.monotonic() - start_time)
+                remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
+                    timed_out = True
                     break
 
                 try:
                     chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=remaining)
                 except asyncio.TimeoutError:
-                    reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
+                    timed_out = True
                     break
                 except StopAsyncIteration:
                     break
@@ -429,7 +468,7 @@ async def generate_openai_response(
                 reasoning_delta = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
                 if reasoning_delta:
                     reasoning += reasoning_delta
-                    state = "thinking"
+                    state = "animation"
 
                 # Capture content delta
                 if delta.content:
@@ -459,25 +498,25 @@ async def generate_openai_response(
                 # Throttled live update callback — the thinking indicator (word +
                 # spinner frame) changes each call, so it gets a slower cadence
                 # than the normal reply-streaming updates.
-                min_interval = 3.0 if state == "thinking" else 1.5
+                min_interval = 3.0 if state == "animation" else 1.5
                 if on_update and time.monotonic() - last_update_time >= min_interval:
                     last_update_time = time.monotonic()
-                    current_text = reasoning if state == "thinking" else reply
+                    current_text = reasoning if state == "animation" else reply
                     if current_text.strip():
                         try:
                             await on_update(current_text, model_id, state)
                         except Exception:
                             pass
         finally:
-            # Explicitly release the connection regardless of how the read
+            # Cancel the request with the provider regardless of how the read
             # loop ended (clean finish, timeout, or a cancelled task from
-            # /ftg) — an abandoned stream can leave the backend still
-            # generating against a client that's already gone, which can
-            # make the *next* request look stuck too.
-            try:
-                await stream.close()
-            except Exception:
-                pass
+            # /ftg) — an abandoned stream leaves the backend still generating
+            # against a client that's already gone, which makes the *next*
+            # request look stuck too.
+            await _abort_stream(stream)
+
+        if timed_out:
+            break
 
         # If model called tools, execute them and continue to next round
         if current_tool_calls:
@@ -506,21 +545,23 @@ async def generate_openai_response(
                 tool_events.append({"type": "thinking", "content": new_reasoning})
                 reasoning_flushed_len = len(reasoning)
 
+            # Announced once per round, after this round's stream has fully
+            # closed and before the collected calls actually run.
             if on_update:
+                from bananabot.helpers import format_tool_call_summary
+
+                summary = format_tool_call_summary(
+                    [(tc["name"], _safe_args(tc["arguments"])) for tc in current_tool_calls.values()]
+                )
                 try:
-                    await on_update(reply, model_id, "acting")
+                    await on_update(summary, model_id, "tool_call")
                 except Exception:
                     pass
 
             for tc_data in current_tool_calls.values():
                 tool_id = tc_data["id"]
                 fn_name = tc_data["name"]
-                raw_args = tc_data["arguments"]
-
-                try:
-                    args = json.loads(raw_args) if raw_args else {}
-                except Exception:
-                    args = {}
+                args = _safe_args(tc_data["arguments"])
 
                 tool_events.append(
                     {
@@ -564,6 +605,9 @@ async def generate_openai_response(
         else:
             # No tool calls; completed generation
             break
+
+    if timed_out:
+        reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
 
     # Flush any reasoning that wasn't already recorded ahead of a tool call
     # (e.g. the final round, or a request with no tool calls at all).

@@ -27,7 +27,7 @@ async def generate_lms_response(
     *,
     client: lms.AsyncClient,
     system_prompt: str,
-    messages: list[Any],  # LmsMessage
+    messages: list[Any],  # ChatMessage
     username: str,
     force_model: str | None = None,
     on_update: Callable[[str, str, str], Awaitable[None]] | None = None,
@@ -39,9 +39,10 @@ async def generate_lms_response(
     Stream a chat completion from LM Studio.
 
     Returns (reply_text, model_used, used_vision, token_count, tokens_per_second, reasoning, tool_events).
-    `on_update(accumulated_text, model, state)` is called with state being 'thinking' or 'writing'.
+    `on_update(accumulated_text, model, state)` is called with state being
+    'animation', 'tool_call' or 'writing'.
     """
-    from bananabot.lms import active_ops, pick_model
+    from bananabot.generation import active_ops, pick_model
 
     prompt_text = next(
         (m.content for m in reversed(messages) if m.role == "user"),
@@ -103,14 +104,16 @@ async def generate_lms_response(
             if tools:
                 # Use act() with a queue to bridge callbacks to our streaming loop
                 queue: asyncio.Queue = asyncio.Queue()
-                pending_action = False
+                # Calls collected from the round that just finished streaming,
+                # announced together right before they run.
+                pending_calls: list[tuple[str, Any]] = []
 
                 def on_fragment(fragment, round_idx):
                     queue.put_nowait(fragment)
 
                 def on_msg(msg):
                     # Capture tool calls and results
-                    nonlocal reasoning_flushed_len, pending_action
+                    nonlocal reasoning_flushed_len
                     try:
                         role = getattr(msg, "role", None)
                         if role == "assistant":
@@ -126,13 +129,15 @@ async def generate_lms_response(
                                         if new_reasoning.strip():
                                             tool_events.append({"type": "thinking", "content": new_reasoning})
                                             reasoning_flushed_len = len(reasoning)
+                                        name = getattr(call, "name", "unknown")
+                                        args = getattr(call, "arguments", {})
                                         tool_events.append({
                                             "type": "call",
                                             "id": getattr(call, "id", "unknown"),
-                                            "name": getattr(call, "name", "unknown"),
-                                            "args": getattr(call, "arguments", {})
+                                            "name": name,
+                                            "args": args,
                                         })
-                                        pending_action = True
+                                        pending_calls.append((name, args))
                         elif role == "tool":
                             # Look for tool results
                             for result in getattr(msg, "content", []):
@@ -163,10 +168,13 @@ async def generate_lms_response(
                         except asyncio.TimeoutError:
                             fragment = None
 
-                        if pending_action and on_update:
-                            pending_action = False
+                        if pending_calls and on_update:
+                            from bananabot.helpers import format_tool_call_summary
+
+                            summary = format_tool_call_summary(pending_calls)
+                            pending_calls.clear()
                             try:
-                                await on_update(reply, model_id, "acting")
+                                await on_update(summary, model_id, "tool_call")
                             except Exception:
                                 pass
 
@@ -181,7 +189,7 @@ async def generate_lms_response(
                         # Handle reasoning fragments (some models might still use these in act)
                         if fragment.reasoning_type in ("reasoning", "reasoningStartTag"):
                             reasoning += fragment.content
-                            state = "thinking"
+                            state = "animation"
                         elif fragment.reasoning_type == "reasoningEndTag":
                             state = "writing"
                         else:
@@ -193,10 +201,10 @@ async def generate_lms_response(
                         token_count += 1
 
                         # Throttled live updates
-                        min_interval = 3.0 if state == "thinking" else 1.5
+                        min_interval = 3.0 if state == "animation" else 1.5
                         if on_update and time.monotonic() - last_update_time >= min_interval:
                             last_update_time = time.monotonic()
-                            current_text = reasoning if state == "thinking" else reply
+                            current_text = reasoning if state == "animation" else reply
                             if current_text.strip():
                                 try:
                                     await on_update(current_text, model_id, state)
@@ -243,7 +251,7 @@ async def generate_lms_response(
 
                     if fragment.reasoning_type in ("reasoning", "reasoningStartTag"):
                         reasoning += fragment.content
-                        state = "thinking"
+                        state = "animation"
                     elif fragment.reasoning_type == "reasoningEndTag":
                         state = "writing"
                     else:
@@ -254,10 +262,10 @@ async def generate_lms_response(
 
                     token_count += 1
 
-                    min_interval = 3.0 if state == "thinking" else 1.5
+                    min_interval = 3.0 if state == "animation" else 1.5
                     if on_update and time.monotonic() - last_update_time >= min_interval:
                         last_update_time = time.monotonic()
-                        current_text = reasoning if state == "thinking" else reply
+                        current_text = reasoning if state == "animation" else reply
                         if current_text.strip():
                             try:
                                 await on_update(current_text, model_id, state)
@@ -286,12 +294,12 @@ async def generate_lms_response(
             raise
         except Exception as exc:
             # Once any content has already been streamed to the user (via
-            # on_update, which lms.py has used to commit live Discord message
-            # edits — possibly across several paginated messages), silently
-            # restarting the attempt would reset `reply`/`reasoning` to ""
-            # here while lms.py's `committed_len` (an offset into the *old*
-            # attempt's text) stays put, desyncing the two and leaving stale
-            # committed messages on screen. Only retry transparently while
+            # on_update, which live_view.py has used to commit live Discord
+            # message edits — possibly across several paginated messages),
+            # silently restarting the attempt would reset `reply`/`reasoning`
+            # to "" here while the LiveView's ingest offset (a position in the
+            # *old* attempt's text) stays put, desyncing the two and leaving
+            # stale committed messages on screen. Only retry transparently while
             # nothing has been shown yet; otherwise surface the failure.
             already_streamed = bool(reply.strip() or reasoning.strip() or tool_events)
             if attempt == max_attempts or already_streamed:

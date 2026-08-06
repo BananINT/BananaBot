@@ -9,7 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot.engines import engine
-from bananabot.lms import list_available_models, list_loaded_models
+from bananabot.generation import list_available_models, list_loaded_models
 from bananabot.model_state import get_active_model, get_vision_capable_models
 
 

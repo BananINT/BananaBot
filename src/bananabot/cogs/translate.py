@@ -9,7 +9,7 @@ from discord.ext import commands
 
 from bananabot.config import config
 from bananabot.helpers import ensure_closed_markdown, get_footer_text, lms_error_msg
-from bananabot.lms import LmsMessage, run_managed_request
+from bananabot.generation import ChatMessage, run_managed_request
 from bananabot.command_params import SHARED_DESCRIBES, pre_flight
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
@@ -57,7 +57,7 @@ class TranslateCog(commands.Cog):
             await pre_flight(
                 interaction,
                 model_id=model_id,
-                messages=[LmsMessage(role="user", content=text)],
+                messages=[ChatMessage(role="user", content=text)],
                 system_prompt=sys_prompt,
             )
 
@@ -65,10 +65,10 @@ class TranslateCog(commands.Cog):
             thinking_act = pick_thinking_act()
 
             async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
-                if state == "thinking":
+                if state == "animation":
                     desc = thinking_status(thinking_act)
-                elif state == "acting":
-                    desc = "..."
+                elif state == "tool_call":
+                    desc = partial or "..."
                 else:
                     desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
 
@@ -104,7 +104,7 @@ class TranslateCog(commands.Cog):
                 bot=self.bot,
                 target=interaction,
                 system_prompt=sys_prompt,
-                messages=[LmsMessage(role="user", content=text)],
+                messages=[ChatMessage(role="user", content=text)],
                 on_update_callback=on_update,
                 on_finalize_callback=on_finalize,
             )

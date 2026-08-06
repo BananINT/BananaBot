@@ -13,7 +13,7 @@ from discord.ext import commands
 from bananabot.engines import engine
 from bananabot.permissions import is_admin
 from bananabot.model_state import get_active_model, set_active_model
-from bananabot.lms import list_available_models
+from bananabot.generation import list_available_models
 from bananabot.log import get_logger
 
 log = get_logger(__name__)

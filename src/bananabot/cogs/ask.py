@@ -18,8 +18,8 @@ from bananabot.helpers import (
     send_private_error,
     _build_context_messages,
 )
-from bananabot.lms import (
-    LmsMessage,
+from bananabot.generation import (
+    ChatMessage,
     run_managed_request,
 )
 from bananabot.tools import get_all_tools
@@ -78,7 +78,7 @@ class AskCog(commands.Cog):
 
         try:
             load_ctx = context if context is not None else config.load_chat_context
-            user_messages: list[LmsMessage] = []
+            user_messages: list[ChatMessage] = []
 
             if load_ctx and interaction.channel:
                 user_messages = await _build_context_messages(
@@ -88,7 +88,7 @@ class AskCog(commands.Cog):
                     take=10,
                 )
 
-            current = LmsMessage(role="user", content=prompt)
+            current = ChatMessage(role="user", content=prompt)
             if file:
                 extracted_text, b64 = await process_attachment(file)
                 if extracted_text:
@@ -196,7 +196,7 @@ class AskCog(commands.Cog):
         log.info(f"Mention/DM from {message.author.display_name}: {prompt or '(image only)'}")
 
         try:
-            user_messages: list[LmsMessage] = []
+            user_messages: list[ChatMessage] = []
 
             if config.load_chat_context:
                 user_messages = await _build_context_messages(
@@ -211,7 +211,7 @@ class AskCog(commands.Cog):
             if not current_content and has_attachments:
                 current_content = "(User sent an attachment with no text)"
 
-            current = LmsMessage(
+            current = ChatMessage(
                 role="user",
                 content=f"{message.author.display_name} said: {current_content}",
             )

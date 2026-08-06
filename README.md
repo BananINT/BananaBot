@@ -92,7 +92,8 @@ src/bananabot/
 ├── main.py            # Entry point
 ├── config.py          # Typed .env loader
 ├── engines.py          # Pluggable inference-engine abstraction (lms / openai)
-├── lms.py              # Request orchestration: queuing, live-message lifecycle, cancellation
+├── generation.py       # Request orchestration: queuing, live-message lifecycle, cancellation
+├── live_view.py        # Live reply rendering: pagination, code-block squeezing, tool call summaries
 ├── lms_engine.py        # LM Studio SDK-specific streaming generation
 ├── openai_client.py     # OpenAI-compatible REST streaming generation + tool schema conversion
 ├── model_state.py       # Runtime active-model / vision-capability tracking

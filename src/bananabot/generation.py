@@ -1,20 +1,22 @@
 """
-lms.py — Request orchestration, independent of which inference engine is active.
+generation.py — Request orchestration, independent of which inference engine is active.
 
 Responsibilities:
-  - Queue/serialize requests (global + per-channel) via LmsRequestManager
+  - Queue/serialize requests (global + per-channel) via RequestManager
   - Own the ActiveOp registry so streams/tasks can be cancelled or inspected
   - Drive the Discord-facing lifecycle of a request (typing, live edits, footers)
   - Dispatch actual generation/model-listing to `bananabot.engines.engine`
 
 No engine-specific code (LM Studio SDK calls, OpenAI SDK calls) lives here —
-see engines.py, lms_engine.py, and openai_client.py for that.
+see engines.py, lms_engine.py, and openai_client.py for that. The live
+rendering of a streaming reply (pagination, code-block squeezing, tool call
+summaries) lives in live_view.py.
 """
 from __future__ import annotations
 
 import asyncio
-import io
 import time
+from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
@@ -23,15 +25,15 @@ import discord
 from bananabot.config import config
 from bananabot.log import get_logger
 
-from collections import defaultdict
-
 log = get_logger(__name__)
+
+CANCELLED_MARKER = "🗑️ *Cancelled.*"
 
 # ── Concurrency & Queuing ─────────────────────────────────────────────────────
 
-class LmsRequestManager:
+class RequestManager:
     def __init__(self) -> None:
-        # Note: We use the value from config. In a more advanced version, 
+        # Note: We use the value from config. In a more advanced version,
         # we could try to probe LM Studio's actual maxConcurrentPredictions.
         self._semaphore = asyncio.Semaphore(config.max_parallel_requests)
         self._channel_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
@@ -45,30 +47,30 @@ class LmsRequestManager:
         return self._waiting_count
 
     def get_context(self, channel_id: int):
-        return LmsRequestContext(self, channel_id)
+        return RequestContext(self, channel_id)
 
 
-class LmsRequestContext:
-    def __init__(self, manager: LmsRequestManager, channel_id: int):
+class RequestContext:
+    def __init__(self, manager: RequestManager, channel_id: int):
         self.manager = manager
         self.channel_id = channel_id
         self._channel_lock = manager.get_lock(channel_id)
 
     async def __aenter__(self):
-        # We must acquire the channel lock first to ensure 
+        # We must acquire the channel lock first to ensure
         # requests in the same channel are processed sequentially.
         await self._channel_lock.acquire()
-        
+
         # Then we acquire the global semaphore
         if self.manager._semaphore.locked():
             self.manager._waiting_count += 1
             log.debug(f"Request queued. Global queue depth: {self.manager._waiting_count}")
-            
+
         await self.manager._semaphore.acquire()
-        
+
         if self.manager._waiting_count > 0:
             self.manager._waiting_count -= 1
-            
+
         return self
 
     async def __aexit__(self, exc_type, exc_val, exc_tb):
@@ -77,8 +79,8 @@ class LmsRequestContext:
         self._channel_lock.release()
 
 
-# Global singleton inside the LMS module
-lms_request_manager = LmsRequestManager()
+# Global singleton
+request_manager = RequestManager()
 
 
 async def _keep_typing(channel: discord.abc.Messageable) -> None:
@@ -98,7 +100,7 @@ async def run_managed_request(
     bot: discord.Client,
     target: discord.Interaction | discord.Message,
     system_prompt: str,
-    messages: list[LmsMessage],
+    messages: list[ChatMessage],
     force_model: str | None = None,
     response_format: dict | None = None,
     extra_info: str = "",
@@ -122,11 +124,10 @@ async def run_managed_request(
         split_message,
         format_tool_events,
         format_thinking_trace,
-        extract_oversized_code_blocks,
-        build_preview_text,
         thinking_status,
         pick_thinking_act,
     )
+    from bananabot.live_view import CHUNK_LIMIT, LiveView
 
     is_interaction = isinstance(target, discord.Interaction)
     channel_id = target.channel_id if is_interaction else target.channel.id
@@ -177,166 +178,78 @@ async def run_managed_request(
     # thinking_status()'s docstring for why it shouldn't change mid-stream.
     thinking_act = pick_thinking_act()
 
-    # Messages created for the plain-text default reply, in order. Once a
-    # message's chunk is "full" (would exceed Discord's 2000-char cap), it's
-    # locked in and a new message is appended instead of endlessly truncating
-    # the same edit — otherwise a long generation just displays a frozen
-    # first-N-chars prefix until the whole reply dumps out at finalize time.
-    sent_messages: list[discord.Message] = []
-    committed_len = 0
-    CHUNK_LIMIT = 1900
-    # Whether a ``` code fence is still open at `committed_len` — tracked
-    # across pagination splits the same way split_message() tracks it
-    # within a single call, but incrementally, since here each chunk is
-    # locked in (sent to Discord) as soon as it's committed rather than
-    # all being sliced from the final text at once.
-    in_code_block = False
-
-    async def _edit_or_create_last(text: str, files: list[discord.File] | None = None) -> None:
-        nonlocal typing_task
-        if typing_task is None:
-            typing_task = asyncio.create_task(_keep_typing(channel))
-        if not sent_messages:
-            if is_interaction:
-                kwargs: dict = {"content": text}
-                if files:
-                    kwargs["attachments"] = files
-                await target.edit_original_response(**kwargs)
-                sent_messages.append(await target.original_response())
-            else:
-                sent_messages.append(await target.reply(text, files=files or None))
-        else:
-            kwargs: dict = {"content": text}
-            if files:
-                # attachments defaults to a MISSING sentinel (leave unchanged);
-                # only pass it explicitly when there's something to add, since
-                # attachments=None/[] would clear whatever's already there.
-                kwargs["attachments"] = files
-            await sent_messages[-1].edit(**kwargs)
-
-    async def _append_new_message(text: str, files: list[discord.File] | None = None) -> None:
+    async def _send_first(content: str, files: list[discord.File] | None = None) -> discord.Message:
         if is_interaction:
-            kwargs: dict = {"content": text, "wait": True}
+            kwargs: dict = {"content": content}
+            if files:
+                kwargs["attachments"] = files
+            await target.edit_original_response(**kwargs)
+            return await target.original_response()
+        return await target.reply(content, files=files or None)
+
+    async def _send_next(content: str, files: list[discord.File] | None = None) -> discord.Message:
+        if is_interaction:
+            kwargs: dict = {"content": content, "wait": True}
             if files:
                 kwargs["files"] = files
-            sent_messages.append(await target.followup.send(**kwargs))
-        else:
-            sent_messages.append(await target.channel.send(text, files=files or None))
+            return await target.followup.send(**kwargs)
+        return await target.channel.send(content, files=files or None)
 
-    async def _mark_cancelled_message() -> None:
-        """Replace the frozen thinking/acting/partial-reply status on the
-        last live message with a visible cancellation marker, instead of
-        leaving it stuck exactly where /ftg caught it (possibly one of
-        several paginated messages). Covers all three ways a live message
-        gets tracked across the codebase: the default plain-text pagination
-        list (`sent_messages`), a custom on_update_callback's own tracked
-        message (`sent_message` — e.g. cogs/reactions.py, which may be plain
-        content or an embed), and cogs like tldr/translate that never track
-        either and only ever call target.edit_original_response() directly."""
-        marker = "🗑️ *Cancelled.*"
+    # The plain-text default reply path renders through a LiveView; cogs that
+    # pass their own on_update_callback (embed-based: tldr/translate/reactions)
+    # do their own rendering and never build one.
+    live: LiveView | None = None
+    if on_update_callback is None:
+        live = LiveView(
+            send_first=_send_first,
+            send_next=_send_next,
+            status_line=lambda: thinking_status(thinking_act),
+            squeeze_threshold=config.squeeze_code_chars,
+        )
+
+    async def _notify_cancelled() -> None:
+        """Surface the cancellation as a *new* message at the end of the
+        generation — never by overwriting whatever the last live message is
+        showing. Covers all three ways a live message gets tracked across the
+        codebase: the default LiveView pages, a custom on_update_callback's
+        own tracked message (e.g. cogs/reactions.py, plain content or embed),
+        and cogs like tldr/translate that track neither and only ever call
+        target.edit_original_response() directly."""
         try:
             async with send_lock:
-                if sent_messages:
-                    last = sent_messages[-1]
-                    full_marker = f"\n\n{marker}"
-                    current = last.content or ""
-                    if len(current) + len(full_marker) > 2000:
-                        current = current[: 2000 - len(full_marker)]
-                    await last.edit(content=current + full_marker)
+                if live is not None:
+                    await live.mark_cancelled(CANCELLED_MARKER)
                 elif sent_message is not None:
-                    full_marker = f"\n\n{marker}"
-                    current = sent_message.content or ""
-                    if len(current) + len(full_marker) > 2000:
-                        current = current[: 2000 - len(full_marker)]
-                    await sent_message.edit(content=current + full_marker)
+                    await sent_message.channel.send(CANCELLED_MARKER)
                 elif is_interaction:
-                    # Nothing tracked locally (tldr/translate): the only
-                    # live handle is the interaction's own response, and its
-                    # embed shape is cog-specific — adding plain `content`
-                    # alongside it (embeds are left untouched when omitted)
-                    # is the only generic way to surface this.
-                    await target.edit_original_response(content=marker)
+                    await target.followup.send(CANCELLED_MARKER)
         except Exception:
             pass
 
-    async def _commit_stream(stream_text: str, open_unit_start: int | None) -> None:
-        """Shared pagination/fence-bookkeeping for the live "writing" view.
-        `stream_text` is the squeeze-preview rendering of the reply so far
-        (build_preview_text — text unchanged, oversized code blocks
-        collapsed), monotonically growing except possibly at
-        `open_unit_start`: the offset of a still-open code block's
-        rendering (None if there isn't one). The commit loop is clamped to
-        never slice into that open span: its rendering (auto-closed-raw vs
-        squeezed) isn't final yet, so locking part of it into an
-        already-sent message before it's known final would desync
-        `committed_len` from future recomputations of the preview text once
-        the block's size crosses the squeeze threshold."""
-        nonlocal committed_len, in_code_block
-        if not stream_text.strip():
-            return
-        remaining = stream_text[committed_len:]
-        while True:
-            limit = CHUNK_LIMIT
-            if open_unit_start is not None:
-                limit = min(CHUNK_LIMIT, open_unit_start - committed_len)
-            if limit <= 0 or len(remaining) <= limit:
-                break
-            split_at = remaining.rfind("\n", 0, limit)
-            if split_at <= 0:
-                split_at = limit
-            chunk = remaining[:split_at]
-            # Reopen whatever fence was still open when the *previous*
-            # chunk got locked in, and — if this chunk itself leaves
-            # one open — close it visually so this message doesn't
-            # bleed its code formatting into the rest of the reply.
-            was_open = in_code_block
-            if chunk.count("```") % 2 != 0:
-                in_code_block = not in_code_block
-            display = chunk
-            if was_open:
-                display = "```\n" + display
-            if in_code_block:
-                display = display + "\n```"
-            await _edit_or_create_last(display)
-            committed_len += split_at
-            remaining = stream_text[committed_len:]
-            await _append_new_message("...")
-        tail = f"```\n{remaining}" if in_code_block else remaining
-        await _edit_or_create_last(f"{tail}\n\n{thinking_status(thinking_act)}")
-
-    async def default_on_update(partial: str, model: str, state: str) -> None:
-        async with send_lock:
-            if state == "thinking":
-                await _edit_or_create_last(thinking_status(thinking_act))
-            elif state == "acting":
-                await _edit_or_create_last("...")
-            else:
-                # Text streams through untouched; any code block over
-                # squeeze_code_chars collapses to a one-line preview instead
-                # of dumping raw growing code into the channel, and any
-                # still-open code block gets its fence auto-closed for
-                # display so it always renders as valid markdown.
-                preview_text, open_start = build_preview_text(partial, config.squeeze_code_chars)
-                await _commit_stream(preview_text, open_start)
-
-    # Wrap the update callback to handle sent_message and typing
     async def wrapped_on_update(partial: str, model: str, state: str) -> None:
         nonlocal sent_message, typing_task
         if typing_task is None:
             typing_task = asyncio.create_task(_keep_typing(channel))
 
-        # Custom callbacks (embed-based cogs) get "thinking"/"acting" too,
-        # same as the plain-text default — they already receive `state` and
-        # can render their own indicator. `partial` is `reasoning` (not the
-        # reply-so-far) while state == "thinking", same as the default path.
-        if on_update_callback:
-            sent_message = await on_update_callback(partial, model, state, sent_message)
-        else:
-            await default_on_update(partial, model, state)
+        async with send_lock:
+            # Custom callbacks (embed-based cogs) get "animation"/"tool_call"
+            # too, same as the plain-text default — they already receive
+            # `state` and can render their own indicator. `partial` is the
+            # reasoning text while state == "animation", and the one-line tool
+            # call summary while state == "tool_call".
+            if on_update_callback:
+                sent_message = await on_update_callback(partial, model, state, sent_message)
+            elif live is not None:
+                if state == "animation":
+                    await live.animation()
+                elif state == "tool_call":
+                    await live.tool_call(partial)
+                else:
+                    await live.feed(partial)
 
     try:
         # 3. Process with Global Queue
-        async with lms_request_manager.get_context(channel_id):
+        async with request_manager.get_context(channel_id):
             # 1. Register ActiveOp INSIDE the lock to prevent races
             op = ActiveOp(
                 requester_id=requester_id,
@@ -344,9 +257,6 @@ async def run_managed_request(
                 task=asyncio.current_task(),
             )
             active_ops[channel_id] = op
-
-            # If we were in native thinking state, we can optionally update to "... thinking"
-            # now or wait for the model to signal it. We'll wait for generate_response.
 
             reply, model, used_vision, tokens, tps, reasoning, tool_events = await generate_response(
                 client=bot.client,
@@ -362,9 +272,14 @@ async def run_managed_request(
 
         # 5. Finalize
         if on_finalize_callback:
+            if live is not None:
+                # A cog that supplied only a finalize hook still streamed
+                # through the LiveView — settle its pages so the waiting
+                # animation doesn't stay frozen on the last one.
+                await live.close()
             await on_finalize_callback(reply, model, used_vision, tokens, tps, reasoning, sent_message, tool_events)
         else:
-            guild = target.guild if is_interaction else target.guild
+            guild = target.guild
 
             # Strip the reasoning trace out entirely when thinking display is
             # disabled — only tool calls/results remain in the trace.
@@ -379,62 +294,19 @@ async def run_managed_request(
             # so tool calls fall back to inline display if show_tools was asked.
             should_thread = bool(guild) and bool(display_events) and (show_tools or has_thinking)
 
-            # Message body only (tools go to thread if should_thread)
-            formatted_tools = ""
+            # The live view already showed a one-line summary per tool call as
+            # it fired; this inline block is the fallback that additionally
+            # carries the tool *results* when they can't go to a thread.
+            extra_blocks: list[str] = []
             if show_tools and not should_thread:
                 formatted_tools = format_tool_events(display_events)
+                if formatted_tools.strip():
+                    extra_blocks = split_message(formatted_tools.strip(), CHUNK_LIMIT)
 
             footer = get_message_footer(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
 
             async with send_lock:
-                # Any code block over squeeze_code_chars — whether or not it
-                # was ever actually squeezed live (e.g. it could have grown
-                # past the threshold only after its last live update) —
-                # becomes a file attachment plus the same one-line preview
-                # shown while streaming, with a mention of the attachment.
-                # This always rewrites every message sent during streaming
-                # rather than trusting committed_len/prior content as
-                # authoritative, since an earlier commit may still show a
-                # stale squeezed preview (its char/line count frozen at
-                # whatever it was when committed) that needs the "attached
-                # as" mention added, or a still-open block that has since
-                # closed and only now crossed the threshold.
-                reply_with_refs, extracted_files = extract_oversized_code_blocks(
-                    reply, config.squeeze_code_chars
-                )
-                full_text = formatted_tools + reply_with_refs + footer
-                chunks = split_message(full_text, 1950)
-
-                files_by_chunk: dict[int, list[discord.File]] = {}
-                for filename, content in extracted_files:
-                    marker = f"`{filename}`"
-                    for idx, chunk_text in enumerate(chunks):
-                        if marker in chunk_text:
-                            files_by_chunk.setdefault(idx, []).append(
-                                discord.File(io.BytesIO(content.encode("utf-8")), filename=filename)
-                            )
-                            break
-
-                original_count = len(sent_messages)
-                for idx, chunk_text in enumerate(chunks):
-                    chunk_files = files_by_chunk.get(idx)
-                    if idx < original_count:
-                        kwargs: dict = {"content": chunk_text}
-                        if chunk_files:
-                            kwargs["attachments"] = chunk_files
-                        await sent_messages[idx].edit(**kwargs)
-                    else:
-                        await _append_new_message(chunk_text, files=chunk_files)
-
-                # Full reveal needed fewer messages than were live during
-                # streaming (uncommon, but possible with heavy file
-                # extraction) — placeholder the surplus rather than leaving
-                # stale content behind.
-                for idx in range(len(chunks), original_count):
-                    try:
-                        await sent_messages[idx].edit(content="*(content merged above)*")
-                    except Exception:
-                        pass
+                sent_messages = await live.finalize(footer=footer, extra_blocks=extra_blocks) if live else []
 
             main_sent = sent_messages[0] if sent_messages else None
 
@@ -460,17 +332,25 @@ async def run_managed_request(
         # directly: the openai engine entirely, and LM Studio's tool-calling
         # path) raises exactly this. Without this handler, cancelling one of
         # those requests sent no cancellation DM and left the live message(s)
-        # frozen on their last thinking/acting/partial-reply state forever.
+        # frozen on their last animation/tool-call/partial-reply state forever.
         if op and op.aborted_by_id:
-            await _mark_cancelled_message()
+            await _notify_cancelled()
             await send_cancellation_dms(bot, op, channel)
         raise
     except Exception as err:
         if is_abort_error(err) and op and op.aborted_by_id:
-            await _mark_cancelled_message()
+            await _notify_cancelled()
             await send_cancellation_dms(bot, op, channel)
         else:
             log.error(f"Error in managed request: {err}")
+            if live is not None:
+                # Leave whatever streamed successfully on screen as final
+                # content rather than frozen mid-animation.
+                try:
+                    async with send_lock:
+                        await live.close()
+                except Exception:
+                    pass
             error_text = lms_error_msg(err)
             try:
                 if is_interaction:
@@ -522,7 +402,7 @@ active_ops: dict[int, ActiveOp] = {}
 # ── Message type ──────────────────────────────────────────────────────────────
 
 @dataclass
-class LmsMessage:
+class ChatMessage:
     role: str  # "user" | "assistant" | "system"
     content: str
     images: list[str] = field(default_factory=list)  # base64-encoded images
@@ -552,7 +432,7 @@ async def generate_response(
     *,
     client: Any,
     system_prompt: str,
-    messages: list[LmsMessage],
+    messages: list[ChatMessage],
     username: str,
     force_model: str | None = None,
     on_update: Callable[[str, str, str], Awaitable[None]] | None = None,
@@ -564,7 +444,8 @@ async def generate_response(
     Stream a chat completion from the active inference engine.
 
     Returns (reply_text, model_used, used_vision, token_count, tokens_per_second, reasoning, tool_events).
-    `on_update(accumulated_text, model, state)` is called with state being 'thinking' or 'writing'.
+    `on_update(accumulated_text, model, state)` is called with state being
+    'animation', 'tool_call' or 'writing'.
     """
     from bananabot.engines import engine
 

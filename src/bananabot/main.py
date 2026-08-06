@@ -104,7 +104,7 @@ class BananaBot(commands.Bot):
             log.warning(f"Could not sync to {guild.name}: {exc}")
 
     async def close(self) -> None:
-        from bananabot.lms import active_ops
+        from bananabot.generation import active_ops
         log.info("Shutting down... Cancelling active streams.")
         for channel_id, op in list(active_ops.items()):
             if op.stream:
