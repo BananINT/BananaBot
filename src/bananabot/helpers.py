@@ -3,12 +3,12 @@ helpers.py — Stateless utility functions shared across cogs.
 """
 from __future__ import annotations
 
+import random
 import re
 import time
 import aiohttp
 import asyncio
 import discord
-from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
 from bananabot.log import get_logger
@@ -261,34 +261,52 @@ def ensure_closed_markdown(text: str) -> str:
     return text
 
 
-# ── Squeeze preview (long-reply anti-spam) ──────────────────────────────────
+# ── Squeeze preview (long code-block anti-spam) ─────────────────────────────
 #
-# Once a live reply grows past config.squeeze_trigger_chars, default_on_update
-# (lms.py) stops feeding the pagination loop raw growing text and instead
-# feeds it the output of build_preview_text() below: every paragraph/code
-# block over config.squeeze_unit_chars collapses to a one-line summary,
-# everything smaller still streams live. At finalize, extract_oversized_code_blocks()
-# swaps any code block over config.squeeze_file_chars for a file-attachment
-# reference so the full reveal doesn't dump a wall of code back into the chat.
+# Only code blocks are ever touched — paragraphs always stream/display raw
+# and unchanged. default_on_update (lms.py) feeds every live "writing"
+# update through build_preview_text(): any code block over
+# config.squeeze_code_chars collapses to a one-line summary, and any code
+# block still being written (unterminated fence) gets its fence auto-closed
+# for display so it always renders as valid markdown while it grows. At
+# finalize, extract_oversized_code_blocks() applies the exact same
+# threshold/rendering to the final text and additionally saves each
+# squeezed block as a file attachment, appending a mention of it.
 
-@dataclass
-class ParsedUnit:
-    """One paragraph or fenced code block within a growing/complete reply."""
-    kind: str            # "text" | "code"
-    content: str          # code: body only (language line stripped); text: the paragraph
-    lang: str = ""
-    closed: bool = True    # False only ever possible for the single LAST unit
+LANG_TO_EXT = {
+    "python": "py", "py": "py", "javascript": "js", "js": "js",
+    "typescript": "ts", "ts": "ts", "bash": "sh", "sh": "sh", "shell": "sh",
+    "json": "json", "yaml": "yaml", "yml": "yaml", "html": "html", "css": "css",
+    "sql": "sql", "rust": "rs", "go": "go", "c": "c", "cpp": "cpp", "c++": "cpp",
+    "java": "java", "ruby": "rb", "php": "php", "markdown": "md", "md": "md",
+    "xml": "xml", "diff": "diff", "toml": "toml",
+}
 
 
-def parse_units(text: str) -> list[ParsedUnit]:
-    """Split `text` into paragraphs and fenced code blocks, in order.
+def _render_code_squeeze(lang: str, content: str) -> str:
+    """One-line summary for a code block over the squeeze threshold.
+    Backticks in the snippet are neutralized so they can't break out of the
+    inline code span. Uses italics for metadata, never "-# " — that prefix
+    is what _build_context_messages regex-strips when re-reading the bot's
+    own past messages as context; reusing it here would silently truncate
+    real content the next time this reply is read back as history."""
+    chars = len(content)
+    lines = content.count("\n") + 1
+    first_line = next((ln.strip() for ln in content.splitlines() if ln.strip()), "")
+    snippet = first_line[:60].replace("`", "'")
+    if len(first_line) > 60:
+        snippet += "…"
+    lang_tag = lang or "code"
+    return f"💻 `{lang_tag}` — {snippet}… *({chars} chars, {lines} lines)*"
 
-    At most one returned unit has closed=False, and if present it is
-    always the last one — everything before it is permanently finished
-    and safe to render/commit once, without ever needing to revisit it."""
+
+def _code_spans(text: str) -> list[tuple[int, int, bool]]:
+    """Split `text` into (start, end, is_code) spans on ``` fences. At most
+    one span can be an unterminated ("open") code span, and if present it's
+    always the last one — text spans are never modified downstream, so only
+    code spans matter here."""
     fence_positions = [m.start() for m in re.finditer(r"```", text)]
-
-    spans: list[tuple[int, int, bool]] = []  # (start, end, is_code)
+    spans: list[tuple[int, int, bool]] = []
     cursor = 0
     i = 0
     while i < len(fence_positions):
@@ -301,121 +319,82 @@ def parse_units(text: str) -> list[ParsedUnit]:
             cursor = fence_end + 3
             i += 2
         else:
-            # Unterminated trailing fence — open code span to the end.
-            spans.append((fence_start, len(text), True))
+            spans.append((fence_start, len(text), True))  # unterminated trailing fence
             cursor = len(text)
             i += 1
     if cursor < len(text):
         spans.append((cursor, len(text), False))
-
-    units: list[ParsedUnit] = []
-    for idx, (start, end, is_code) in enumerate(spans):
-        raw = text[start:end]
-        is_last_span = idx == len(spans) - 1
-        if is_code:
-            body = raw[3:]
-            closed = body.endswith("```")
-            if closed:
-                body = body[:-3]
-            first_nl = body.find("\n")
-            if first_nl == -1:
-                lang, content = body, ""
-            else:
-                lang, content = body[:first_nl].strip(), body[first_nl + 1:]
-            units.append(ParsedUnit(kind="code", content=content, lang=lang, closed=closed))
-        else:
-            raw_parts = re.split(r"\n\s*\n", raw)
-            paragraphs = [p for p in raw_parts if p.strip()]
-            trailing_blank = bool(re.search(r"\n[ \t]*\n[ \t]*$", raw))
-            for p_idx, para in enumerate(paragraphs):
-                is_last_para = p_idx == len(paragraphs) - 1
-                closed = not (is_last_span and is_last_para and not trailing_blank)
-                units.append(ParsedUnit(kind="text", content=para, closed=closed))
-
-    return units
-
-
-def render_unit(unit: ParsedUnit, squeeze_threshold: int) -> str:
-    """Render one parsed unit: raw if under the threshold, else a squeezed
-    one-line summary. Metadata uses italics, never "-# " — that prefix is
-    what _build_context_messages regex-strips when re-reading the bot's own
-    past messages as context; reusing it here would silently truncate real
-    content the next time this reply is read back as conversation history."""
-    if len(unit.content) <= squeeze_threshold:
-        if unit.kind == "code":
-            body = f"```{unit.lang}\n{unit.content}"
-            if unit.closed:
-                body += "\n```"
-            return body
-        return unit.content
-
-    chars = len(unit.content)
-    lines = unit.content.count("\n") + 1
-
-    if unit.kind == "code":
-        first_line = next((ln.strip() for ln in unit.content.splitlines() if ln.strip()), "")
-        snippet = first_line[:60].replace("`", "'")
-        if len(first_line) > 60:
-            snippet += "…"
-        lang_tag = unit.lang or "code"
-        return f"💻 `{lang_tag}` — {snippet}… *({chars} chars, {lines} lines)*"
-
-    stripped = unit.content.strip()
-    first_line = stripped.splitlines()[0] if stripped else ""
-    snippet = first_line[:80]
-    if len(first_line) > 80:
-        snippet += "…"
-    return f"📄 {snippet}… *({chars} chars, {lines} lines)*"
+    return spans
 
 
 def build_preview_text(partial: str, squeeze_threshold: int) -> tuple[str, int | None]:
-    """Render `partial` as a sequence of squeezed/raw units for the live
-    "squeeze mode" view. Returns (joined_text, open_unit_start): the char
-    offset in the returned text where the still-generating (not yet closed)
-    unit's rendering begins, or None if every unit is already closed."""
-    units = parse_units(partial)
+    """Render `partial` for the live view: text passes through completely
+    unchanged; any code block over `squeeze_threshold` chars collapses to a
+    one-line summary; any code block still being written (unterminated
+    fence) gets a synthetic closing fence appended for display, so it
+    always renders as valid markdown while it grows — whether or not it's
+    also over the squeeze threshold. Returns (rendered_text, open_code_start):
+    the offset in the returned text where a still-open code block's
+    rendering begins, or None if there isn't one (so the whole thing is
+    safe to paginate/commit)."""
     rendered: list[str] = []
     open_start: int | None = None
-    cursor = 0
-    for unit in units:
-        piece = render_unit(unit, squeeze_threshold)
-        if not unit.closed:
-            open_start = cursor
+    out_cursor = 0
+    for start, end, is_code in _code_spans(partial):
+        raw = partial[start:end]
+        if not is_code:
+            rendered.append(raw)
+            out_cursor += len(raw)
+            continue
+
+        body = raw[3:]
+        closed = body.endswith("```")
+        if closed:
+            body = body[:-3]
+        first_nl = body.find("\n")
+        if first_nl == -1:
+            lang, content = body, ""
+        else:
+            lang, content = body[:first_nl].strip(), body[first_nl + 1:]
+
+        if len(content) > squeeze_threshold:
+            piece = _render_code_squeeze(lang, content)
+        elif closed:
+            piece = raw  # already valid exactly as generated, nothing to do
+        else:
+            piece = f"```{lang}\n{content}\n```"  # synthetic close for display only
+
+        if not closed:
+            open_start = out_cursor
         rendered.append(piece)
-        cursor += len(piece) + 2  # "\n\n" separator inserted by the join below
-    return "\n\n".join(rendered), open_start
+        out_cursor += len(piece)
 
+    return "".join(rendered), open_start
 
-LANG_TO_EXT = {
-    "python": "py", "py": "py", "javascript": "js", "js": "js",
-    "typescript": "ts", "ts": "ts", "bash": "sh", "sh": "sh", "shell": "sh",
-    "json": "json", "yaml": "yaml", "yml": "yaml", "html": "html", "css": "css",
-    "sql": "sql", "rust": "rs", "go": "go", "c": "c", "cpp": "cpp", "c++": "cpp",
-    "java": "java", "ruby": "rb", "php": "php", "markdown": "md", "md": "md",
-    "xml": "xml", "diff": "diff", "toml": "toml",
-}
 
 _CODE_FENCE_RE = re.compile(r"```([^\n`]*)\n(.*?)```", re.DOTALL)
 
 
-def extract_oversized_code_blocks(text: str, threshold_c: int) -> tuple[str, list[tuple[str, str]]]:
-    """Replace any complete fenced code block over `threshold_c` chars with
-    a short inline reference, returning the rewritten text plus the
-    extracted (filename, content) pairs in order of appearance — meant to
-    be attached as discord.File objects at finalize time. Only ever called
-    on the final, complete reply, so every fence is expected to be closed;
-    a stray unterminated fence just won't match and is left as-is."""
+def extract_oversized_code_blocks(text: str, threshold: int) -> tuple[str, list[tuple[str, str]]]:
+    """Replace any complete fenced code block over `threshold` chars with
+    the same one-line squeeze summary shown live, plus a mention of the
+    file it's attached as. Returns the rewritten text plus the extracted
+    (filename, content) pairs in order of appearance, meant to be attached
+    as discord.File objects at finalize time. Only ever called on the
+    final, complete reply, so every fence is expected to be closed; a
+    stray unterminated fence just won't match and is left as-is."""
     extracted: list[tuple[str, str]] = []
 
     def _replace(match: re.Match) -> str:
         content = match.group(2)
-        if len(content) <= threshold_c:
+        if len(content) <= threshold:
             return match.group(0)
         lang = match.group(1).strip()
         ext = LANG_TO_EXT.get(lang.lower(), "txt")
         filename = f"snippet-{len(extracted) + 1}.{ext}"
         extracted.append((filename, content))
-        return f"*(full code block attached as `{filename}`)*"
+        preview = _render_code_squeeze(lang, content)
+        return f"{preview} — attached as `{filename}`"
 
     new_text = _CODE_FENCE_RE.sub(_replace, text)
     return new_text, extracted
@@ -511,9 +490,10 @@ THINKING_WORDS = [
 
 # Short, internally-coherent animated "acts" — each one a shape/density
 # pulse or a two/three-way swap, so it reads as one thing breathing rather
-# than unrelated glyphs flickering. Which act plays rotates on a slow
-# bucket; which frame within it shows rotates on a fast bucket (see
-# thinking_status()).
+# than unrelated glyphs flickering. One act is picked at random per
+# generation (pick_thinking_act()) and held fixed for its whole duration —
+# switching acts mid-generation would read as a scene change rather than
+# one consistent bit — while the frame within it still cycles quickly.
 THINKING_ACTS: list[list[str]] = [
     # Banana breathing
     ["🍌", "🍌🍌", "🍌🍌🍌", "🍌🍌🍌🍌", "🍌🍌🍌", "🍌🍌"],
@@ -533,18 +513,26 @@ THINKING_ACTS: list[list[str]] = [
     ["🍃", "🍃🍃", "🍃🍃🍃", "🍃🍃", "🍃"],
 ]
 
-_ACT_SECONDS = 7.0
 _FRAME_SECONDS = 0.5
 _WORD_SECONDS = 1.5
 
 
-def thinking_status() -> str:
+def pick_thinking_act() -> int:
+    """Pick one THINKING_ACTS index at random. Call this once per
+    generation and thread the same value through every thinking_status()
+    call for it, so the animation stays one consistent bit throughout
+    rather than jumping between scenes."""
+    return random.randrange(len(THINKING_ACTS))
+
+
+def thinking_status(act_index: int) -> str:
     """A live "model is thinking" status line: a small banana/monkey/jungle
-    animation ("act") + gerund. Which act plays rotates slowly; which frame
-    within it shows cycles quickly, so each act reads as one thing pulsing
-    rather than a flat cycle of unrelated emoji."""
+    animation ("act") + gerund. `act_index` (from pick_thinking_act(),
+    fixed for the whole generation) selects which act plays; the frame
+    within it still cycles quickly, and the word keeps changing on its own
+    cadence independent of which act is showing."""
     now = time.monotonic()
-    act = THINKING_ACTS[int(now / _ACT_SECONDS) % len(THINKING_ACTS)]
+    act = THINKING_ACTS[act_index % len(THINKING_ACTS)]
     frame = act[int(now / _FRAME_SECONDS) % len(act)]
     word = THINKING_WORDS[int(now / _WORD_SECONDS) % len(THINKING_WORDS)]
     return f"{frame} {word}."

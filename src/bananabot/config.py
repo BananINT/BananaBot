@@ -113,19 +113,14 @@ class Config:
     # ── Logging ───────────────────────────────────────────────────────────
     log_level: str  # INFO | DEBUG | WARNING | ERROR
 
-    # ── Squeeze preview (long-reply anti-spam, /ask + @mention + DM only) ──
-    # Once a live reply passes squeeze_trigger_chars, default_on_update
-    # (lms.py) switches from raw growing text to a compact per-paragraph/
-    # code-block preview. Kept equal to the pagination chunk limit (1900)
-    # by default so squeeze mode is guaranteed to activate before any raw
-    # text has been committed to a real Discord message — see lms.py.
-    squeeze_trigger_chars: int
-    # A single paragraph/code block over this size collapses to a one-line
-    # summary while squeeze mode is active; smaller ones still stream raw.
-    squeeze_unit_chars: int
-    # At finalize (squeeze mode only), a code block over this size gets
-    # saved as a file attachment instead of dumped inline.
-    squeeze_file_chars: int
+    # ── Squeeze preview (long code-block anti-spam, /ask + @mention + DM only) ──
+    # A code block over this size collapses to a one-line summary while
+    # streaming live (default_on_update, lms.py) instead of dumping raw
+    # growing code into the channel; the same threshold applies again at
+    # finalize (extract_oversized_code_blocks, helpers.py), where a block
+    # that squeezed gets saved as a file attachment. Paragraphs are never
+    # squeezed — only code blocks.
+    squeeze_code_chars: int
 
     # ── Constants ─────────────────────────────────────────────────────────
     max_discord_embed_length: int = 1000
@@ -166,13 +161,11 @@ def load_config() -> Config:
         enable_tools=_get_bool("ENABLE_TOOLS", True),
         enable_mcp=_get_bool("ENABLE_MCP", True),
         show_thinking=_get_bool("SHOW_THINKING", True),
-        response_timeout_minutes=_get_int("RESPONSE_TIMEOUT_MINUTES", 1),
+        response_timeout_minutes=_get_int("RESPONSE_TIMEOUT_MINUTES", 10),
         max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),
         rate_limit_requests=_get_int("RATE_LIMIT_REQUESTS", 5),
         rate_limit_window_seconds=_get_int("RATE_LIMIT_WINDOW_SECONDS", 60),
-        squeeze_trigger_chars=_get_int("SQUEEZE_TRIGGER_CHARS", 1900),
-        squeeze_unit_chars=_get_int("SQUEEZE_UNIT_CHARS", 400),
-        squeeze_file_chars=_get_int("SQUEEZE_FILE_CHARS", 2000),
+        squeeze_code_chars=_get_int("SQUEEZE_CODE_CHARS", 400),
         log_level=_get("LOG_LEVEL", "INFO").upper(),
     )
 

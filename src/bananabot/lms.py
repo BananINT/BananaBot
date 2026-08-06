@@ -123,6 +123,9 @@ async def run_managed_request(
         format_tool_events,
         format_thinking_trace,
         extract_oversized_code_blocks,
+        build_preview_text,
+        thinking_status,
+        pick_thinking_act,
     )
 
     is_interaction = isinstance(target, discord.Interaction)
@@ -170,6 +173,9 @@ async def run_managed_request(
 
     sent_message: discord.Message | None = None
     send_lock = asyncio.Lock()
+    # Picked once and held fixed for the whole generation — see
+    # thinking_status()'s docstring for why it shouldn't change mid-stream.
+    thinking_act = pick_thinking_act()
 
     # Messages created for the plain-text default reply, in order. Once a
     # message's chunk is "full" (would exceed Discord's 2000-char cap), it's
@@ -255,15 +261,16 @@ async def run_managed_request(
 
     async def _commit_stream(stream_text: str, open_unit_start: int | None) -> None:
         """Shared pagination/fence-bookkeeping for the live "writing" view.
-        `stream_text` is either the raw growing reply (below squeeze_trigger_chars)
-        or a squeeze-mode preview built by build_preview_text — either way it's
-        treated as monotonically growing except possibly at `open_unit_start`,
-        the offset of the not-yet-closed unit's rendering (None outside squeeze
-        mode, or once every unit has closed). The commit loop is clamped to
-        never slice into that open span: its rendering (raw vs squeezed) isn't
-        final yet, so locking part of it into an already-sent message before
-        it's known final would desync `committed_len` from future recomputations
-        of the preview text once the unit's size crosses the squeeze threshold."""
+        `stream_text` is the squeeze-preview rendering of the reply so far
+        (build_preview_text — text unchanged, oversized code blocks
+        collapsed), monotonically growing except possibly at
+        `open_unit_start`: the offset of a still-open code block's
+        rendering (None if there isn't one). The commit loop is clamped to
+        never slice into that open span: its rendering (auto-closed-raw vs
+        squeezed) isn't final yet, so locking part of it into an
+        already-sent message before it's known final would desync
+        `committed_len` from future recomputations of the preview text once
+        the block's size crosses the squeeze threshold."""
         nonlocal committed_len, in_code_block
         if not stream_text.strip():
             return
@@ -294,25 +301,22 @@ async def run_managed_request(
             committed_len += split_at
             remaining = stream_text[committed_len:]
             await _append_new_message("...")
-        from bananabot.helpers import thinking_status
         tail = f"```\n{remaining}" if in_code_block else remaining
-        await _edit_or_create_last(f"{tail}\n\n{thinking_status()}")
+        await _edit_or_create_last(f"{tail}\n\n{thinking_status(thinking_act)}")
 
     async def default_on_update(partial: str, model: str, state: str) -> None:
-        from bananabot.helpers import thinking_status, build_preview_text
-
         async with send_lock:
             if state == "thinking":
-                await _edit_or_create_last(thinking_status())
+                await _edit_or_create_last(thinking_status(thinking_act))
             elif state == "acting":
                 await _edit_or_create_last("...")
-            elif len(partial) <= config.squeeze_trigger_chars:
-                await _commit_stream(partial, None)
             else:
-                # Long reply — squeeze into a compact preview instead of
-                # streaming raw growing text, to keep this from spamming
-                # the channel across several paginated messages.
-                preview_text, open_start = build_preview_text(partial, config.squeeze_unit_chars)
+                # Text streams through untouched; any code block over
+                # squeeze_code_chars collapses to a one-line preview instead
+                # of dumping raw growing code into the channel, and any
+                # still-open code block gets its fence auto-closed for
+                # display so it always renders as valid markdown.
+                preview_text, open_start = build_preview_text(partial, config.squeeze_code_chars)
                 await _commit_stream(preview_text, open_start)
 
     # Wrap the update callback to handle sent_message and typing
@@ -383,81 +387,54 @@ async def run_managed_request(
             footer = get_message_footer(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
 
             async with send_lock:
-                if len(reply) <= config.squeeze_trigger_chars:
-                    # Squeeze mode never engaged for this reply — existing
-                    # tail-only path, unchanged. Only the tail that wasn't
-                    # already committed to earlier messages during streaming
-                    # needs to land in the (still-live) last message; anything
-                    # before `committed_len` is already final on Discord.
-                    remaining = reply[committed_len:]
-                    if in_code_block:
-                        # A fence was left open in an earlier committed chunk —
-                        # reopen it here so this tail renders as code again;
-                        # split_message() below will pick up on it (it just
-                        # counts ``` occurrences) and close/reopen correctly
-                        # across any further splits.
-                        remaining = f"```\n{remaining}"
-                    tail_text = remaining + footer
-                    if formatted_tools:
-                        # Ideally this leads the whole reply, but once streaming
-                        # has already committed earlier chunks (committed_len > 0)
-                        # there's no way to retroactively prepend it there — so
-                        # it rides with the tail instead of being silently dropped.
-                        tail_text = formatted_tools + tail_text
+                # Any code block over squeeze_code_chars — whether or not it
+                # was ever actually squeezed live (e.g. it could have grown
+                # past the threshold only after its last live update) —
+                # becomes a file attachment plus the same one-line preview
+                # shown while streaming, with a mention of the attachment.
+                # This always rewrites every message sent during streaming
+                # rather than trusting committed_len/prior content as
+                # authoritative, since an earlier commit may still show a
+                # stale squeezed preview (its char/line count frozen at
+                # whatever it was when committed) that needs the "attached
+                # as" mention added, or a still-open block that has since
+                # closed and only now crossed the threshold.
+                reply_with_refs, extracted_files = extract_oversized_code_blocks(
+                    reply, config.squeeze_code_chars
+                )
+                full_text = formatted_tools + reply_with_refs + footer
+                chunks = split_message(full_text, 1950)
 
-                    if len(tail_text) <= 2000:
-                        await _edit_or_create_last(tail_text)
-                    else:
-                        chunks = split_message(tail_text, 1950)
-                        await _edit_or_create_last(chunks[0])
-                        for chunk in chunks[1:]:
-                            await _append_new_message(chunk)
-                else:
-                    # Squeeze mode was active at some point — earlier
-                    # committed messages may still show squeezed one-liners.
-                    # Reveal everything in full now (except oversized code
-                    # blocks, saved as file attachments), overwriting every
-                    # live message rather than trusting committed_len/prior
-                    # content as authoritative.
-                    reply_with_refs, extracted_files = extract_oversized_code_blocks(
-                        reply, config.squeeze_file_chars
-                    )
-                    # This branch rewrites every message anyway, so unlike
-                    # the tail-only path above, formatted_tools can always
-                    # lead the whole reply here.
-                    full_text = formatted_tools + reply_with_refs + footer
-                    chunks = split_message(full_text, 1950)
-
-                    files_by_chunk: dict[int, list[discord.File]] = {}
-                    for filename, content in extracted_files:
-                        marker = f"`{filename}`"
-                        for idx, chunk_text in enumerate(chunks):
-                            if marker in chunk_text:
-                                files_by_chunk.setdefault(idx, []).append(
-                                    discord.File(io.BytesIO(content.encode("utf-8")), filename=filename)
-                                )
-                                break
-
-                    original_count = len(sent_messages)
+                files_by_chunk: dict[int, list[discord.File]] = {}
+                for filename, content in extracted_files:
+                    marker = f"`{filename}`"
                     for idx, chunk_text in enumerate(chunks):
-                        chunk_files = files_by_chunk.get(idx)
-                        if idx < original_count:
-                            kwargs: dict = {"content": chunk_text}
-                            if chunk_files:
-                                kwargs["attachments"] = chunk_files
-                            await sent_messages[idx].edit(**kwargs)
-                        else:
-                            await _append_new_message(chunk_text, files=chunk_files)
+                        if marker in chunk_text:
+                            files_by_chunk.setdefault(idx, []).append(
+                                discord.File(io.BytesIO(content.encode("utf-8")), filename=filename)
+                            )
+                            break
 
-                    # Full reveal needed fewer messages than were live during
-                    # squeezing (uncommon, but possible with heavy file
-                    # extraction) — placeholder the surplus rather than
-                    # leaving stale squeezed text behind.
-                    for idx in range(len(chunks), original_count):
-                        try:
-                            await sent_messages[idx].edit(content="*(content merged above)*")
-                        except Exception:
-                            pass
+                original_count = len(sent_messages)
+                for idx, chunk_text in enumerate(chunks):
+                    chunk_files = files_by_chunk.get(idx)
+                    if idx < original_count:
+                        kwargs: dict = {"content": chunk_text}
+                        if chunk_files:
+                            kwargs["attachments"] = chunk_files
+                        await sent_messages[idx].edit(**kwargs)
+                    else:
+                        await _append_new_message(chunk_text, files=chunk_files)
+
+                # Full reveal needed fewer messages than were live during
+                # streaming (uncommon, but possible with heavy file
+                # extraction) — placeholder the surplus rather than leaving
+                # stale content behind.
+                for idx in range(len(chunks), original_count):
+                    try:
+                        await sent_messages[idx].edit(content="*(content merged above)*")
+                    except Exception:
+                        pass
 
             main_sent = sent_messages[0] if sent_messages else None
 

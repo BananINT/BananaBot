@@ -100,10 +100,12 @@ class TldrCog(commands.Cog):
                 system_prompt=config.tldr_prompt,
             )
 
+            from bananabot.helpers import thinking_status, pick_thinking_act
+            thinking_act = pick_thinking_act()
+
             async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
-                from bananabot.helpers import thinking_status
                 if state == "thinking":
-                    desc = thinking_status()
+                    desc = thinking_status(thinking_act)
                 elif state == "acting":
                     desc = "..."
                 elif partial.strip().startswith("{"):
