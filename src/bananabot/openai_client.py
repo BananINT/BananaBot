@@ -351,8 +351,22 @@ async def generate_openai_response(
 
         stream = None
         while stream is None:
+            # Bound the request itself, not just the token-by-token read
+            # loop below — previously this await had no timeout of its own
+            # (only the AsyncOpenAI client's blanket timeout applied), so a
+            # backend that queues the request and sends periodic keep-alive
+            # bytes without ever starting to generate could hang here well
+            # past RESPONSE_TIMEOUT_MINUTES, holding the global request lock
+            # (lms.py's MAX_PARALLEL_REQUESTS semaphore) the whole time.
+            remaining = config.response_timeout_seconds - (time.monotonic() - start_time)
+            if remaining <= 0:
+                reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
+                break
             try:
-                stream = await client.chat.completions.create(**kwargs)
+                stream = await asyncio.wait_for(client.chat.completions.create(**kwargs), timeout=remaining)
+            except asyncio.TimeoutError:
+                reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
+                break
             except BadRequestError as exc:
                 if "tools" in kwargs and _tools_unsupported(exc):
                     log.warning(f"Model {model_id} doesn't support tool calling; retrying without tools.")
@@ -382,71 +396,88 @@ async def generate_openai_response(
                     continue
                 raise
 
+        if stream is None:
+            # Timed out waiting for the server to even start responding
+            # (e.g. queued indefinitely behind a slow/stuck model load) —
+            # stop retrying this round and finalize with whatever we have.
+            break
+
         current_tool_calls: dict[int, dict[str, Any]] = {}
         assistant_content = ""
         stream_iter = stream.__aiter__()
 
-        while True:
-            remaining = config.response_timeout_seconds - (time.monotonic() - start_time)
-            if remaining <= 0:
-                reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
-                break
+        try:
+            while True:
+                remaining = config.response_timeout_seconds - (time.monotonic() - start_time)
+                if remaining <= 0:
+                    reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
+                    break
 
+                try:
+                    chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=remaining)
+                except asyncio.TimeoutError:
+                    reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
+                    break
+                except StopAsyncIteration:
+                    break
+
+                delta = chunk.choices[0].delta if chunk.choices else None
+                if not delta:
+                    continue
+
+                # Capture reasoning / thinking content if supported by API (e.g. DeepSeek / Ollama)
+                reasoning_delta = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+                if reasoning_delta:
+                    reasoning += reasoning_delta
+                    state = "thinking"
+
+                # Capture content delta
+                if delta.content:
+                    assistant_content += delta.content
+                    reply += delta.content
+                    state = "writing"
+                    token_count += 1
+
+                # Capture tool calls delta
+                if delta.tool_calls:
+                    for tc in delta.tool_calls:
+                        idx = tc.index
+                        if idx not in current_tool_calls:
+                            current_tool_calls[idx] = {
+                                "id": tc.id or "",
+                                "name": tc.function.name if tc.function and tc.function.name else "",
+                                "arguments": "",
+                            }
+                        if tc.id:
+                            current_tool_calls[idx]["id"] = tc.id
+                        if tc.function:
+                            if tc.function.name:
+                                current_tool_calls[idx]["name"] = tc.function.name
+                            if tc.function.arguments:
+                                current_tool_calls[idx]["arguments"] += tc.function.arguments
+
+                # Throttled live update callback — the thinking indicator (word +
+                # spinner frame) changes each call, so it gets a slower cadence
+                # than the normal reply-streaming updates.
+                min_interval = 3.0 if state == "thinking" else 1.5
+                if on_update and time.monotonic() - last_update_time >= min_interval:
+                    last_update_time = time.monotonic()
+                    current_text = reasoning if state == "thinking" else reply
+                    if current_text.strip():
+                        try:
+                            await on_update(current_text, model_id, state)
+                        except Exception:
+                            pass
+        finally:
+            # Explicitly release the connection regardless of how the read
+            # loop ended (clean finish, timeout, or a cancelled task from
+            # /ftg) — an abandoned stream can leave the backend still
+            # generating against a client that's already gone, which can
+            # make the *next* request look stuck too.
             try:
-                chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=remaining)
-            except asyncio.TimeoutError:
-                reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
-                break
-            except StopAsyncIteration:
-                break
-
-            delta = chunk.choices[0].delta if chunk.choices else None
-            if not delta:
-                continue
-
-            # Capture reasoning / thinking content if supported by API (e.g. DeepSeek / Ollama)
-            reasoning_delta = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
-            if reasoning_delta:
-                reasoning += reasoning_delta
-                state = "thinking"
-
-            # Capture content delta
-            if delta.content:
-                assistant_content += delta.content
-                reply += delta.content
-                state = "writing"
-                token_count += 1
-
-            # Capture tool calls delta
-            if delta.tool_calls:
-                for tc in delta.tool_calls:
-                    idx = tc.index
-                    if idx not in current_tool_calls:
-                        current_tool_calls[idx] = {
-                            "id": tc.id or "",
-                            "name": tc.function.name if tc.function and tc.function.name else "",
-                            "arguments": "",
-                        }
-                    if tc.id:
-                        current_tool_calls[idx]["id"] = tc.id
-                    if tc.function:
-                        if tc.function.name:
-                            current_tool_calls[idx]["name"] = tc.function.name
-                        if tc.function.arguments:
-                            current_tool_calls[idx]["arguments"] += tc.function.arguments
-
-            # Throttled live update callback — the thinking indicator (word +
-            # spinner frame) changes each call, so it gets a slower cadence
-            # than the normal reply-streaming updates.
-            min_interval = 3.0 if state == "thinking" else 1.5
-            if on_update and time.monotonic() - last_update_time >= min_interval:
-                last_update_time = time.monotonic()
-                current_text = reasoning if state == "thinking" else reply
-                if current_text.strip():
-                    try:
-                        await on_update(current_text, model_id, state)
-                    except Exception:
-                        pass
+                await stream.close()
+            except Exception:
+                pass
 
         # If model called tools, execute them and continue to next round
         if current_tool_calls:
