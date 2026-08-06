@@ -151,28 +151,43 @@ recently started one.
 
 ## Cancellation (`/ftg`)
 
-- Cancelling mid-generation appends a new message with a visible
-  "Cancelled" notice **at the end** of the generation — it must not
-  overwrite or replace the last live message's content.
+- Cancelling mid-generation marks the **end of the last live message**
+  with a "Cancelled" notice, appended to whatever it had written. It
+  costs no extra message and never replaces content already on screen.
+  (Superseded the earlier "append a new message" rule — a public extra
+  message was too noisy.)
+- Paths with no live message of their own (`/tldr`, `/translate`) get an
+  **ephemeral** notice instead: only the requester needs to see it.
 - Must DM the requester (and the aborter, if different) — regardless of
-  which inference engine or which of the three live-message-tracking
-  shapes (default pagination list, a custom callback's tracked message,
-  or a bare interaction response) was active.
+  which inference engine or which live-message-tracking shape was active.
 - Must work whether the cancellation raises a real
   `asyncio.CancelledError` (engines/paths with no cancellable stream
   handle) or an engine-specific abort exception (paths with one).
+- Deregistering must be identity-checked: the cancelled request releases
+  the channel lock while its own teardown is still awaiting, so the next
+  queued request can register itself before the first one's `finally`
+  runs. Popping `active_ops[channel_id]` blindly there deregisters *that*
+  request instead, and `/ftg` then reports "no ongoing operation" for a
+  request that is very much running.
 
-## Timeout (openai engine)
+## Timeout
 
-- A single overall generation budget, `RESPONSE_TIMEOUT_MINUTES`
-  (default 10 minutes) — there's no need to separately distinguish an
-  initial request-creation budget from the token-read-loop budget; one
-  clock covering the whole generation is sufficient.
-- When that budget runs out, the request must be actively cancelled
-  with the provider — not just have its local stream object closed (or
-  left for GC). Closing only the local side can leave the backend still
-  generating against a client that already moved on, which is what
-  leaves things stale today.
+- One clock, measuring **silence rather than total time**:
+  `STREAM_IDLE_TIMEOUT_SECONDS` (default 60). It applies to opening the
+  request and to every chunk of every round's stream. A generation that
+  keeps producing tokens runs as long as it needs — there is deliberately
+  no cap on total generation time. A generation that has gone quiet is
+  abandoned promptly, because it holds its channel's lock (and a slot of
+  `MAX_PARALLEL_REQUESTS`) until it lets go.
+- Applies to both engines. LM Studio's `respond_stream` has to be
+  iterated by hand for this: a deadline checked inside an `async for`
+  body can only fire once the model resumes, which is exactly when it
+  isn't needed.
+- On timeout the request must be actively cancelled with the provider —
+  not just have its local stream object closed (or left for GC). For
+  OpenAI-compatible chat completions there is no cancel endpoint, so
+  closing the HTTP response *is* the cancel signal; the close is shielded
+  so it still happens when the surrounding task is being cancelled.
 
 ---
 

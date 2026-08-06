@@ -104,6 +104,7 @@ async def run_managed_request(
     force_model: str | None = None,
     response_format: dict | None = None,
     extra_info: str = "",
+    header: str = "",
     tools: list[Callable] | None = None,
     show_tools: bool = False,
     # Hooks for customization
@@ -205,24 +206,28 @@ async def run_managed_request(
             send_next=_send_next,
             status_line=lambda: thinking_status(thinking_act),
             squeeze_threshold=config.squeeze_code_chars,
+            header=header,
         )
 
     async def _notify_cancelled() -> None:
-        """Surface the cancellation as a *new* message at the end of the
-        generation — never by overwriting whatever the last live message is
-        showing. Covers all three ways a live message gets tracked across the
-        codebase: the default LiveView pages, a custom on_update_callback's
-        own tracked message (e.g. cogs/reactions.py, plain content or embed),
-        and cogs like tldr/translate that track neither and only ever call
-        target.edit_original_response() directly."""
+        """Mark the cancellation at the end of what was generated, without
+        costing an extra public message. Covers all three ways a live message
+        gets tracked across the codebase: the default LiveView pages, a custom
+        on_update_callback's own tracked message, and cogs like tldr/translate
+        that track neither and only ever call edit_original_response() — those
+        get an ephemeral notice, since only the requester needs to know."""
         try:
             async with send_lock:
                 if live is not None:
                     await live.mark_cancelled(CANCELLED_MARKER)
                 elif sent_message is not None:
-                    await sent_message.channel.send(CANCELLED_MARKER)
+                    current = sent_message.content or ""
+                    suffix = f"\n\n{CANCELLED_MARKER}" if current else CANCELLED_MARKER
+                    if len(current) + len(suffix) > 2000:
+                        current = current[: 2000 - len(suffix)]
+                    await sent_message.edit(content=current + suffix)
                 elif is_interaction:
-                    await target.followup.send(CANCELLED_MARKER)
+                    await target.followup.send(CANCELLED_MARKER, ephemeral=True)
         except Exception:
             pass
 
@@ -360,7 +365,15 @@ async def run_managed_request(
             except Exception:
                 pass
     finally:
-        active_ops.pop(channel_id, None)
+        # Only clear the registry if it still holds *our* op. Cancelling this
+        # request releases the channel lock while its own teardown is still
+        # awaiting (the cancellation notice, then the DMs), which is long
+        # enough for the next queued request in this channel to start and
+        # register itself — popping blindly here would deregister that one
+        # instead, leaving /ftg reporting "no ongoing operation" for a
+        # request that is very much running.
+        if active_ops.get(channel_id) is op:
+            active_ops.pop(channel_id, None)
         if typing_task:
             typing_task.cancel()
 

@@ -103,7 +103,12 @@ class Config:
     enable_tools: bool
     enable_mcp: bool
     show_thinking: bool
-    response_timeout_minutes: int
+    # How long a generation may go without producing a single token before
+    # it's abandoned. There is deliberately no cap on total generation time —
+    # a stream that keeps producing output is making progress, however long
+    # it takes; one that has gone quiet is what actually wedges a channel
+    # (the per-channel lock is held for the whole generation).
+    stream_idle_timeout_seconds: int
     max_parallel_requests: int
 
     # ── Rate limiting ─────────────────────────────────────────────────────
@@ -124,10 +129,6 @@ class Config:
     # ── Constants ─────────────────────────────────────────────────────────
     max_discord_embed_length: int = 1000
     reasoning_regex: str = r"(?i)<thought>([\s\S]*?)(?:</thought>|$)|(?:\[THOUGHT\]|\[REASONING\])([\s\S]*?)(?:\[/THOUGHT\]|\[/REASONING\]|$)"
-
-    @property
-    def response_timeout_seconds(self) -> float:
-        return self.response_timeout_minutes * 60.0
 
     @property
     def inference_base_url(self) -> str:
@@ -160,7 +161,7 @@ def load_config() -> Config:
         enable_tools=_get_bool("ENABLE_TOOLS", True),
         enable_mcp=_get_bool("ENABLE_MCP", True),
         show_thinking=_get_bool("SHOW_THINKING", True),
-        response_timeout_minutes=_get_int("RESPONSE_TIMEOUT_MINUTES", 10),
+        stream_idle_timeout_seconds=_get_int("STREAM_IDLE_TIMEOUT_SECONDS", 60),
         max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),
         rate_limit_requests=_get_int("RATE_LIMIT_REQUESTS", 5),
         rate_limit_window_seconds=_get_int("RATE_LIMIT_WINDOW_SECONDS", 60),

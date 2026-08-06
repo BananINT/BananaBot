@@ -100,6 +100,11 @@ async def generate_lms_response(
             reasoning = ""
             start_time = time.monotonic()
             last_update_time = time.monotonic()
+            # Silence, not total elapsed time, is what ends a generation
+            # early — see config.stream_idle_timeout_seconds.
+            idle_timeout = float(config.stream_idle_timeout_seconds)
+            last_fragment_time = time.monotonic()
+            timed_out = False
 
             if tools:
                 # Use act() with a queue to bridge callbacks to our streaming loop
@@ -179,12 +184,20 @@ async def generate_lms_response(
                                 pass
 
                         if fragment is None:
+                            # The 0.1s poll above is also the stall detector:
+                            # it ticks whether or not the model is producing,
+                            # so silence is measured even when nothing arrives.
+                            if time.monotonic() - last_fragment_time > idle_timeout:
+                                log.warning(
+                                    f"{model_id} produced nothing for {idle_timeout:.0f}s "
+                                    f"after {token_count} tokens; abandoning the act loop."
+                                )
+                                timed_out = True
+                                act_task.cancel()
+                                break
                             continue
 
-                        if time.monotonic() - start_time > config.response_timeout_seconds:
-                            reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
-                            act_task.cancel()
-                            break
+                        last_fragment_time = time.monotonic()
 
                         # Handle reasoning fragments (some models might still use these in act)
                         if fragment.reasoning_type in ("reasoning", "reasoningStartTag"):
@@ -243,10 +256,25 @@ async def generate_lms_response(
                 if channel_id is not None and channel_id in active_ops:
                     active_ops[channel_id].stream = prediction_stream
 
-                async for fragment in prediction_stream:
-                    if time.monotonic() - start_time > config.response_timeout_seconds:
-                        reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
+                # Iterated by hand rather than with `async for` so each
+                # fragment can carry its own idle deadline — a stalled stream
+                # never reaches the loop body at all, so a check inside it
+                # could only ever fire once the model resumed.
+                stream_iter = prediction_stream.__aiter__()
+                while True:
+                    try:
+                        fragment = await asyncio.wait_for(
+                            stream_iter.__anext__(), timeout=idle_timeout
+                        )
+                    except asyncio.TimeoutError:
+                        log.warning(
+                            f"{model_id} produced nothing for {idle_timeout:.0f}s "
+                            f"after {token_count} tokens; cancelling the prediction."
+                        )
+                        timed_out = True
                         await prediction_stream.cancel()
+                        break
+                    except StopAsyncIteration:
                         break
 
                     if fragment.reasoning_type in ("reasoning", "reasoningStartTag"):
@@ -271,6 +299,9 @@ async def generate_lms_response(
                                 await on_update(current_text, model_id, state)
                             except Exception:
                                 pass
+
+            if timed_out:
+                reply += f"\n\n⚠️ *(Response cut short: no output for {config.stream_idle_timeout_seconds}s)*"
 
             # Flush any reasoning that wasn't already recorded ahead of a tool
             # call (e.g. the final stretch, or no tool calls at all).

@@ -11,9 +11,6 @@ from discord.ext import commands
 from bananabot.config import config
 from bananabot.helpers import (
     download_image_as_base64,
-    ensure_closed_markdown,
-    get_message_footer,
-    get_footer_text,
     lms_error_msg,
 )
 from bananabot.generation import ChatMessage, run_managed_request
@@ -130,42 +127,16 @@ class ReactionsCog(commands.Cog):
         has_images: bool,
         requester_name: str,
     ) -> None:
-        from bananabot.helpers import thinking_status, pick_thinking_act
-        thinking_act = pick_thinking_act()
-
-        async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
-            if state == "animation":
-                text = thinking_status(thinking_act)
-            elif state == "tool_call":
-                text = partial or "..."
-            elif not partial.strip():
-                return sent
-            else:
-                text = partial[:1950]
-
-            if sent is None:
-                return await message.reply(text)
-            else:
-                await sent.edit(content=text)
-                return sent
-
-        async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None, used_tools: list[dict] | None) -> None:
-            from bananabot.helpers import format_tool_events
-            prefix = format_tool_events(used_tools)
-            full = prefix + reply + get_message_footer(model, used_vision, f"Reacted by {requester_name}", tokens, tps, reasoning, used_tools)
-            if sent:
-                await sent.edit(content=full)
-            else:
-                await message.reply(full)
-
+        # No custom callbacks: the default LiveView path handles the live
+        # rendering, pagination, code-block squeezing and cancellation, same
+        # as /ask and @mentions.
         await run_managed_request(
             bot=self.bot,
             target=message,
             system_prompt=config.banana_reaction_prompt,
             messages=[user_msg],
             force_model=None,
-            on_update_callback=on_update,
-            on_finalize_callback=on_finalize,
+            extra_info=f"Reacted by {requester_name}",
         )
 
     # ── Notepad 📝 ────────────────────────────────────────────────────────────
@@ -177,51 +148,16 @@ class ReactionsCog(commands.Cog):
         has_images: bool,
         requester_name: str,
     ) -> None:
-        from bananabot.helpers import thinking_status, pick_thinking_act
-        thinking_act = pick_thinking_act()
-
-        async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
-            if state == "animation":
-                desc = thinking_status(thinking_act)
-            elif state == "tool_call":
-                desc = partial or "..."
-            else:
-                desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
-
-            embed = discord.Embed(
-                color=0x2196F3,
-                title="📝 Message Summary",
-                description=desc
-            )
-            if sent is None:
-                return await message.reply(embeds=[embed])
-            else:
-                await sent.edit(embeds=[embed])
-                return sent
-
-        async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None, used_tools: list[dict] | None) -> None:
-            from bananabot.helpers import format_tool_events
-            prefix = format_tool_events(used_tools)
-            embed = discord.Embed(
-                color=0x2196F3, 
-                title="📝 Message Summary",
-                description=prefix + ensure_closed_markdown(reply[:config.max_discord_embed_length])
-            )
-            embed.set_footer(text=get_footer_text(model, used_vision, f"Requested by {requester_name}", tokens, tps, reasoning, used_tools))
-
-            if sent:
-                await sent.edit(embeds=[embed])
-            else:
-                await message.reply(embeds=[embed])
-
+        # Was an embed capped at 1000 chars; now a plain reply through the
+        # shared flow, with the title kept as a header line.
         await run_managed_request(
             bot=self.bot,
             target=message,
             system_prompt=config.summary_reaction_prompt,
             messages=[user_msg],
             force_model=None,
-            on_update_callback=on_update,
-            on_finalize_callback=on_finalize,
+            extra_info=f"Requested by {requester_name}",
+            header="📝 **Message Summary**",
         )
 
 

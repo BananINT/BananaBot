@@ -74,6 +74,7 @@ class LiveView:
         send_next: Sender,
         status_line: Callable[[], str],
         squeeze_threshold: int,
+        header: str = "",
     ) -> None:
         self._send_first = send_first
         self._send_next = send_next
@@ -81,6 +82,10 @@ class LiveView:
         self._threshold = squeeze_threshold
 
         self._pages: list[_Page] = []
+        if header:
+            # Seeded as ordinary committed content, so it counts against the
+            # first page's budget like anything else would.
+            self._pages.append(_Page(text=f"{header.rstrip()}\n\n"))
         self._consumed = 0  # chars of the accumulated reply already ingested
         self._buf = ""  # held-back trailing backticks (possible partial fence)
         self._tail = ""  # plain text not yet committed to a page
@@ -135,16 +140,23 @@ class LiveView:
         await self._render()
 
     async def mark_cancelled(self, marker: str = "🗑️ *Cancelled.*") -> None:
-        """Append the cancellation notice as a new message at the end of the
-        generation. The live messages keep whatever they were showing — this
-        never overwrites the last one."""
+        """Mark the generation as cancelled at the end of what it managed to
+        write. Everything already on screen is kept as-is — the marker is
+        appended to the tail of the last message rather than replacing its
+        content or costing a whole extra message."""
         await self.close()
         # A block that had already squeezed is showing an "attached as
         # snippet-N" mention; make good on it with whatever was written
         # before the cancellation rather than leaving the mention dangling.
         await self._attach_files()
-        page = self._new_page()
-        page.text = marker
+
+        page = self._last()
+        suffix = f"\n\n{marker}" if page.text else marker
+        if len(page.text) + len(suffix) > HARD_LIMIT:
+            page = self._new_page()
+            page.text = marker
+        else:
+            page.text += suffix
         await self._flush(page)
 
     async def close(self) -> None:

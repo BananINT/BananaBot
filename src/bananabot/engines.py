@@ -93,7 +93,10 @@ class OpenAIEngine:
         return AsyncOpenAI(
             api_key=config.inference_api_key,
             base_url=config.inference_base_url,
-            timeout=config.response_timeout_seconds + 30.0,
+            # Per-operation HTTP timeout, kept above the idle budget so the
+            # stall detection in openai_client.py is what actually decides
+            # when a quiet generation is over, not httpx.
+            timeout=config.stream_idle_timeout_seconds + 30.0,
         )
 
     async def close_client(self, client: Any) -> None:

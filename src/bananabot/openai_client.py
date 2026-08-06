@@ -368,13 +368,13 @@ async def generate_openai_response(
     last_update_time = time.monotonic()
     state = "writing"
 
-    # One clock for the whole generation. Creating the request and reading
-    # tokens draw from the same RESPONSE_TIMEOUT_MINUTES budget, across every
-    # tool round — so a backend that queues the request and dribbles
-    # keep-alive bytes without ever generating can't outlast it while holding
-    # the global request slot (generation.py's MAX_PARALLEL_REQUESTS
-    # semaphore).
-    deadline = start_time + config.response_timeout_seconds
+    # One clock, and it measures silence rather than total time: every await
+    # that should produce something — opening the request, and each chunk of
+    # each round's stream — gets the same idle budget. A generation that
+    # keeps emitting tokens runs as long as it likes; one that goes quiet is
+    # abandoned promptly, because it holds this channel's lock (and a slot of
+    # generation.py's MAX_PARALLEL_REQUESTS semaphore) until it lets go.
+    idle_timeout = float(config.stream_idle_timeout_seconds)
     timed_out = False
 
     max_rounds = 5
@@ -397,13 +397,14 @@ async def generate_openai_response(
 
         stream = None
         while stream is None:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                timed_out = True
-                break
             try:
-                stream = await asyncio.wait_for(client.chat.completions.create(**kwargs), timeout=remaining)
+                stream = await asyncio.wait_for(
+                    client.chat.completions.create(**kwargs), timeout=idle_timeout
+                )
             except asyncio.TimeoutError:
+                log.warning(
+                    f"{model_id} did not start responding within {idle_timeout:.0f}s; giving up."
+                )
                 timed_out = True
                 break
             except BadRequestError as exc:
@@ -447,14 +448,13 @@ async def generate_openai_response(
 
         try:
             while True:
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    timed_out = True
-                    break
-
                 try:
-                    chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=remaining)
+                    chunk = await asyncio.wait_for(stream_iter.__anext__(), timeout=idle_timeout)
                 except asyncio.TimeoutError:
+                    log.warning(
+                        f"{model_id} stopped producing output for {idle_timeout:.0f}s "
+                        f"after {token_count} tokens; abandoning the stream."
+                    )
                     timed_out = True
                     break
                 except StopAsyncIteration:
@@ -607,7 +607,7 @@ async def generate_openai_response(
             break
 
     if timed_out:
-        reply += f"\n\n⚠️ *(Response cut short: {config.response_timeout_minutes}m limit reached)*"
+        reply += f"\n\n⚠️ *(Response cut short: no output for {config.stream_idle_timeout_seconds}s)*"
 
     # Flush any reasoning that wasn't already recorded ahead of a tool call
     # (e.g. the final round, or a request with no tool calls at all).

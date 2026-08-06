@@ -76,7 +76,7 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 | `ENABLE_TOOLS` | | `true` | Give the model tool-calling access (built-in tools + MCP) |
 | `ENABLE_MCP` | | `true` | Include MCP server tools specifically (only matters if `ENABLE_TOOLS=true`) |
 | `SHOW_THINKING` | | `true` | Post the reasoning/tool-call trace to a thread once generation finishes |
-| `RESPONSE_TIMEOUT_MINUTES` | | `10` | Hard cut-off for streaming responses |
+| `STREAM_IDLE_TIMEOUT_SECONDS` | | `60` | Give up if a generation produces no output for this long (no cap on total time) |
 | `MAX_PARALLEL_REQUESTS` | | `1` | Max parallel requests globally before queuing |
 | `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | | `5` / `60` | Per-user sliding-window rate limit |
 | `SQUEEZE_CODE_CHARS` | | `400` | Anti-spam for `/ask`/`@mention`/DM replies — a code block over this many chars collapses to a one-line summary while streaming, and becomes a file attachment at finalize. Paragraphs are never squeezed |

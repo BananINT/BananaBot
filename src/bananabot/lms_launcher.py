@@ -11,7 +11,6 @@ import asyncio
 import time
 import discord
 
-from bananabot.config import config
 from bananabot.engines import engine
 from bananabot.log import get_logger
 
@@ -27,9 +26,14 @@ async def health_loop(bot: discord.Client) -> None:
     while True:
         await asyncio.sleep(60.0)
         try:
-            # 1. Clean up stale ActiveOps (older than RESPONSE_TIMEOUT_MINUTES + buffer)
+            # 1. Clean up stale ActiveOps. There's no cap on how long a
+            # healthy generation may run (only on how long it may stay
+            # silent), so this is purely a backstop for entries whose task
+            # died without unregistering — hence an hour, well past anything
+            # a real generation should take. Dropping a live op early would
+            # make /ftg claim there's nothing running.
             now = time.time()
-            timeout_threshold = config.response_timeout_seconds + 300.0  # 5 min buffer
+            timeout_threshold = 3600.0
             stale_channels = [
                 cid for cid, op in active_ops.items()
                 if (now - op.start_time) > timeout_threshold
