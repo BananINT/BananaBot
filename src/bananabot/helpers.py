@@ -77,10 +77,21 @@ async def _build_context_messages(
     channel: discord.abc.Messageable,
     bot_id: int,
     exclude_id: int | None = None,
-    limit: int = 15,
-    take: int = 10,
+    limit: int = 60,
+    take: int = 50,
+    attachment_take: int = 8,
 ) -> list[ChatMessage]:
-    """Fetch recent channel messages and convert them to ChatMessage objects."""
+    """Fetch recent channel messages and convert them to ChatMessage objects.
+
+    Fetches generously and lets generation.fit_messages_to_context() decide
+    how much of it actually fits the model's window — the point is to hand
+    the model as much conversation as the context allows, not a fixed ten.
+
+    Attachments are only processed for the newest `attachment_take` messages:
+    each one costs a download plus (for images) an OCR pass, so doing it for
+    the whole fetched window would add seconds of latency to every request to
+    reconstruct context that will usually be trimmed away anyway.
+    """
     messages: list[ChatMessage] = []
     try:
         history = [m async for m in channel.history(limit=limit)]
@@ -108,7 +119,7 @@ async def _build_context_messages(
             msg = ChatMessage(role=role, content=content)
             messages.append(msg)
 
-            if m.attachments:
+            if m.attachments and i >= len(filtered) - attachment_take:
                 message_attachments.append((i, m.attachments))
                 for a in m.attachments:
                     processing_tasks.append(process_attachment(a))

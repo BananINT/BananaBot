@@ -84,8 +84,6 @@ class AskCog(commands.Cog):
                 user_messages = await _build_context_messages(
                     interaction.channel,
                     bot_id=self.bot.user.id,
-                    limit=15,
-                    take=10,
                 )
 
             current = ChatMessage(role="user", content=prompt)
@@ -203,8 +201,6 @@ class AskCog(commands.Cog):
                     message.channel,
                     bot_id=self.bot.user.id,
                     exclude_id=message.id,
-                    limit=15,
-                    take=10,
                 )
 
             current_content = prompt
