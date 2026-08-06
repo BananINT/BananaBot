@@ -52,6 +52,57 @@ def _response_format_unsupported(exc: BadRequestError) -> bool:
     return "response_format" in msg
 
 
+def _estimate_tokens(chars: int) -> int:
+    """Rough token count for logging only — ~4 characters per token is close
+    enough to tell "well inside the window" from "over it"."""
+    return chars // 4
+
+
+def _log_prompt_size(
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None,
+    model_id: str,
+) -> None:
+    """Record how big a prompt we're about to send.
+
+    Worth a line per request: a prompt that overruns the model's context
+    window is not reliably reported back as an error — some backends answer
+    200, process the prompt, generate nothing and then simply never write to
+    the connection, which is indistinguishable from a hung server unless you
+    know what you sent. `images` are counted as their base64 length, which
+    overstates them, so the estimate is a ceiling for vision requests.
+    """
+    text_chars = 0
+    image_count = 0
+    for m in messages:
+        content = m.get("content")
+        if isinstance(content, str):
+            text_chars += len(content)
+        elif isinstance(content, list):
+            for part in content:
+                if part.get("type") == "text":
+                    text_chars += len(part.get("text", ""))
+                else:
+                    image_count += 1
+                    text_chars += len(str(part.get("image_url", {}).get("url", "")))
+
+    tool_chars = len(json.dumps(tools)) if tools else 0
+    estimate = _estimate_tokens(text_chars + tool_chars)
+
+    detail = (
+        f"prompt: {len(messages)} msgs, ~{estimate} tok est "
+        f"({len(tools) if tools else 0} tools, {image_count} images)"
+    )
+    if estimate > config.context_length:
+        log.warning(
+            f"{detail} — exceeds CONTEXT_LENGTH ({config.context_length}) for {model_id}. "
+            "Backends that don't reject an oversized prompt outright may accept the "
+            "request, generate nothing, and never close the stream."
+        )
+    else:
+        log.info(detail)
+
+
 async def _abort_stream(stream: Any) -> None:
     """Hang up on an in-flight streamed completion.
 
@@ -358,6 +409,8 @@ async def generate_openai_response(
             name = getattr(t, "__name__", "tool")
             tool_map[name] = t
             openai_tools.append(func_to_openai_tool(t))
+
+    _log_prompt_size(formatted_messages, openai_tools, model_id)
 
     tool_events: list[dict] = []
     reply = ""
