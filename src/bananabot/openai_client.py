@@ -523,9 +523,21 @@ async def generate_openai_response(
         if current_tool_calls:
             assistant_msg: dict[str, Any] = {
                 "role": "assistant",
-                "content": assistant_content or None,
+                # The spec allows null content on a tool-call-only assistant
+                # message, but chat templates that interpolate it directly
+                # (llama.cpp-derived servers among them) can choke on None
+                # where they expect a string. Empty string means the same
+                # thing and survives templating.
+                "content": assistant_content or "",
                 "tool_calls": [],
             }
+            # Some backends stream tool calls without ever sending an id.
+            # An empty id still has to round-trip to the tool result that
+            # answers it, so give it one rather than pairing "" with "".
+            for position, tc_data in enumerate(current_tool_calls.values()):
+                if not tc_data["id"]:
+                    tc_data["id"] = f"call_{round_count}_{position}"
+
             for tc_data in current_tool_calls.values():
                 assistant_msg["tool_calls"].append(
                     {
