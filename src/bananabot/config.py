@@ -79,6 +79,10 @@ class Config:
     inference_host: str  # host:port, e.g. "localhost:1234"
     inference_scheme: str  # "http" | "https", used for the openai-compatible base URL
     inference_api_key: str  # sent as bearer token when inference_engine == "openai"
+    # Reuse HTTP connections between requests. Off by default: see the
+    # comment in engines.py:OpenAIEngine.create_client for why a pooled
+    # connection is a liability against a streaming inference backend.
+    inference_http_keepalive: bool
 
     # ── RAG / Knowledge base ──────────────────────────────────────────────
     # Embeddings are always fetched over the OpenAI-compatible REST API,
@@ -158,6 +162,7 @@ def load_config() -> Config:
         inference_host=_get("INFERENCE_HOST", "localhost:1234"),
         inference_scheme=_get("INFERENCE_SCHEME", "http").lower(),
         inference_api_key=_get("INFERENCE_API_KEY", "lm-studio"),
+        inference_http_keepalive=_get_bool("INFERENCE_HTTP_KEEPALIVE", False),
         embedding_model=_get("EMBEDDING_MODEL", "nomic-embed-text-v1.5"),
         rag_db_path=_get("RAG_DB_PATH", "data/rag/knowledge.db"),
         context_length=_get_int("CONTEXT_LENGTH", 8192),

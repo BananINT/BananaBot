@@ -88,15 +88,32 @@ class OpenAIEngine:
         return None
 
     async def create_client(self) -> Any:
+        import httpx
         from openai import AsyncOpenAI
+
+        # Per-operation HTTP timeout, kept above the idle budget so the stall
+        # detection in openai_client.py is what actually decides when a quiet
+        # generation is over, not httpx.
+        timeout = httpx.Timeout(config.stream_idle_timeout_seconds + 30.0, connect=10.0)
+
+        # Connection reuse is off by default. Every request shares one client,
+        # so with keep-alive the connection that just carried an SSE stream is
+        # the one the next request gets — including round 2 of a tool call,
+        # issued immediately after round 1's stream closed. A backend that
+        # doesn't cleanly serve a second request on such a connection accepts
+        # the socket and never answers, which is indistinguishable from a hung
+        # model. Against a local endpoint a fresh TCP handshake per request
+        # costs nothing worth measuring.
+        limits = (
+            httpx.Limits(max_connections=100, max_keepalive_connections=20)
+            if config.inference_http_keepalive
+            else httpx.Limits(max_connections=100, max_keepalive_connections=0)
+        )
 
         return AsyncOpenAI(
             api_key=config.inference_api_key,
             base_url=config.inference_base_url,
-            # Per-operation HTTP timeout, kept above the idle budget so the
-            # stall detection in openai_client.py is what actually decides
-            # when a quiet generation is over, not httpx.
-            timeout=config.stream_idle_timeout_seconds + 30.0,
+            http_client=httpx.AsyncClient(timeout=timeout, limits=limits),
         )
 
     async def close_client(self, client: Any) -> None:
