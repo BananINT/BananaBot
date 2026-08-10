@@ -13,6 +13,8 @@ from discord.ext import commands
 
 from bananabot.config import config
 from bananabot.helpers import (
+    DEFAULT_CONTEXT_MESSAGES,
+    MAX_CONTEXT_MESSAGES,
     process_attachment,
     lms_error_msg,
     send_private_error,
@@ -41,9 +43,10 @@ class AskCog(commands.Cog):
     @app_commands.describe(
         prompt="Your question or message",
         file="Optional file attachment (image, PDF, text, etc.)",
-        context="Load recent chat history for context? (default: true)",
+        context=f"How many previous messages to include as context — 0 for none (default: {DEFAULT_CONTEXT_MESSAGES})",
         private=SHARED_DESCRIBES["private"],
         system_prompt=SHARED_DESCRIBES["system_prompt"],
+        thinking="Let the model reason before answering? Off is faster (default: on)",
         show_tools="Show tool calls and results in the message? (default: false)",
         tools="Enable tool calling for this request? (default: true)",
         mcp="Enable MCP server tools? Requires tools enabled. (default: true)",
@@ -56,9 +59,10 @@ class AskCog(commands.Cog):
         interaction: discord.Interaction,
         prompt: str,
         file: discord.Attachment | None = None,
-        context: bool | None = None,
+        context: app_commands.Range[int, 0, MAX_CONTEXT_MESSAGES] | None = None,
         private: bool = False,
         system_prompt: str | None = None,
+        thinking: bool | None = None,
         show_tools: bool = False,
         tools: bool | None = None,
         mcp: bool | None = None,
@@ -77,13 +81,19 @@ class AskCog(commands.Cog):
         await interaction.response.defer(thinking=True, **ephemeral_opts)
 
         try:
-            load_ctx = context if context is not None else config.load_chat_context
-            user_messages: list[ChatMessage] = []
+            # Unset falls back to LOAD_CHAT_CONTEXT, which is a plain on/off —
+            # "on" meaning the usual depth. An explicit 0 turns it off.
+            if context is None:
+                take = DEFAULT_CONTEXT_MESSAGES if config.load_chat_context else 0
+            else:
+                take = context
 
-            if load_ctx and interaction.channel:
+            user_messages: list[ChatMessage] = []
+            if take > 0 and interaction.channel:
                 user_messages = await _build_context_messages(
                     interaction.channel,
                     bot_id=self.bot.user.id,
+                    take=take,
                 )
 
             current = ChatMessage(role="user", content=prompt)
@@ -117,6 +127,8 @@ class AskCog(commands.Cog):
             extra_info = "🔧 custom prompt" if system_prompt is not None else ""
             if chaos_tools:
                 extra_info += " 🤪 chaos"
+            if thinking is False:
+                extra_info += " ⚡ no thinking"
 
             use_tools = tools if tools is not None else config.enable_tools
             use_mcp = mcp if mcp is not None else config.enable_mcp
@@ -149,6 +161,7 @@ class AskCog(commands.Cog):
                 extra_info=extra_info,
                 tools=active_tools,
                 show_tools=show_tools,
+                enable_thinking=thinking,
             )
 
         except Exception as err:
@@ -262,9 +275,12 @@ class AskCog(commands.Cog):
                 extra_info="",
                 tools=active_tools,
                 show_tools=False,
-                # A ping is a conversation, not an inspection: no reasoning
-                # thread hanging off the reply. /ask still honours
-                # SHOW_THINKING for anyone who does want the trace.
+                # A ping is a conversation, not an inspection. Skip the
+                # reasoning pass outright where the model allows it — that's
+                # the latency the person waiting actually feels — and don't
+                # hang a trace thread off the reply either way, since models
+                # that reason unconditionally will still produce one.
+                enable_thinking=False,
                 show_thinking=False,
             )
 

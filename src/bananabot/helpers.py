@@ -73,12 +73,19 @@ def get_environment_context(target: discord.Interaction | discord.Message | disc
     ctx.append("--- End of Environment Context ---")
     return "\n".join(ctx)
 
+# How many previous messages are pulled in when a caller doesn't say. The
+# fetch is deliberately generous — fit_messages_to_context() decides what
+# actually survives — so this is an upper bound, not a promise.
+DEFAULT_CONTEXT_MESSAGES = 50
+MAX_CONTEXT_MESSAGES = 100
+
+
 async def _build_context_messages(
     channel: discord.abc.Messageable,
     bot_id: int,
     exclude_id: int | None = None,
-    limit: int = 60,
-    take: int = 50,
+    limit: int | None = None,
+    take: int = DEFAULT_CONTEXT_MESSAGES,
     attachment_take: int = 8,
 ) -> list[ChatMessage]:
     """Fetch recent channel messages and convert them to ChatMessage objects.
@@ -92,6 +99,14 @@ async def _build_context_messages(
     the whole fetched window would add seconds of latency to every request to
     reconstruct context that will usually be trimmed away anyway.
     """
+    if take <= 0:
+        return []
+
+    # Over-fetch, because empty and excluded messages are filtered out below
+    # and would otherwise leave us short of `take`.
+    if limit is None:
+        limit = take + 10
+
     messages: list[ChatMessage] = []
     try:
         history = [m async for m in channel.history(limit=limit)]

@@ -72,10 +72,10 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 | `EMBEDDING_MODEL` | | `nomic-embed-text-v1.5` | Embedding model for `/knowledge`, served from `INFERENCE_HOST` |
 | `RAG_DB_PATH` | | `data/rag/knowledge.db` | Local sqlite-vec knowledge store path |
 | `CONTEXT_LENGTH` | | `16384` | Default context length used when a model is loaded |
-| `LOAD_CHAT_CONTEXT` | | `true` | Load recent channel messages as context |
+| `LOAD_CHAT_CONTEXT` | | `true` | Load recent channel messages as context. `/ask context:<0-100>` overrides the count per request |
 | `ENABLE_TOOLS` | | `true` | Give the model tool-calling access (built-in tools + MCP) |
 | `ENABLE_MCP` | | `true` | Include MCP server tools specifically (only matters if `ENABLE_TOOLS=true`) |
-| `SHOW_THINKING` | | `true` | Post the reasoning/tool-call trace to a thread once generation finishes |
+| `SHOW_THINKING` | | `true` | Post the reasoning/tool-call trace to a thread once generation finishes. Always off for @mentions; `/ask thinking:false` skips the reasoning pass entirely where the model supports it |
 | `STREAM_IDLE_TIMEOUT_SECONDS` | | `60` | Give up if a generation produces no output for this long (no cap on total time) |
 | `MAX_PARALLEL_REQUESTS` | | `1` | Max parallel requests globally before queuing |
 | `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | | `5` / `60` | Per-user sliding-window rate limit |

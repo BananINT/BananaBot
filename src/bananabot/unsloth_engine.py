@@ -224,6 +224,19 @@ class UnslothEngine(OpenAIEngine):
 
     # ── Generation ────────────────────────────────────────────────────────
 
+    def thinking_fields(self, enable_thinking: bool | None) -> dict[str, Any]:
+        """Unsloth takes `enable_thinking` as a first-class request field.
+
+        No need for the `chat_template_kwargs` indirection the base class
+        falls back to — Unsloth in fact lifts that form *onto* this same field
+        for clients that only know the OpenAI shape, so this is the direct
+        route to the same place, and it also covers the safetensors/MLX
+        backends rather than only the Jinja template path.
+        """
+        if enable_thinking is None:
+            return {}
+        return {"enable_thinking": enable_thinking}
+
     async def _generate(
         self, request: GenerationRequest, acc: StreamAccumulator
     ) -> None:

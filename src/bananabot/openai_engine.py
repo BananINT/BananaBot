@@ -286,6 +286,14 @@ def _rejected_response_format(exc: BadRequestError) -> bool:
     return "response_format" in str(exc).lower()
 
 
+def _rejected_thinking(exc: BadRequestError) -> bool:
+    """The server doesn't understand however we asked it to skip reasoning."""
+    if _error_field(exc, "param") in ("chat_template_kwargs", "enable_thinking"):
+        return True
+    msg = str(exc).lower()
+    return "chat_template_kwargs" in msg or "enable_thinking" in msg
+
+
 def _rejected_stream_options(exc: BadRequestError) -> bool:
     """The server doesn't implement `stream_options` (usage reporting)."""
     if _error_field(exc, "param") == "stream_options":
@@ -455,12 +463,30 @@ class OpenAIEngine(InferenceEngine):
 
     # ── Generation ────────────────────────────────────────────────────────
 
+    def thinking_fields(self, enable_thinking: bool | None) -> dict[str, Any]:
+        """How to ask *this* backend to skip the reasoning pass.
+
+        There is no field for this in the OpenAI spec, so the portable form is
+        `chat_template_kwargs`, which vLLM and llama.cpp forward into the Jinja
+        chat template — where a Qwen3/GLM-style template reads `enable_thinking`
+        and emits an empty reasoning block instead of an open one.
+
+        It only works where all three line up: the server forwards the kwargs,
+        and the model's template reads that particular name. Reasoning-native
+        models (R1 distills, QwQ) have no such branch and will think anyway,
+        which is why this is best-effort and dropped on rejection rather than
+        being allowed to fail the request.
+        """
+        if enable_thinking is None:
+            return {}
+        return {"chat_template_kwargs": {"enable_thinking": enable_thinking}}
+
     async def _generate(
         self, request: GenerationRequest, acc: StreamAccumulator
     ) -> None:
         acc.used_vision = request.has_images
 
-        payload = _Payload(request)
+        payload = _Payload(request, self.thinking_fields(request.enable_thinking))
         tool_map = {
             getattr(t, "__name__", "tool"): t for t in (request.tools or [])
         }
@@ -681,13 +707,18 @@ class _Payload:
     not to have.
     """
 
-    def __init__(self, request: GenerationRequest) -> None:
+    def __init__(
+        self, request: GenerationRequest, thinking: dict[str, Any] | None = None
+    ) -> None:
         self._client = request.client
         self._schema = request.response_format
         # Non-standard fields a subclass wants on the wire (see
         # GenerationRequest.extra_body). Applied last in build(), but never
         # over a key this class manages itself.
         self._extra = dict(request.extra_body)
+        # Kept apart from _extra so the degrade ladder can drop exactly this
+        # and keep the rest (a cancel_id must survive a rejected thinking hint).
+        self._thinking = dict(thinking or {})
 
         self.messages: list[dict[str, Any]] = [
             {"role": "system", "content": request.system_prompt}
@@ -704,6 +735,7 @@ class _Payload:
         self.format_level = 2 if self._schema else 0
         self.want_tools = bool(self.tools)
         self.want_usage = True
+        self.want_thinking = bool(self._thinking)
 
     def build(self, model_id: str) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
@@ -720,11 +752,14 @@ class _Payload:
             # Gets a final chunk carrying real token counts, so the footer
             # reports the server's numbers instead of a delta tally.
             kwargs["stream_options"] = {"include_usage": True}
-        if self._extra:
+        extra = dict(self._extra)
+        if self.want_thinking:
+            extra.update(self._thinking)
+        if extra:
             # `create()` has a closed signature, so a non-standard field can
             # only reach the wire through extra_body — passing it as a keyword
             # is a TypeError, not a request the server gets to reject.
-            kwargs["extra_body"] = dict(self._extra)
+            kwargs["extra_body"] = extra
         return kwargs
 
     def create(self, model_id: str) -> Any:
@@ -737,6 +772,14 @@ class _Payload:
                 f"Model {model_id} doesn't support tool calling; retrying without tools."
             )
             self.want_tools = False
+            return True
+
+        if self.want_thinking and _rejected_thinking(exc):
+            log.warning(
+                f"{model_id}'s backend rejected the thinking hint "
+                f"{self._thinking!r}; it will reason as it normally does."
+            )
+            self.want_thinking = False
             return True
 
         if self.want_usage and _rejected_stream_options(exc):

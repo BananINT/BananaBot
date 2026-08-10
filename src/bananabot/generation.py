@@ -199,6 +199,11 @@ async def run_managed_request(
     header: str = "",
     tools: list[Callable] | None = None,
     show_tools: bool = False,
+    # None leaves the model's own reasoning behaviour alone; False asks the
+    # backend to skip the reasoning pass, which is a real latency/token saving
+    # where the model supports it. Distinct from show_thinking below, which
+    # only decides whether the trace is *displayed* once produced.
+    enable_thinking: bool | None = None,
     # None defers to SHOW_THINKING. Set explicitly by callers that want a
     # quieter reply than the global default — the @mention/DM path posts no
     # reasoning thread regardless of the setting, since a passer-by who
@@ -378,6 +383,7 @@ async def run_managed_request(
                 channel_id=channel_id,
                 response_format=response_format,
                 tools=tools,
+                enable_thinking=enable_thinking,
             )
 
         # 5. Finalize
@@ -563,6 +569,7 @@ async def generate_response(
     channel_id: int | None = None,
     response_format: dict | None = None,
     tools: list[Callable] | None = None,
+    enable_thinking: bool | None = None,
 ) -> tuple[str, str, bool, int, float, str, list[dict]]:
     """
     Stream a chat completion from the active inference engine.
@@ -583,4 +590,5 @@ async def generate_response(
         channel_id=channel_id,
         response_format=response_format,
         tools=tools,
+        enable_thinking=enable_thinking,
     )

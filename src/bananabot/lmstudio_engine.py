@@ -400,6 +400,17 @@ class LMStudioEngine(InferenceEngine):
     async def _generate(
         self, request: GenerationRequest, acc: StreamAccumulator
     ) -> None:
+        if request.enable_thinking is False:
+            # No generation-side switch exists in the SDK. LlmPredictionConfig
+            # only has `reasoningParsing` (enabled/startString/endString),
+            # which decides whether the SDK *splits* the reasoning out of the
+            # reply — the model produces it either way. Say so once rather
+            # than silently pretending the request was honoured.
+            log.debug(
+                "LM Studio has no enable_thinking equivalent; the model will "
+                "reason as its template dictates."
+            )
+
         chat = await self._build_chat(request, acc)
         model = await request.client.llm.model(request.model_id)
 

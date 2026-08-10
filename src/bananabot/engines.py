@@ -91,6 +91,11 @@ class GenerationRequest:
     channel_id: int | None = None
     response_format: dict | None = None
     tools: list[Callable] | None = None
+    # Tri-state. None leaves the model's own default alone; False asks the
+    # backend to skip the reasoning pass entirely. Not every model can honour
+    # it — reasoning-native models (R1 distills, QwQ) have no switch, and
+    # backends without one ignore this — so it is a request, not a guarantee.
+    enable_thinking: bool | None = None
     # Per-request, engine-specific fields to merge into the outgoing payload.
     # A backend that extends a standard wire format (Unsloth over the OpenAI
     # API, say) puts its extras here rather than threading another argument
@@ -382,6 +387,7 @@ class InferenceEngine(abc.ABC):
         channel_id: int | None = None,
         response_format: dict | None = None,
         tools: list[Callable] | None = None,
+        enable_thinking: bool | None = None,
     ) -> GenerationResult:
         """Stream a chat completion from this engine.
 
@@ -413,6 +419,7 @@ class InferenceEngine(abc.ABC):
             channel_id=channel_id,
             response_format=response_format,
             tools=tools,
+            enable_thinking=enable_thinking,
         )
         acc = StreamAccumulator(model_id, on_update)
 
