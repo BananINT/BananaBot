@@ -10,7 +10,7 @@ and they're the only thing telling the model that a memory exists at all.
 from bananabot.rag import add_knowledge, search_knowledge
 
 
-async def remember_fact(content: str, source: str = "") -> str:
+async def add_fact(content: str, source: str = "") -> str:
     """
     Save a fact to BananaBot's long-term knowledge base, so it can be recalled in
     future conversations. This is the only way anything survives past the current

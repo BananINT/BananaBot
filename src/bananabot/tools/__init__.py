@@ -8,17 +8,23 @@ from .math_tools import TOOLS as MATH_TOOLS
 from .time_tools import get_current_time
 from .web_tools import web_search, fetch_webpage
 from .funny_tools import FUNNY_TOOLS
-from .knowledge_tools import remember_fact, recall_facts
+from .knowledge_tools import add_fact, recall_facts
 from bananabot.mcp_client import get_mcp_tools
 
-# Aggregate all tools from various modules here
+# Aggregate all tools from various modules here.
+#
+# Order matters more than it looks: it's the order the schemas reach the
+# model, and a model that isn't reasoning about the choice tends to take the
+# first one that plausibly fits. Knowledge tools go first because they're the
+# ones that get skipped — "what do you know about X" is answerable by
+# web_search too, just wrongly.
 ALL_TOOLS: list[Callable] = [
+    recall_facts,
+    add_fact,
     *MATH_TOOLS,
     get_current_time,
     web_search,
     fetch_webpage,
-    remember_fact,
-    recall_facts,
 ]
 
 def get_all_tools(include_funny: bool = False, include_mcp: bool = True) -> list[Callable]:

@@ -353,12 +353,22 @@ async def run_managed_request(
         if typing_task is None:
             typing_task = asyncio.create_task(_keep_typing(channel))
 
+        # A tool-call summary names the tool and the arguments it was called
+        # with — inspection output, and show_tools is the switch for that.
+        # Downgraded to the waiting animation rather than dropped outright:
+        # the reason it exists is that tool execution happens between streams,
+        # so without *something* moving, a slow tool reads as a frozen bot.
+        if state == "tool_call" and not show_tools:
+            partial, state = "", "animation"
+
         async with send_lock:
             # Custom callbacks (embed-based cogs) get "animation"/"tool_call"
             # too, same as the plain-text default — they already receive
             # `state` and can render their own indicator. `partial` is the
             # reasoning text while state == "animation", and the one-line tool
-            # call summary while state == "tool_call".
+            # call summary while state == "tool_call" — which, per the
+            # downgrade above, only arrives when the caller asked for tools
+            # to be shown.
             if on_update_callback:
                 sent_message = await on_update_callback(partial, model, state, sent_message)
             elif live is not None:

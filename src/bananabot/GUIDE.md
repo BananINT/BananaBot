@@ -16,7 +16,7 @@ an earlier conversation is in your context unless you go and look for it.
   about…", "who is…", "what is our…". It is cheap and it is not visible to the
   user, so a search that returns nothing costs you nothing — guessing when a
   stored answer existed is the expensive mistake.
-- **`remember_fact(content, source)`**: Store something for later. Use it when
+- **`add_fact(content, source)`**: Store something for later. Use it when
   asked to remember/save/note something, and also, unprompted, when the
   conversation produces a durable fact worth having later (a decision, a
   preference, who someone is). Write each entry as a **standalone statement**

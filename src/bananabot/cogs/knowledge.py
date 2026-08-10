@@ -8,6 +8,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot.rag import add_knowledge, search_knowledge, forget_knowledge, embedding_status
+from bananabot.permissions import deny_non_admin
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -19,12 +20,14 @@ class KnowledgeCog(commands.Cog):
 
     knowledge = app_commands.Group(name="knowledge", description="Manage BananaBot's long-term knowledge base")
 
-    @knowledge.command(name="add", description="Store a fact/note in the knowledge base")
+    @knowledge.command(name="add", description="[Admin] Store a fact/note in the knowledge base")
     @app_commands.describe(
         content="The text to remember",
         source="Optional label for where this came from (e.g. a link or note title)",
     )
     async def add(self, interaction: discord.Interaction, content: str, source: str | None = None) -> None:
+        if await deny_non_admin(interaction):
+            return
         await interaction.response.defer(ephemeral=True)
         try:
             chunk_id = await add_knowledge(content, source=source, actor=str(interaction.user))
@@ -35,9 +38,11 @@ class KnowledgeCog(commands.Cog):
             log.error(f"knowledge add failed: {exc}")
             await interaction.followup.send(f"⚠️ Failed to store entry: {exc}", ephemeral=True)
 
-    @knowledge.command(name="search", description="Search the knowledge base")
+    @knowledge.command(name="search", description="[Admin] Search the knowledge base")
     @app_commands.describe(query="What to search for", limit="Max results (default 5)")
     async def search(self, interaction: discord.Interaction, query: str, limit: int = 5) -> None:
+        if await deny_non_admin(interaction):
+            return
         await interaction.response.defer(ephemeral=True)
         try:
             results = await search_knowledge(query, k=limit)
@@ -56,9 +61,11 @@ class KnowledgeCog(commands.Cog):
             lines.append(f"`#{r.id}`{source_str} — {r.content[:200]}")
         await interaction.followup.send("\n\n".join(lines)[:1900], ephemeral=True)
 
-    @knowledge.command(name="forget", description="Delete an entry by id")
+    @knowledge.command(name="forget", description="[Admin] Delete an entry by id")
     @app_commands.describe(entry_id="The entry id shown by /knowledge search")
     async def forget(self, interaction: discord.Interaction, entry_id: int) -> None:
+        if await deny_non_admin(interaction):
+            return
         await interaction.response.defer(ephemeral=True)
         ok = await forget_knowledge(entry_id, actor=str(interaction.user))
         if ok:
@@ -66,8 +73,10 @@ class KnowledgeCog(commands.Cog):
         else:
             await interaction.followup.send(f"⚠️ No entry `#{entry_id}` found.", ephemeral=True)
 
-    @knowledge.command(name="stats", description="Show knowledge base status")
+    @knowledge.command(name="stats", description="[Admin] Show knowledge base status")
     async def stats(self, interaction: discord.Interaction) -> None:
+        if await deny_non_admin(interaction):
+            return
         await interaction.response.defer(ephemeral=True)
         status = embedding_status()
         if not status.get("exists"):

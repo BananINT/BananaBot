@@ -20,12 +20,12 @@ def _build_help_embed(show_admin: bool = False) -> discord.Embed:
         "`/translate` — Translate text. Private by default.",
         "`/status` — Check bot health, model availability, and active tasks.",
         "`/models` — List all available models on the inference server.",
-        "`/knowledge` — Manage the long-term knowledge base.",
         "`/ftg` — Forget This Garbage. Cancel the ongoing operation.",
         "`/help` — This message.",
     ]
     if show_admin:
         commands_list.append("`/admin load` / `/admin unload` — Load/unload a model (admin only).")
+        commands_list.append("`/knowledge` — Curate the long-term knowledge base (admin only).")
 
     return (
         discord.Embed(
