@@ -8,9 +8,9 @@ Responsibilities:
   - Dispatch actual generation/model-listing to `bananabot.engines.engine`
 
 No engine-specific code (LM Studio SDK calls, OpenAI SDK calls) lives here —
-see engines.py, lms_engine.py, and openai_client.py for that. The live
-rendering of a streaming reply (pagination, code-block squeezing, tool call
-summaries) lives in live_view.py.
+see engines.py for the abstraction, and openai_engine.py / lmstudio_engine.py
+for the backends. The live rendering of a streaming reply (pagination,
+code-block squeezing, tool call summaries) lives in live_view.py.
 """
 from __future__ import annotations
 

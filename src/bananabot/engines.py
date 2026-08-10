@@ -1,66 +1,357 @@
 """
-engines.py — Pluggable inference-engine abstraction.
+engines.py — the inference-engine abstraction every backend implements.
 
-Every engine-specific concern — which client object to hold, how to open/close
+Everything engine-specific — which client object to hold, how to open/close
 it, how to check reachability, list/load/unload models, and stream a chat
-response — lives behind the `InferenceEngine` protocol below. The rest of the
-bot (main.py, lms.py, the cogs) only ever calls through the `engine` singleton,
-so swapping the backend or adding a new one means writing one class here and
-registering it in `_ENGINES` — nothing else in the codebase changes.
+response — lives behind the `InferenceEngine` base class below. The rest of
+the bot (main.py, generation.py, the cogs) only ever calls through the
+`engine` singleton, so adding a backend means writing one subclass in its own
+module and registering it in `_ENGINES` — nothing else in the codebase
+changes.
+
+The base class is not just an interface. Both backends have to do the same
+bookkeeping around whatever their SDK hands them — accumulate reply text and
+a separate reasoning channel, throttle live Discord updates, keep the tool
+trace in the order it actually happened, notice a stream that has gone quiet,
+and report a token rate at the end. That work is identical either way, so it
+lives here in `StreamAccumulator` and `generate_response()`; a subclass only
+implements `_generate()`, which pumps its own SDK into the accumulator.
+
+Concrete engines:
+  - `bananabot.openai_engine.OpenAIEngine`   — OpenAI-compatible REST (Unsloth, vLLM, llama.cpp)
+  - `bananabot.lmstudio_engine.LMStudioEngine` — native LM Studio via the `lmstudio` SDK
+
+Nothing here imports either of them at module scope: `get_engine()` resolves
+the configured one lazily, so running against Unsloth never imports the
+`lmstudio` SDK and vice versa.
 """
 from __future__ import annotations
 
-from typing import Any, Awaitable, Callable, Optional, Protocol
+import abc
+import asyncio
+import importlib
+import re
+import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple, Optional
 
 from bananabot.config import config
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
+# on_update(accumulated_text, model_id, state) — state is "animation",
+# "tool_call" or "writing". See docs/generation-flow.md.
+OnUpdate = Callable[[str, str, str], Awaitable[None]]
 
-class InferenceEngine(Protocol):
+# How far apart live Discord edits may be, per state. The thinking indicator
+# changes on every call (it animates), so it gets the slower cadence; reply
+# text is what the user is actually reading, so it refreshes faster.
+ANIMATION_UPDATE_INTERVAL = 3.0
+WRITING_UPDATE_INTERVAL = 1.5
+
+# A generation is only retried while nothing has been shown to the user yet —
+# see `generate_response`.
+MAX_ATTEMPTS = 3
+INITIAL_BACKOFF_SECONDS = 1.0
+
+
+class GenerationResult(NamedTuple):
+    """What a completed generation reports back to generation.py.
+
+    A NamedTuple rather than a bare tuple so the fields have names at the
+    engine boundary, while callers that unpack it positionally (the whole
+    existing call path does) keep working unchanged.
+    """
+
+    reply: str
+    model: str
+    used_vision: bool
+    token_count: int
+    tokens_per_second: float
+    reasoning: str
+    tool_events: list[dict]
+
+
+@dataclass
+class GenerationRequest:
+    """One resolved generation, as an engine sees it.
+
+    `model_id` is already decided here — model selection is engine-agnostic
+    (see generation.pick_model) and happens once, in `generate_response`,
+    rather than separately inside each backend.
+    """
+
+    client: Any
+    system_prompt: str
+    messages: list[Any]  # generation.ChatMessage
+    username: str
+    model_id: str
+    on_update: OnUpdate | None = None
+    channel_id: int | None = None
+    response_format: dict | None = None
+    tools: list[Callable] | None = None
+
+    @property
+    def has_images(self) -> bool:
+        return any(getattr(m, "images", None) for m in self.messages)
+
+
+class StreamAccumulator:
+    """The running state of one in-flight generation.
+
+    Engines feed fragments in as their SDK produces them; everything else —
+    when to push a live update, how the reasoning/tool trace is ordered, how
+    many tokens went by — is handled here so both backends behave identically
+    from the user's side.
+
+    On ordering: `tool_events` is a single interleaved list of "thinking",
+    "call" and "result" entries that helpers.format_thinking_trace() renders
+    in sequence. For that to read correctly, the reasoning that preceded a
+    tool call has to be committed *before* the call is, which is what
+    `flush_reasoning()` does and why `record_calls()` calls it first.
+    """
+
+    def __init__(self, model_id: str, on_update: OnUpdate | None) -> None:
+        self.model_id = model_id
+        self._on_update = on_update
+        # Silence, not total elapsed time, is what ends a generation early:
+        # a stream still producing tokens is making progress however long it
+        # takes, while a quiet one holds its channel's lock for nothing.
+        self.idle_timeout = float(config.stream_idle_timeout_seconds)
+        self.reset()
+
+    def reset(self) -> None:
+        """Drop everything accumulated so far, for a retried attempt."""
+        self.reply = ""
+        self.reasoning = ""
+        # Estimated from the stream (one per fragment/delta), and only used
+        # when the backend doesn't report real counts of its own.
+        self.token_count = 0
+        self.tool_events: list[dict] = []
+        self.used_vision = False
+        self.timed_out = False
+        # Authoritative counts/rates, where the backend supplies them —
+        # LM Studio's per-fragment `tokensCount` and prediction stats, or an
+        # OpenAI-compatible server's `usage` chunk. These win at finalize.
+        self.reported_token_count: int = 0
+        self.reported_tokens_per_second: float | None = None
+        self._state = "writing"
+        self._flushed_reasoning = 0
+        self._last_update = time.monotonic()
+        self._started = time.monotonic()
+
+    # ── What the user has already seen ────────────────────────────────────
+
+    @property
+    def has_output(self) -> bool:
+        """True once anything at all has been produced.
+
+        This is the retry gate. Restarting an attempt resets `reply` and
+        `reasoning` to "", but the LiveView on the Discord side keeps its
+        ingest offset — a position in the *old* attempt's text — so a silent
+        retry after something has been streamed desyncs the two and strands
+        stale committed messages on screen.
+        """
+        return bool(self.reply.strip() or self.reasoning.strip() or self.tool_events)
+
+    @property
+    def elapsed(self) -> float:
+        return time.monotonic() - self._started
+
+    # ── Ingest ────────────────────────────────────────────────────────────
+
+    def add_reply(self, text: str, tokens: int = 1) -> None:
+        if not text:
+            return
+        self.reply += text
+        self.token_count += max(tokens, 0)
+        if self.reply.strip():
+            self._state = "writing"
+
+    def add_reasoning(self, text: str, tokens: int = 1) -> None:
+        if not text:
+            return
+        self.reasoning += text
+        self.token_count += max(tokens, 0)
+        self._state = "animation"
+
+    def begin_reasoning(self, tokens: int = 0) -> None:
+        """The model opened its reasoning channel, with no text yet."""
+        self.token_count += max(tokens, 0)
+        self._state = "animation"
+
+    def end_reasoning(self) -> None:
+        """The model closed its reasoning channel; back to reply text."""
+        self._state = "writing"
+
+    def report_tokens(self, count: int) -> None:
+        """Record a real token count from the backend for one round.
+
+        Kept apart from `token_count` rather than folded into it: the
+        estimate is still being tallied per fragment as the round streams, so
+        adding to the same counter would double-count every round that
+        reports usage.
+        """
+        if isinstance(count, int) and count > 0:
+            self.reported_token_count += count
+
+    # ── Trace ─────────────────────────────────────────────────────────────
+
+    def flush_reasoning(self) -> None:
+        """Commit reasoning produced since the last flush as a trace entry."""
+        pending = self.reasoning[self._flushed_reasoning:]
+        self._flushed_reasoning = len(self.reasoning)
+        if pending.strip():
+            self.tool_events.append({"type": "thinking", "content": pending})
+
+    def record_calls(self, calls: list[dict]) -> None:
+        """Record tool calls about to run. `calls` items are
+        {"id": ..., "name": ..., "args": {...}}."""
+        self.flush_reasoning()
+        for call in calls:
+            self.tool_events.append(
+                {
+                    "type": "call",
+                    "id": call.get("id") or "unknown",
+                    "name": call.get("name") or "unknown",
+                    "args": call.get("args") or {},
+                }
+            )
+
+    def record_result(self, call_id: str, content: str) -> None:
+        self.tool_events.append(
+            {"type": "result", "id": call_id or "unknown", "content": content}
+        )
+
+    # ── Live updates ──────────────────────────────────────────────────────
+
+    async def emit(self, text: str, state: str) -> None:
+        """Push one live update, swallowing rendering failures.
+
+        A Discord edit that fails (rate limit, deleted message, oversized
+        payload) must never take the generation down with it — the reply is
+        still being produced and can still be finalized.
+        """
+        if not self._on_update:
+            return
+        try:
+            await self._on_update(text, self.model_id, state)
+        except Exception as exc:
+            log.debug(f"Live update failed ({state}): {exc}")
+
+    async def push(self, *, force: bool = False) -> None:
+        """Push a throttled live update for whatever is current."""
+        if not self._on_update:
+            return
+        interval = (
+            ANIMATION_UPDATE_INTERVAL
+            if self._state == "animation"
+            else WRITING_UPDATE_INTERVAL
+        )
+        now = time.monotonic()
+        if not force and now - self._last_update < interval:
+            return
+        text = self.reasoning if self._state == "animation" else self.reply
+        if not text.strip():
+            return
+        self._last_update = now
+        await self.emit(text, self._state)
+
+    async def announce_calls(self, calls: list[dict]) -> None:
+        """Render the one-line "about to run these tools" summary.
+
+        Fired once per round, after that round's stream has closed and before
+        the tools actually run — the gap the user would otherwise spend
+        staring at a frozen message.
+        """
+        if not self._on_update or not calls:
+            return
+        from bananabot.helpers import format_tool_call_summary
+
+        summary = format_tool_call_summary(
+            [(c.get("name") or "unknown", c.get("args") or {}) for c in calls]
+        )
+        self._last_update = time.monotonic()
+        await self.emit(summary, "tool_call")
+
+
+class InferenceEngine(abc.ABC):
     """Everything the rest of the bot needs from an inference backend."""
+
+    # ── Lifecycle ─────────────────────────────────────────────────────────
 
     def configure(self) -> None:
         """One-time, process-wide setup performed before the bot connects."""
-        ...
+        return None
 
+    @abc.abstractmethod
     async def create_client(self) -> Any:
         """Build and open the long-lived client used for the whole bot lifetime."""
-        ...
 
-    async def close_client(self, client: Any) -> None:
-        ...
+    @abc.abstractmethod
+    async def close_client(self, client: Any) -> None: ...
 
-    async def is_reachable(self, client: Any) -> bool:
-        ...
+    @abc.abstractmethod
+    async def is_reachable(self, client: Any) -> bool: ...
 
-    async def list_available_models(self, client: Any) -> list[str]:
-        ...
+    # ── Models ────────────────────────────────────────────────────────────
+    #
+    # `client` may be None: /status and /admin's autocomplete call these
+    # without one, so every implementation has to cope with that (typically
+    # by opening a short-lived client of its own).
 
-    async def list_loaded_models(self, client: Any) -> list[str]:
-        ...
+    @abc.abstractmethod
+    async def list_available_models(self, client: Any) -> list[str]: ...
+
+    @abc.abstractmethod
+    async def list_loaded_models(self, client: Any) -> list[str]: ...
 
     async def refresh_model_capabilities(self, client: Any) -> None:
-        """Refresh the shared vision-capable model set (bananabot.model_state)."""
-        ...
+        """Refresh the shared vision-capable model set (bananabot.model_state).
 
+        Backends with no capability-discovery endpoint leave this alone —
+        vision support is then simply the model's problem, not something the
+        bot tracks.
+        """
+        return None
+
+    @abc.abstractmethod
     async def load_model(self, client: Any, model: str) -> None:
         """Load/JIT-warm `model`. Raise on failure."""
-        ...
 
+    @abc.abstractmethod
     async def unload_model(self, client: Any, model: str) -> Optional[str]:
         """Unload `model` if the backend supports it. Returns an optional
-        warning message to surface to the user when it can't actually unload."""
-        ...
+        warning to surface to the user when it can't actually unload."""
 
+    # ── Presentation ──────────────────────────────────────────────────────
+
+    @abc.abstractmethod
     def connection_error_hint(self) -> str:
         """User-facing hint shown when a request fails to connect."""
-        ...
 
+    @abc.abstractmethod
     def describe(self) -> str:
-        """One-line human-readable description of the endpoint in use, for logs/UI."""
-        ...
+        """One-line description of the endpoint in use, for logs/UI."""
+
+    # ── Generation ────────────────────────────────────────────────────────
+
+    @abc.abstractmethod
+    async def _generate(
+        self, request: GenerationRequest, acc: StreamAccumulator
+    ) -> None:
+        """Run one full generation, feeding `acc` as output arrives.
+
+        Implementations own only the backend-specific parts: building their
+        SDK's request shape, iterating its stream, and executing tool calls.
+        Retries, the reasoning fallback, the final live update, timing and
+        logging are all handled by `generate_response` around this.
+
+        Must raise `asyncio.CancelledError` through untouched (that is /ftg),
+        and should set `acc.timed_out` rather than raising when a stream goes
+        quiet for `acc.idle_timeout`.
+        """
 
     async def generate_response(
         self,
@@ -70,224 +361,218 @@ class InferenceEngine(Protocol):
         messages: list[Any],
         username: str,
         force_model: str | None = None,
-        on_update: Callable[[str, str, str], Awaitable[None]] | None = None,
+        on_update: OnUpdate | None = None,
         channel_id: int | None = None,
         response_format: dict | None = None,
         tools: list[Callable] | None = None,
-    ) -> tuple[str, str, bool, int, float, str, list[dict]]:
-        """Stream a chat completion. Returns (reply, model_used, used_vision,
-        token_count, tokens_per_second, reasoning, tool_events)."""
-        ...
+    ) -> GenerationResult:
+        """Stream a chat completion from this engine.
 
+        Returns (reply, model_used, used_vision, token_count,
+        tokens_per_second, reasoning, tool_events).
+        """
+        from bananabot.generation import pick_model
 
-class OpenAIEngine:
-    """OpenAI-compatible REST backend (e.g. Unsloth Studio, vLLM, LM Studio's own
-    OpenAI-compatible server). Talks over HTTP only — no SDK-specific handles."""
+        prompt_text = next(
+            (
+                getattr(m, "content", "")
+                for m in reversed(messages)
+                if getattr(m, "role", "") == "user"
+            ),
+            "",
+        )
+        has_images = any(getattr(m, "images", None) for m in messages)
+        model_id = force_model or pick_model(prompt_text, has_images)
+        if not model_id:
+            raise RuntimeError("No model is loaded — ask an admin to run /admin load.")
 
-    def configure(self) -> None:
-        return None
+        request = GenerationRequest(
+            client=client,
+            system_prompt=system_prompt,
+            messages=messages,
+            username=username,
+            model_id=model_id,
+            on_update=on_update,
+            channel_id=channel_id,
+            response_format=response_format,
+            tools=tools,
+        )
+        acc = StreamAccumulator(model_id, on_update)
 
-    async def create_client(self) -> Any:
-        import httpx
-        from openai import AsyncOpenAI
+        try:
+            await self._run_with_retries(request, acc)
+        finally:
+            self._clear_cancel_handle(channel_id)
 
-        # Per-operation HTTP timeout, kept above the idle budget so the stall
-        # detection in openai_client.py is what actually decides when a quiet
-        # generation is over, not httpx.
-        timeout = httpx.Timeout(config.stream_idle_timeout_seconds + 30.0, connect=10.0)
+        result = self._finalize(request, acc)
 
-        # Connection reuse is off by default. Every request shares one client,
-        # so with keep-alive the connection that just carried an SSE stream is
-        # the one the next request gets — including round 2 of a tool call,
-        # issued immediately after round 1's stream closed. A backend that
-        # doesn't cleanly serve a second request on such a connection accepts
-        # the socket and never answers, which is indistinguishable from a hung
-        # model. Against a local endpoint a fresh TCP handshake per request
-        # costs nothing worth measuring.
-        limits = (
-            httpx.Limits(max_connections=100, max_keepalive_connections=20)
-            if config.inference_http_keepalive
-            else httpx.Limits(max_connections=100, max_keepalive_connections=0)
+        # Settle the live view last, on the finished text. `push()` throttles,
+        # so the tail of the reply has not been shown yet — and `_finalize`
+        # may still have changed it (appending a cut-short notice, lifting
+        # inline reasoning out of the answer). Emitting before that ran would
+        # leave the user looking at neither.
+        if result.reply.strip():
+            await acc.emit(result.reply, "writing")
+
+        self.log_completion(request, result)
+        return result
+
+    async def _run_with_retries(
+        self, request: GenerationRequest, acc: StreamAccumulator
+    ) -> None:
+        """Retry a failed generation, but only while it is still invisible.
+
+        Transient failures (a backend still coming up, a connection reset
+        before the first token) are worth another go. Once anything has been
+        streamed, a retry would rewind text the user is already looking at —
+        so from that point the failure is surfaced instead.
+        """
+        backoff = INITIAL_BACKOFF_SECONDS
+        for attempt in range(1, MAX_ATTEMPTS + 1):
+            try:
+                await self._generate(request, acc)
+                return
+            except asyncio.CancelledError:
+                log.debug("Generation cancelled.")
+                raise
+            except Exception as exc:
+                if attempt == MAX_ATTEMPTS or acc.has_output:
+                    log.error(f"Generation failed after {attempt} attempt(s): {exc}")
+                    raise
+                log.warning(f"Attempt {attempt} failed: {exc}. Retrying…")
+                acc.reset()
+                await asyncio.sleep(backoff)
+                backoff *= 2.0
+
+    def _finalize(
+        self, request: GenerationRequest, acc: StreamAccumulator
+    ) -> GenerationResult:
+        """Shared epilogue: notices, reasoning recovery, trace flush, logging."""
+        if acc.timed_out:
+            acc.reply += (
+                f"\n\n⚠️ *(Response cut short: no output for "
+                f"{config.stream_idle_timeout_seconds}s)*"
+            )
+
+        # Models without a separate reasoning channel inline it in the reply
+        # behind <thought>/[THOUGHT] style delimiters. Recover it before the
+        # trace is flushed so it lands in the thinking thread rather than
+        # being shown to the user as part of the answer.
+        if not acc.reasoning:
+            match = re.search(config.reasoning_regex, acc.reply)
+            if match:
+                acc.reasoning = (match.group(1) or match.group(2) or "").strip()
+                acc.reply = re.sub(config.reasoning_regex, "", acc.reply).strip()
+
+        acc.flush_reasoning()
+
+        if not acc.reply.strip() and not acc.reasoning.strip():
+            log.warning(f"Model {acc.model_id} returned an empty response.")
+
+        tokens = acc.reported_token_count or acc.token_count
+        tps = acc.reported_tokens_per_second
+        if tps is None:
+            tps = tokens / acc.elapsed if acc.elapsed > 0 else 0.0
+
+        return GenerationResult(
+            reply=acc.reply,
+            model=acc.model_id,
+            used_vision=acc.used_vision,
+            token_count=tokens,
+            tokens_per_second=tps,
+            reasoning=acc.reasoning,
+            tool_events=acc.tool_events,
         )
 
-        return AsyncOpenAI(
-            api_key=config.inference_api_key,
-            base_url=config.inference_base_url,
-            http_client=httpx.AsyncClient(timeout=timeout, limits=limits),
+    # ── Cancellation plumbing ─────────────────────────────────────────────
+
+    def _set_cancel_handle(self, channel_id: int | None, handle: Any) -> None:
+        """Publish a handle /ftg can cancel directly.
+
+        Engines that can stop a request at the protocol level register one
+        here; the rest leave it unset and /ftg falls back to cancelling the
+        asyncio task (which generation.py handles as a CancelledError).
+        """
+        if channel_id is None:
+            return
+        from bananabot.generation import active_ops
+
+        op = active_ops.get(channel_id)
+        if op is not None:
+            op.stream = handle
+
+    def _clear_cancel_handle(self, channel_id: int | None) -> None:
+        self._set_cancel_handle(channel_id, None)
+
+    # ── Logging ───────────────────────────────────────────────────────────
+
+    @staticmethod
+    def log_completion(
+        request: GenerationRequest, result: GenerationResult
+    ) -> None:
+        from bananabot.helpers import capability_badges
+
+        tag = capability_badges(
+            result.used_vision, result.reasoning, result.tool_events
+        )
+        log.info(
+            f"{tag} [{request.username}] → {result.model} "
+            f"({result.token_count} tokens, {result.tokens_per_second:.1f} tps)"
         )
 
-    async def close_client(self, client: Any) -> None:
-        await client.close()
 
-    async def is_reachable(self, client: Any) -> bool:
-        try:
-            await client.with_options(timeout=5.0).models.list()
-            return True
-        except Exception:
-            return False
+# ── Registry ──────────────────────────────────────────────────────────────────
+#
+# Resolved lazily by module path so importing this file never drags in a
+# backend SDK the deployment doesn't use — an Unsloth-only install shouldn't
+# need `lmstudio` importable, and vice versa.
 
-    async def list_available_models(self, client: Any) -> list[str]:
-        from bananabot.openai_client import list_openai_models
-
-        return await list_openai_models(client)
-
-    async def list_loaded_models(self, client: Any) -> list[str]:
-        from bananabot.openai_client import list_openai_models
-
-        return await list_openai_models(client)
-
-    async def refresh_model_capabilities(self, client: Any) -> None:
-        # No standard capability-discovery endpoint over the OpenAI-compatible
-        # API — vision support is left to the model, not tracked here.
-        return None
-
-    async def load_model(self, client: Any, model: str) -> None:
-        # No standard "load" endpoint — a minimal completion forces the
-        # backend to JIT-load it.
-        await client.chat.completions.create(
-            model=model,
-            messages=[{"role": "user", "content": "hi"}],
-            max_tokens=1,
-        )
-
-    async def unload_model(self, client: Any, model: str) -> Optional[str]:
-        return (
-            f"Cleared `{model}` as the active model, but the OpenAI-compatible backend has no "
-            "standard unload endpoint — whether VRAM is actually freed depends on your "
-            "server. Check its own UI/API if it needs a manual unload."
-        )
-
-    def connection_error_hint(self) -> str:
-        return f"⚠️ Can't reach API endpoint at `{config.inference_base_url}`. Please check your network or credentials."
-
-    def describe(self) -> str:
-        return f"OpenAI API ({config.inference_base_url})"
-
-    async def generate_response(self, **kwargs) -> tuple[str, str, bool, int, float, str, list[dict]]:
-        from bananabot.openai_client import generate_openai_response
-
-        return await generate_openai_response(**kwargs)
-
-
-class LMStudioEngine:
-    """Native LM Studio backend via the `lmstudio` async SDK."""
-
-    def configure(self) -> None:
-        from lmstudio import configure_default_client
-
-        configure_default_client(config.inference_host)
-
-    async def create_client(self) -> Any:
-        import lmstudio as lms
-
-        client = lms.AsyncClient(api_host=config.inference_host)
-        await client.__aenter__()
-        return client
-
-    async def close_client(self, client: Any) -> None:
-        await client.__aexit__(None, None, None)
-
-    async def is_reachable(self, client: Any) -> bool:
-        import lmstudio as lms
-
-        try:
-            return await lms.AsyncClient.is_valid_api_host(config.inference_host)
-        except Exception:
-            return False
-
-    async def list_available_models(self, client: Any) -> list[str]:
-        import lmstudio as lms
-        from bananabot.model_state import set_vision_capable_models
-
-        try:
-            if client:
-                models = await client.llm.list_downloaded()
-            else:
-                async with lms.AsyncClient(api_host=config.inference_host) as c:
-                    models = await c.llm.list_downloaded()
-
-            identifiers = []
-            new_vision_capable = set()
-            for m in models:
-                mid = getattr(m, "identifier", getattr(m, "model_key", getattr(m, "path", "")))
-                if mid:
-                    identifiers.append(mid)
-                    if getattr(m, "vision", False):
-                        new_vision_capable.add(mid)
-
-            set_vision_capable_models(new_vision_capable)
-            return identifiers
-        except Exception as exc:
-            log.error(f"Could not list available models: {exc}")
-            return []
-
-    async def list_loaded_models(self, client: Any) -> list[str]:
-        import lmstudio as lms
-
-        try:
-            if client:
-                models = await client.llm.list_loaded()
-            else:
-                async with lms.AsyncClient(api_host=config.inference_host) as c:
-                    models = await c.llm.list_loaded()
-            return [m.identifier for m in models]
-        except Exception as exc:
-            log.error(f"Could not list loaded models: {exc}")
-            return []
-
-    async def refresh_model_capabilities(self, client: Any) -> None:
-        import lmstudio as lms
-        from bananabot.model_state import set_vision_capable_models
-
-        try:
-            if client:
-                models = await client.llm.list_downloaded()
-            else:
-                async with lms.AsyncClient(api_host=config.inference_host) as c:
-                    models = await c.llm.list_downloaded()
-
-            new_vision_capable = set()
-            for m in models:
-                if getattr(m, "vision", False):
-                    mid = getattr(m, "identifier", getattr(m, "model_key", getattr(m, "path", "")))
-                    if mid:
-                        new_vision_capable.add(mid)
-            set_vision_capable_models(new_vision_capable)
-            log.info(f"Refreshed vision models. Vision capable: {list(new_vision_capable)}")
-        except Exception as exc:
-            log.warning(f"Could not refresh model capabilities: {exc}")
-
-    async def load_model(self, client: Any, model: str) -> None:
-        handle = await client.llm.model(model, config={"contextLength": config.context_length})
-        del handle
-
-    async def unload_model(self, client: Any, model: str) -> Optional[str]:
-        handle = await client.llm.model(model)
-        await handle.unload()
-        return None
-
-    def connection_error_hint(self) -> str:
-        return f"⚠️ Can't reach LM Studio at `{config.inference_host}`. Is it running with the local server enabled?"
-
-    def describe(self) -> str:
-        return f"LM Studio ({config.inference_host})"
-
-    async def generate_response(self, **kwargs) -> tuple[str, str, bool, int, float, str, list[dict]]:
-        from bananabot.lms_engine import generate_lms_response
-
-        return await generate_lms_response(**kwargs)
-
-
-_ENGINES: dict[str, type] = {
-    "openai": OpenAIEngine,
-    "lms": LMStudioEngine,
+_ENGINES: dict[str, tuple[str, str]] = {
+    "openai": ("bananabot.openai_engine", "OpenAIEngine"),
+    "lms": ("bananabot.lmstudio_engine", "LMStudioEngine"),
 }
 
+_DEFAULT_ENGINE = "openai"
 
-def get_engine() -> InferenceEngine:
-    engine_cls = _ENGINES.get(config.inference_engine, OpenAIEngine)
+
+def get_engine(name: str | None = None) -> InferenceEngine:
+    """Build a fresh engine instance for `name` (default: the configured one)."""
+    key = (name or config.inference_engine or "").lower()
+    if key not in _ENGINES:
+        log.warning(
+            f"Unknown INFERENCE_ENGINE '{key}'; falling back to '{_DEFAULT_ENGINE}'. "
+            f"Valid values: {', '.join(sorted(_ENGINES))}."
+        )
+        key = _DEFAULT_ENGINE
+
+    module_path, class_name = _ENGINES[key]
+    module = importlib.import_module(module_path)
+    engine_cls: type[InferenceEngine] = getattr(module, class_name)
     return engine_cls()
 
 
-# Singleton — imported everywhere in place of engine-name branching
-engine: InferenceEngine = get_engine()
+_engine: InferenceEngine | None = None
+
+
+def __getattr__(name: str) -> Any:
+    """Resolve the `engine` singleton on first use.
+
+    `from bananabot.engines import engine` is how the whole codebase reaches
+    the backend, but building it at module scope would import the concrete
+    engine module from inside this one — and those import *this* module for
+    the base class. Anything that imported `bananabot.openai_engine` first
+    would then find `bananabot.engines` still mid-initialization and blow up
+    with a circular-import AttributeError. Deferring the lookup to first
+    attribute access (PEP 562) breaks the cycle: this module finishes
+    importing before any engine module is touched.
+    """
+    if name == "engine":
+        global _engine
+        if _engine is None:
+            _engine = get_engine()
+        return _engine
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+if TYPE_CHECKING:  # the singleton above, for type checkers and IDEs
+    engine: InferenceEngine

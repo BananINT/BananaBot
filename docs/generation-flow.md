@@ -12,9 +12,20 @@ work; it now lives in two modules:
   *looks like* while it streams (pagination, squeezing placement,
   snippet files, tool call summaries).
 
-`lms.py` is gone. Each backend now has exactly one thin wrapper —
-`lms_engine.py` (LM Studio SDK) and `openai_client.py`
-(OpenAI-compatible REST) — behind the `engines.py` protocol.
+`lms.py` is gone. Each backend is now one `InferenceEngine` subclass in
+its own module — `openai_engine.py` (OpenAI-compatible REST) and
+`lmstudio_engine.py` (LM Studio SDK) — over the abstract base class in
+`engines.py`. That base class owns everything the two backends do
+identically: accumulating reply vs. reasoning text, throttling live
+updates, ordering the tool trace, detecting a stalled stream, retrying a
+generation that failed before anything was shown, and reporting token
+counts. A subclass implements only `_generate()`, which pumps its own SDK
+into the shared `StreamAccumulator`.
+
+(Historical note: the modules were previously named `lms_engine.py` and
+`openai_client.py`, and `engines.py` held a `Protocol` plus both concrete
+classes. The sections below that predate the split still use the old
+names.)
 
 ## Scope
 

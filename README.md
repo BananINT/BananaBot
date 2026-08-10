@@ -91,11 +91,11 @@ MCP servers are configured separately in `mcp_servers.json` (see
 src/bananabot/
 ├── main.py            # Entry point
 ├── config.py          # Typed .env loader
-├── engines.py          # Pluggable inference-engine abstraction (lms / openai)
+├── engines.py          # InferenceEngine base class + shared streaming bookkeeping
 ├── generation.py       # Request orchestration: queuing, live-message lifecycle, cancellation
 ├── live_view.py        # Live reply rendering: pagination, code-block squeezing, tool call summaries
-├── lms_engine.py        # LM Studio SDK-specific streaming generation
-├── openai_client.py     # OpenAI-compatible REST streaming generation + tool schema conversion
+├── openai_engine.py     # OpenAI-compatible REST backend (Unsloth, vLLM, llama.cpp) + tool schema conversion
+├── lmstudio_engine.py   # Native LM Studio backend via the `lmstudio` async SDK
 ├── model_state.py       # Runtime active-model / vision-capability tracking
 ├── mcp_client.py         # MCP server integration (SSE, auto-reconnect, tool wrapping)
 ├── rag.py                # sqlite-vec knowledge base for /knowledge

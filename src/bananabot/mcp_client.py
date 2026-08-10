@@ -211,7 +211,7 @@ def wrap_mcp_tool(unique_name: str, mcp_tool_obj: Any) -> Callable:
                 # Carry the MCP server's own description (and enum values,
                 # since a bare Python type can't express those) through as
                 # Annotated metadata, so tool-calling engines that read it
-                # (see openai_client.func_to_openai_tool) don't fall back to
+                # (see openai_engine.func_to_openai_tool) don't fall back to
                 # a generic "Parameter {name}" description.
                 desc = param_info.get("description", "")
                 if "enum" in param_info:

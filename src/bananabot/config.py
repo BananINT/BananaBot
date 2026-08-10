@@ -80,7 +80,7 @@ class Config:
     inference_scheme: str  # "http" | "https", used for the openai-compatible base URL
     inference_api_key: str  # sent as bearer token when inference_engine == "openai"
     # Reuse HTTP connections between requests. Off by default: see the
-    # comment in engines.py:OpenAIEngine.create_client for why a pooled
+    # comment in openai_engine.py:OpenAIEngine.create_client for why a pooled
     # connection is a liability against a streaming inference backend.
     inference_http_keepalive: bool
 
