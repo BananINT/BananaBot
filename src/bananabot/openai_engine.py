@@ -387,6 +387,45 @@ class OpenAIEngine(InferenceEngine):
         # "available" and "loaded" are the same list here.
         return await list_openai_models(client)
 
+    async def default_model(self, client: Any) -> Optional[str]:
+        # A generic OpenAI-compatible server has no "no model loaded" state to
+        # report: /v1/models lists what it serves, and if it lists anything at
+        # all the first entry is as good a default as any. Refusing instead
+        # would mean refusing forever, since no /admin load can change it.
+        available = await list_openai_models(client)
+        return available[0] if available else None
+
+    async def refresh_model_capabilities(self, client: Any) -> None:
+        """No vision-discovery endpoint exists on a generic OpenAI-compatible
+        server, so nothing is tracked. The startup call is used instead to
+        notice a backend that is really Unsloth Studio: it answers
+        `GET /v1/status`, and `INFERENCE_ENGINE=unsloth` gets real model
+        load/unload and server-side cancellation out of the same endpoint.
+        """
+        if type(self) is not OpenAIEngine:
+            return  # a subclass already knows what it's talking to
+
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as probe:
+                response = await probe.get(
+                    f"{config.inference_base_url}/status",
+                    headers={"Authorization": f"Bearer {config.inference_api_key}"},
+                )
+            if response.status_code != 200:
+                return
+            if "active_model" not in (response.json() or {}):
+                return
+        except Exception:
+            return
+
+        log.info(
+            f"{config.inference_base_url} looks like Unsloth Studio. Setting "
+            "INFERENCE_ENGINE=unsloth enables real model load/unload and "
+            "server-side cancellation instead of the generic fallbacks."
+        )
+
     async def load_model(self, client: Any, model: str) -> None:
         # No standard "load" endpoint — a minimal completion forces the
         # backend to JIT-load it, and surfaces a bad model id as an error.
@@ -645,6 +684,10 @@ class _Payload:
     def __init__(self, request: GenerationRequest) -> None:
         self._client = request.client
         self._schema = request.response_format
+        # Non-standard fields a subclass wants on the wire (see
+        # GenerationRequest.extra_body). Applied last in build(), but never
+        # over a key this class manages itself.
+        self._extra = dict(request.extra_body)
 
         self.messages: list[dict[str, Any]] = [
             {"role": "system", "content": request.system_prompt}
@@ -677,6 +720,11 @@ class _Payload:
             # Gets a final chunk carrying real token counts, so the footer
             # reports the server's numbers instead of a delta tally.
             kwargs["stream_options"] = {"include_usage": True}
+        if self._extra:
+            # `create()` has a closed signature, so a non-standard field can
+            # only reach the wire through extra_body — passing it as a keyword
+            # is a TypeError, not a request the server gets to reject.
+            kwargs["extra_body"] = dict(self._extra)
         return kwargs
 
     def create(self, model_id: str) -> Any:

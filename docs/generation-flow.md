@@ -13,14 +13,31 @@ work; it now lives in two modules:
   snippet files, tool call summaries).
 
 `lms.py` is gone. Each backend is now one `InferenceEngine` subclass in
-its own module — `openai_engine.py` (OpenAI-compatible REST) and
-`lmstudio_engine.py` (LM Studio SDK) — over the abstract base class in
-`engines.py`. That base class owns everything the two backends do
-identically: accumulating reply vs. reasoning text, throttling live
-updates, ordering the tool trace, detecting a stalled stream, retrying a
-generation that failed before anything was shown, and reporting token
-counts. A subclass implements only `_generate()`, which pumps its own SDK
-into the shared `StreamAccumulator`.
+its own module, over the abstract base class in `engines.py`:
+
+- `openai_engine.py` — the generic OpenAI-compatible REST backend. Assumes
+  nothing beyond the spec, and drops any optional field a server rejects
+  (see its degrade ladder).
+- `unsloth_engine.py` — `UnslothEngine(OpenAIEngine)`. Same wire format, so
+  it inherits the whole streaming/tool path; what it overrides is what
+  Unsloth has and the spec doesn't. Unsloth mounts one router at both
+  `/api/inference` and `/v1`, so `POST /v1/load`, `POST /v1/unload` and
+  `GET /v1/status` are real endpoints, and `POST /api/inference/cancel`
+  stops a run by the `cancel_id` sent with the request.
+- `lmstudio_engine.py` — the native LM Studio SDK.
+
+The base class owns everything the backends do identically: accumulating
+reply vs. reasoning text, throttling live updates, ordering the tool
+trace, detecting a stalled stream, retrying a generation that failed
+before anything was shown, and reporting token counts. A subclass
+implements only `_generate()`, which pumps its own SDK into the shared
+`StreamAccumulator`.
+
+Capability differences are asked of the engine rather than branched on by
+engine name. `default_model()` is the current example: a generic
+OpenAI-compatible server can't report "nothing is loaded", so it adopts
+the first model listed; Unsloth names the resident one; LM Studio returns
+None and the request is refused until an admin runs `/admin load`.
 
 (Historical note: the modules were previously named `lms_engine.py` and
 `openai_client.py`, and `engines.py` held a `Protocol` plus both concrete

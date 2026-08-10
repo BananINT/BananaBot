@@ -32,7 +32,7 @@ import asyncio
 import importlib
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple, Optional
 
 from bananabot.config import config
@@ -91,6 +91,12 @@ class GenerationRequest:
     channel_id: int | None = None
     response_format: dict | None = None
     tools: list[Callable] | None = None
+    # Per-request, engine-specific fields to merge into the outgoing payload.
+    # A backend that extends a standard wire format (Unsloth over the OpenAI
+    # API, say) puts its extras here rather than threading another argument
+    # through every layer — and unlike engine state, this is per-request, so
+    # concurrent generations against the one engine singleton can't collide.
+    extra_body: dict[str, Any] = field(default_factory=dict)
 
     @property
     def has_images(self) -> bool:
@@ -306,6 +312,17 @@ class InferenceEngine(abc.ABC):
 
     @abc.abstractmethod
     async def list_loaded_models(self, client: Any) -> list[str]: ...
+
+    async def default_model(self, client: Any) -> Optional[str]:
+        """Model to fall back on when no admin has run `/admin load` yet.
+
+        None — the default — means "refuse the request", which is right for
+        any backend that can actually tell you nothing is loaded. Backends
+        that can't distinguish "nothing loaded" from "something loaded"
+        override this and name something, since refusing would otherwise be
+        permanent.
+        """
+        return None
 
     async def refresh_model_capabilities(self, client: Any) -> None:
         """Refresh the shared vision-capable model set (bananabot.model_state).
@@ -529,6 +546,7 @@ class InferenceEngine(abc.ABC):
 
 _ENGINES: dict[str, tuple[str, str]] = {
     "openai": ("bananabot.openai_engine", "OpenAIEngine"),
+    "unsloth": ("bananabot.unsloth_engine", "UnslothEngine"),
     "lms": ("bananabot.lmstudio_engine", "LMStudioEngine"),
 }
 

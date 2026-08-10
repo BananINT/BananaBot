@@ -232,17 +232,17 @@ async def run_managed_request(
     from bananabot.model_state import get_active_model, set_active_model
     effective_model = force_model or get_active_model()
 
-    if not effective_model and config.inference_engine == "openai":
-        # OpenAI-compatible backends (e.g. llama-server) don't have a real
-        # "no model loaded" state — /v1/models reports whatever is already
-        # loaded first, and if nothing is loaded, the first one listed is as
-        # good a default as any. Cache it so we don't re-query every request.
+    if not effective_model:
+        # Whether "nothing loaded" is even a state the backend has is the
+        # engine's business, not something to branch on by engine name here —
+        # a plain OpenAI-compatible server can't tell us, LM Studio can, and
+        # Unsloth can name the model that is actually resident. Cache whatever
+        # it picks so we don't re-query on every request.
         from bananabot.engines import engine
-        available = await engine.list_available_models(bot.client)
-        if available:
-            effective_model = available[0]
+        effective_model = await engine.default_model(bot.client)
+        if effective_model:
             set_active_model(effective_model)
-            log.info(f"No active model tracked; picked '{effective_model}' from the backend's model list.")
+            log.info(f"No active model tracked; adopted '{effective_model}' from the backend.")
 
     if not effective_model:
         no_model_msg = "⚠️ No model is currently loaded. Ask an admin to run `/admin load`."

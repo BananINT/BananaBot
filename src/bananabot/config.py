@@ -75,7 +75,7 @@ class Config:
     # ── Inference Engine ─────────────────────────────────────────────────
     # LM Studio and Unsloth Studio both run on this same machine — only the
     # engine (which client talks to it) and the port differ between them.
-    inference_engine: str  # "lms" | "openai"
+    inference_engine: str  # "lms" | "unsloth" | "openai"
     inference_host: str  # host:port, e.g. "localhost:1234"
     inference_scheme: str  # "http" | "https", used for the openai-compatible base URL
     inference_api_key: str  # sent as bearer token when inference_engine == "openai"

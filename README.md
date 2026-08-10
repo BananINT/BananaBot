@@ -1,8 +1,8 @@
 # 🍌 BananaBot
 
-Discord AI bot backed by a local (or self-hosted) LLM. Talks to either the native
-**LM Studio** SDK or any **OpenAI-compatible** REST endpoint (LM Studio's own
-server, Unsloth Studio, Ollama, vLLM, OpenRouter, DeepSeek, real OpenAI, …) —
+Discord AI bot backed by a local (or self-hosted) LLM. Talks to the native
+**LM Studio** SDK, to **Unsloth Studio**, or to any **OpenAI-compatible** REST
+endpoint (Ollama, vLLM, llama.cpp, OpenRouter, DeepSeek, real OpenAI, …) —
 pick one via `INFERENCE_ENGINE`.
 
 ## Features
@@ -65,7 +65,7 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 | `DISCORD_TOKEN` | ✅ | — | Bot token from Discord Developer Portal |
 | `ADMIN_USER_ID` | ✅ | — | Discord user ID allowed to `/admin load`/`unload` |
 | `SYSTEM_PROMPT` / `TLDR_PROMPT` / `TRANSLATE_PROMPT` / `BANANA_REACTION_PROMPT` / `SUMMARY_REACTION_PROMPT` | ✅ | — | Prompts for each feature |
-| `INFERENCE_ENGINE` | | `openai` | `lms` (native LM Studio SDK) or `openai` (OpenAI-compatible REST) |
+| `INFERENCE_ENGINE` | | `openai` | `lms` (native LM Studio SDK), `unsloth` (Unsloth Studio), or `openai` (any other OpenAI-compatible REST endpoint) |
 | `INFERENCE_HOST` | | `localhost:1234` | `host:port` of the inference server |
 | `INFERENCE_SCHEME` | | `http` | `http`/`https`, used for the openai-engine base URL |
 | `INFERENCE_API_KEY` | | `lm-studio` | Bearer token, only used by the `openai` engine |
@@ -94,7 +94,8 @@ src/bananabot/
 ├── engines.py          # InferenceEngine base class + shared streaming bookkeeping
 ├── generation.py       # Request orchestration: queuing, live-message lifecycle, cancellation
 ├── live_view.py        # Live reply rendering: pagination, code-block squeezing, tool call summaries
-├── openai_engine.py     # OpenAI-compatible REST backend (Unsloth, vLLM, llama.cpp) + tool schema conversion
+├── openai_engine.py     # Generic OpenAI-compatible REST backend + tool schema conversion
+├── unsloth_engine.py    # Unsloth Studio: OpenAIEngine + real load/unload and server-side cancel
 ├── lmstudio_engine.py   # Native LM Studio backend via the `lmstudio` async SDK
 ├── model_state.py       # Runtime active-model / vision-capability tracking
 ├── mcp_client.py         # MCP server integration (SSE, auto-reconnect, tool wrapping)
