@@ -46,6 +46,11 @@ def _get_int(key: str, default: int) -> int:
         return default
 
 
+def _get_set(key: str) -> set[str]:
+    """Comma-separated list env var → set of trimmed, non-empty values."""
+    return {item.strip() for item in _get(key).split(",") if item.strip()}
+
+
 def _get_bool(key: str, default: bool = True) -> bool:
     raw = os.getenv(key, "").strip().lower()
     if raw in ("false", "0", "no"):
@@ -84,16 +89,38 @@ class Config:
     # connection is a liability against a streaming inference backend.
     inference_http_keepalive: bool
 
+    # ── Anthropic (INFERENCE_ENGINE=anthropic) ────────────────────────────
+    # Separate from INFERENCE_* because Anthropic is a hosted API rather than
+    # the local server the rest of the config describes. Base URL is optional:
+    # unset means api.anthropic.com, set points at any Anthropic-shaped
+    # endpoint (Unsloth Studio serves one at /v1/messages).
+    anthropic_api_key: str
+    anthropic_base_url: str
+    anthropic_model: str
+
     # ── RAG / Knowledge base ──────────────────────────────────────────────
-    # Embeddings are always fetched over the OpenAI-compatible REST API,
-    # from the same inference_host, regardless of inference_engine.
+    # Embeddings always go over an OpenAI-compatible /v1/embeddings endpoint,
+    # whatever the chat engine is — but not necessarily the *same* endpoint.
+    # Unsloth Studio and Anthropic serve no embedding models at all, so the
+    # knowledge base needs its own host (LM Studio, Ollama, llama.cpp, OpenAI)
+    # when chat is pointed at one of those. Unset falls back to the inference
+    # host, which is right whenever one server does both.
     embedding_model: str
+    embedding_host: str
+    embedding_scheme: str
+    embedding_api_key: str
     rag_db_path: str
 
     # ── Model ────────────────────────────────────────────────────────────
     # No model is loaded automatically — an admin picks one at runtime via
     # /admin load. This is just the default context length used for that load.
     context_length: int
+    # Models known to accept images, for backends that can't report it.
+    # LM Studio and Anthropic detect this themselves; a generic
+    # OpenAI-compatible server has no capability endpoint, so without this
+    # the bot can't tell a vision model from a text one and an image request
+    # is sent to whatever is loaded (see engines.discover_vision_models).
+    vision_models: set[str]
 
     # ── Prompts ───────────────────────────────────────────────────────────
     system_prompt: str
@@ -140,8 +167,28 @@ class Config:
 
     @property
     def inference_base_url(self) -> str:
-        """OpenAI-compatible base URL derived from inference_host, for the openai engine and embeddings."""
+        """OpenAI-compatible base URL for the chat engine."""
         return f"{self.inference_scheme}://{self.inference_host}/v1"
+
+    @property
+    def embedding_base_url(self) -> str:
+        """OpenAI-compatible base URL for /v1/embeddings.
+
+        Falls back to the inference endpoint, so a single server that does
+        both chat and embeddings needs no extra configuration.
+        """
+        if not self.embedding_host:
+            return self.inference_base_url
+        return f"{self.embedding_scheme or self.inference_scheme}://{self.embedding_host}/v1"
+
+    @property
+    def embedding_key(self) -> str:
+        return self.embedding_api_key or self.inference_api_key
+
+    @property
+    def embeddings_are_separate(self) -> bool:
+        """True when embeddings don't come from the chat endpoint."""
+        return bool(self.embedding_host) and self.embedding_base_url != self.inference_base_url
 
 
 # ── Factory ───────────────────────────────────────────────────────────────────
@@ -163,9 +210,16 @@ def load_config() -> Config:
         inference_scheme=_get("INFERENCE_SCHEME", "http").lower(),
         inference_api_key=_get("INFERENCE_API_KEY", "lm-studio"),
         inference_http_keepalive=_get_bool("INFERENCE_HTTP_KEEPALIVE", False),
+        anthropic_api_key=_get("ANTHROPIC_API_KEY"),
+        anthropic_base_url=_get("ANTHROPIC_BASE_URL"),
+        anthropic_model=_get("ANTHROPIC_MODEL", "claude-opus-5"),
         embedding_model=_get("EMBEDDING_MODEL", "nomic-embed-text-v1.5"),
+        embedding_host=_get("EMBEDDING_HOST"),
+        embedding_scheme=_get("EMBEDDING_SCHEME").lower(),
+        embedding_api_key=_get("EMBEDDING_API_KEY"),
         rag_db_path=_get("RAG_DB_PATH", "data/rag/knowledge.db"),
         context_length=_get_int("CONTEXT_LENGTH", 8192),
+        vision_models=_get_set("VISION_MODELS"),
         load_chat_context=_get_bool("LOAD_CHAT_CONTEXT", True),
         enable_tools=_get_bool("ENABLE_TOOLS", True),
         enable_mcp=_get_bool("ENABLE_MCP", True),

@@ -273,9 +273,81 @@ async def init_mcp(config_path: str = "mcp_servers.json"):
     except Exception as e:
         log.error(f"Error initializing MCP: {e}")
 
+# ── Runtime enable/disable ────────────────────────────────────────────────────
+#
+# ENABLE_MCP is the deploy-time master switch; this is the admin's runtime one.
+# It's a *disabled* set rather than an enabled one so a newly added server is
+# live by default — the alternative silently ignores a server the admin just
+# configured until they remember to switch it on.
+
+_MCP_STATE_PATH = "data/mcp_state.json"
+
+
+def _load_disabled_servers() -> set[str]:
+    try:
+        with open(_MCP_STATE_PATH, "r") as f:
+            return set(json.load(f).get("disabled", []))
+    except FileNotFoundError:
+        return set()
+    except Exception as exc:
+        log.warning(f"Could not read MCP state from {_MCP_STATE_PATH}: {exc}")
+        return set()
+
+
+def _save_disabled_servers(disabled: set[str]) -> None:
+    try:
+        os.makedirs(os.path.dirname(_MCP_STATE_PATH) or ".", exist_ok=True)
+        with open(_MCP_STATE_PATH, "w") as f:
+            json.dump({"disabled": sorted(disabled)}, f, indent=2)
+    except Exception as exc:
+        log.warning(f"Could not persist MCP state to {_MCP_STATE_PATH}: {exc}")
+
+
+_disabled_servers: set[str] = _load_disabled_servers()
+
+
+def mcp_globally_enabled() -> bool:
+    from bananabot.config import config
+
+    return config.enable_mcp
+
+
+def list_mcp_servers() -> list[tuple[str, bool, int]]:
+    """Every configured server as (name, enabled, tool_count)."""
+    counts: Dict[str, int] = {}
+    for _, (server_name, _tool) in mcp_manager.tool_map.items():
+        counts[server_name] = counts.get(server_name, 0) + 1
+    return [
+        (name, name not in _disabled_servers, counts.get(name, 0))
+        for name in sorted(mcp_manager.configs)
+    ]
+
+
+def is_mcp_server_enabled(name: str) -> bool:
+    return name not in _disabled_servers
+
+
+def set_mcp_server_enabled(name: str, enabled: bool) -> None:
+    """Turn one server's tools on or off for every future request.
+
+    The connection is left up either way — reconnecting a stdio server costs
+    a process spawn, and the admin toggling a server off for a noisy tool
+    usually wants it back shortly.
+    """
+    if enabled:
+        _disabled_servers.discard(name)
+    else:
+        _disabled_servers.add(name)
+    _save_disabled_servers(_disabled_servers)
+    log.info(f"MCP server '{name}' {'enabled' if enabled else 'disabled'} by admin.")
+
+
 def get_mcp_tools() -> List[Callable]:
-    """Return wrapped tools from all active MCP servers."""
-    wrapped = []
-    for unique_name, (server_name, tool_obj) in mcp_manager.tool_map.items():
-        wrapped.append(wrap_mcp_tool(unique_name, tool_obj))
-    return wrapped
+    """Return wrapped tools from every enabled MCP server."""
+    if not mcp_globally_enabled():
+        return []
+    return [
+        wrap_mcp_tool(unique_name, tool_obj)
+        for unique_name, (server_name, tool_obj) in mcp_manager.tool_map.items()
+        if server_name not in _disabled_servers
+    ]

@@ -504,10 +504,26 @@ def pick_model(prompt: str, has_images: bool = False) -> Optional[str]:
     if not active:
         return None
 
-    vision_capable_models = get_vision_capable_models()
-    if has_images and active not in vision_capable_models and vision_capable_models:
-        return sorted(vision_capable_models)[0]
+    if not has_images:
+        return active
 
+    vision_capable_models = get_vision_capable_models()
+    if active in vision_capable_models:
+        return active
+
+    if vision_capable_models:
+        substitute = sorted(vision_capable_models)[0]
+        log.info(f"'{active}' can't see images; using '{substitute}' for this request.")
+        return substitute
+
+    # Nothing is known to handle images. Send them to the active model anyway
+    # — refusing would be worse, and plenty of backends simply can't report
+    # the capability — but say so, because a model that silently ignores the
+    # attachment looks like the bot losing the picture.
+    log.warning(
+        f"Sending images to '{active}', which is not known to be vision-capable. "
+        "If it can't see them, add it to VISION_MODELS."
+    )
     return active
 
 

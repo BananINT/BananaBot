@@ -23,23 +23,14 @@ Unsloth-specific notes:
 from __future__ import annotations
 
 import asyncio
-import base64
-import inspect
-import io
 import json
-from typing import (
-    Annotated,
-    Any,
-    Callable,
-    Optional,
-    get_args,
-    get_origin,
-    get_type_hints,
-)
+import re
+from typing import Any, Callable, Optional
 
 from openai import AsyncOpenAI, BadRequestError
 
 from bananabot.config import config
+from bananabot.engine_payloads import describe_tool, prepare_image
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
 from bananabot.log import get_logger
 from bananabot.tool_runner import run_tool
@@ -53,141 +44,15 @@ MAX_TOOL_ROUNDS = 5
 
 # ── Tool schema conversion ────────────────────────────────────────────────────
 
-_TYPE_TO_JSON_TYPE = {
-    int: "integer",
-    float: "number",
-    bool: "boolean",
-    str: "string",
-    list: "array",
-    dict: "object",
-}
-
-
-def _json_schema_for_annotation(annotation: Any) -> dict[str, Any]:
-    """Best-effort mapping from a Python type annotation to a JSON Schema
-    fragment. Handles bare types plus simple generics like list[str], and
-    always fills "items" for arrays — some backends reject an "array" schema
-    that's missing it."""
-    origin = get_origin(annotation)
-    base = origin if origin in (list, dict) else annotation
-
-    json_type = _TYPE_TO_JSON_TYPE.get(base, "string")
-    schema: dict[str, Any] = {"type": json_type}
-
-    if json_type == "array":
-        args = get_args(annotation)
-        schema["items"] = (
-            _json_schema_for_annotation(args[0]) if args else {"type": "string"}
-        )
-
-    return schema
-
-
-def _parse_docstring_args(doc: str) -> dict[str, str]:
-    """Best-effort extraction of per-parameter descriptions from a
-    Google-style "Args:" docstring section — the convention used across
-    bananabot/tools/*.py. `inspect.getdoc` dedents the docstring first, so
-    "Args:"/"Returns:" sit at column 0 and each parameter line is indented
-    one level under it."""
-    descriptions: dict[str, str] = {}
-    in_args = False
-    current: str | None = None
-    for line in doc.splitlines():
-        if not in_args:
-            if line.strip() == "Args:":
-                in_args = True
-            continue
-        if not line.strip():
-            continue
-        if not line[:1].isspace():
-            break  # left the Args: section (e.g. hit "Returns:")
-        stripped = line.strip()
-        indent = len(line) - len(line.lstrip())
-        if indent <= 4 and ":" in stripped:
-            param_name, _, text = stripped.partition(":")
-            param_name = param_name.strip()
-            if param_name.isidentifier():
-                current = param_name
-                descriptions[current] = text.strip()
-                continue
-        if current:
-            descriptions[current] = f"{descriptions[current]} {stripped}".strip()
-    return descriptions
-
-
 def func_to_openai_tool(func: Callable) -> dict[str, Any]:
-    """Convert a Python function into an OpenAI function tool definition."""
-    # MCP tools carry their original JSON Schema (see mcp_client.wrap_mcp_tool)
-    # — use it directly rather than re-deriving one from the reconstructed
-    # Python signature below, which can't represent "items"/"enum" precisely.
-    raw_schema = getattr(func, "__tool_json_schema__", None)
-    if raw_schema:
-        return {
-            "type": "function",
-            "function": {
-                "name": raw_schema.get("name", getattr(func, "__name__", "tool")),
-                "description": raw_schema.get("description", ""),
-                "parameters": raw_schema.get("parameters")
-                or {"type": "object", "properties": {}},
-            },
-        }
-
-    name = getattr(func, "__name__", "tool")
-    doc = inspect.getdoc(func) or ""
-    description = doc or f"Tool: {name}"
-    arg_descriptions = _parse_docstring_args(doc)
-
-    # A signature may have been attached explicitly (MCP tools, custom wrappers).
-    sig = getattr(func, "__signature__", None)
-    if sig is None:
-        try:
-            sig = inspect.signature(func)
-        except Exception:
-            sig = None
-
-    try:
-        type_hints = get_type_hints(func, include_extras=True)
-    except Exception:
-        type_hints = {}
-
-    properties: dict[str, Any] = {}
-    required: list[str] = []
-
-    if sig:
-        for param_name, param in sig.parameters.items():
-            if param_name in ("self", "cls"):
-                continue
-
-            annotation = type_hints.get(param_name, param.annotation)
-            annotated_desc = None
-            if get_origin(annotation) is Annotated:
-                args = get_args(annotation)
-                annotation = args[0]
-                annotated_desc = next(
-                    (m for m in args[1:] if isinstance(m, str)), None
-                )
-
-            prop = _json_schema_for_annotation(annotation)
-            prop["description"] = (
-                annotated_desc
-                or arg_descriptions.get(param_name)
-                or f"Parameter {param_name}"
-            )
-            properties[param_name] = prop
-
-            if param.default is inspect.Parameter.empty:
-                required.append(param_name)
-
+    """Wrap a tool's shared schema in OpenAI's function-tool envelope."""
+    tool = describe_tool(func)
     return {
         "type": "function",
         "function": {
-            "name": name,
-            "description": description,
-            "parameters": {
-                "type": "object",
-                "properties": properties,
-                "required": required,
-            },
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.parameters,
         },
     }
 
@@ -196,32 +61,9 @@ def func_to_openai_tool(func: Callable) -> dict[str, Any]:
 
 
 def _image_data_url(b64: str) -> str:
-    """Build a data: URL for a base64-encoded image, re-encoded to a format
-    every OpenAI-compatible backend can decode. Many local servers (e.g.
-    llama-server's stb_image-based loader) can't handle WebP, animated GIF,
-    CMYK JPEG, or 16-bit PNG, so passing the original bytes through
-    (correctly labeled or not) can still fail to load. Re-encoding to PNG
-    (when alpha is needed) or JPEG sidesteps all of that."""
-    try:
-        from PIL import Image
-
-        img = Image.open(io.BytesIO(base64.b64decode(b64)))
-        img.load()
-
-        buf = io.BytesIO()
-        if img.mode in ("RGBA", "LA") or (
-            img.mode == "P" and "transparency" in img.info
-        ):
-            img.convert("RGBA").save(buf, format="PNG")
-            mime = "image/png"
-        else:
-            img.convert("RGB").save(buf, format="JPEG", quality=92)
-            mime = "image/jpeg"
-        encoded = base64.b64encode(buf.getvalue()).decode("utf-8")
-        return f"data:{mime};base64,{encoded}"
-    except Exception as exc:
-        log.warning(f"Failed to re-encode image for the openai engine; sending as-is: {exc}")
-        return f"data:image/jpeg;base64,{b64}"
+    """Build a data: URL for an image, in the shape OpenAI content parts want."""
+    image = prepare_image(b64)
+    return f"data:{image.media_type};base64,{image.data}"
 
 
 def _response_format_for_level(schema: dict | None, level: int) -> dict | None:
@@ -309,6 +151,32 @@ def _context_length_exceeded(exc: BadRequestError) -> bool:
     return "context" in msg and (
         "exceed" in msg or "too long" in msg or "too many tokens" in msg
     )
+
+
+# Best-effort vision detection from model ids. Split into whole-word markers
+# (matched against the id's tokens, so "vl" doesn't fire on "mixtral") and
+# family prefixes whose every variant sees images. Deliberately conservative:
+# a false negative costs a re-route that VISION_MODELS can restore, while a
+# false positive sends images to a model that will error on them.
+_VISION_WORD_MARKERS = frozenset(
+    {"vl", "vision", "visual", "multimodal", "mmproj", "omni"}
+)
+_VISION_FAMILIES = (
+    "llava", "pixtral", "internvl", "minicpm-v", "moondream", "idefics",
+    "cogvlm", "molmo", "smolvlm", "gemma-3", "gemma-4", "qwen-vl", "qwen2-vl",
+    "qwen2.5-vl", "qwen3-vl", "gpt-4o", "gpt-4.1", "gpt-5", "claude-",
+    "gemini-", "aya-vision", "granite-vision", "phi-3-vision",
+    "phi-4-multimodal", "mistral-small-3",
+)
+
+
+def _looks_like_vision(model_id: str) -> bool:
+    name = model_id.lower()
+    if any(family in name for family in _VISION_FAMILIES):
+        return True
+    # Tokenise on separators so a marker only matches as a whole segment.
+    tokens = set(re.split(r"[^a-z0-9.]+", name))
+    return bool(tokens & _VISION_WORD_MARKERS)
 
 
 async def list_openai_models(client: Optional[AsyncOpenAI] = None) -> list[str]:
@@ -403,12 +271,30 @@ class OpenAIEngine(InferenceEngine):
         available = await list_openai_models(client)
         return available[0] if available else None
 
+    async def discover_vision_models(self, client: Any) -> set[str]:
+        """Guess from model ids, because the spec offers nothing better.
+
+        `GET /v1/models` returns ids and nothing about capabilities, so the
+        only signal available without configuration is the naming convention
+        every vision family happens to follow. That is genuinely a guess —
+        it will miss a model with an unusual name, and `VISION_MODELS` is
+        the documented way to correct it. It is still much better than the
+        alternative of reporting nothing, which leaves pick_model unable to
+        route an image away from a text-only model.
+        """
+        return {m for m in await list_openai_models(client) if _looks_like_vision(m)}
+
     async def refresh_model_capabilities(self, client: Any) -> None:
-        """No vision-discovery endpoint exists on a generic OpenAI-compatible
-        server, so nothing is tracked. The startup call is used instead to
-        notice a backend that is really Unsloth Studio: it answers
-        `GET /v1/status`, and `INFERENCE_ENGINE=unsloth` gets real model
-        load/unload and server-side cancellation out of the same endpoint.
+        await super().refresh_model_capabilities(client)
+        await self._suggest_unsloth_engine()
+
+    async def _suggest_unsloth_engine(self) -> None:
+        """Notice a backend that is really Unsloth Studio.
+
+        It answers `GET /v1/status`, and `INFERENCE_ENGINE=unsloth` gets real
+        model load/unload and server-side cancellation out of the same
+        endpoint — worth saying once at startup rather than leaving the user
+        on the generic fallbacks without knowing.
         """
         if type(self) is not OpenAIEngine:
             return  # a subclass already knows what it's talking to

@@ -1,0 +1,218 @@
+"""
+engine_payloads.py — turning bot-side objects into wire-format pieces.
+
+Two conversions that every HTTP backend needs and that are identical across
+them, even though the envelope they get wrapped in is not:
+
+  - **Tool definitions.** A Python callable becomes a name, a description and
+    a JSON Schema for its parameters. OpenAI wraps that triple as
+    `{"type": "function", "function": {...}}` and Anthropic as
+    `{"name", "description", "input_schema"}`, but the schema itself is the
+    same JSON Schema in both — so it is derived once, here.
+
+  - **Images.** Both APIs want base64 plus a media type; only the shape
+    differs (a `data:` URL vs. a `source` object).
+
+Kept out of any one engine module so neither has to import the other's
+internals to reuse them.
+"""
+from __future__ import annotations
+
+import base64
+import inspect
+import io
+from typing import (
+    Annotated,
+    Any,
+    Callable,
+    NamedTuple,
+    get_args,
+    get_origin,
+    get_type_hints,
+)
+
+from bananabot.log import get_logger
+
+log = get_logger(__name__)
+
+
+# ── Tool schemas ──────────────────────────────────────────────────────────────
+
+_TYPE_TO_JSON_TYPE = {
+    int: "integer",
+    float: "number",
+    bool: "boolean",
+    str: "string",
+    list: "array",
+    dict: "object",
+}
+
+
+class ToolSchema(NamedTuple):
+    """A tool, in the form both APIs agree on."""
+
+    name: str
+    description: str
+    parameters: dict[str, Any]
+
+
+def json_schema_for_annotation(annotation: Any) -> dict[str, Any]:
+    """Best-effort mapping from a Python type annotation to a JSON Schema
+    fragment. Handles bare types plus simple generics like list[str], and
+    always fills "items" for arrays — some backends reject an "array" schema
+    that's missing it."""
+    origin = get_origin(annotation)
+    base = origin if origin in (list, dict) else annotation
+
+    json_type = _TYPE_TO_JSON_TYPE.get(base, "string")
+    schema: dict[str, Any] = {"type": json_type}
+
+    if json_type == "array":
+        args = get_args(annotation)
+        schema["items"] = (
+            json_schema_for_annotation(args[0]) if args else {"type": "string"}
+        )
+
+    return schema
+
+
+def parse_docstring_args(doc: str) -> dict[str, str]:
+    """Best-effort extraction of per-parameter descriptions from a
+    Google-style "Args:" docstring section — the convention used across
+    bananabot/tools/*.py. `inspect.getdoc` dedents the docstring first, so
+    "Args:"/"Returns:" sit at column 0 and each parameter line is indented
+    one level under it."""
+    descriptions: dict[str, str] = {}
+    in_args = False
+    current: str | None = None
+    for line in doc.splitlines():
+        if not in_args:
+            if line.strip() == "Args:":
+                in_args = True
+            continue
+        if not line.strip():
+            continue
+        if not line[:1].isspace():
+            break  # left the Args: section (e.g. hit "Returns:")
+        stripped = line.strip()
+        indent = len(line) - len(line.lstrip())
+        if indent <= 4 and ":" in stripped:
+            param_name, _, text = stripped.partition(":")
+            param_name = param_name.strip()
+            if param_name.isidentifier():
+                current = param_name
+                descriptions[current] = text.strip()
+                continue
+        if current:
+            descriptions[current] = f"{descriptions[current]} {stripped}".strip()
+    return descriptions
+
+
+def describe_tool(func: Callable) -> ToolSchema:
+    """Derive name/description/parameter-schema for one tool callable."""
+    # MCP tools carry their original JSON Schema (see mcp_client.wrap_mcp_tool)
+    # — use it directly rather than re-deriving one from the reconstructed
+    # Python signature below, which can't represent "items"/"enum" precisely.
+    raw_schema = getattr(func, "__tool_json_schema__", None)
+    if raw_schema:
+        return ToolSchema(
+            name=raw_schema.get("name", getattr(func, "__name__", "tool")),
+            description=raw_schema.get("description", ""),
+            parameters=raw_schema.get("parameters")
+            or {"type": "object", "properties": {}},
+        )
+
+    name = getattr(func, "__name__", "tool")
+    doc = inspect.getdoc(func) or ""
+    description = doc or f"Tool: {name}"
+    arg_descriptions = parse_docstring_args(doc)
+
+    # A signature may have been attached explicitly (MCP tools, custom wrappers).
+    sig = getattr(func, "__signature__", None)
+    if sig is None:
+        try:
+            sig = inspect.signature(func)
+        except Exception:
+            sig = None
+
+    try:
+        type_hints = get_type_hints(func, include_extras=True)
+    except Exception:
+        type_hints = {}
+
+    properties: dict[str, Any] = {}
+    required: list[str] = []
+
+    if sig:
+        for param_name, param in sig.parameters.items():
+            if param_name in ("self", "cls"):
+                continue
+
+            annotation = type_hints.get(param_name, param.annotation)
+            annotated_desc = None
+            if get_origin(annotation) is Annotated:
+                args = get_args(annotation)
+                annotation = args[0]
+                annotated_desc = next((m for m in args[1:] if isinstance(m, str)), None)
+
+            prop = json_schema_for_annotation(annotation)
+            prop["description"] = (
+                annotated_desc
+                or arg_descriptions.get(param_name)
+                or f"Parameter {param_name}"
+            )
+            properties[param_name] = prop
+
+            if param.default is inspect.Parameter.empty:
+                required.append(param_name)
+
+    return ToolSchema(
+        name=name,
+        description=description,
+        parameters={
+            "type": "object",
+            "properties": properties,
+            "required": required,
+        },
+    )
+
+
+# ── Images ────────────────────────────────────────────────────────────────────
+
+
+class PreparedImage(NamedTuple):
+    media_type: str
+    data: str  # base64, no data: prefix
+
+
+def prepare_image(b64: str) -> PreparedImage:
+    """Re-encode an image to a format every backend can actually decode.
+
+    Local servers in particular are fussy — llama.cpp's stb_image-based
+    loader can't handle WebP, animated GIF, CMYK JPEG or 16-bit PNG, so
+    passing the original bytes through (correctly labeled or not) can still
+    fail to load. Re-encoding to PNG (when alpha matters) or JPEG sidesteps
+    all of it, and also normalises the media type, which both APIs require
+    to be accurate.
+    """
+    try:
+        from PIL import Image
+
+        img = Image.open(io.BytesIO(base64.b64decode(b64)))
+        img.load()
+
+        buf = io.BytesIO()
+        if img.mode in ("RGBA", "LA") or (
+            img.mode == "P" and "transparency" in img.info
+        ):
+            img.convert("RGBA").save(buf, format="PNG")
+            media_type = "image/png"
+        else:
+            img.convert("RGB").save(buf, format="JPEG", quality=92)
+            media_type = "image/jpeg"
+        return PreparedImage(
+            media_type, base64.b64encode(buf.getvalue()).decode("utf-8")
+        )
+    except Exception as exc:
+        log.warning(f"Failed to re-encode an image; sending it as-is: {exc}")
+        return PreparedImage("image/jpeg", b64)

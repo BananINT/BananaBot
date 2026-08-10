@@ -49,7 +49,6 @@ class AskCog(commands.Cog):
         thinking="Let the model reason before answering? Off is faster (default: on)",
         show_tools="Show tool calls and results in the message? (default: false)",
         tools="Enable tool calling for this request? (default: true)",
-        mcp="Enable MCP server tools? Requires tools enabled. (default: true)",
         chaos_tools="Enable chaos mode? Adds funny/dumb tools and encourages chaotic behavior. (default: false)",
     )
     @app_commands.allowed_installs(guilds=True, users=True)
@@ -65,7 +64,6 @@ class AskCog(commands.Cog):
         thinking: bool | None = None,
         show_tools: bool = False,
         tools: bool | None = None,
-        mcp: bool | None = None,
         chaos_tools: bool = False,
     ) -> None:
         # Check rate limit
@@ -130,9 +128,11 @@ class AskCog(commands.Cog):
             if thinking is False:
                 extra_info += " ⚡ no thinking"
 
+            # Which MCP servers are live is an admin setting (/admin mcp),
+            # not a per-request one — a caller shouldn't have to know which
+            # servers exist to ask a question.
             use_tools = tools if tools is not None else config.enable_tools
-            use_mcp = mcp if mcp is not None else config.enable_mcp
-            active_tools = get_all_tools(include_funny=chaos_tools, include_mcp=use_mcp) if use_tools else []
+            active_tools = get_all_tools(include_funny=chaos_tools) if use_tools else []
 
             # Augment system prompt with Tool Guide and MCP Prompts
             if active_tools:
@@ -148,7 +148,7 @@ class AskCog(commands.Cog):
                     log.warning(f"Could not load local tool guide: {e}")
 
                 # 2. MCP Prompts (Server-side guides)
-                if use_mcp:
+                if config.enable_mcp:
                     mcp_prompts = await mcp_manager.get_all_prompts()
                     if mcp_prompts:
                         active_sys_prompt += f"\n\n## MCP Server Instructions\n{mcp_prompts}"
@@ -243,7 +243,7 @@ class AskCog(commands.Cog):
 
             user_messages.append(current)
 
-            active_tools = get_all_tools(include_mcp=config.enable_mcp) if config.enable_tools else []
+            active_tools = get_all_tools() if config.enable_tools else []
 
             active_sys_prompt = config.system_prompt
 

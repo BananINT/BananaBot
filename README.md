@@ -65,16 +65,20 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 | `DISCORD_TOKEN` | ✅ | — | Bot token from Discord Developer Portal |
 | `ADMIN_USER_ID` | ✅ | — | Discord user ID allowed to `/admin load`/`unload` |
 | `SYSTEM_PROMPT` / `TLDR_PROMPT` / `TRANSLATE_PROMPT` / `BANANA_REACTION_PROMPT` / `SUMMARY_REACTION_PROMPT` | ✅ | — | Prompts for each feature |
-| `INFERENCE_ENGINE` | | `openai` | `lms` (native LM Studio SDK), `unsloth` (Unsloth Studio), or `openai` (any other OpenAI-compatible REST endpoint) |
+| `INFERENCE_ENGINE` | | `openai` | `lms` (native LM Studio SDK), `unsloth` (Unsloth Studio), `anthropic` (Claude Messages API), or `openai` (any other OpenAI-compatible REST endpoint) |
 | `INFERENCE_HOST` | | `localhost:1234` | `host:port` of the inference server |
 | `INFERENCE_SCHEME` | | `http` | `http`/`https`, used for the openai-engine base URL |
 | `INFERENCE_API_KEY` | | `lm-studio` | Bearer token, only used by the `openai` engine |
-| `EMBEDDING_MODEL` | | `nomic-embed-text-v1.5` | Embedding model for `/knowledge`, served from `INFERENCE_HOST` |
+| `EMBEDDING_MODEL` | | `nomic-embed-text-v1.5` | Embedding model for `/knowledge` |
+| `EMBEDDING_HOST` | | (inference host) | Where to fetch embeddings, when the chat backend serves none (Unsloth, Anthropic) |
+| `EMBEDDING_SCHEME` / `EMBEDDING_API_KEY` | | (inference values) | Overrides for the embeddings endpoint |
 | `RAG_DB_PATH` | | `data/rag/knowledge.db` | Local sqlite-vec knowledge store path |
 | `CONTEXT_LENGTH` | | `16384` | Default context length used when a model is loaded |
+| `VISION_MODELS` | | | Comma-separated models that accept images, for backends that can't report it |
+| `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` / `ANTHROPIC_BASE_URL` | | / `claude-opus-5` / | Used when `INFERENCE_ENGINE=anthropic` |
 | `LOAD_CHAT_CONTEXT` | | `true` | Load recent channel messages as context. `/ask context:<0-100>` overrides the count per request |
 | `ENABLE_TOOLS` | | `true` | Give the model tool-calling access (built-in tools + MCP) |
-| `ENABLE_MCP` | | `true` | Include MCP server tools specifically (only matters if `ENABLE_TOOLS=true`) |
+| `ENABLE_MCP` | | `true` | Master switch for MCP tools. Per-server toggles live at `/admin mcp` |
 | `SHOW_THINKING` | | `true` | Post the reasoning/tool-call trace to a thread once generation finishes. Always off for @mentions; `/ask thinking:false` skips the reasoning pass entirely where the model supports it |
 | `STREAM_IDLE_TIMEOUT_SECONDS` | | `60` | Give up if a generation produces no output for this long (no cap on total time) |
 | `MAX_PARALLEL_REQUESTS` | | `1` | Max parallel requests globally before queuing |
@@ -97,6 +101,8 @@ src/bananabot/
 ├── openai_engine.py     # Generic OpenAI-compatible REST backend + tool schema conversion
 ├── unsloth_engine.py    # Unsloth Studio: OpenAIEngine + real load/unload and server-side cancel
 ├── lmstudio_engine.py   # Native LM Studio backend via the `lmstudio` async SDK
+├── anthropic_engine.py  # Claude via the Anthropic Messages API
+├── engine_payloads.py   # Shared tool-schema derivation and image preparation
 ├── model_state.py       # Runtime active-model / vision-capability tracking
 ├── mcp_client.py         # MCP server integration (SSE, auto-reconnect, tool wrapping)
 ├── rag.py                # sqlite-vec knowledge base for /knowledge

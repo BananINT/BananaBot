@@ -103,20 +103,52 @@ def _set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
 # ── Embeddings ────────────────────────────────────────────────────────────────
 
 def _get_embedding_client() -> AsyncOpenAI:
+    """The client for /v1/embeddings, which is not necessarily the chat one.
+
+    Embeddings are always OpenAI-shaped regardless of INFERENCE_ENGINE, but
+    the endpoint that serves them may be a different machine entirely: Unsloth
+    Studio and Anthropic host no embedding models, so a deployment using
+    either for chat has to point EMBEDDING_HOST at something that does.
+    """
     global _embedding_client
     if _embedding_client is None:
         _embedding_client = AsyncOpenAI(
-            api_key=config.inference_api_key,
-            base_url=config.inference_base_url,
+            api_key=config.embedding_key,
+            base_url=config.embedding_base_url,
             timeout=60.0,
         )
+        if config.embeddings_are_separate:
+            log.info(f"Embeddings endpoint: {config.embedding_base_url}")
     return _embedding_client
 
 
+class EmbeddingUnavailable(RuntimeError):
+    """The embeddings endpoint isn't serving the configured model.
+
+    Raised in place of the raw client error so the cog can tell the user what
+    to fix — the usual cause is a chat-only backend being asked for
+    embeddings, which reports itself as a plain 404 on an unknown model.
+    """
+
+
 async def embed_text(text: str) -> list[float]:
-    """Embed a single string via the configured OpenAI-compatible embeddings endpoint."""
+    """Embed a single string via the configured OpenAI-compatible endpoint."""
     client = _get_embedding_client()
-    response = await client.embeddings.create(model=config.embedding_model, input=text)
+    try:
+        response = await client.embeddings.create(
+            model=config.embedding_model, input=text
+        )
+    except Exception as exc:
+        raise EmbeddingUnavailable(
+            f"Could not embed text with '{config.embedding_model}' at "
+            f"{config.embedding_base_url}: {exc}"
+            + (
+                ""
+                if config.embeddings_are_separate
+                else " — if this backend serves no embedding models, point "
+                "EMBEDDING_HOST at one that does (LM Studio, Ollama, …)."
+            )
+        ) from exc
     return response.data[0].embedding
 
 
@@ -240,6 +272,7 @@ def embedding_status() -> dict[str, Any]:
             "exists": True,
             "stored_model": stored_model,
             "current_model": config.embedding_model,
+            "endpoint": config.embedding_base_url,
             "stale_chunks": stale,
             "total_chunks": total,
         }

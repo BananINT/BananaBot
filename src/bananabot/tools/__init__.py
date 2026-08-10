@@ -22,7 +22,12 @@ ALL_TOOLS: list[Callable] = [
 ]
 
 def get_all_tools(include_funny: bool = False, include_mcp: bool = True) -> list[Callable]:
-    """Return a list of all registered tool functions, optionally including MCP tools."""
+    """Return every registered tool function.
+
+    MCP tools are governed by the admin's runtime toggles and the ENABLE_MCP
+    master switch, both applied inside `get_mcp_tools()` — `include_mcp` here
+    is only for callers that want the built-ins alone regardless.
+    """
     base = ALL_TOOLS + (get_mcp_tools() if include_mcp else [])
     if include_funny:
         return base + FUNNY_TOOLS

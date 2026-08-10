@@ -308,7 +308,6 @@ class LMStudioEngine(InferenceEngine):
             log.error(f"Could not list available models: {exc}")
             return []
 
-        self._publish_vision_models(models)
         return [mid for m in models if (mid := self._model_id(m))]
 
     async def list_loaded_models(self, client: Any) -> list[str]:
@@ -324,26 +323,17 @@ class LMStudioEngine(InferenceEngine):
                 await owned.__aexit__(None, None, None)
 
     @staticmethod
-    def _publish_vision_models(models: list[Any]) -> set[str]:
-        from bananabot.model_state import set_vision_capable_models
-
-        vision_capable = {
+    def _vision_models(models: list[Any]) -> set[str]:
+        # The SDK reports this per downloaded model, so LM Studio is the one
+        # backend that needs no configuration to get image routing right.
+        return {
             mid
             for m in models
             if getattr(m, "vision", False) and (mid := LMStudioEngine._model_id(m))
         }
-        set_vision_capable_models(vision_capable)
-        return vision_capable
 
-    async def refresh_model_capabilities(self, client: Any) -> None:
-        try:
-            models = await self._downloaded(client)
-        except Exception as exc:
-            log.warning(f"Could not refresh model capabilities: {exc}")
-            return
-
-        vision_capable = self._publish_vision_models(models)
-        log.info(f"Refreshed vision models. Vision capable: {sorted(vision_capable)}")
+    async def discover_vision_models(self, client: Any) -> set[str]:
+        return self._vision_models(await self._downloaded(client))
 
     async def load_model(self, client: Any, model: str) -> None:
         # contextLength belongs to the *load* config — this is the only place

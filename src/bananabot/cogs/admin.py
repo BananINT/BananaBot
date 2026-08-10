@@ -67,6 +67,98 @@ class AdminCog(commands.Cog):
             log.error(f"Model unload failed: {exc}")
             await interaction.followup.send(f"⚠️ Failed to unload: {exc}", ephemeral=True)
 
+    # ── MCP servers ──────────────────────────────────────────────────────
+    #
+    # ENABLE_MCP is the deploy-time switch; these are the runtime one, so a
+    # server whose tools are misbehaving can be dropped without a restart and
+    # without editing anyone's request. The choice applies to /ask and to
+    # @mentions alike — which servers are live isn't a per-request decision.
+
+    mcp = app_commands.Group(
+        name="mcp", description="[Admin] Enable or disable MCP servers", parent=admin
+    )
+
+    @mcp.command(name="list", description="[Admin] Show MCP servers and their status")
+    async def mcp_list(self, interaction: discord.Interaction) -> None:
+        if not is_admin(interaction.user.id):
+            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
+            return
+
+        from bananabot.mcp_client import list_mcp_servers, mcp_globally_enabled
+
+        servers = list_mcp_servers()
+        if not servers:
+            await interaction.response.send_message(
+                "No MCP servers are configured (see `mcp_servers.json`).", ephemeral=True
+            )
+            return
+
+        lines = [
+            f"{'✅' if enabled else '🚫'} `{name}` — {count} tool{'s' if count != 1 else ''}"
+            for name, enabled, count in servers
+        ]
+        if not mcp_globally_enabled():
+            lines.append("\n⚠️ `ENABLE_MCP=false` — no MCP tools are offered regardless.")
+        await interaction.response.send_message("\n".join(lines), ephemeral=True)
+
+    @mcp.command(name="enable", description="[Admin] Enable an MCP server's tools")
+    @app_commands.describe(server="Server name, or 'all'")
+    async def mcp_enable(self, interaction: discord.Interaction, server: str) -> None:
+        await self._set_mcp(interaction, server, True)
+
+    @mcp.command(name="disable", description="[Admin] Disable an MCP server's tools")
+    @app_commands.describe(server="Server name, or 'all'")
+    async def mcp_disable(self, interaction: discord.Interaction, server: str) -> None:
+        await self._set_mcp(interaction, server, False)
+
+    async def _set_mcp(
+        self, interaction: discord.Interaction, server: str, enabled: bool
+    ) -> None:
+        if not is_admin(interaction.user.id):
+            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
+            return
+
+        from bananabot.mcp_client import list_mcp_servers, set_mcp_server_enabled
+
+        known = {name for name, _, _ in list_mcp_servers()}
+        targets = sorted(known) if server == "all" else [server]
+
+        unknown = [t for t in targets if t not in known]
+        if unknown:
+            await interaction.response.send_message(
+                f"⚠️ Unknown MCP server(s): {', '.join(f'`{u}`' for u in unknown)}. "
+                f"Known: {', '.join(f'`{k}`' for k in sorted(known)) or '(none)'}.",
+                ephemeral=True,
+            )
+            return
+
+        for target in targets:
+            set_mcp_server_enabled(target, enabled)
+
+        verb = "Enabled" if enabled else "Disabled"
+        log.info(f"🔌 Admin {interaction.user} {verb.lower()} MCP: {', '.join(targets)}")
+        await interaction.response.send_message(
+            f"✅ {verb} {', '.join(f'`{t}`' for t in targets)}. "
+            "Applies to `/ask` and @mentions from the next request.",
+            ephemeral=True,
+        )
+
+    @mcp_enable.autocomplete("server")
+    @mcp_disable.autocomplete("server")
+    async def mcp_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        if not is_admin(interaction.user.id):
+            return []
+        from bananabot.mcp_client import list_mcp_servers
+
+        options = ["all"] + [name for name, _, _ in list_mcp_servers()]
+        return [
+            app_commands.Choice(name=o, value=o)
+            for o in options
+            if current.lower() in o.lower()
+        ][:25]
+
     @load.autocomplete("model")
     async def model_autocomplete(
         self, interaction: discord.Interaction, current: str

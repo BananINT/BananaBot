@@ -329,14 +329,43 @@ class InferenceEngine(abc.ABC):
         """
         return None
 
+    async def discover_vision_models(self, client: Any) -> set[str]:
+        """Which of this backend's models can actually see images.
+
+        The default is "no idea", which is honest for a backend with no
+        capability endpoint — but it must not be the *whole* answer, because
+        generation.pick_model uses this set to re-route an image request away
+        from a text-only model, and an always-empty set turns that re-routing
+        into dead code that silently drops the images. `VISION_MODELS` in the
+        config exists to fill the gap by hand wherever discovery can't.
+        """
+        return set()
+
     async def refresh_model_capabilities(self, client: Any) -> None:
         """Refresh the shared vision-capable model set (bananabot.model_state).
 
-        Backends with no capability-discovery endpoint leave this alone —
-        vision support is then simply the model's problem, not something the
-        bot tracks.
+        Whatever the engine discovers is unioned with `VISION_MODELS` rather
+        than replaced by it: discovery is authoritative where it works, and
+        the config is the escape hatch where it doesn't.
         """
-        return None
+        from bananabot.model_state import set_vision_capable_models
+
+        try:
+            discovered = await self.discover_vision_models(client)
+        except Exception as exc:
+            log.warning(f"Could not discover vision-capable models: {exc}")
+            discovered = set()
+
+        vision_capable = discovered | set(config.vision_models)
+        set_vision_capable_models(vision_capable)
+
+        if vision_capable:
+            log.info(f"Vision-capable models: {sorted(vision_capable)}")
+        else:
+            log.info(
+                "No vision-capable models identified. Image requests will go to "
+                "the active model as-is — set VISION_MODELS if it can't see them."
+            )
 
     @abc.abstractmethod
     async def load_model(self, client: Any, model: str) -> None:
@@ -555,6 +584,7 @@ _ENGINES: dict[str, tuple[str, str]] = {
     "openai": ("bananabot.openai_engine", "OpenAIEngine"),
     "unsloth": ("bananabot.unsloth_engine", "UnslothEngine"),
     "lms": ("bananabot.lmstudio_engine", "LMStudioEngine"),
+    "anthropic": ("bananabot.anthropic_engine", "AnthropicEngine"),
 }
 
 _DEFAULT_ENGINE = "openai"

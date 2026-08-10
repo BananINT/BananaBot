@@ -77,6 +77,7 @@ class KnowledgeCog(commands.Cog):
         lines = [
             f"**Total entries:** {status['total_chunks']}",
             f"**Embedding model:** `{status['stored_model']}`",
+            f"**Endpoint:** `{status['endpoint']}`",
         ]
         if status["stale_chunks"]:
             lines.append(
