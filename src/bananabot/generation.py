@@ -199,6 +199,11 @@ async def run_managed_request(
     header: str = "",
     tools: list[Callable] | None = None,
     show_tools: bool = False,
+    # None defers to SHOW_THINKING. Set explicitly by callers that want a
+    # quieter reply than the global default — the @mention/DM path posts no
+    # reasoning thread regardless of the setting, since a passer-by who
+    # pinged the bot didn't ask to read how it thinks.
+    show_thinking: bool | None = None,
     # Hooks for customization
     on_update_callback: Optional[Callable[[str, str, str, Optional[discord.Message]], Awaitable[Optional[discord.Message]]]] = None,
     on_finalize_callback: Optional[Callable[[str, str, bool, int, float, str, Optional[discord.Message], Optional[list[dict]]], Awaitable[None]]] = None,
@@ -388,7 +393,13 @@ async def run_managed_request(
 
             # Strip the reasoning trace out entirely when thinking display is
             # disabled — only tool calls/results remain in the trace.
-            display_events = tool_events if config.show_thinking else [
+            # Note this is display only: the model still *generated* those
+            # tokens and still paid for them. See engines' reasoning controls
+            # for suppressing the reasoning pass itself.
+            thinking_visible = (
+                config.show_thinking if show_thinking is None else show_thinking
+            )
+            display_events = tool_events if thinking_visible else [
                 e for e in tool_events if e.get("type") != "thinking"
             ]
             has_thinking = any(e.get("type") == "thinking" for e in display_events)

@@ -262,6 +262,10 @@ class AskCog(commands.Cog):
                 extra_info="",
                 tools=active_tools,
                 show_tools=False,
+                # A ping is a conversation, not an inspection: no reasoning
+                # thread hanging off the reply. /ask still honours
+                # SHOW_THINKING for anyone who does want the trace.
+                show_thinking=False,
             )
 
         except Exception as err:
