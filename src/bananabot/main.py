@@ -14,7 +14,6 @@ from discord.ext import commands
 
 from bananabot.config import config
 from bananabot.log import get_logger
-from bananabot.lms_launcher import health_loop
 from bananabot.engines import engine
 
 log = get_logger(__name__)
@@ -72,8 +71,7 @@ class BananaBot(commands.Bot):
         log.info(f"  🤖 Model : {get_active_model() or '(none loaded — admin: /admin load)'}")
         log.info(f"  Engine  : {engine.describe()}")
 
-        # Start health check and capabilities refresh loops in background
-        self.loop.create_task(health_loop(self))
+        # Start capabilities refresh loop in background
         self.loop.create_task(engine.refresh_model_capabilities(self.client))
 
         if not self._synced:
