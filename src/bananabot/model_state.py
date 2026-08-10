@@ -1,8 +1,9 @@
 """
 model_state.py — Runtime tracking of the currently active model.
 
-No model is loaded automatically on startup. It stays None until the admin
-runs /admin load, and every generation request is gated on this being set.
+Nothing is loaded on startup, so this starts as None. The first generation
+fills it in — with DEFAULT_MODEL, or whatever the engine picks (see
+engines.InferenceEngine.default_model) — and /admin load overrides it.
 
 Also tracks which models are known to support vision, refreshed by whichever
 inference engine is active (see engines.py) — kept here rather than on an

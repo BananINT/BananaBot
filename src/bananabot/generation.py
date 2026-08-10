@@ -204,11 +204,11 @@ async def run_managed_request(
     # where the model supports it. Distinct from show_thinking below, which
     # only decides whether the trace is *displayed* once produced.
     enable_thinking: bool | None = None,
-    # None defers to SHOW_THINKING. Set explicitly by callers that want a
-    # quieter reply than the global default — the @mention/DM path posts no
-    # reasoning thread regardless of the setting, since a passer-by who
-    # pinged the bot didn't ask to read how it thinks.
-    show_thinking: bool | None = None,
+    # Off unless a caller asks for it: a reasoning trace is an inspection
+    # tool, and hanging a thread off every reply is noise for everyone who
+    # didn't want to read how the answer was reached. /ask show_thinking:true
+    # turns it on per request.
+    show_thinking: bool = False,
     # Hooks for customization
     on_update_callback: Optional[Callable[[str, str, str, Optional[discord.Message]], Awaitable[Optional[discord.Message]]]] = None,
     on_finalize_callback: Optional[Callable[[str, str, bool, int, float, str, Optional[discord.Message], Optional[list[dict]]], Awaitable[None]]] = None,
@@ -238,24 +238,31 @@ async def run_managed_request(
     requester_name = target.user.display_name if is_interaction else target.author.display_name
     channel = target.channel
 
-    # No model is loaded automatically — refuse rather than silently trigger a JIT load.
+    # Nothing is loaded on startup; the first request picks something rather
+    # than making the channel wait on an admin.
     from bananabot.model_state import get_active_model, set_active_model
     effective_model = force_model or get_active_model()
 
     if not effective_model:
-        # Whether "nothing loaded" is even a state the backend has is the
-        # engine's business, not something to branch on by engine name here —
-        # a plain OpenAI-compatible server can't tell us, LM Studio can, and
-        # Unsloth can name the model that is actually resident. Cache whatever
-        # it picks so we don't re-query on every request.
+        # DEFAULT_MODEL wins when it's set: it's an explicit statement of what
+        # to answer with before anyone has run /admin load, so it shouldn't
+        # lose to whatever the backend happens to volunteer. Failing that, the
+        # engine picks — which model is already resident, if it can tell, and
+        # otherwise the first one it serves. Cache the result so we don't
+        # re-query on every request.
         from bananabot.engines import engine
-        effective_model = await engine.default_model(bot.client)
+        effective_model = config.default_model or await engine.default_model(bot.client)
         if effective_model:
             set_active_model(effective_model)
-            log.info(f"No active model tracked; adopted '{effective_model}' from the backend.")
+            log.info(f"No active model tracked; adopted '{effective_model}'.")
 
     if not effective_model:
-        no_model_msg = "⚠️ No model is currently loaded. Ask an admin to run `/admin load`."
+        # Only reachable when the backend serves nothing at all — every engine
+        # names its first model otherwise.
+        no_model_msg = (
+            "⚠️ The inference backend isn't serving any models. Ask an admin to "
+            "check it, or to run `/admin load`."
+        )
         if is_interaction:
             await target.followup.send(no_model_msg, ephemeral=True)
         else:
@@ -402,10 +409,7 @@ async def run_managed_request(
             # Note this is display only: the model still *generated* those
             # tokens and still paid for them. See engines' reasoning controls
             # for suppressing the reasoning pass itself.
-            thinking_visible = (
-                config.show_thinking if show_thinking is None else show_thinking
-            )
-            display_events = tool_events if thinking_visible else [
+            display_events = tool_events if show_thinking else [
                 e for e in tool_events if e.get("type") != "thinking"
             ]
             has_thinking = any(e.get("type") == "thinking" for e in display_events)

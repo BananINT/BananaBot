@@ -34,10 +34,12 @@ implements only `_generate()`, which pumps its own SDK into the shared
 `StreamAccumulator`.
 
 Capability differences are asked of the engine rather than branched on by
-engine name. `default_model()` is the current example: a generic
-OpenAI-compatible server can't report "nothing is loaded", so it adopts
-the first model listed; Unsloth names the resident one; LM Studio returns
-None and the request is refused until an admin runs `/admin load`.
+engine name. `default_model()` is the current example: every engine ends
+up naming a model, but they know different things about which one. A
+generic OpenAI-compatible server and Anthropic can't report what's
+resident, so the base class takes the first model listed; LM Studio and
+Unsloth can, so they name that instead and only fall back to the first
+listed when nothing is loaded.
 
 (Historical note: the modules were previously named `lms_engine.py` and
 `openai_client.py`, and `engines.py` held a `Protocol` plus both concrete

@@ -84,7 +84,7 @@ class AdminCog(commands.Cog):
             await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
             return
 
-        from bananabot.mcp_client import list_mcp_servers, mcp_globally_enabled
+        from bananabot.mcp_client import list_mcp_servers
 
         servers = list_mcp_servers()
         if not servers:
@@ -97,8 +97,6 @@ class AdminCog(commands.Cog):
             f"{'✅' if enabled else '🚫'} `{name}` — {count} tool{'s' if count != 1 else ''}"
             for name, enabled, count in servers
         ]
-        if not mcp_globally_enabled():
-            lines.append("\n⚠️ `ENABLE_MCP=false` — no MCP tools are offered regardless.")
         await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
     @mcp.command(name="enable", description="[Admin] Enable an MCP server's tools")

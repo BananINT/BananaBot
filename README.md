@@ -14,7 +14,7 @@ pick one via `INFERENCE_ENGINE`.
 | `/translate` | Translate text to any language. Streaming embed. |
 | `/knowledge add/search/forget/stats` | Long-term RAG knowledge base (sqlite-vec), searchable by the bot's tools and by admins directly. |
 | `/status` | Model availability, loaded/available model lists, vision capability. |
-| `/admin load/unload` | Admin-only: load or unload a model at runtime. No model is ever loaded automatically. |
+| `/admin load/unload` | Admin-only: switch models at runtime. Nothing is loaded on startup — the first request adopts a model on its own (see `DEFAULT_MODEL`). |
 | `/models` | List all available models on the inference server. |
 | `/ftg` | Forget This Garbage — cancel an in-progress generation for the channel. |
 | `/help` | Show all commands. |
@@ -53,8 +53,10 @@ uv sync
 uv run bananabot
 ```
 
-No model is loaded automatically — an admin (`ADMIN_USER_ID`) runs `/admin load`
-once the bot is up.
+Nothing is loaded on startup. The first request picks a model on its own —
+`DEFAULT_MODEL` if set, otherwise whatever the backend already has resident or
+the first model it lists — and an admin (`ADMIN_USER_ID`) can switch it at any
+time with `/admin load`.
 
 ## Configuration (`.env`)
 
@@ -66,28 +68,28 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 | `ADMIN_USER_ID` | ✅ | — | Discord user ID allowed to `/admin load`/`unload` |
 | `SYSTEM_PROMPT` / `TLDR_PROMPT` / `TRANSLATE_PROMPT` / `BANANA_REACTION_PROMPT` / `SUMMARY_REACTION_PROMPT` | ✅ | — | Prompts for each feature |
 | `INFERENCE_ENGINE` | | `openai` | `lms` (native LM Studio SDK), `unsloth` (Unsloth Studio), `anthropic` (Claude Messages API), or `openai` (any other OpenAI-compatible REST endpoint) |
-| `INFERENCE_HOST` | | `localhost:1234` | `host:port` of the inference server |
-| `INFERENCE_SCHEME` | | `http` | `http`/`https`, used for the openai-engine base URL |
-| `INFERENCE_API_KEY` | | `lm-studio` | Bearer token, only used by the `openai` engine |
+| `INFERENCE_HOST` | | `localhost:1234` (`api.anthropic.com` for `anthropic`) | `host[:port]` of the inference server |
+| `INFERENCE_SCHEME` | | `http` (`https` for `anthropic`) | `http`/`https` |
+| `INFERENCE_API_KEY` | | `lm-studio` (none for `anthropic`) | Bearer token / API key for the backend |
 | `EMBEDDING_MODEL` | | `nomic-embed-text-v1.5` | Embedding model for `/knowledge` |
 | `EMBEDDING_HOST` | | (inference host) | Where to fetch embeddings, when the chat backend serves none (Unsloth, Anthropic) |
 | `EMBEDDING_SCHEME` / `EMBEDDING_API_KEY` | | (inference values) | Overrides for the embeddings endpoint |
 | `RAG_DB_PATH` | | `data/rag/knowledge.db` | Local sqlite-vec knowledge store path |
 | `CONTEXT_LENGTH` | | `16384` | Default context length used when a model is loaded |
+| `DEFAULT_MODEL` | | | Model to answer with before anyone runs `/admin load`. Unset, the backend picks: whatever is already loaded, else the first model it lists |
 | `VISION_MODELS` | | | Comma-separated models that accept images, for backends that can't report it |
-| `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` / `ANTHROPIC_BASE_URL` | | / `claude-opus-5` / | Used when `INFERENCE_ENGINE=anthropic` |
-| `LOAD_CHAT_CONTEXT` | | `true` | Load recent channel messages as context. `/ask context:<0-100>` overrides the count per request |
-| `ENABLE_TOOLS` | | `true` | Give the model tool-calling access (built-in tools + MCP) |
-| `ENABLE_MCP` | | `true` | Master switch for MCP tools. Per-server toggles live at `/admin mcp` |
-| `SHOW_THINKING` | | `true` | Post the reasoning/tool-call trace to a thread once generation finishes. Always off for @mentions; `/ask thinking:false` skips the reasoning pass entirely where the model supports it |
 | `STREAM_IDLE_TIMEOUT_SECONDS` | | `60` | Give up if a generation produces no output for this long (no cap on total time) |
+| `TOOL_TIMEOUT_SECONDS` | | `30` | Per tool call — nothing else bounds tool execution |
 | `MAX_PARALLEL_REQUESTS` | | `1` | Max parallel requests globally before queuing |
 | `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | | `5` / `60` | Per-user sliding-window rate limit |
 | `SQUEEZE_CODE_CHARS` | | `400` | Anti-spam for `/ask`/`@mention`/DM replies — a code block over this many chars collapses to a one-line summary while streaming, and becomes a file attachment at finalize. Paragraphs are never squeezed |
 | `LOG_LEVEL` | | `INFO` | `DEBUG`/`INFO`/`WARNING`/`ERROR` |
 
-MCP servers are configured separately in `mcp_servers.json` (see
-`mcp_servers.json.example`).
+Chat context, tool calling and the thinking trace are per-request rather than
+configured here — see the `/ask` parameters (`context`, `tools`, `thinking`,
+`show_thinking`, `show_tools`). MCP servers are configured in
+`mcp_servers.json` (see `mcp_servers.json.example`) and toggled per server at
+runtime with `/admin mcp enable|disable`, which persists across restarts.
 
 ## Project Structure
 

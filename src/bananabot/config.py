@@ -69,6 +69,19 @@ def _require_int(key: str) -> int:
         sys.exit(1)
 
 
+# ── Per-engine defaults ───────────────────────────────────────────────────────
+#
+# One backend, one set of INFERENCE_* settings, whatever engine talks to it.
+# All that differs between engines is what to assume when a value is left
+# unset: a local server lives on localhost, over http, behind a placeholder
+# key nothing checks — a hosted API has a real address, TLS, and a real key.
+_LOCAL_DEFAULTS = ("localhost:1234", "http", "lm-studio")
+_ENGINE_DEFAULTS: dict[str, tuple[str, str, str]] = {
+    # engine → (host, scheme, api key)
+    "anthropic": ("api.anthropic.com", "https", ""),
+}
+
+
 # ── Config dataclass ──────────────────────────────────────────────────────────
 
 @dataclass
@@ -78,25 +91,19 @@ class Config:
     admin_user_id: int  # only this user can load/unload models
 
     # ── Inference Engine ─────────────────────────────────────────────────
-    # LM Studio and Unsloth Studio both run on this same machine — only the
-    # engine (which client talks to it) and the port differ between them.
-    inference_engine: str  # "lms" | "unsloth" | "openai"
-    inference_host: str  # host:port, e.g. "localhost:1234"
-    inference_scheme: str  # "http" | "https", used for the openai-compatible base URL
-    inference_api_key: str  # sent as bearer token when inference_engine == "openai"
+    # One backend, described the same way whoever serves it: the engine says
+    # which client library speaks to it, the rest says where it is. LM Studio
+    # and Unsloth Studio differ only by engine and port; Anthropic is the
+    # same three settings pointed at a hosted address (see _ENGINE_DEFAULTS
+    # for what each engine assumes when they're left unset).
+    inference_engine: str  # "lms" | "unsloth" | "openai" | "anthropic"
+    inference_host: str  # host[:port], e.g. "localhost:1234", "api.anthropic.com"
+    inference_scheme: str  # "http" | "https"
+    inference_api_key: str  # bearer token / API key for the backend
     # Reuse HTTP connections between requests. Off by default: see the
     # comment in openai_engine.py:OpenAIEngine.create_client for why a pooled
     # connection is a liability against a streaming inference backend.
     inference_http_keepalive: bool
-
-    # ── Anthropic (INFERENCE_ENGINE=anthropic) ────────────────────────────
-    # Separate from INFERENCE_* because Anthropic is a hosted API rather than
-    # the local server the rest of the config describes. Base URL is optional:
-    # unset means api.anthropic.com, set points at any Anthropic-shaped
-    # endpoint (Unsloth Studio serves one at /v1/messages).
-    anthropic_api_key: str
-    anthropic_base_url: str
-    anthropic_model: str
 
     # ── RAG / Knowledge base ──────────────────────────────────────────────
     # Embeddings always go over an OpenAI-compatible /v1/embeddings endpoint,
@@ -112,9 +119,13 @@ class Config:
     rag_db_path: str
 
     # ── Model ────────────────────────────────────────────────────────────
-    # No model is loaded automatically — an admin picks one at runtime via
-    # /admin load. This is just the default context length used for that load.
+    # Context length applied whenever a model is loaded — by /admin load, or
+    # by the first request adopting one on a backend that loads at all.
     context_length: int
+    # Model to answer with when no admin has run /admin load yet. Unset lets
+    # the engine decide (engines.InferenceEngine.default_model): whatever is
+    # already resident, else the first model the backend lists.
+    default_model: str
     # Models known to accept images, for backends that can't report it.
     # LM Studio and Anthropic detect this themselves; a generic
     # OpenAI-compatible server has no capability endpoint, so without this
@@ -130,10 +141,10 @@ class Config:
     summary_reaction_prompt: str
 
     # ── Behaviour ─────────────────────────────────────────────────────────
-    load_chat_context: bool
-    enable_tools: bool
-    enable_mcp: bool
-    show_thinking: bool
+    # Chat context, tool calling, MCP and the thinking trace are all per-request
+    # decisions now — /ask exposes them as parameters and the defaults live at
+    # the call sites, so there's nothing here to configure globally.
+    #
     # How long a generation may go without producing a single token before
     # it's abandoned. There is deliberately no cap on total generation time —
     # a stream that keeps producing output is making progress, however long
@@ -150,8 +161,9 @@ class Config:
     rate_limit_requests: int
     rate_limit_window_seconds: int
 
-    # ── Logging ───────────────────────────────────────────────────────────
-    log_level: str  # INFO | DEBUG | WARNING | ERROR
+    # LOG_LEVEL is deliberately absent: logging has to be configured before
+    # anything can read this config (which logs while loading), so log.py
+    # reads that one variable straight from the environment.
 
     # ── Squeeze preview (long code-block anti-spam, /ask + @mention + DM only) ──
     # The moment a streaming code block passes this size it collapses, for
@@ -166,9 +178,19 @@ class Config:
     reasoning_regex: str = r"(?i)<thought>([\s\S]*?)(?:</thought>|$)|(?:\[THOUGHT\]|\[REASONING\])([\s\S]*?)(?:\[/THOUGHT\]|\[/REASONING\]|$)"
 
     @property
+    def inference_root_url(self) -> str:
+        """The backend's address, with no API path attached.
+
+        For SDKs that own their own routes — the Anthropic client appends
+        `/v1/messages` to whatever base URL it's given — appending `/v1`
+        ourselves would send requests to `/v1/v1/messages`.
+        """
+        return f"{self.inference_scheme}://{self.inference_host}"
+
+    @property
     def inference_base_url(self) -> str:
         """OpenAI-compatible base URL for the chat engine."""
-        return f"{self.inference_scheme}://{self.inference_host}/v1"
+        return f"{self.inference_root_url}/v1"
 
     @property
     def embedding_base_url(self) -> str:
@@ -194,6 +216,10 @@ class Config:
 # ── Factory ───────────────────────────────────────────────────────────────────
 
 def load_config() -> Config:
+    engine = _get("INFERENCE_ENGINE", "openai").lower()
+    host_default, scheme_default, key_default = _ENGINE_DEFAULTS.get(
+        engine, _LOCAL_DEFAULTS
+    )
     return Config(
         # Required
         discord_token=_require("DISCORD_TOKEN"),
@@ -205,32 +231,25 @@ def load_config() -> Config:
         summary_reaction_prompt=_require("SUMMARY_REACTION_PROMPT"),
 
         # Optional with safe defaults
-        inference_engine=_get("INFERENCE_ENGINE", "openai").lower(),
-        inference_host=_get("INFERENCE_HOST", "localhost:1234"),
-        inference_scheme=_get("INFERENCE_SCHEME", "http").lower(),
-        inference_api_key=_get("INFERENCE_API_KEY", "lm-studio"),
+        inference_engine=engine,
+        inference_host=_get("INFERENCE_HOST") or host_default,
+        inference_scheme=(_get("INFERENCE_SCHEME") or scheme_default).lower(),
+        inference_api_key=_get("INFERENCE_API_KEY") or key_default,
         inference_http_keepalive=_get_bool("INFERENCE_HTTP_KEEPALIVE", False),
-        anthropic_api_key=_get("ANTHROPIC_API_KEY"),
-        anthropic_base_url=_get("ANTHROPIC_BASE_URL"),
-        anthropic_model=_get("ANTHROPIC_MODEL", "claude-opus-5"),
         embedding_model=_get("EMBEDDING_MODEL", "nomic-embed-text-v1.5"),
         embedding_host=_get("EMBEDDING_HOST"),
         embedding_scheme=_get("EMBEDDING_SCHEME").lower(),
         embedding_api_key=_get("EMBEDDING_API_KEY"),
         rag_db_path=_get("RAG_DB_PATH", "data/rag/knowledge.db"),
-        context_length=_get_int("CONTEXT_LENGTH", 8192),
+        context_length=_get_int("CONTEXT_LENGTH", 16384),
+        default_model=_get("DEFAULT_MODEL"),
         vision_models=_get_set("VISION_MODELS"),
-        load_chat_context=_get_bool("LOAD_CHAT_CONTEXT", True),
-        enable_tools=_get_bool("ENABLE_TOOLS", True),
-        enable_mcp=_get_bool("ENABLE_MCP", True),
-        show_thinking=_get_bool("SHOW_THINKING", True),
         stream_idle_timeout_seconds=_get_int("STREAM_IDLE_TIMEOUT_SECONDS", 60),
         tool_timeout_seconds=_get_int("TOOL_TIMEOUT_SECONDS", 30),
         max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),
         rate_limit_requests=_get_int("RATE_LIMIT_REQUESTS", 5),
         rate_limit_window_seconds=_get_int("RATE_LIMIT_WINDOW_SECONDS", 60),
         squeeze_code_chars=_get_int("SQUEEZE_CODE_CHARS", 400),
-        log_level=_get("LOG_LEVEL", "INFO").upper(),
     )
 
 

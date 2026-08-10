@@ -335,6 +335,27 @@ class LMStudioEngine(InferenceEngine):
     async def discover_vision_models(self, client: Any) -> set[str]:
         return self._vision_models(await self._downloaded(client))
 
+    async def default_model(self, client: Any) -> Optional[str]:
+        # LM Studio reports what's resident, so prefer that over the first
+        # entry in the downloaded list — otherwise a bot with a model already
+        # in memory would load a second one to answer its first request.
+        loaded = await self.list_loaded_models(client)
+        if loaded:
+            return loaded[0]
+
+        model = await super().default_model(client)
+        if model and client is not None:
+            # Load it explicitly rather than letting the generation JIT-load
+            # it: a JIT load takes LM Studio's own defaults, so CONTEXT_LENGTH
+            # — which only applies at load time — would silently not apply.
+            # A failure here isn't fatal, since the JIT path is still there.
+            try:
+                await self.load_model(client, model)
+                log.info(f"Nothing loaded; loaded '{model}' to answer with.")
+            except Exception as exc:
+                log.warning(f"Could not pre-load '{model}': {exc}")
+        return model
+
     async def load_model(self, client: Any, model: str) -> None:
         # contextLength belongs to the *load* config — this is the only place
         # it has any effect (see the module docstring).

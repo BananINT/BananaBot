@@ -321,13 +321,20 @@ class InferenceEngine(abc.ABC):
     async def default_model(self, client: Any) -> Optional[str]:
         """Model to fall back on when no admin has run `/admin load` yet.
 
-        None — the default — means "refuse the request", which is right for
-        any backend that can actually tell you nothing is loaded. Backends
-        that can't distinguish "nothing loaded" from "something loaded"
-        override this and name something, since refusing would otherwise be
-        permanent.
+        The first model the backend lists. Refusing instead would be a worse
+        answer everywhere: on a hosted API or a plain OpenAI-compatible
+        server it would be permanent, since nothing is ever "loaded" there
+        and no `/admin load` could change it — and on a backend that *can*
+        report an empty slot, having a model available and declining to use
+        it only makes the bot look broken.
+
+        None is still possible, and means the backend lists nothing at all.
+        Engines that know which model is already resident override this to
+        prefer it, so a first request adopts what's loaded rather than
+        loading a second one.
         """
-        return None
+        available = await self.list_available_models(client)
+        return available[0] if available else None
 
     async def discover_vision_models(self, client: Any) -> set[str]:
         """Which of this backend's models can actually see images.

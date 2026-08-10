@@ -22,8 +22,10 @@ ordering the tool trace, the idle-stall detector, retries, token accounting —
 is inherited from `engines.StreamAccumulator` unchanged, which is the point
 of the base class carrying it.
 
-Works against api.anthropic.com by default, and against any Anthropic-shaped
-endpoint (Unsloth Studio serves one at `/v1/messages`) via ANTHROPIC_BASE_URL.
+Configured like every other backend, through INFERENCE_HOST / INFERENCE_SCHEME
+/ INFERENCE_API_KEY: those default to `api.anthropic.com` over https when the
+engine is `anthropic`, and pointing them somewhere else reaches any
+Anthropic-shaped endpoint (Unsloth Studio serves one at `/v1/messages`).
 """
 from __future__ import annotations
 
@@ -77,32 +79,44 @@ def _rejected_thinking(exc: anthropic.BadRequestError) -> bool:
     return "thinking" in message or "budget_tokens" in message
 
 
+def _new_client() -> AsyncAnthropic:
+    """An SDK client aimed at the configured backend.
+
+    `base_url` is always passed: for the default host that just restates the
+    SDK's own default, and it's what makes INFERENCE_HOST reach a
+    self-hosted Anthropic-shaped endpoint. The key is only passed when set,
+    so an unset INFERENCE_API_KEY leaves the SDK to its own resolution (it
+    reads ANTHROPIC_API_KEY from the environment) instead of authenticating
+    with an empty string.
+    """
+    kwargs: dict[str, Any] = {
+        # The SDK's own timeout is the outer bound; the accumulator's idle
+        # budget is what actually decides when a quiet stream is over.
+        "timeout": float(config.stream_idle_timeout_seconds) + 30.0,
+        # Retries are handled by the engine base class, which knows
+        # whether anything has been shown to the user yet.
+        "max_retries": 0,
+        "base_url": config.inference_root_url,
+    }
+    if config.inference_api_key:
+        kwargs["api_key"] = config.inference_api_key
+    return AsyncAnthropic(**kwargs)
+
+
 class AnthropicEngine(InferenceEngine):
     """Anthropic's Messages API."""
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
     async def create_client(self) -> Any:
-        kwargs: dict[str, Any] = {
-            # The SDK's own timeout is the outer bound; the accumulator's idle
-            # budget is what actually decides when a quiet stream is over.
-            "timeout": float(config.stream_idle_timeout_seconds) + 30.0,
-            # Retries are handled by the engine base class, which knows
-            # whether anything has been shown to the user yet.
-            "max_retries": 0,
-        }
-        if config.anthropic_api_key:
-            kwargs["api_key"] = config.anthropic_api_key
-        if config.anthropic_base_url:
-            kwargs["base_url"] = config.anthropic_base_url
-        return AsyncAnthropic(**kwargs)
+        return _new_client()
 
     async def close_client(self, client: Any) -> None:
         await client.close()
 
     async def is_reachable(self, client: Any) -> bool:
         try:
-            await (client or AsyncAnthropic()).models.list(limit=1)
+            await (client or _new_client()).models.list(limit=1)
             return True
         except Exception:
             return False
@@ -111,7 +125,7 @@ class AnthropicEngine(InferenceEngine):
 
     async def _models(self, client: Any) -> list[str]:
         own = client is None
-        client = client or AsyncAnthropic()
+        client = client or _new_client()
         try:
             # The SDK auto-paginates when the page object is iterated.
             return [m.id async for m in client.models.list()]
@@ -133,10 +147,9 @@ class AnthropicEngine(InferenceEngine):
         # available on demand, so the two lists are the same.
         return await self._models(client)
 
-    async def default_model(self, client: Any) -> Optional[str]:
-        # Hosted models are never "not loaded", so refusing until an admin
-        # runs /admin load would be refusing forever.
-        return config.anthropic_model
+    # default_model: the base class takes the first model listed, and
+    # models.list is ordered newest first — so an unconfigured bot answers
+    # with the newest Claude, and DEFAULT_MODEL pins another one.
 
     async def discover_vision_models(self, client: Any) -> set[str]:
         return {m for m in await self._models(client) if m not in _TEXT_ONLY_MODELS}
@@ -159,14 +172,13 @@ class AnthropicEngine(InferenceEngine):
     # ── Presentation ──────────────────────────────────────────────────────
 
     def connection_error_hint(self) -> str:
-        target = config.anthropic_base_url or "api.anthropic.com"
         return (
-            f"⚠️ Can't reach Anthropic at `{target}`. Check your network and that "
-            "`ANTHROPIC_API_KEY` is set."
+            f"⚠️ Can't reach Anthropic at `{config.inference_host}`. Check your "
+            "network and that `INFERENCE_API_KEY` holds a valid API key."
         )
 
     def describe(self) -> str:
-        return f"Anthropic ({config.anthropic_base_url or 'api.anthropic.com'})"
+        return f"Anthropic ({config.inference_root_url})"
 
     # ── Generation ────────────────────────────────────────────────────────
 

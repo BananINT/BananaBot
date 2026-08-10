@@ -263,13 +263,9 @@ class OpenAIEngine(InferenceEngine):
         # "available" and "loaded" are the same list here.
         return await list_openai_models(client)
 
-    async def default_model(self, client: Any) -> Optional[str]:
-        # A generic OpenAI-compatible server has no "no model loaded" state to
-        # report: /v1/models lists what it serves, and if it lists anything at
-        # all the first entry is as good a default as any. Refusing instead
-        # would mean refusing forever, since no /admin load can change it.
-        available = await list_openai_models(client)
-        return available[0] if available else None
+    # default_model: the base class already takes the first model listed,
+    # which is all a generic OpenAI-compatible server supports — /v1/models
+    # reports what it serves and nothing about what's resident.
 
     async def discover_vision_models(self, client: Any) -> set[str]:
         """Guess from model ids, because the spec offers nothing better.

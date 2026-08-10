@@ -4,6 +4,7 @@ cogs/ask.py — /ask slash command, @mention handler, and DM handler.
 from __future__ import annotations
 
 import asyncio
+import os
 import re
 from typing import TYPE_CHECKING  # noqa: F401
 
@@ -31,6 +32,36 @@ from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
+_GUIDE_PATH = os.path.join(os.path.dirname(__file__), "..", "GUIDE.md")
+
+
+async def _with_tool_guidance(system_prompt: str, tools: list) -> str:
+    """Append the local tool guide and any MCP server instructions.
+
+    Only when tools are actually being offered: without them the guide
+    describes capabilities the model doesn't have, which is worse than
+    saying nothing. Shared by /ask and the @mention path so both describe
+    the same toolset — a tool documented for one and not the other is
+    exactly how a tool stops being called.
+    """
+    if not tools:
+        return system_prompt
+
+    from bananabot.mcp_client import mcp_manager
+
+    try:
+        with open(_GUIDE_PATH, "r") as f:
+            system_prompt += f"\n\n{f.read()}"
+    except Exception as exc:
+        log.warning(f"Could not load local tool guide: {exc}")
+
+    mcp_prompts = await mcp_manager.get_all_prompts()
+    if mcp_prompts:
+        system_prompt += f"\n\n## MCP Server Instructions\n{mcp_prompts}"
+
+    return system_prompt
+
+
 # ── Cog ───────────────────────────────────────────────────────────────────────
 
 class AskCog(commands.Cog):
@@ -39,17 +70,22 @@ class AskCog(commands.Cog):
 
     # ── /ask ─────────────────────────────────────────────────────────────────
 
+    # Parameter order is the order Discord shows them in, so it runs from
+    # "asked on most requests" to "power-user override": the question and its
+    # attachment, then how the answer is scoped, then what's shown alongside
+    # it, then the tool switches, and finally the prompt override.
     @app_commands.command(name="ask", description="Ask BananaBot anything")
     @app_commands.describe(
         prompt="Your question or message",
         file="Optional file attachment (image, PDF, text, etc.)",
         context=f"How many previous messages to include as context — 0 for none (default: {DEFAULT_CONTEXT_MESSAGES})",
         private=SHARED_DESCRIBES["private"],
-        system_prompt=SHARED_DESCRIBES["system_prompt"],
         thinking="Let the model reason before answering? Off is faster (default: on)",
+        show_thinking="Post the reasoning trace to a thread on the reply? (default: false)",
         show_tools="Show tool calls and results in the message? (default: false)",
         tools="Enable tool calling for this request? (default: true)",
         chaos_tools="Enable chaos mode? Adds funny/dumb tools and encourages chaotic behavior. (default: false)",
+        system_prompt=SHARED_DESCRIBES["system_prompt"],
     )
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
@@ -60,11 +96,12 @@ class AskCog(commands.Cog):
         file: discord.Attachment | None = None,
         context: app_commands.Range[int, 0, MAX_CONTEXT_MESSAGES] | None = None,
         private: bool = False,
-        system_prompt: str | None = None,
         thinking: bool | None = None,
+        show_thinking: bool = False,
         show_tools: bool = False,
         tools: bool | None = None,
         chaos_tools: bool = False,
+        system_prompt: str | None = None,
     ) -> None:
         # Check rate limit
         allowed, retry_after = await check_rate_limit(interaction.user.id)
@@ -79,12 +116,8 @@ class AskCog(commands.Cog):
         await interaction.response.defer(thinking=True, **ephemeral_opts)
 
         try:
-            # Unset falls back to LOAD_CHAT_CONTEXT, which is a plain on/off —
-            # "on" meaning the usual depth. An explicit 0 turns it off.
-            if context is None:
-                take = DEFAULT_CONTEXT_MESSAGES if config.load_chat_context else 0
-            else:
-                take = context
+            # Unset means the usual depth; an explicit 0 turns history off.
+            take = DEFAULT_CONTEXT_MESSAGES if context is None else context
 
             user_messages: list[ChatMessage] = []
             if take > 0 and interaction.channel:
@@ -131,27 +164,10 @@ class AskCog(commands.Cog):
             # Which MCP servers are live is an admin setting (/admin mcp),
             # not a per-request one — a caller shouldn't have to know which
             # servers exist to ask a question.
-            use_tools = tools if tools is not None else config.enable_tools
-            active_tools = get_all_tools(include_funny=chaos_tools) if use_tools else []
-
-            # Augment system prompt with Tool Guide and MCP Prompts
-            if active_tools:
-                import os
-                from bananabot.mcp_client import mcp_manager
-
-                # 1. Local Guide
-                guide_path = os.path.join(os.path.dirname(__file__), "..", "GUIDE.md")
-                try:
-                    with open(guide_path, "r") as f:
-                        active_sys_prompt += f"\n\n{f.read()}"
-                except Exception as e:
-                    log.warning(f"Could not load local tool guide: {e}")
-
-                # 2. MCP Prompts (Server-side guides)
-                if config.enable_mcp:
-                    mcp_prompts = await mcp_manager.get_all_prompts()
-                    if mcp_prompts:
-                        active_sys_prompt += f"\n\n## MCP Server Instructions\n{mcp_prompts}"
+            active_tools = (
+                get_all_tools(include_funny=chaos_tools) if tools is not False else []
+            )
+            active_sys_prompt = await _with_tool_guidance(active_sys_prompt, active_tools)
 
             await run_managed_request(
                 bot=self.bot,
@@ -162,6 +178,7 @@ class AskCog(commands.Cog):
                 tools=active_tools,
                 show_tools=show_tools,
                 enable_thinking=thinking,
+                show_thinking=show_thinking,
             )
 
         except Exception as err:
@@ -207,14 +224,11 @@ class AskCog(commands.Cog):
         log.info(f"Mention/DM from {message.author.display_name}: {prompt or '(image only)'}")
 
         try:
-            user_messages: list[ChatMessage] = []
-
-            if config.load_chat_context:
-                user_messages = await _build_context_messages(
-                    message.channel,
-                    bot_id=self.bot.user.id,
-                    exclude_id=message.id,
-                )
+            user_messages = await _build_context_messages(
+                message.channel,
+                bot_id=self.bot.user.id,
+                exclude_id=message.id,
+            )
 
             current_content = prompt
             if not current_content and has_attachments:
@@ -243,28 +257,10 @@ class AskCog(commands.Cog):
 
             user_messages.append(current)
 
-            active_tools = get_all_tools() if config.enable_tools else []
-
-            active_sys_prompt = config.system_prompt
-
-            # Augment system prompt with Tool Guide and MCP Prompts
-            if active_tools:
-                import os
-                from bananabot.mcp_client import mcp_manager
-
-                # 1. Local Guide
-                guide_path = os.path.join(os.path.dirname(__file__), "..", "GUIDE.md")
-                try:
-                    with open(guide_path, "r") as f:
-                        active_sys_prompt += f"\n\n{f.read()}"
-                except Exception as e:
-                    log.warning(f"Could not load local tool guide: {e}")
-
-                # 2. MCP Prompts (Server-side guides)
-                if config.enable_mcp:
-                    mcp_prompts = await mcp_manager.get_all_prompts()
-                    if mcp_prompts:
-                        active_sys_prompt += f"\n\n## MCP Server Instructions\n{mcp_prompts}"
+            active_tools = get_all_tools()
+            active_sys_prompt = await _with_tool_guidance(
+                config.system_prompt, active_tools
+            )
 
             await run_managed_request(
                 bot=self.bot,

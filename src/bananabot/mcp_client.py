@@ -306,12 +306,6 @@ def _save_disabled_servers(disabled: set[str]) -> None:
 _disabled_servers: set[str] = _load_disabled_servers()
 
 
-def mcp_globally_enabled() -> bool:
-    from bananabot.config import config
-
-    return config.enable_mcp
-
-
 def list_mcp_servers() -> list[tuple[str, bool, int]]:
     """Every configured server as (name, enabled, tool_count)."""
     counts: Dict[str, int] = {}
@@ -343,9 +337,12 @@ def set_mcp_server_enabled(name: str, enabled: bool) -> None:
 
 
 def get_mcp_tools() -> List[Callable]:
-    """Return wrapped tools from every enabled MCP server."""
-    if not mcp_globally_enabled():
-        return []
+    """Return wrapped tools from every enabled MCP server.
+
+    Which servers those are is entirely an admin runtime decision (/admin mcp
+    enable|disable, persisted in _MCP_STATE_PATH) — there's no global off
+    switch, since disabling every server does the same job.
+    """
     return [
         wrap_mcp_tool(unique_name, tool_obj)
         for unique_name, (server_name, tool_obj) in mcp_manager.tool_map.items()
