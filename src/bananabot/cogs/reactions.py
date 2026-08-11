@@ -8,11 +8,9 @@ import asyncio
 import discord
 from discord.ext import commands
 
+from bananabot.attachments import download_image_as_base64
 from bananabot.config import config
-from bananabot.helpers import (
-    download_image_as_base64,
-    lms_error_msg,
-)
+from bananabot.helpers import lms_error_msg
 from bananabot.generation import ChatMessage, run_managed_request
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
@@ -86,7 +84,7 @@ class ReactionsCog(commands.Cog):
 
             if has_images:
                 results = await asyncio.gather(
-                    *(download_image_as_base64(a.url) for a in img_atts),
+                    *(download_image_as_base64(a) for a in img_atts),
                     return_exceptions=True,
                 )
                 user_msg.images = [r for r in results if isinstance(r, str)]

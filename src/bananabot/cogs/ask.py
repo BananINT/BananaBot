@@ -3,7 +3,6 @@ cogs/ask.py — /ask slash command, @mention handler, and DM handler.
 """
 from __future__ import annotations
 
-import asyncio
 import os
 import re
 from typing import TYPE_CHECKING  # noqa: F401
@@ -12,11 +11,11 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from bananabot.attachments import merge_attachments
 from bananabot.config import config
 from bananabot.helpers import (
     DEFAULT_CONTEXT_MESSAGES,
     MAX_CONTEXT_MESSAGES,
-    process_attachment,
     lms_error_msg,
     send_private_error,
     _build_context_messages,
@@ -128,16 +127,15 @@ class AskCog(commands.Cog):
                 )
 
             current = ChatMessage(role="user", content=prompt)
-            if file:
-                extracted_text, b64 = await process_attachment(file)
-                if extracted_text:
-                    current.content += f"\n\n{extracted_text}"
-                if b64:
-                    current.images = [b64]
-                
-                if not extracted_text and not b64:
-                    await interaction.followup.send(f"⚠️ Failed to process file `{file.filename}`, sending text only.", ephemeral=True)
-            
+            if file and not await merge_attachments([file], current):
+                # Only reached for a type nothing handles — a file that failed
+                # to download or parse still contributes a note saying so, and
+                # the model relays that far better than an ephemeral warning.
+                await interaction.followup.send(
+                    f"⚠️ Failed to process file `{file.filename}`, sending text only.",
+                    ephemeral=True,
+                )
+
             user_messages.append(current)
 
             from bananabot.model_state import get_active_model
@@ -240,18 +238,7 @@ class AskCog(commands.Cog):
             )
 
             if has_attachments:
-                results = await asyncio.gather(
-                    *(process_attachment(a) for a in message.attachments),
-                    return_exceptions=True,
-                )
-                for res in results:
-                    if isinstance(res, tuple):
-                        extracted_text, b64 = res
-                        if extracted_text:
-                            current.content += f"\n\n{extracted_text}"
-                        if b64:
-                            current.images.append(b64)
-                
+                await merge_attachments(message.attachments, current)
                 if not current.content.strip() and not current.images:
                     await message.reply("⚠️ Failed to process any attachments.")
 

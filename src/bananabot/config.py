@@ -156,6 +156,12 @@ class Config:
     # never returns holds its channel's lock indefinitely.
     tool_timeout_seconds: int
     max_parallel_requests: int
+    # Largest attachment that will be downloaded at all. Discord allows up to
+    # 100 MB from boosted servers, and the cost of one is paid several times
+    # over — the raw bytes, the base64 copy (+33%), and for images the
+    # re-encoded copy prepare_image() makes — before the context fitter throws
+    # nearly all of it away again.
+    max_attachment_bytes: int
 
     # ── Rate limiting ─────────────────────────────────────────────────────
     rate_limit_requests: int
@@ -247,6 +253,7 @@ def load_config() -> Config:
         stream_idle_timeout_seconds=_get_int("STREAM_IDLE_TIMEOUT_SECONDS", 60),
         tool_timeout_seconds=_get_int("TOOL_TIMEOUT_SECONDS", 30),
         max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),
+        max_attachment_bytes=_get_int("MAX_ATTACHMENT_BYTES", 8 * 1024 * 1024),
         rate_limit_requests=_get_int("RATE_LIMIT_REQUESTS", 5),
         rate_limit_window_seconds=_get_int("RATE_LIMIT_WINDOW_SECONDS", 60),
         squeeze_code_chars=_get_int("SQUEEZE_CODE_CHARS", 400),

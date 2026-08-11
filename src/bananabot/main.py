@@ -115,6 +115,12 @@ class BananaBot(commands.Bot):
             await engine.close_client(self.client)
             log.info("Closed inference client.")
 
+        # The attachment downloader's shared session, closed here rather than
+        # left to garbage collection so aiohttp doesn't warn about an
+        # unclosed connector on every shutdown.
+        from bananabot.attachments import close_session
+        await close_session()
+
         # Shutdown MCP Client
         from bananabot.mcp_client import mcp_manager
         await mcp_manager.shutdown()

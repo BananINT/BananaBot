@@ -16,6 +16,9 @@ dependencies = [
     "lmstudio>=1.5.0",
     "mcp>=1.27.2",
     "openai>=2.50.0",
+    # Imported directly (attachments.py, engine_payloads.py), not just pulled
+    # in behind pytesseract.
+    "pillow>=11.0",
     "pypdf>=6.13.1",
     "pytesseract>=0.3.13",
     "python-dotenv>=1.2.2",
