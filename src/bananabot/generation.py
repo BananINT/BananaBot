@@ -355,11 +355,12 @@ async def run_managed_request(
 
         # A tool-call summary names the tool and the arguments it was called
         # with — inspection output, and show_tools is the switch for that.
-        # Downgraded to the waiting animation rather than dropped outright:
-        # the reason it exists is that tool execution happens between streams,
-        # so without *something* moving, a slow tool reads as a frozen bot.
+        # Dropped rather than rendered as anything else: the typing indicator
+        # started above covers the gap while a tool runs, so there's nothing
+        # for a placeholder to save the user from. @mentions never set
+        # show_tools, so a ping's reply stays free of tool chatter entirely.
         if state == "tool_call" and not show_tools:
-            partial, state = "", "animation"
+            return
 
         async with send_lock:
             # Custom callbacks (embed-based cogs) get "animation"/"tool_call"
