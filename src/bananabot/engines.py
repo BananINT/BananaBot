@@ -40,8 +40,8 @@ from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
-# on_update(accumulated_text, model_id, state) — state is "animation",
-# "tool_call" or "writing". See docs/generation-flow.md.
+# on_update(accumulated_text, model_id, state) — state is "animation" or
+# "writing". See docs/generation-flow.md.
 OnUpdate = Callable[[str, str, str], Awaitable[None]]
 
 # How far apart live Discord edits may be, per state. The thinking indicator
@@ -269,22 +269,17 @@ class StreamAccumulator:
         self._last_update = now
         await self.emit(text, self._state)
 
-    async def announce_calls(self, calls: list[dict]) -> None:
-        """Render the one-line "about to run these tools" summary.
-
-        Fired once per round, after that round's stream has closed and before
-        the tools actually run — the gap the user would otherwise spend
-        staring at a frozen message.
-        """
-        if not self._on_update or not calls:
-            return
-        from bananabot.helpers import format_tool_call_summary
-
-        summary = format_tool_call_summary(
-            [(c.get("name") or "unknown", c.get("args") or {}) for c in calls]
-        )
-        self._last_update = time.monotonic()
-        await self.emit(summary, "tool_call")
+    # There is deliberately no live "about to run these tools" announcement.
+    # It used to fire here, once per round, to fill the gap while tools ran.
+    # Two problems, and the second is why it's gone rather than gated: the
+    # typing indicator already covers that gap (run_managed_request starts
+    # _keep_typing for every message-triggered request), and a line the
+    # harness writes into the reply is indistinguishable, once the message is
+    # read back as channel history, from something the model wrote itself —
+    # so the model learned the format and started emitting fake tool calls as
+    # plain text, then waiting for results that never came. Tool calls are
+    # still recorded (record_calls) and still shown after the fact, in the
+    # trace thread or the inline block; nothing is injected mid-stream.
 
 
 class InferenceEngine(abc.ABC):

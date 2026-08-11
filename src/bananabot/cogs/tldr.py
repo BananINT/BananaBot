@@ -106,8 +106,6 @@ class TldrCog(commands.Cog):
             async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
                 if state == "animation":
                     desc = thinking_status(thinking_act)
-                elif state == "tool_call":
-                    desc = partial or "..."
                 elif partial.strip().startswith("{"):
                     desc = f"```json\n{ensure_closed_markdown(partial[:4000])}\n```"
                 else:

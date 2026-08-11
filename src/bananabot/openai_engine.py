@@ -379,7 +379,6 @@ class OpenAIEngine(InferenceEngine):
                 break
 
             acc.record_calls(calls)
-            await acc.announce_calls(calls)
 
             for call in calls:
                 result = await run_tool(

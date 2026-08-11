@@ -69,15 +69,10 @@ normal reply body:
   and we have nothing else worth showing yet, so the thinking indicator
   (see below) is rendered in place of the reply body. This is just a
   waiting animation; it is not the reasoning content itself.
-- **tool_call** (currently named `"acting"` in code — see rename note
-  below) — fired once per round, only *after* that round's stream has
-  fully closed and the model's collected tool call(s) are about to be
-  executed. Rendered as a summary message (tool name + arguments), see
-  "Tool call summary" below. Not tied to reasoning — a round can call a
-  tool with no reasoning at all, or with reasoning beforehand; either
-  way this state only announces the gap between "stream done" and "now
-  running the tool." Only shows up in tool-enabled flows, which is why
-  it's rarely seen in a plain chat.
+- **tool_call** — removed. It fired once per round, after that round's
+  stream closed and before the collected tool call(s) ran, and rendered a
+  summary line into the reply. See "Tool calls" below for why there is no
+  longer any live signal there.
 - **writing** — normal reply content. See "Code-block squeezing" and
   "Pagination" below.
 
@@ -86,7 +81,8 @@ Both engines throttle updates to ~3s (animation) / ~1.5s (writing) apart.
 ### Renames
 
 Done. The state value `"thinking"` became `"animation"` and `"acting"`
-became `"tool_call"`, everywhere they're set or compared. The unrelated
+became `"tool_call"`, everywhere they're set or compared — the latter has
+since been removed entirely (see "Tool calls" below). The unrelated
 "thinking" naming that refers to actual reasoning content —
 `tool_events` entries typed `"thinking"`, the thread trace in
 `helpers.py`, `THINKING_ACTS`/`THINKING_WORDS`/`thinking_status()` — is
@@ -119,15 +115,26 @@ For each code block in the accumulated reply so far:
 At most one code block can be "open" at a time, and it's always the most
 recently started one.
 
-## Tool call summary (live, "tool_call" state)
+## Tool calls (not live)
 
-- When a tool call fires, a one-line summary message appears — same
-  visual treatment as a squeezed code block — naming the tool and the
-  arguments it was called with.
-- It follows the same placement rule as a squeezed code block in
-  "Pagination" below: if it fits at the end of the message that was
-  open when the tool call fired (that message's length + the summary
-  ≤ 1900), it's appended there. Otherwise it starts a new message.
+Nothing is shown while a tool runs. There used to be a one-line
+`🔧 \`tool(args)\` — *running…*` summary placed like a squeezed code block;
+it was removed because the line became part of the reply, and the reply is
+read back as context the next time the channel is used as history. The model
+could not distinguish that line from its own prose and began writing tool
+calls as plain text — producing no call, then stalling until the idle
+timeout. See `generation.wrapped_on_update`.
+
+The gap is covered by the typing indicator, which `run_managed_request`
+starts for every message-triggered request. Calls are still recorded via
+`StreamAccumulator.record_calls` and shown afterwards: in the reasoning
+thread, or as an inline block carrying calls *and* results when a thread
+isn't possible and `show_tools` was set.
+
+Anything the harness writes into a reply has to be stripped by
+`helpers.clean_bot_message` before that reply re-enters the model's context.
+That covers the footer, squeeze lines, cut-short and cancellation markers,
+and the inline tool-event block.
 
 ## Pagination (live, "writing" state)
 
@@ -244,11 +251,12 @@ recently started one.
    OpenAI-compatible endpoints. Update the three cogs' imports
    accordingly.
 
-4. Implement the tool call summary: on `"tool_call"`, render a one-line
+4. ~~Implement the tool call summary: on `"tool_call"`, render a one-line
    summary naming the tool and its arguments, placed using the same
-   rule as a squeezed code block — appended to the message that was
-   open when the tool call fired if it fits under 1900 chars total,
-   otherwise starting a new message.
+   rule as a squeezed code block.~~ **Done, then reverted.** Any line the
+   harness writes into a reply comes back as model-authored context on the
+   next request; this one taught the model to fake tool calls in text. See
+   "Tool calls" above.
 
 5. Rewrite the pagination logic per the "Pagination" section: a code
    block's message placement is decided once, at the moment its fate

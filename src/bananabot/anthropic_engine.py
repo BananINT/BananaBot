@@ -231,7 +231,6 @@ class AnthropicEngine(InferenceEngine):
                 break
 
             acc.record_calls(calls)
-            await acc.announce_calls(calls)
 
             results = []
             for call in calls:

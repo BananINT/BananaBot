@@ -10,7 +10,7 @@ Responsibilities:
 No engine-specific code (LM Studio SDK calls, OpenAI SDK calls) lives here —
 see engines.py for the abstraction, and openai_engine.py / lmstudio_engine.py
 for the backends. The live rendering of a streaming reply (pagination,
-code-block squeezing, tool call summaries) lives in live_view.py.
+code-block squeezing) lives in live_view.py.
 """
 from __future__ import annotations
 
@@ -353,30 +353,24 @@ async def run_managed_request(
         if typing_task is None:
             typing_task = asyncio.create_task(_keep_typing(channel))
 
-        # A tool-call summary names the tool and the arguments it was called
-        # with — inspection output, and show_tools is the switch for that.
-        # Dropped rather than rendered as anything else: the typing indicator
-        # started above covers the gap while a tool runs, so there's nothing
-        # for a placeholder to save the user from. @mentions never set
-        # show_tools, so a ping's reply stays free of tool chatter entirely.
-        if state == "tool_call" and not show_tools:
-            return
-
+        # Nothing but the model's own output reaches a page. A tool call used
+        # to be announced here as a "🔧 tool(args) — running…" line while it
+        # ran; that line then came back as part of the reply the next time
+        # the channel was read as history, and the model — unable to tell a
+        # harness artifact from its own past words — began writing the same
+        # lines as plain text and stalling until the idle timeout, having
+        # "called" nothing. Tool calls are still recorded and still shown
+        # after the fact (trace thread, or the inline block when show_tools
+        # is set); the typing indicator covers the gap while they run.
         async with send_lock:
-            # Custom callbacks (embed-based cogs) get "animation"/"tool_call"
-            # too, same as the plain-text default — they already receive
-            # `state` and can render their own indicator. `partial` is the
-            # reasoning text while state == "animation", and the one-line tool
-            # call summary while state == "tool_call" — which, per the
-            # downgrade above, only arrives when the caller asked for tools
-            # to be shown.
+            # Custom callbacks (embed-based cogs) receive `state` too and
+            # render their own indicator. `partial` is the reasoning text
+            # while state == "animation", and the reply so far otherwise.
             if on_update_callback:
                 sent_message = await on_update_callback(partial, model, state, sent_message)
             elif live is not None:
                 if state == "animation":
                     await live.animation()
-                elif state == "tool_call":
-                    await live.tool_call(partial)
                 else:
                     await live.feed(partial)
 
@@ -431,9 +425,9 @@ async def run_managed_request(
             # so tool calls fall back to inline display if show_tools was asked.
             should_thread = bool(guild) and bool(display_events) and (show_tools or has_thinking)
 
-            # The live view already showed a one-line summary per tool call as
-            # it fired; this inline block is the fallback that additionally
-            # carries the tool *results* when they can't go to a thread.
+            # Nothing was shown while the tools ran, so this inline block is
+            # the whole record when a thread isn't possible: the calls and
+            # their results both.
             extra_blocks: list[str] = []
             if show_tools and not should_thread:
                 formatted_tools = format_tool_events(display_events)
@@ -607,7 +601,7 @@ async def generate_response(
 
     Returns (reply_text, model_used, used_vision, token_count, tokens_per_second, reasoning, tool_events).
     `on_update(accumulated_text, model, state)` is called with state being
-    'animation', 'tool_call' or 'writing'.
+    'animation' or 'writing'.
     """
     from bananabot.engines import engine
 

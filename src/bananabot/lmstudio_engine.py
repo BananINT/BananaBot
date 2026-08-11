@@ -556,7 +556,6 @@ class LMStudioEngine(InferenceEngine):
             elif kind == "calls":
                 calls = event[1]
                 acc.record_calls(calls)
-                await acc.announce_calls(calls)
             elif kind == "result":
                 acc.record_result(event[1], event[2])
             elif kind == "tokens":

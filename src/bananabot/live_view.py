@@ -23,10 +23,11 @@ The units are:
     goes at the end of the page that was open when the block started if it
     fits there, otherwise it starts a new page. A code block is never split
     across a page boundary.
-  - **a tool call summary** — one line, placed by the same rule.
 
-Engine-agnostic: it only ever sees text plus the two out-of-band signals
-(`animation`, `tool_call`).
+Engine-agnostic: it only ever sees the model's own text plus the `animation`
+signal. Nothing else is ever placed into a page — see the note on
+generation.wrapped_on_update for why the harness no longer injects lines the
+model didn't write.
 """
 from __future__ import annotations
 
@@ -89,13 +90,6 @@ class LiveView:
         self._consumed = 0  # chars of the accumulated reply already ingested
         self._buf = ""  # held-back trailing backticks (possible partial fence)
         self._tail = ""  # plain text not yet committed to a page
-        # A line was placed that the model's stream knows nothing about, so
-        # the next thing it writes needs a break put in front of it. Held as
-        # a flag and applied only once more content actually arrives — adding
-        # the newlines eagerly would leave a page ending in blank lines when
-        # the tool call turns out to be the last thing on it.
-        self._pending_break = False
-
         self._in_code = False
         self._code_body = ""  # everything after the opening fence
         self._squeezed = False
@@ -127,23 +121,6 @@ class LiveView:
     async def animation(self) -> None:
         """Render the waiting animation — on its own if nothing has been
         written yet, otherwise trailing whatever is already on screen."""
-        await self._render()
-
-    async def tool_call(self, summary: str) -> None:
-        """Place a one-line tool call summary, by the same rule a squeezed
-        code block is placed: at the end of the page that is open now if it
-        fits, otherwise at the top of a new one."""
-        page = self._commit_tail()
-        line = summary.strip()
-        if not line:
-            return
-        if page.text and len(page.text) + len(line) + 2 > CHUNK_LIMIT:
-            await self._flush(page)
-            page = self._new_page()
-            page.text = line
-        else:
-            page.text += (f"\n\n{line}" if page.text else line)
-        self._pending_break = True
         await self._render()
 
     async def mark_cancelled(self, marker: str = "🗑️ *Cancelled.*") -> None:
@@ -234,7 +211,6 @@ class LiveView:
     async def _absorb(self, text: str) -> None:
         if not text:
             return
-        self._apply_pending_break()
         if self._in_code:
             self._code_body += text
             await self._on_code_grew()
@@ -265,9 +241,6 @@ class LiveView:
     # ── Code blocks ───────────────────────────────────────────────────────
 
     def _open_fence(self) -> None:
-        # A fence can be the very next thing after a tool call, in which case
-        # _absorb saw nothing to absorb and the break is still pending.
-        self._apply_pending_break()
         # Nothing can be placed between here and the block's resolution, so
         # the text before the fence is final for this page.
         self._commit_tail()
@@ -411,22 +384,6 @@ class LiveView:
         page = _Page()
         self._pages.append(page)
         return page
-
-    def _apply_pending_break(self) -> None:
-        """Separate an injected line from the model's next output.
-
-        `page.text` and the uncommitted tail are concatenated with nothing
-        between them — right for a stream, which resumes mid-sentence, but
-        wrong after a tool-call line, which the stream doesn't know was
-        placed. Without this the reply starts on the same line as the last
-        `🔧 …` summary.
-        """
-        if not self._pending_break:
-            return
-        self._pending_break = False
-        page = self._last()
-        if page.text and not page.text.endswith("\n"):
-            page.text += "\n\n"
 
     def _commit_tail(self) -> _Page:
         page = self._last()

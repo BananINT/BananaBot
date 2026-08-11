@@ -8,7 +8,7 @@ import re
 import time
 import asyncio
 import discord
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 from bananabot.attachments import merge_attachments
 from bananabot.log import get_logger
@@ -100,14 +100,22 @@ async def _build_context_messages(
             if m.id != exclude_id and (m.content.strip() or m.attachments)
         ][-take:]
 
-        # Indices into `messages` (which is built one-for-one with `filtered`
-        # below) whose attachments are recent enough to be worth reading.
-        with_attachments: list[int] = []
+        # (index into `messages`, source message) for the ones whose
+        # attachments are recent enough to be worth reading. Paired rather
+        # than a bare index because the two lists aren't one-for-one — a
+        # bot message that was nothing but artifacts drops out below.
+        with_attachments: list[tuple[int, discord.Message]] = []
 
         for i, m in enumerate(filtered):
             is_self = m.author.id == bot_id
             if is_self:
-                content = re.sub(r"\n-# [\s\S]*$", "", m.content).strip()
+                content = clean_bot_message(m.content)
+                # Nothing the model wrote survived the strip — a reply that
+                # was only a cancellation marker, say. An empty assistant turn
+                # is worse than no turn: some backends reject it, and it tells
+                # the model it once answered with silence.
+                if not content and not m.attachments:
+                    continue
                 role = "assistant"
             else:
                 if not m.content.strip() and m.attachments:
@@ -119,7 +127,7 @@ async def _build_context_messages(
             messages.append(ChatMessage(role=role, content=content))
 
             if m.attachments and i >= len(filtered) - attachment_take:
-                with_attachments.append(i)
+                with_attachments.append((len(messages) - 1, m))
 
         # Fan out per message rather than over one flat list of every file:
         # merge_attachments folds each message's results into that message
@@ -129,8 +137,8 @@ async def _build_context_messages(
         if with_attachments:
             await asyncio.gather(
                 *(
-                    merge_attachments(filtered[i].attachments, messages[i])
-                    for i in with_attachments
+                    merge_attachments(m.attachments, messages[idx])
+                    for idx, m in with_attachments
                 )
             )
 
@@ -231,22 +239,47 @@ def render_code_squeeze(lang: str, content: str) -> str:
     return f"💻 `{lang_tag}` — {snippet}… *({chars} chars, {lines} lines)*"
 
 
-def format_tool_call_summary(calls: list[tuple[str, Any]]) -> str:
-    """One line per tool about to run — the "tool_call" state's live
-    rendering, given the same visual treatment as a squeezed code block.
-    `calls` is a list of (tool_name, arguments) pairs; arguments may be a
-    dict or the raw JSON string the model streamed."""
-    lines: list[str] = []
-    for name, args in calls:
-        if isinstance(args, dict):
-            rendered = ", ".join(f"{k}={v!r}" for k, v in args.items())
-        else:
-            rendered = str(args or "").strip()
-        rendered = rendered.replace("`", "'").replace("\n", " ")
-        if len(rendered) > 120:
-            rendered = rendered[:119] + "…"
-        lines.append(f"🔧 `{name}({rendered})` — *running…*")
-    return "\n".join(lines)
+# ── Reading our own messages back ─────────────────────────────────────────────
+#
+# A reply in a channel is not the same thing as what the model wrote. The
+# harness adds to it: a footer, a squeeze line standing in for a code block,
+# a tool-event block, a marker when a generation was cut short or cancelled.
+# All of that has to come off before the message is handed back to the model
+# as one of its own turns — it can't tell an artifact from its own prose, so
+# whatever is left in becomes a pattern it will reproduce. That is not
+# hypothetical: the live "🔧 tool(args) — running…" line (since removed, see
+# generation.wrapped_on_update) taught a model to write tool calls as text and
+# then wait for results that never arrived.
+#
+# Ordered most specific first — the tool-event rule has to consume its fenced
+# result before the bare-fence case can be considered.
+
+_ARTIFACTS = [
+    # Footer, and everything after it. Greedy from the first `-# ` line, so a
+    # trailing thread link or attachment note goes with it.
+    re.compile(r"\n-# [\s\S]*$"),
+    # Inline tool-event block: the call line plus the fenced result under it.
+    re.compile(r"^🔧 \*\*[^\n]*\n(?:```[^\n]*\n[\s\S]*?\n```[ \t]*\n?)?", re.MULTILINE),
+    # Live tool-call summary. No longer emitted, but it is still sitting in
+    # the history of every channel where /ask show_tools:true was ever used.
+    re.compile(r"^🔧 `[^\n]*` — \*running…\*[ \t]*\n?", re.MULTILINE),
+    # Squeezed code block — a description of content, not the content.
+    re.compile(r"^💻 `[^`\n]*` — [^\n]*\*\(\d+ chars, \d+ lines\)\*[ \t]*\n?", re.MULTILINE),
+    re.compile(r"^⚠️ \*\(Response cut short[^\n]*\)\*[ \t]*\n?", re.MULTILINE),
+    re.compile(r"^🗑️ \*Cancelled\.\*[ \t]*\n?", re.MULTILINE),
+]
+
+
+def clean_bot_message(content: str) -> str:
+    """Strip harness artifacts from one of our own Discord messages.
+
+    Everything that survives is text the model actually produced. Collapses
+    the blank runs the removals leave behind so the turn doesn't read as
+    though it had gaps in it.
+    """
+    for pattern in _ARTIFACTS:
+        content = pattern.sub("", content)
+    return re.sub(r"\n{3,}", "\n\n", content).strip()
 
 
 def format_tool_events(events: list[dict] | None) -> str:

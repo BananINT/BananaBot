@@ -67,8 +67,6 @@ class TranslateCog(commands.Cog):
             async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
                 if state == "animation":
                     desc = thinking_status(thinking_act)
-                elif state == "tool_call":
-                    desc = partial or "..."
                 else:
                     desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
 
