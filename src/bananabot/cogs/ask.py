@@ -271,12 +271,15 @@ class AskCog(commands.Cog):
                 extra_info="",
                 tools=active_tools,
                 show_tools=False,
-                # A ping is a conversation, not an inspection. Skip the
-                # reasoning pass outright where the model allows it — that's
-                # the latency the person waiting actually feels — and don't
-                # hang a trace thread off the reply either way, since models
-                # that reason unconditionally will still produce one.
-                enable_thinking=False,
+                # None, not False: forcing the reasoning pass off bought
+                # latency at the cost of the decisions reasoning is *for* —
+                # a pinged model would name the tool it should call and then
+                # ask permission instead of calling it. Left alone, a hybrid
+                # model still skips thinking on turns that don't need it.
+                #
+                # A ping is a conversation, not an inspection, so none of it
+                # is shown: no trace thread, and no tool-call lines either.
+                enable_thinking=None,
                 show_thinking=False,
             )
 
