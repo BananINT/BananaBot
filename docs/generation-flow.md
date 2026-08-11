@@ -8,6 +8,9 @@ work; it now lives in two modules:
 
 - `generation.py` — request queuing, the `ActiveOp` registry,
   `run_managed_request`'s lifecycle, finalize, cancellation.
+- `context.py` — what the model is *shown*: assembling a conversation
+  from a channel, the `<tag>` markup every injected block uses, and the
+  token budget that keeps it inside the window.
 - `live_view.py` — the `LiveView`: everything about what the reply
   *looks like* while it streams (pagination, squeezing placement,
   snippet files, tool call summaries).
@@ -132,7 +135,7 @@ thread, or as an inline block carrying calls *and* results when a thread
 isn't possible and `show_tools` was set.
 
 Anything the harness writes into a reply has to be stripped by
-`helpers.clean_bot_message` before that reply re-enters the model's context.
+`context.clean_bot_message` before that reply re-enters the model's context.
 That covers the footer, squeeze lines, cut-short and cancellation markers,
 and the inline tool-event block.
 

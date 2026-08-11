@@ -9,8 +9,9 @@ from discord.ext import commands
 
 from bananabot.config import config
 from bananabot.helpers import ensure_closed_markdown, get_footer_text, lms_error_msg
-from bananabot.generation import ChatMessage, run_managed_request
-from bananabot.command_params import SHARED_DESCRIBES, pre_flight
+from bananabot.context import ChatMessage
+from bananabot.generation import run_managed_request
+from bananabot.command_params import SHARED_DESCRIBES
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
 
@@ -50,16 +51,6 @@ class TranslateCog(commands.Cog):
 
         try:
             sys_prompt = config.translate_prompt.replace("{LANGUAGE}", to_lang)
-
-            # Run preflight check
-            from bananabot.model_state import get_active_model
-            model_id = get_active_model() or ""
-            await pre_flight(
-                interaction,
-                model_id=model_id,
-                messages=[ChatMessage(role="user", content=text)],
-                system_prompt=sys_prompt,
-            )
 
             from bananabot.helpers import thinking_status, pick_thinking_act
             thinking_act = pick_thinking_act()

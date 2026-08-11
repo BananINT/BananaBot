@@ -11,7 +11,8 @@ from discord.ext import commands
 from bananabot.attachments import download_image_as_base64
 from bananabot.config import config
 from bananabot.helpers import lms_error_msg
-from bananabot.generation import ChatMessage, run_managed_request
+from bananabot.context import ChatMessage
+from bananabot.generation import run_managed_request
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
 

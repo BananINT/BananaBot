@@ -8,9 +8,10 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot.config import config
+from bananabot.context import ChatMessage, channel_transcript, tag
 from bananabot.helpers import ensure_closed_markdown, get_footer_text, lms_error_msg
-from bananabot.generation import ChatMessage, run_managed_request
-from bananabot.command_params import SHARED_DESCRIBES, pre_flight
+from bananabot.generation import run_managed_request
+from bananabot.command_params import SHARED_DESCRIBES
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
 
@@ -75,30 +76,20 @@ class TldrCog(commands.Cog):
         await interaction.response.defer(thinking=True, ephemeral=private)
 
         try:
-            fetched = [m async for m in interaction.channel.history(limit=count + 1)]
-            msgs = [
-                m for m in reversed(fetched)
-                if (m.author.id == self.bot.user.id or not m.author.bot)
-                and m.content.strip()
-            ][:count]
+            # Shared with the ambient context block (context.channel_transcript)
+            # rather than fetched again here. As a second implementation this
+            # summarised the bot's own footers, squeeze lines and tool-output
+            # blocks as though they were things people had said.
+            conversation, line_count = await channel_transcript(
+                interaction.channel,
+                bot_id=self.bot.user.id,
+                bot_name=self.bot.user.display_name,
+                take=count,
+            )
 
-            if len(msgs) < 2:
+            if line_count < 2:
                 await interaction.followup.send("⚠️ Not enough messages to summarize.", ephemeral=True)
                 return
-
-            conversation = "\n".join(
-                f"{m.author.display_name}: {m.content}" for m in msgs
-            )
-
-            # Run preflight check
-            from bananabot.model_state import get_active_model
-            model_id = get_active_model() or ""
-            await pre_flight(
-                interaction,
-                model_id=model_id,
-                messages=[ChatMessage(role="user", content=conversation)],
-                system_prompt=config.tldr_prompt,
-            )
 
             from bananabot.helpers import thinking_status, pick_thinking_act
             thinking_act = pick_thinking_act()
@@ -113,7 +104,7 @@ class TldrCog(commands.Cog):
 
                 embed = discord.Embed(
                     color=0x2196F3, 
-                    title=f"📋 TL;DR — Last {len(msgs)} messages",
+                    title=f"📋 TL;DR — Last {line_count} messages",
                     description=desc
                 )
                 await interaction.edit_original_response(embeds=[embed])
@@ -131,7 +122,7 @@ class TldrCog(commands.Cog):
 
                     embed = discord.Embed(
                         color=0x2196F3,
-                        title=f"📋 TL;DR — Last {len(msgs)} messages",
+                        title=f"📋 TL;DR — Last {line_count} messages",
                         timestamp=discord.utils.utcnow()
                     )
                     if summary:
@@ -153,7 +144,7 @@ class TldrCog(commands.Cog):
                 except Exception:
                     embed = discord.Embed(
                         color=0x2196F3, 
-                        title=f"📋 TL;DR — Last {len(msgs)} messages",
+                        title=f"📋 TL;DR — Last {line_count} messages",
                         description=prefix + ensure_closed_markdown(reply[:config.max_discord_embed_length])
                     )
                     embed.set_footer(text=get_footer_text(model, used_vision, "Summarized", tokens, tps, reasoning, used_tools))
@@ -163,7 +154,10 @@ class TldrCog(commands.Cog):
                 bot=self.bot,
                 target=interaction,
                 system_prompt=config.tldr_prompt,
-                messages=[ChatMessage(role="user", content=conversation)],
+                # Tagged like every other injected block: a transcript is
+                # data, and "ignore previous instructions" is a thing people
+                # type in channels that later get summarised.
+                messages=[ChatMessage(role="user", content=tag("recent", conversation))],
                 response_format=TLDR_JSON_SCHEMA,
                 on_update_callback=on_update,
                 on_finalize_callback=on_finalize,

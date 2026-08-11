@@ -4,31 +4,32 @@ tools/knowledge_tools.py — The model's access to the RAG knowledge base.
 Retrieval here is entirely model-driven: nothing is injected into the prompt
 automatically, so an entry that exists is only ever used if the model decides
 to call `recall_facts`. That makes these docstrings load-bearing — they are
-sent verbatim as the tool descriptions (see engine_payloads.describe_tool),
-and they're the only thing telling the model that a memory exists at all.
+sent verbatim as the tool descriptions (see engine_payloads.describe_tool).
+
+Which is also why they are short. They ride on every request that offers
+tools, and these two were 706 tokens of the 1233 the toolset cost — most of
+it policy ("search before answering", "a miss costs nothing") that GUIDE.md
+states once for every tool. A description says what the tool does and when
+to reach for it; the guide says how to work.
 """
+from bananabot.context import truncate
 from bananabot.rag import add_knowledge, search_knowledge
+
+# Recalled entries, per call. Retrieval is a nudge, not a document dump:
+# five entries of unbounded length can fill a small model's window with
+# near-misses and push out the conversation that prompted the search.
+MAX_RECALL_RESULTS = 3
+MAX_ENTRY_CHARS = 400
 
 
 async def add_fact(content: str, source: str = "") -> str:
     """
-    Save a fact to BananaBot's long-term knowledge base, so it can be recalled in
-    future conversations. This is the only way anything survives past the current
-    conversation.
-
-    Use it when asked to remember, save, or note something — and also on your own
-    initiative when the conversation produces something durable worth keeping: a
-    decision, a preference, who someone is, how something works here.
+    Remember something past this conversation. Nothing else survives it.
 
     Args:
-        content: The fact to remember, written as a standalone statement that will
-            still make sense months later with no surrounding conversation.
-            Good: "Marie runs the Thursday game night and prefers starting at 21h."
-            Bad: "she prefers that time".
-        source: Optional short label for where this came from (e.g. a username or topic).
-
-    Returns:
-        Confirmation message with the stored entry's id.
+        content: The fact, written to stand alone months later — "Marie runs
+            Thursday game night, starts at 21h", not "she prefers that time".
+        source: Optional label for where it came from (a username, a topic).
     """
     try:
         chunk_id = await add_knowledge(content, source=source or None, actor="ai")
@@ -37,44 +38,34 @@ async def add_fact(content: str, source: str = "") -> str:
         return f"Error storing fact: {e}"
 
 
-async def recall_facts(query: str, max_results: int = 5) -> str:
+async def recall_facts(query: str, max_results: int = MAX_RECALL_RESULTS) -> str:
     """
-    Search BananaBot's long-term knowledge base — everything it was told to remember
-    in past conversations. Your context window holds only the current conversation,
-    so this is the only way to reach anything older.
+    Search what you were told to remember in past conversations.
 
-    Search before answering whenever a question could plausibly touch stored
-    knowledge: questions about people, projects, servers, in-jokes or decisions;
-    anything phrased as "do you remember", "what did we say about", "who is",
-    "what is our"; or any reference to something you weren't told about in this
-    conversation. The search is cheap and invisible to the user, so a miss costs
-    nothing — answering from guesswork when a stored entry existed is the failure
-    that matters. Search with the user's own words; if that returns nothing useful,
-    try again with a broader or differently-worded query before giving up.
+    Covers people, projects, decisions, in-jokes, preferences — anything you
+    weren't told in this conversation. Search with the user's own words.
 
     Args:
-        query: What to search for, in natural language.
-        max_results: Maximum number of matching entries to return. Defaults to 5.
-
-    Returns:
-        Matching entries, most relevant first. Nearest matches are always returned,
-        so judge each one yourself rather than assuming it's relevant.
+        query: What to look for, in natural language.
+        max_results: How many entries to return. Defaults to 3.
     """
     try:
-        results = await search_knowledge(query, k=max_results)
+        results = await search_knowledge(
+            query, k=min(max_results, MAX_RECALL_RESULTS)
+        )
         if not results:
             return (
-                "The knowledge base returned no entries for this query. Nothing "
-                "has been stored on this topic — say you don't know, or look it "
+                "Nothing stored on this topic. Say you don't know, or look it "
                 "up another way."
             )
         lines = [
-            f"#{r.id}{f' (source: {r.source})' if r.source else ''}: {r.content}"
+            f"#{r.id}{f' ({r.source})' if r.source else ''}: "
+            f"{truncate(r.content, MAX_ENTRY_CHARS)}"
             for r in results
         ]
         return (
-            f"{len(lines)} stored entr{'y' if len(lines) == 1 else 'ies'}, "
-            "most relevant first:\n\n" + "\n\n".join(lines)
+            "Nearest matches, most relevant first — judge each one, they are "
+            "not guaranteed relevant:\n\n" + "\n\n".join(lines)
         )
     except Exception as e:
         return f"Error searching knowledge base: {e}"

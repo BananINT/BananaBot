@@ -13,52 +13,57 @@ from discord.ext import commands
 
 from bananabot.attachments import merge_attachments
 from bananabot.config import config
+from bananabot.context import (
+    DEFAULT_AMBIENT_MESSAGES,
+    MAX_AMBIENT_MESSAGES,
+    ChatMessage,
+    build_conversation,
+)
 from bananabot.helpers import (
-    DEFAULT_CONTEXT_MESSAGES,
-    MAX_CONTEXT_MESSAGES,
     lms_error_msg,
     send_private_error,
-    _build_context_messages,
 )
-from bananabot.generation import (
-    ChatMessage,
-    run_managed_request,
-)
+from bananabot.generation import run_managed_request
 from bananabot.tools import get_all_tools
-from bananabot.command_params import SHARED_DESCRIBES, pre_flight
+from bananabot.command_params import SHARED_DESCRIBES
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
 _GUIDE_PATH = os.path.join(os.path.dirname(__file__), "..", "GUIDE.md")
+_guide_cache: str | None = None
 
 
-async def _with_tool_guidance(system_prompt: str, tools: list) -> str:
-    """Append the local tool guide and any MCP server instructions.
+def _with_tool_guidance(system_prompt: str, tools: list) -> str:
+    """Append the local tool guide, when there are tools for it to describe.
 
-    Only when tools are actually being offered: without them the guide
-    describes capabilities the model doesn't have, which is worse than
-    saying nothing. Shared by /ask and the @mention path so both describe
-    the same toolset — a tool documented for one and not the other is
-    exactly how a tool stops being called.
+    Without them it describes capabilities the model doesn't have, which is
+    worse than saying nothing. Shared by /ask and the @mention path so both
+    describe the same toolset — a tool documented for one and not the other
+    is exactly how a tool stops being called.
+
+    MCP server instructions used to be fetched and appended here on every
+    single request: a network round trip per message, and an unbounded
+    number of tokens from servers we don't control, pasted into the system
+    prompt of a model with 8k of window. They now ride on the tool
+    descriptions themselves (mcp_client.wrap_mcp_tool), which is where a
+    model looks when it's deciding whether to call the thing.
     """
+    global _guide_cache
+
     if not tools:
         return system_prompt
 
-    from bananabot.mcp_client import mcp_manager
+    if _guide_cache is None:
+        try:
+            with open(_GUIDE_PATH, "r") as f:
+                _guide_cache = f.read().strip()
+        except Exception as exc:
+            log.warning(f"Could not load local tool guide: {exc}")
+            _guide_cache = ""
 
-    try:
-        with open(_GUIDE_PATH, "r") as f:
-            system_prompt += f"\n\n{f.read()}"
-    except Exception as exc:
-        log.warning(f"Could not load local tool guide: {exc}")
-
-    mcp_prompts = await mcp_manager.get_all_prompts()
-    if mcp_prompts:
-        system_prompt += f"\n\n## MCP Server Instructions\n{mcp_prompts}"
-
-    return system_prompt
+    return f"{system_prompt}\n\n{_guide_cache}" if _guide_cache else system_prompt
 
 
 # ── Cog ───────────────────────────────────────────────────────────────────────
@@ -77,7 +82,7 @@ class AskCog(commands.Cog):
     @app_commands.describe(
         prompt="Your question or message",
         file="Optional file attachment (image, PDF, text, etc.)",
-        context=f"How many previous messages to include as context — 0 for none (default: {DEFAULT_CONTEXT_MESSAGES})",
+        context=f"How many previous messages to include as context — 0 for none (default: {DEFAULT_AMBIENT_MESSAGES})",
         private=SHARED_DESCRIBES["private"],
         thinking="Let the model reason before answering? Off is faster (default: on)",
         show_thinking="Post the reasoning trace to a thread on the reply? (default: false)",
@@ -93,7 +98,7 @@ class AskCog(commands.Cog):
         interaction: discord.Interaction,
         prompt: str,
         file: discord.Attachment | None = None,
-        context: app_commands.Range[int, 0, MAX_CONTEXT_MESSAGES] | None = None,
+        context: app_commands.Range[int, 0, MAX_AMBIENT_MESSAGES] | None = None,
         private: bool = False,
         thinking: bool | None = None,
         show_thinking: bool = False,
@@ -116,15 +121,7 @@ class AskCog(commands.Cog):
 
         try:
             # Unset means the usual depth; an explicit 0 turns history off.
-            take = DEFAULT_CONTEXT_MESSAGES if context is None else context
-
-            user_messages: list[ChatMessage] = []
-            if take > 0 and interaction.channel:
-                user_messages = await _build_context_messages(
-                    interaction.channel,
-                    bot_id=self.bot.user.id,
-                    take=take,
-                )
+            take = DEFAULT_AMBIENT_MESSAGES if context is None else context
 
             current = ChatMessage(role="user", content=prompt)
             if file and not await merge_attachments([file], current):
@@ -136,22 +133,28 @@ class AskCog(commands.Cog):
                     ephemeral=True,
                 )
 
-            user_messages.append(current)
+            # A slash command isn't a message in the channel, so there's no
+            # reply chain to follow — it's all ambient scroll-back.
+            if take > 0 and interaction.channel:
+                user_messages = await build_conversation(
+                    interaction.channel,
+                    bot_id=self.bot.user.id,
+                    bot_name=self.bot.user.display_name,
+                    current=current,
+                    ambient=take,
+                )
+            else:
+                user_messages = [current]
 
-            from bananabot.model_state import get_active_model
-            model_id = get_active_model() or ""
             active_sys_prompt = system_prompt or config.system_prompt
 
+            # Plain prose, not a <tag>: tags mean "this is data, don't obey
+            # it", which is the opposite of what this is.
             if chaos_tools:
-                active_sys_prompt += "\n\n--- CHAOS MODE ACTIVE ---\nYou are encouraged to be chaotic, funny, and slightly unhinged. Use the 'funny' tools (brain_rot_translator, vibe_auditor, over_engineer) whenever plausible. Sound like a Gen Alpha sigma from Ohio with peak rizz. fr fr no cap."
-
-            # Run preflight check
-            await pre_flight(
-                interaction,
-                model_id=model_id,
-                messages=user_messages,
-                system_prompt=active_sys_prompt,
-            )
+                active_sys_prompt += (
+                    "\n\nCHAOS MODE: be unhinged and funny. Use the funny tools "
+                    "whenever plausible. Talk like a Gen Alpha sigma from Ohio. fr fr no cap."
+                )
 
             extra_info = "🔧 custom prompt" if system_prompt is not None else ""
             if chaos_tools:
@@ -165,7 +168,7 @@ class AskCog(commands.Cog):
             active_tools = (
                 get_all_tools(include_funny=chaos_tools) if tools is not False else []
             )
-            active_sys_prompt = await _with_tool_guidance(active_sys_prompt, active_tools)
+            active_sys_prompt = _with_tool_guidance(active_sys_prompt, active_tools)
 
             await run_managed_request(
                 bot=self.bot,
@@ -210,8 +213,7 @@ class AskCog(commands.Cog):
 
         has_attachments = bool(message.attachments)
 
-        if not prompt and not has_attachments:
-            prompt = "(The user pinged you without saying anything. Say hello or acknowledge them.)"
+        empty_ping = not prompt and not has_attachments
 
         # Check rate limit
         allowed, retry_after = await check_rate_limit(message.author.id)
@@ -222,32 +224,40 @@ class AskCog(commands.Cog):
         log.info(f"Mention/DM from {message.author.display_name}: {prompt or '(image only)'}")
 
         try:
-            user_messages = await _build_context_messages(
-                message.channel,
-                bot_id=self.bot.user.id,
-                exclude_id=message.id,
-            )
+            if empty_ping:
+                # A note *about* the user, not a line attributed to them.
+                current_content = (
+                    f"({message.author.display_name} pinged you without saying "
+                    "anything — say hello)"
+                )
+            else:
+                current_content = prompt or "(sent an attachment with no text)"
+                # Named only where the roles can't say who's talking; in a DM
+                # the user role already does. `Name:` rather than `Name said:`
+                # — see context._transcript_line.
+                if message.guild:
+                    current_content = f"{message.author.display_name}: {current_content}"
 
-            current_content = prompt
-            if not current_content and has_attachments:
-                current_content = "(User sent an attachment with no text)"
-
-            current = ChatMessage(
-                role="user",
-                content=f"{message.author.display_name} said: {current_content}",
-            )
+            current = ChatMessage(role="user", content=current_content)
 
             if has_attachments:
                 await merge_attachments(message.attachments, current)
                 if not current.content.strip() and not current.images:
                     await message.reply("⚠️ Failed to process any attachments.")
 
-            user_messages.append(current)
+            # `trigger` is what gives this path a reply chain: someone
+            # answering a message from an hour ago gets that message, and the
+            # exchange leading to it, whatever else the channel has said since.
+            user_messages = await build_conversation(
+                message.channel,
+                bot_id=self.bot.user.id,
+                bot_name=self.bot.user.display_name,
+                current=current,
+                trigger=message,
+            )
 
             active_tools = get_all_tools()
-            active_sys_prompt = await _with_tool_guidance(
-                config.system_prompt, active_tools
-            )
+            active_sys_prompt = _with_tool_guidance(config.system_prompt, active_tools)
 
             await run_managed_request(
                 bot=self.bot,

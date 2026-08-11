@@ -75,7 +75,7 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 | `EMBEDDING_HOST` | | (inference host) | Where to fetch embeddings, when the chat backend serves none (Unsloth, Anthropic) |
 | `EMBEDDING_SCHEME` / `EMBEDDING_API_KEY` | | (inference values) | Overrides for the embeddings endpoint |
 | `RAG_DB_PATH` | | `data/rag/knowledge.db` | Local sqlite-vec knowledge store path |
-| `CONTEXT_LENGTH` | | `16384` | Default context length used when a model is loaded |
+| `CONTEXT_LENGTH` | | `16384` | Context length used when a model is loaded, and the budget `context.py` fits each request into. Must match what the backend actually serves — claiming more is how a request goes out oversized and the backend accepts it, generates nothing, and never answers |
 | `DEFAULT_MODEL` | | | Model to answer with before anyone runs `/admin load`. Unset, the backend picks: whatever is already loaded, else the first model it lists |
 | `VISION_MODELS` | | | Comma-separated models that accept images, for backends that can't report it |
 | `STREAM_IDLE_TIMEOUT_SECONDS` | | `60` | Give up if a generation produces no output for this long (no cap on total time) |
@@ -110,6 +110,7 @@ src/bananabot/
 ├── rag.py                # sqlite-vec knowledge base for /knowledge
 ├── rate_limiter.py       # Per-user sliding-window rate limiting
 ├── permissions.py        # Admin check
+├── context.py            # What the model is shown: history assembly, <tag> markup, token budget
 ├── helpers.py            # Shared utilities (message splitting, markdown, footers, thinking indicator)
 ├── tools/                # Built-in tool-calling functions (math, time, web, knowledge, funny)
 └── cogs/

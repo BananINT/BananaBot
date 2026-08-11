@@ -27,11 +27,18 @@ class McpServerConfig:
     url: Optional[str] = None
     headers: Dict[str, str] = field(default_factory=dict)
 
+# Per server, appended to each of its tool descriptions. A server's own
+# usage notes are worth having; a small model's whole context window is not
+# a reasonable price for them.
+MAX_SERVER_GUIDANCE_CHARS = 400
+
+
 class McpManager:
     def __init__(self):
         self.sessions: Dict[str, ClientSession] = {}
         self.configs: Dict[str, McpServerConfig] = {}
         self.tool_map: Dict[str, tuple[str, Any]] = {} # tool_name -> (server_name, mcp_tool_obj)
+        self._guidance: Dict[str, str] = {}  # server -> cached usage notes
         self.exit_stack = AsyncExitStack()
 
     async def connect_to_server(self, name: str, config: McpServerConfig):
@@ -83,7 +90,10 @@ class McpManager:
                 unique_name = f"{name}_{tool.name}" if tool.name in self.tool_map else tool.name
                 self.tool_map[unique_name] = (name, tool)
                 log.debug(f"Discovered MCP tool: {unique_name} from {name}")
-                
+
+            # Once, here, rather than on every request that offers these tools.
+            await self.server_guidance(name)
+
         except Exception as e:
             log.error(f"Failed to connect to MCP server {name}: {e}")
 
@@ -142,27 +152,44 @@ class McpManager:
         self.sessions.clear()
         self.tool_map.clear()
         self.configs.clear()
+        self._guidance.clear()
         log.info("All MCP sessions closed.")
 
-    async def get_all_prompts(self) -> str:
-        """Fetch all prompts from all servers and combine them into a single guide."""
-        combined_prompts = []
-        for name in list(self.sessions.keys()):
-            try:
-                session = await self.ensure_session(name)
-                prompts_result = await session.list_prompts()
-                for prompt in prompts_result.prompts:
-                    log.debug(f"Fetching MCP prompt '{prompt.name}' from {name}")
-                    content = await session.get_prompt(prompt.name)
-                    for msg in content.messages:
-                        if hasattr(msg.content, "text"):
-                            combined_prompts.append(f"### {name} - {prompt.name}\n{msg.content.text}")
-                        elif isinstance(msg.content, dict) and "text" in msg.content:
-                            combined_prompts.append(f"### {name} - {prompt.name}\n{msg.content['text']}")
-            except Exception as e:
-                log.warning(f"Failed to fetch prompts from {name}: {e}")
-        
-        return "\n\n".join(combined_prompts)
+    async def server_guidance(self, name: str) -> str:
+        """One server's prompts, as a short note for its tool descriptions.
+
+        Read once at connect time and cached. This used to be fetched for
+        every server on every single request and pasted into the system
+        prompt — a network round trip per message, and an unbounded number
+        of tokens from a server we don't control landing in front of a model
+        that might only have 8k of window. Capped for the same reason: an
+        MCP server is entitled to its own opinions about how it should be
+        used, but not to the whole context.
+        """
+        if name in self._guidance:
+            return self._guidance[name]
+
+        parts: list[str] = []
+        try:
+            session = await self.ensure_session(name)
+            prompts_result = await session.list_prompts()
+            for prompt in prompts_result.prompts:
+                log.debug(f"Fetching MCP prompt '{prompt.name}' from {name}")
+                content = await session.get_prompt(prompt.name)
+                for msg in content.messages:
+                    text = None
+                    if hasattr(msg.content, "text"):
+                        text = msg.content.text
+                    elif isinstance(msg.content, dict) and "text" in msg.content:
+                        text = msg.content["text"]
+                    if text:
+                        parts.append(text.strip())
+        except Exception as e:
+            log.warning(f"Failed to fetch prompts from {name}: {e}")
+
+        guidance = " ".join(" ".join(parts).split())[:MAX_SERVER_GUIDANCE_CHARS]
+        self._guidance[name] = guidance
+        return guidance
 
 # Global singleton
 mcp_manager = McpManager()
@@ -171,17 +198,26 @@ mcp_manager = McpManager()
 logging.getLogger("mcp").setLevel(logging.DEBUG)
 logging.getLogger("httpx").setLevel(logging.DEBUG)
 
-def wrap_mcp_tool(unique_name: str, mcp_tool_obj: Any) -> Callable:
+def wrap_mcp_tool(unique_name: str, mcp_tool_obj: Any, guidance: str = "") -> Callable:
     """
     Wrap an MCP tool into a Python function that model_handle.act() can understand.
     It dynamically reconstructs the function signature from the MCP inputSchema.
+
+    `guidance` is the server's own usage notes (McpManager.server_guidance).
+    They ride on the description rather than going into the system prompt:
+    the description is what a model reads when it is deciding whether to call
+    this tool, and it costs nothing on requests where the tool isn't offered.
     """
     async def wrapper(**kwargs):
         return await mcp_manager.call_tool(unique_name, kwargs)
 
+    description = mcp_tool_obj.description or f"MCP tool: {unique_name}"
+    if guidance:
+        description = f"{description}\n\n{guidance}"
+
     # Set metadata for the LLM
     wrapper.__name__ = unique_name
-    wrapper.__doc__ = mcp_tool_obj.description or f"MCP tool: {unique_name}"
+    wrapper.__doc__ = description
 
     # Reconstruct signature from inputSchema
     try:
@@ -241,7 +277,7 @@ def wrap_mcp_tool(unique_name: str, mcp_tool_obj: Any) -> Callable:
             # represent e.g. array item types or enum constraints).
             wrapper.__tool_json_schema__ = {
                 "name": unique_name,
-                "description": mcp_tool_obj.description or f"MCP tool: {unique_name}",
+                "description": description,
                 "parameters": schema,
             }
 
@@ -344,7 +380,7 @@ def get_mcp_tools() -> List[Callable]:
     switch, since disabling every server does the same job.
     """
     return [
-        wrap_mcp_tool(unique_name, tool_obj)
+        wrap_mcp_tool(unique_name, tool_obj, mcp_manager._guidance.get(server_name, ""))
         for unique_name, (server_name, tool_obj) in mcp_manager.tool_map.items()
         if server_name not in _disabled_servers
     ]

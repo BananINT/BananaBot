@@ -1,150 +1,23 @@
 """
 helpers.py — Stateless utility functions shared across cogs.
+
+What the model is *shown* — history, markup, budget — is context.py's job,
+not this file's.
 """
 from __future__ import annotations
 
 import random
 import re
 import time
-import asyncio
 import discord
 from typing import TYPE_CHECKING
 
-from bananabot.attachments import merge_attachments
 from bananabot.log import get_logger
-from bananabot.generation import ChatMessage
 
 if TYPE_CHECKING:
     from bananabot.generation import ActiveOp
 
 log = get_logger(__name__)
-
-
-# ── Discord context ───────────────────────────────────────────────────────────
-
-def get_environment_context(target: discord.Interaction | discord.Message | discord.TextChannel | discord.Thread | discord.abc.Messageable) -> str:
-    """Return a string containing Discord context for the LLM system prompt."""
-    if isinstance(target, discord.Interaction):
-        user = target.user
-        channel = target.channel
-        guild = target.guild
-    elif isinstance(target, discord.Message):
-        user = target.author
-        channel = target.channel
-        guild = target.guild
-    else:
-        user = None
-        channel = target
-        guild = getattr(target, "guild", None)
-
-    ctx = ["\n\n--- Current Environment Context ---"]
-    if user:
-        ctx.append(f"Requesting User: {user.display_name} (ID: {user.id})")
-    else:
-        ctx.append("Requesting User: Unknown")
-
-    if guild:
-        ctx.append(f"Server Name: {guild.name}")
-    else:
-        ctx.append("Server Name: Direct Message (No Server)")
-
-    if channel:
-        if hasattr(channel, "name"):
-            ctx.append(f"Channel Name: #{channel.name}")
-        if hasattr(channel, "type"):
-            ctx.append(f"Channel Type: {channel.type.name}")
-
-    ctx.append("--- End of Environment Context ---")
-    return "\n".join(ctx)
-
-# How many previous messages are pulled in when a caller doesn't say. The
-# fetch is deliberately generous — fit_messages_to_context() decides what
-# actually survives — so this is an upper bound, not a promise.
-DEFAULT_CONTEXT_MESSAGES = 50
-MAX_CONTEXT_MESSAGES = 100
-
-
-async def _build_context_messages(
-    channel: discord.abc.Messageable,
-    bot_id: int,
-    exclude_id: int | None = None,
-    limit: int | None = None,
-    take: int = DEFAULT_CONTEXT_MESSAGES,
-    attachment_take: int = 8,
-) -> list[ChatMessage]:
-    """Fetch recent channel messages and convert them to ChatMessage objects.
-
-    Fetches generously and lets generation.fit_messages_to_context() decide
-    how much of it actually fits the model's window — the point is to hand
-    the model as much conversation as the context allows, not a fixed ten.
-
-    Attachments are only processed for the newest `attachment_take` messages:
-    each one costs a download and possibly a parse (see attachments.py), so
-    doing it for the whole fetched window would add seconds of latency to
-    every request to reconstruct context that will usually be trimmed away
-    anyway.
-    """
-    if take <= 0:
-        return []
-
-    # Over-fetch, because empty and excluded messages are filtered out below
-    # and would otherwise leave us short of `take`.
-    if limit is None:
-        limit = take + 10
-
-    messages: list[ChatMessage] = []
-    try:
-        history = [m async for m in channel.history(limit=limit)]
-        filtered = [
-            m for m in reversed(history)
-            if m.id != exclude_id and (m.content.strip() or m.attachments)
-        ][-take:]
-
-        # (index into `messages`, source message) for the ones whose
-        # attachments are recent enough to be worth reading. Paired rather
-        # than a bare index because the two lists aren't one-for-one — a
-        # bot message that was nothing but artifacts drops out below.
-        with_attachments: list[tuple[int, discord.Message]] = []
-
-        for i, m in enumerate(filtered):
-            is_self = m.author.id == bot_id
-            if is_self:
-                content = clean_bot_message(m.content)
-                # Nothing the model wrote survived the strip — a reply that
-                # was only a cancellation marker, say. An empty assistant turn
-                # is worse than no turn: some backends reject it, and it tells
-                # the model it once answered with silence.
-                if not content and not m.attachments:
-                    continue
-                role = "assistant"
-            else:
-                if not m.content.strip() and m.attachments:
-                    content = f"{m.author.display_name} sent an attachment."
-                else:
-                    content = f"{m.author.display_name} said: {m.content}"
-                role = "user"
-
-            messages.append(ChatMessage(role=role, content=content))
-
-            if m.attachments and i >= len(filtered) - attachment_take:
-                with_attachments.append((len(messages) - 1, m))
-
-        # Fan out per message rather than over one flat list of every file:
-        # merge_attachments folds each message's results into that message
-        # itself, so there's no second pass zipping a flat result list back
-        # onto messages by running index — which stayed correct only as long
-        # as two separate loops kept building things in exactly the same order.
-        if with_attachments:
-            await asyncio.gather(
-                *(
-                    merge_attachments(m.attachments, messages[idx])
-                    for idx, m in with_attachments
-                )
-            )
-
-    except Exception as exc:
-        log.error(f"Failed to fetch channel history: {exc}")
-    return messages
 
 
 # ── Message formatting ────────────────────────────────────────────────────────
@@ -226,7 +99,7 @@ def render_code_squeeze(lang: str, content: str) -> str:
     """One-line summary for a code block over the squeeze threshold.
     Backticks in the snippet are neutralized so they can't break out of the
     inline code span. Uses italics for metadata, never "-# " — that prefix
-    is what _build_context_messages regex-strips when re-reading the bot's
+    is what context.clean_bot_message regex-strips when re-reading the bot's
     own past messages as context; reusing it here would silently truncate
     real content the next time this reply is read back as history."""
     chars = len(content)
@@ -237,49 +110,6 @@ def render_code_squeeze(lang: str, content: str) -> str:
         snippet += "…"
     lang_tag = lang or "code"
     return f"💻 `{lang_tag}` — {snippet}… *({chars} chars, {lines} lines)*"
-
-
-# ── Reading our own messages back ─────────────────────────────────────────────
-#
-# A reply in a channel is not the same thing as what the model wrote. The
-# harness adds to it: a footer, a squeeze line standing in for a code block,
-# a tool-event block, a marker when a generation was cut short or cancelled.
-# All of that has to come off before the message is handed back to the model
-# as one of its own turns — it can't tell an artifact from its own prose, so
-# whatever is left in becomes a pattern it will reproduce. That is not
-# hypothetical: the live "🔧 tool(args) — running…" line (since removed, see
-# generation.wrapped_on_update) taught a model to write tool calls as text and
-# then wait for results that never arrived.
-#
-# Ordered most specific first — the tool-event rule has to consume its fenced
-# result before the bare-fence case can be considered.
-
-_ARTIFACTS = [
-    # Footer, and everything after it. Greedy from the first `-# ` line, so a
-    # trailing thread link or attachment note goes with it.
-    re.compile(r"\n-# [\s\S]*$"),
-    # Inline tool-event block: the call line plus the fenced result under it.
-    re.compile(r"^🔧 \*\*[^\n]*\n(?:```[^\n]*\n[\s\S]*?\n```[ \t]*\n?)?", re.MULTILINE),
-    # Live tool-call summary. No longer emitted, but it is still sitting in
-    # the history of every channel where /ask show_tools:true was ever used.
-    re.compile(r"^🔧 `[^\n]*` — \*running…\*[ \t]*\n?", re.MULTILINE),
-    # Squeezed code block — a description of content, not the content.
-    re.compile(r"^💻 `[^`\n]*` — [^\n]*\*\(\d+ chars, \d+ lines\)\*[ \t]*\n?", re.MULTILINE),
-    re.compile(r"^⚠️ \*\(Response cut short[^\n]*\)\*[ \t]*\n?", re.MULTILINE),
-    re.compile(r"^🗑️ \*Cancelled\.\*[ \t]*\n?", re.MULTILINE),
-]
-
-
-def clean_bot_message(content: str) -> str:
-    """Strip harness artifacts from one of our own Discord messages.
-
-    Everything that survives is text the model actually produced. Collapses
-    the blank runs the removals leave behind so the turn doesn't read as
-    though it had gaps in it.
-    """
-    for pattern in _ARTIFACTS:
-        content = pattern.sub("", content)
-    return re.sub(r"\n{3,}", "\n\n", content).strip()
 
 
 def format_tool_events(events: list[dict] | None) -> str:

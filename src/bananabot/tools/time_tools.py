@@ -4,13 +4,10 @@ from zoneinfo._common import ZoneInfoNotFoundError
 
 def get_current_time(timezone: str = "UTC") -> str:
     """
-    Get the current time and date in a specific timezone.
-    
+    The current date and time.
+
     Args:
-        timezone: The timezone to get the time for (e.g., 'UTC', 'America/New_York', 'Europe/Paris'). Defaults to 'UTC'.
-        
-    Returns:
-        A string containing the current time and date in the specified timezone.
+        timezone: IANA timezone, e.g. 'Europe/Paris'. Defaults to UTC.
     """
     try:
         tz = ZoneInfo(timezone)

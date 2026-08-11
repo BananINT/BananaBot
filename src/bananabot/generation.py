@@ -10,13 +10,12 @@ Responsibilities:
 No engine-specific code (LM Studio SDK calls, OpenAI SDK calls) lives here —
 see engines.py for the abstraction, and openai_engine.py / lmstudio_engine.py
 for the backends. The live rendering of a streaming reply (pagination,
-code-block squeezing) lives in live_view.py.
+code-block squeezing) lives in live_view.py, and everything about what the
+model is *shown* — assembly, markup, budget — lives in context.py.
 """
 from __future__ import annotations
 
 import asyncio
-import inspect
-import json
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -25,101 +24,13 @@ from typing import Any, Awaitable, Callable, Optional
 import discord
 
 from bananabot.config import config
+from bananabot.context import ChatMessage, environment_tag, fit_messages_to_context
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
 CANCELLED_MARKER = "🗑️ *Cancelled.*"
 
-# Room left for the model to actually answer in, plus whatever tool calls and
-# results get appended to the conversation during a multi-round generation.
-RESPONSE_RESERVE_TOKENS = 2048
-
-# What one image costs in the prompt, roughly. Counting its base64 length
-# would overstate it by an order of magnitude — vision models encode an image
-# as a few hundred tokens regardless of file size.
-IMAGE_TOKENS = 800
-
-
-# ── Context budgeting ─────────────────────────────────────────────────────────
-#
-# Engine-agnostic on purpose. Backends disagree about oversized prompts —
-# some return a 400 the engine can recover from, others accept the request,
-# process it, generate nothing and never write to the connection — so the
-# only reliable place to respect the context window is before the request
-# leaves. CONTEXT_LENGTH must therefore match what the backend actually
-# serves; claiming more than it does is what produces the silent-hang case.
-
-def estimate_tokens(text: str) -> int:
-    """Rough token count: ~4 characters per token. Deliberately crude — it
-    only has to be good enough to keep the prompt off the context ceiling,
-    and it errs high on code and non-Latin scripts, which is the safe way to
-    be wrong."""
-    return len(text) // 4
-
-
-def _estimate_tool_tokens(tools: list[Callable] | None) -> int:
-    """Tool definitions are part of the prompt too, and with a dozen tools
-    they're far from free."""
-    if not tools:
-        return 0
-
-    total = 0
-    for tool in tools:
-        schema = getattr(tool, "__tool_json_schema__", None)
-        if schema:
-            total += estimate_tokens(json.dumps(schema))
-        else:
-            doc = inspect.getdoc(tool) or ""
-            total += estimate_tokens(getattr(tool, "__name__", "") + doc)
-            total += 60  # the parameter schema this gets rendered into
-    return total
-
-
-def _estimate_message_tokens(message: ChatMessage) -> int:
-    return estimate_tokens(message.content) + IMAGE_TOKENS * len(message.images) + 4
-
-
-def fit_messages_to_context(
-    *,
-    system_prompt: str,
-    messages: list[ChatMessage],
-    tools: list[Callable] | None,
-    context_length: int,
-    reserve: int = RESPONSE_RESERVE_TOKENS,
-) -> list[ChatMessage]:
-    """Drop the oldest context messages until the prompt fits the window.
-
-    The system prompt, the tool definitions and the final message (the actual
-    request being answered) are never dropped — if those alone don't fit,
-    there's nothing useful left to trim and the request goes out as-is rather
-    than being silently gutted.
-    """
-    if not messages:
-        return messages
-
-    overhead = estimate_tokens(system_prompt) + _estimate_tool_tokens(tools) + reserve
-    budget = context_length - overhead
-
-    # The newest message is the request itself; keep it whatever it costs.
-    kept: list[ChatMessage] = [messages[-1]]
-    used = _estimate_message_tokens(messages[-1])
-
-    for message in reversed(messages[:-1]):
-        cost = _estimate_message_tokens(message)
-        if used + cost > budget:
-            break
-        kept.append(message)
-        used += cost
-
-    kept.reverse()
-
-    if len(kept) < len(messages):
-        log.info(
-            f"Context budget: kept {len(kept)}/{len(messages)} messages "
-            f"(~{used + overhead} of {context_length} tok est)"
-        )
-    return kept
 
 # ── Concurrency & Queuing ─────────────────────────────────────────────────────
 
@@ -218,7 +129,6 @@ async def run_managed_request(
     Handles ActiveOp registration, typing indicators, queuing, and streaming.
     """
     from bananabot.helpers import (
-        get_environment_context,
         get_message_footer,
         is_abort_error,
         lms_error_msg,
@@ -271,8 +181,7 @@ async def run_managed_request(
     force_model = effective_model
 
     # Inject environment context into the system prompt
-    env_context = get_environment_context(target)
-    active_sys_prompt = system_prompt + env_context
+    active_sys_prompt = system_prompt + environment_tag(target)
 
     # Fit the conversation to the context window before it reaches any engine.
     messages = fit_messages_to_context(
@@ -552,15 +461,6 @@ class ActiveOp:
 
 # Global registry (module-level, single-process)
 active_ops: dict[int, ActiveOp] = {}
-
-
-# ── Message type ──────────────────────────────────────────────────────────────
-
-@dataclass
-class ChatMessage:
-    role: str  # "user" | "assistant" | "system"
-    content: str
-    images: list[str] = field(default_factory=list)  # base64-encoded images
 
 
 # ── Model listing / capabilities / generation — delegated to the active engine ─

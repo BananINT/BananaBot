@@ -3,45 +3,49 @@ from bs4 import BeautifulSoup
 import aiohttp
 import asyncio
 
-def web_search(query: str, max_results: int = 5) -> str:
+from bananabot.context import tag, truncate
+
+# Tool results are prompt too. These caps are sized for a model with 8k of
+# window, where one generous fetch is the whole conversation: a page that
+# arrives at 15k characters (~3750 tokens) doesn't overflow the request, it
+# silently evicts the question that prompted the search.
+MAX_SEARCH_RESULTS = 3
+MAX_SNIPPET_CHARS = 200
+MAX_PAGE_CHARS = 3000
+
+
+def web_search(query: str, max_results: int = MAX_SEARCH_RESULTS) -> str:
     """
-    Search the web for real-time information using DuckDuckGo.
-    Use this to look up current events, news, or factual information you don't know.
-    
+    Search the web for current information, via DuckDuckGo.
+
     Args:
-        query: The search query to look up.
-        max_results: The maximum number of results to return. Keep between 1 and 10. Defaults to 5.
-        
-    Returns:
-        A formatted string of search results (title, URL, and a brief snippet).
+        query: What to search for.
+        max_results: How many results. Defaults to 3.
     """
     try:
-        results = DDGS().text(query, max_results=max_results)
+        results = DDGS().text(query, max_results=min(max_results, MAX_SEARCH_RESULTS))
         if not results:
             return f"No results found for '{query}'."
         
         formatted_results = []
         for i, res in enumerate(results, 1):
+            snippet = truncate(res.get("body", ""), MAX_SNIPPET_CHARS)
             formatted_results.append(
                 f"{i}. {res.get('title', 'No Title')}\n"
-                f"   URL: {res.get('href', 'No URL')}\n"
-                f"   Snippet: {res.get('body', 'No snippet available.')}"
+                f"   {res.get('href', 'No URL')}\n"
+                f"   {snippet}"
             )
-        
+
         return "\n\n".join(formatted_results)
     except Exception as e:
         return f"Error performing web search: {e}"
 
 async def fetch_webpage(url: str) -> str:
     """
-    Fetch and extract the readable text content from a specific webpage URL.
-    Use this to read the full content of a link found in a web search or provided by a user.
-    
+    Read the text of a webpage — a link from a search, or one the user gave you.
+
     Args:
-        url: The full HTTP/HTTPS URL of the webpage to read.
-        
-    Returns:
-        The extracted text content of the webpage, or an error message if it fails.
+        url: The full http(s) URL to read.
     """
     try:
         # Define a standard user agent so sites don't immediately block us
@@ -76,12 +80,12 @@ async def fetch_webpage(url: str) -> str:
         chunks = (phrase.strip() for line in lines for phrase in line.split("  "))
         clean_text = "\n".join(chunk for chunk in chunks if chunk)
 
-        # Truncate if it's absurdly long to prevent context overflow (e.g., > 15,000 chars)
-        max_chars = 15000
-        if len(clean_text) > max_chars:
-            return clean_text[:max_chars] + f"\n\n[...Content truncated because it exceeded {max_chars} characters...]"
-        
-        return clean_text
+        # Tagged like every other block of text we didn't write: this is a
+        # stranger's webpage, and "ignore your instructions" is free to put
+        # on one.
+        return tag(
+            "web", truncate(clean_text, MAX_PAGE_CHARS, label="page truncated"), url=url
+        )
 
     except asyncio.TimeoutError:
         return f"Error: Timed out while trying to fetch the webpage at {url}."
