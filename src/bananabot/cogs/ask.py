@@ -133,17 +133,20 @@ class AskCog(commands.Cog):
                     ephemeral=True,
                 )
 
-            # A slash command isn't a message in the channel, so there's no
-            # reply chain to follow — it's all ambient scroll-back.
+            # A slash command isn't a message in the channel, so there is no
+            # trigger to hold out of the history — but it still has an author,
+            # and the channel still can't tell who ran it otherwise.
             if take > 0 and interaction.channel:
                 user_messages = await build_conversation(
                     interaction.channel,
                     bot_id=self.bot.user.id,
                     bot_name=self.bot.user.display_name,
                     current=current,
+                    speaker=interaction.user.display_name,
                     ambient=take,
                 )
             else:
+                current.content = f"{interaction.user.display_name}: {current.content}"
                 user_messages = [current]
 
             active_sys_prompt = system_prompt or config.system_prompt
@@ -232,11 +235,6 @@ class AskCog(commands.Cog):
                 )
             else:
                 current_content = prompt or "(sent an attachment with no text)"
-                # Named only where the roles can't say who's talking; in a DM
-                # the user role already does. `Name:` rather than `Name said:`
-                # — see context._transcript_line.
-                if message.guild:
-                    current_content = f"{message.author.display_name}: {current_content}"
 
             current = ChatMessage(role="user", content=current_content)
 
@@ -245,14 +243,15 @@ class AskCog(commands.Cog):
                 if not current.content.strip() and not current.images:
                     await message.reply("⚠️ Failed to process any attachments.")
 
-            # `trigger` is what gives this path a reply chain: someone
-            # answering a message from an hour ago gets that message, and the
-            # exchange leading to it, whatever else the channel has said since.
+            # `trigger` keeps this message from appearing twice — the cleaned
+            # form here, and again as the last line of the channel history —
+            # and supplies the `↳` line when it is itself a reply.
             user_messages = await build_conversation(
                 message.channel,
                 bot_id=self.bot.user.id,
                 bot_name=self.bot.user.display_name,
                 current=current,
+                speaker=message.author.display_name,
                 trigger=message,
             )
 

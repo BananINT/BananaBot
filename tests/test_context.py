@@ -65,6 +65,23 @@ class FakeReference:
         self.resolved = None
 
 
+class FakeReaction:
+    """Unicode reactions carry a plain str emoji; custom ones carry an object
+    with a `.name`, which is the half worth rendering."""
+
+    def __init__(self, emoji, count: int = 1) -> None:
+        self.emoji = emoji
+        self.count = count
+
+
+class FakeCustomEmoji:
+    def __init__(self, name: str) -> None:
+        self.name = name
+
+    def __str__(self) -> str:
+        return f"<:{self.name}:123456789>"
+
+
 class FakeMessage:
     def __init__(
         self,
@@ -75,6 +92,7 @@ class FakeMessage:
         channel=None,
         reply_to: int | None = None,
         attachments: list[FakeAttachment] | None = None,
+        reactions: list[FakeReaction] | None = None,
         order: int = 0,
     ) -> None:
         self.id = id
@@ -83,6 +101,7 @@ class FakeMessage:
         self.channel = channel
         self.reference = FakeReference(reply_to) if reply_to else None
         self.attachments = attachments or []
+        self.reactions = reactions or []
         self.created_at = _EPOCH + timedelta(minutes=order)
 
 
@@ -120,9 +139,9 @@ def bot() -> FakeAuthor:
     return FakeAuthor(BOT_ID, BOT_NAME)
 
 
-# ── Ambient transcript ────────────────────────────────────────────────────────
+# ── Flat channel history ──────────────────────────────────────────────────────
 
-async def test_guild_channel_becomes_one_recent_block():
+async def test_history_is_one_named_turn_per_message_in_order():
     channel = FakeChannel(
         [
             FakeMessage(1, user("Alice", 1), "anyone got the deploy script", order=1),
@@ -135,23 +154,28 @@ async def test_guild_channel_becomes_one_recent_block():
         channel,
         bot_id=BOT_ID,
         bot_name=BOT_NAME,
-        current=ChatMessage(role="user", content="Alice: thanks"),
+        current=ChatMessage(role="user", content="thanks"),
+        speaker="Alice",
     )
 
-    assert len(messages) == 2
-    ambient, current = messages
-    assert ambient.ambient is True
-    assert ambient.role == "user"
-    assert ambient.content.startswith("<recent>")
-    assert ambient.content.endswith("</recent>")
-    # Speaker names, "Name:" and not "Name said:", ours labelled as ours.
-    assert "Alice: anyone got the deploy script" in ambient.content
-    assert f"{BOT_NAME}: ops/deploy.sh, yes" in ambient.content
-    assert "said:" not in ambient.content
-    assert current.content == "Alice: thanks"
+    # No tagged blob and no lifted-out chain: the channel, then the question.
+    assert [(m.role, m.content) for m in messages] == [
+        ("user", "Alice: anyone got the deploy script"),
+        ("user", "Bob: it's in ops/"),
+        ("assistant", f"{BOT_NAME}: ops/deploy.sh, yes"),
+        ("user", "Alice: thanks"),
+    ]
+    assert "<recent>" not in "".join(m.content for m in messages)
+    assert "said:" not in "".join(m.content for m in messages)
+    # Only the history is droppable; the question is not.
+    assert [m.ambient for m in messages] == [True, True, True, False]
 
 
-async def test_dm_is_role_native_with_no_name_prefixes():
+async def test_a_dm_is_named_the_same_way_as_a_guild():
+    """One format everywhere. A DM used to drop every speaker prefix, which
+    made the same conversation render two different ways depending on where
+    it happened — and left a group DM, which has more than two speakers,
+    with no way to tell them apart."""
     channel = FakeChannel(
         [
             FakeMessage(1, user("Alice", 1), "hey", order=1),
@@ -165,17 +189,17 @@ async def test_dm_is_role_native_with_no_name_prefixes():
         bot_id=BOT_ID,
         bot_name=BOT_NAME,
         current=ChatMessage(role="user", content="how are you"),
+        speaker="Alice",
     )
 
     assert [(m.role, m.content) for m in messages] == [
-        ("user", "hey"),
-        ("assistant", "hello"),
-        ("user", "how are you"),
+        ("user", "Alice: hey"),
+        ("assistant", f"{BOT_NAME}: hello"),
+        ("user", "Alice: how are you"),
     ]
-    assert not any(m.ambient for m in messages)
 
 
-async def test_ambient_lines_are_truncated_and_name_attachments():
+async def test_history_lines_are_truncated_and_name_attachments():
     long_line = "x" * (AMBIENT_LINE_CHARS + 500)
     channel = FakeChannel(
         [
@@ -193,12 +217,11 @@ async def test_ambient_lines_are_truncated_and_name_attachments():
         current=ChatMessage(role="user", content="?"),
     )
 
-    ambient = messages[0].content
-    assert "…" in ambient
-    assert len(ambient) < len(long_line)
+    assert "…" in messages[0].content
+    assert len(messages[0].content) < len(long_line)
     # Named, not fetched: reading every PDF in the scroll-back is what the
     # line cap exists to avoid.
-    assert "[file: spec.pdf]" in ambient
+    assert "[file: spec.pdf]" in messages[1].content
 
 
 async def test_bot_artifacts_never_re_enter_as_context():
@@ -217,9 +240,9 @@ async def test_bot_artifacts_never_re_enter_as_context():
     assert "Here you go." in messages[0].content
 
 
-# ── Reply lineage ─────────────────────────────────────────────────────────────
+# ── Replies and reactions ─────────────────────────────────────────────────────
 
-async def test_reply_chain_is_kept_as_real_turns():
+async def test_a_reply_is_annotated_in_place_not_lifted_out_of_the_channel():
     older = FakeMessage(1, user("Alice", 1), "what's the rag db path", order=1)
     answer = FakeMessage(2, bot(), "data/rag/knowledge.db", order=2, reply_to=1)
     noise = [
@@ -233,31 +256,105 @@ async def test_reply_chain_is_kept_as_real_turns():
         channel,
         bot_id=BOT_ID,
         bot_name=BOT_NAME,
-        current=ChatMessage(role="user", content="Alice: and the schema?"),
+        current=ChatMessage(role="user", content="and the schema?"),
+        speaker="Alice",
         trigger=trigger,
     )
 
-    roles = [m.role for m in messages]
-    # <recent> block, then the chain as real turns, then the question.
-    assert roles == ["user", "user", "assistant", "user"]
-    assert messages[1].content == "Alice: what's the rag db path"
-    assert messages[2].content == "data/rag/knowledge.db"
-    # Lineage is pulled out of the ambient block rather than repeated in it.
-    assert "what's the rag db path" not in messages[0].content
-    # …and the trigger itself never appears twice.
-    assert "and the schema?" not in messages[0].content
+    # Everything in the channel, in channel order — the replied-to messages
+    # stay where they happened instead of being hoisted to the front.
+    assert [m.content.splitlines()[-1] for m in messages] == [
+        "Alice: what's the rag db path",
+        f"{BOT_NAME}: data/rag/knowledge.db",
+        *[f"Bob: unrelated {i}" for i in range(5)],
+        "Alice: and the schema?",
+    ]
+    # The reply target is written on the message that answers it, above it.
+    assert messages[1].content.startswith("↳ Alice: what's the rag db path")
+    assert messages[-1].content.startswith(f"↳ {BOT_NAME}: data/rag/knowledge.db")
+    # The trigger appears once: as `current`, never also from history.
+    assert sum("and the schema?" in m.content for m in messages) == 1
 
 
-async def test_lineage_walk_is_bounded():
-    chain = [FakeMessage(1, user("Alice", 1), "m1", order=1)]
-    for i in range(2, 12):
-        chain.append(
-            FakeMessage(i, user("Alice", 1), f"m{i}", order=i, reply_to=i - 1)
-        )
-    FakeChannel(chain)  # binds each message to a channel that can fetch the rest
+async def test_reply_excerpt_is_capped():
+    long_body = "y" * (context.REPLY_EXCERPT_CHARS + 200)
+    parent = FakeMessage(1, user("Alice", 1), long_body, order=1)
+    child = FakeMessage(2, user("Bob", 2), "what?", order=2, reply_to=1)
+    channel = FakeChannel([parent, child])
 
-    lineage = await context._reply_lineage(chain[-1], BOT_ID)
-    assert len(lineage) == context.LINEAGE_HOPS
+    messages = await build_conversation(
+        channel,
+        bot_id=BOT_ID,
+        bot_name=BOT_NAME,
+        current=ChatMessage(role="user", content="?"),
+    )
+
+    reply_line = messages[1].content.splitlines()[0]
+    assert reply_line.startswith("↳ Alice: ")
+    assert reply_line.endswith("…")
+    assert len(reply_line) < len(long_body)
+
+
+async def test_reply_fetches_are_bounded():
+    """A reply whose parent fell outside the window costs a round trip, so
+    only so many are chased. The rest still render, just without a quote."""
+    messages_in_channel = [
+        FakeMessage(1000 + i, user("Bob", 2), f"m{i}", order=i, reply_to=i)
+        for i in range(context.MAX_REPLY_FETCHES + 3)
+    ]
+    channel = FakeChannel(messages_in_channel)
+    channel.fetch_calls = 0
+    original = channel.fetch_message
+
+    async def counting_fetch(message_id: int):
+        channel.fetch_calls += 1
+        return await original(message_id)
+
+    channel.fetch_message = counting_fetch
+
+    await build_conversation(
+        channel,
+        bot_id=BOT_ID,
+        bot_name=BOT_NAME,
+        current=ChatMessage(role="user", content="?"),
+    )
+
+    assert channel.fetch_calls <= context.MAX_REPLY_FETCHES
+
+
+async def test_reactions_are_listed_under_the_message():
+    channel = FakeChannel(
+        [
+            FakeMessage(
+                1,
+                user("Alice", 1),
+                "ship it",
+                order=1,
+                reactions=[FakeReaction("👍", 3), FakeReaction(FakeCustomEmoji("banana"), 1)],
+            ),
+        ]
+    )
+
+    messages = await build_conversation(
+        channel,
+        bot_id=BOT_ID,
+        bot_name=BOT_NAME,
+        current=ChatMessage(role="user", content="?"),
+    )
+
+    # Under the message, and a custom emoji keeps its name, not its id.
+    assert messages[0].content == "Alice: ship it\n[👍 x3, :banana:]"
+
+
+async def test_a_message_with_no_reactions_gets_no_bracket_line():
+    channel = FakeChannel([FakeMessage(1, user("Alice", 1), "plain", order=1)])
+    messages = await build_conversation(
+        channel,
+        bot_id=BOT_ID,
+        bot_name=BOT_NAME,
+        current=ChatMessage(role="user", content="?"),
+    )
+    assert messages[0].content == "Alice: plain"
 
 
 # ── Merging ───────────────────────────────────────────────────────────────────
@@ -274,6 +371,20 @@ def test_consecutive_same_role_turns_are_merged():
         ("user", "one\n\ntwo"),
         ("assistant", "three"),
     ]
+
+
+def test_scroll_back_merges_too_so_the_role_sequence_stays_legal():
+    """Four people speaking before we answer is four `user` turns in a row,
+    which Anthropic rejects outright. The names inside carry what the role
+    split used to, so folding them costs nothing."""
+    merged = context._merge_same_role(
+        [
+            ChatMessage(role="user", content="Alice: one", ambient=True),
+            ChatMessage(role="user", content="Bob: two", ambient=True),
+            ChatMessage(role="user", content="Alice: three"),
+        ]
+    )
+    assert [m.content for m in merged] == ["Alice: one\n\nBob: two\n\nAlice: three"]
 
 
 def test_messages_with_images_are_never_merged():
@@ -306,29 +417,32 @@ def test_current_message_survives_a_window_it_cannot_fit():
     assert kept == [huge]
 
 
-def test_ambient_block_is_trimmed_line_by_line_not_dropped_whole():
-    lines = [f"Alice: message number {i} " + "y" * 100 for i in range(60)]
-    ambient = ChatMessage(
-        role="user", content=tag("recent", "\n".join(lines)), ambient=True
-    )
+def test_history_is_trimmed_message_by_message_not_dropped_whole():
+    history = [
+        ChatMessage(
+            role="user", content=f"Alice: message number {i} " + "y" * 100, ambient=True
+        )
+        for i in range(60)
+    ]
     current = ChatMessage(role="user", content="what did I just say")
 
     kept = fit_messages_to_context(
         system_prompt="sys",
-        messages=[ambient, current],
+        messages=[*history, current],
         tools=None,
         context_length=2048,
     )
 
-    assert len(kept) == 2
-    trimmed = kept[0]
-    assert trimmed.ambient is True
-    assert trimmed.content.startswith("<recent>")
+    # Same-role turns fold into one block on the way out, so this is the
+    # whole conversation: what survived of the channel, then the question.
+    assert len(kept) == 1
+    survived = kept[0].content
     # Something survived, but not everything…
-    assert len(trimmed.content) < len(ambient.content)
+    assert len(survived) < sum(len(m.content) for m in history)
     # …and what survived is the *newest* end of the channel.
-    assert "message number 59" in trimmed.content
-    assert "message number 0 " not in trimmed.content
+    assert "message number 59" in survived
+    assert "message number 0 " not in survived
+    assert survived.endswith("what did I just say")
 
 
 def test_tools_are_charged_against_the_budget():
@@ -349,8 +463,11 @@ def test_tools_are_charged_against_the_budget():
     with_tools = fit_messages_to_context(
         system_prompt="sys", messages=messages, tools=[a_tool], context_length=4096
     )
-    assert len(without) == 2
-    assert len(with_tools) == 1
+    # Counted by what survives, not by turn count: the merge folds a kept
+    # run of same-role turns into one block on the way out.
+    assert "old" in without[-1].content
+    assert "old" not in with_tools[-1].content
+    assert with_tools[-1].content == "new"
 
 
 def test_conversation_never_starts_on_an_assistant_turn():

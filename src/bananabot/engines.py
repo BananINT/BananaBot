@@ -87,6 +87,9 @@ class GenerationRequest:
     messages: list[Any]  # generation.ChatMessage
     username: str
     model_id: str
+    # Our own display name, as it appears on our turns in the conversation.
+    # Only `_finalize` uses it, to take it back off if the model copies it.
+    bot_name: str = ""
     on_update: OnUpdate | None = None
     channel_id: int | None = None
     response_format: dict | None = None
@@ -413,6 +416,7 @@ class InferenceEngine(abc.ABC):
         system_prompt: str,
         messages: list[Any],
         username: str,
+        bot_name: str = "",
         force_model: str | None = None,
         on_update: OnUpdate | None = None,
         channel_id: int | None = None,
@@ -446,6 +450,7 @@ class InferenceEngine(abc.ABC):
             messages=messages,
             username=username,
             model_id=model_id,
+            bot_name=bot_name,
             on_update=on_update,
             channel_id=channel_id,
             response_format=response_format,
@@ -503,6 +508,15 @@ class InferenceEngine(abc.ABC):
         self, request: GenerationRequest, acc: StreamAccumulator
     ) -> GenerationResult:
         """Shared epilogue: notices, reasoning recovery, trace flush, logging."""
+        # Our own turns in the conversation are written "BananaBot: …", so
+        # that a model reading a dozen speakers can find itself among them.
+        # A model that copies the format back is answering correctly in the
+        # wrong shape; take the label off rather than ship it to the channel.
+        if request.bot_name:
+            acc.reply = re.sub(
+                rf"^\s*{re.escape(request.bot_name)}\s*:\s*", "", acc.reply
+            )
+
         if acc.timed_out:
             acc.reply += (
                 f"\n\n⚠️ *(Response cut short: no output for "

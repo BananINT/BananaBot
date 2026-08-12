@@ -16,20 +16,34 @@ from nothing.
 
 ## Shape of a conversation
 
-    [<recent> transcript]  ← one user message, the ambient channel
-    [lineage turns]        ← real user/assistant turns, the reply chain
-    [current message]      ← what we're answering
+    [channel history]  ← one turn per message, oldest first, roles intact
+    [current message]  ← what we're answering
 
-Ambient scroll-back is a transcript rather than N chat turns because it
-isn't a dialogue: a dozen humans do not map onto the single `user` role,
-and pretending they do is what forced every line to be prefixed
-"Alice said:" — a sentence fragment models happily complete, hence the
-system-prompt rule telling them not to. As one block it costs no
-per-message template overhead, carries speaker names honestly, and is the
-first thing the budget drops.
+One flat run, in the order the channel actually happened. There used to be
+a split — an ambient `<recent>` transcript plus the reply chain lifted out
+of it into real turns — and it cost more than it bought:
 
-A DM has exactly two speakers, so roles *do* map: there the whole thing is
-role-native and no name prefixes are needed at all.
+  - **It made the prompt unstable.** The messages pulled into the chain
+    depended on which message was being answered, so two questions in the
+    same channel a minute apart shared almost no prefix. A flat history
+    changes only by being appended to, which is exactly the shape a KV
+    cache can reuse: same channel, same opening tokens, no re-read of the
+    scroll-back on every request.
+  - **It made the same message look different depending on the route.** A
+    message reached through a reply carried its full text and its files; a
+    message one line above it in the same channel was a truncated line in a
+    tagged blob.
+
+Every message renders the same way, and what a split encoded structurally
+is now written on the message itself: what it replies to on the line above
+(`↳`), the reactions it drew on the line below. Speakers are always named,
+ours included — the roles say who spoke to a backend, the names say it to
+a model reading a dozen humans in one window.
+
+Roles survive because the merge runs last, after the budget: consecutive
+turns from the same role fold into one block only once trimming has had
+its say, so the budget still drops the channel a message at a time while
+what leaves is a legal alternating conversation.
 
 ## Markup
 
@@ -51,7 +65,6 @@ being read as instructions.
 """
 from __future__ import annotations
 
-import asyncio
 import inspect
 import json
 import re
@@ -72,9 +85,8 @@ class ChatMessage:
     role: str  # "user" | "assistant" | "system"
     content: str
     images: list[str] = field(default_factory=list)  # base64-encoded
-    # Ambient context (the <recent> transcript) rather than part of the
-    # exchange being answered. The budget drops these first, and can drop
-    # them a line at a time instead of all at once.
+    # Channel scroll-back rather than the message being answered. Set per
+    # message, so the budget drops the history one message at a time.
     ambient: bool = False
 
 
@@ -87,12 +99,17 @@ class ChatMessage:
 # Ambient scroll-back, in messages. /ask exposes it as `context:`.
 DEFAULT_AMBIENT_MESSAGES = 12
 MAX_AMBIENT_MESSAGES = 50
-# Per transcript line. A 3000-character paste from four messages ago
-# contributes nothing to answering the current one.
+# Per history line. A 3000-character paste from four messages ago
+# contributes nothing to answering the current one. The message being
+# answered is never subject to this — it arrives as `current`, whole.
 AMBIENT_LINE_CHARS = 200
-# How far up a reply chain to walk. Each hop past the first costs an API
-# fetch, and a chain this long is already an unusual conversation.
-LINEAGE_HOPS = 4
+# The quoted head of a replied-to message, on the `↳` line. Short on
+# purpose: it says *which* message, and that message is usually a few lines
+# further up in full.
+REPLY_EXCERPT_CHARS = 80
+# Replies pointing outside the fetched window cost one API fetch each, so
+# only this many are resolved; the rest render without their quote.
+MAX_REPLY_FETCHES = 4
 
 # What one image costs in the prompt, roughly. Counting its base64 length
 # would overstate it by an order of magnitude — vision models encode an image
@@ -139,21 +156,23 @@ def environment_tag(
     Deliberately not a labelled key/value block: "Server Name: X" spends a
     token on a label whose meaning is obvious from the value's position, and
     this rides on every single request.
+
+    The place only, never who asked. This sits within the first few dozen
+    tokens of every prompt, so anything per-user in it invalidates the
+    prefix cache for a channel each time a different person speaks — and it
+    would be saying twice what the conversation already says, since every
+    message carries its speaker's name.
     """
     if isinstance(target, (discord.Interaction, discord.Message)):
-        user = target.user if isinstance(target, discord.Interaction) else target.author
         channel = target.channel
         guild = target.guild
     else:
-        user = None
         channel = target
         guild = getattr(target, "guild", None)
 
     where = f"#{channel.name}" if getattr(channel, "name", None) else "a DM"
     if guild:
         where += f" in {guild.name}"
-    if user:
-        where += f", asked by {user.display_name}"
     return "\n\n" + tag("env", where)
 
 
@@ -215,13 +234,14 @@ def _body(message: discord.Message, bot_id: int) -> str:
 
 
 def _transcript_line(message: discord.Message, bot_id: int, bot_name: str) -> str:
-    """One `Name: text` line for the ambient block.
+    """One `Name: text` line.
 
     `Name:` rather than `Name said:` — one token cheaper per line, and it
     reads as a log format rather than as speech, which is why models echo it
     far less. Attachments are named but never fetched here: reconstructing a
     PDF nobody is asking about is seconds of latency and thousands of tokens
-    for context that exists to be skimmed.
+    for context that exists to be skimmed. The one file that *is* read is the
+    one on the message being answered, which arrives through `current`.
     """
     body = " ".join(_body(message, bot_id).split())
     if len(body) > AMBIENT_LINE_CHARS:
@@ -233,60 +253,109 @@ def _transcript_line(message: discord.Message, bot_id: int, bot_name: str) -> st
     return f"{_speaker(message, bot_id, bot_name)}: {body.strip()}"
 
 
-def _turn(message: discord.Message, bot_id: int, bot_name: str, *, named: bool) -> ChatMessage:
-    """One message as a real chat turn. `named` prefixes the speaker, which
-    is needed wherever more than two people can talk and pure noise in a DM."""
-    is_self = message.author.id == bot_id
-    body = _body(message, bot_id)
-    if named and not is_self:
-        body = f"{message.author.display_name}: {body}"
-    return ChatMessage(role="assistant" if is_self else "user", content=body)
+def _reply_line(parent: discord.Message, bot_id: int, bot_name: str) -> str:
+    """The `↳` line naming what a message is answering.
 
-
-def _is_two_party(channel: discord.abc.Messageable) -> bool:
-    """True where the user/assistant roles can carry the conversation on
-    their own, so nothing needs a speaker prefix."""
-    return isinstance(channel, (discord.DMChannel, discord.GroupChannel)) or getattr(
-        channel, "guild", None
-    ) is None
-
-
-async def _reply_lineage(
-    trigger: discord.Message | None, bot_id: int
-) -> list[discord.Message]:
-    """The chain of messages `trigger` is replying to, oldest first.
-
-    This is the part of a channel that is unambiguously *this* conversation,
-    so it's the part the budget protects. Discord resolves the immediate
-    parent for us most of the time; each further hop is a real fetch, which
-    is why LINEAGE_HOPS is small.
+    A quote of the head of the parent rather than an id: an id is a number
+    the model can't resolve to anything, while the first few words are what
+    a human scrolling past would use to place the reply. The parent is
+    usually a few lines above in full, so this only has to identify it.
     """
-    if trigger is None:
-        return []
+    body = " ".join(_body(parent, bot_id).split())
+    if not body and parent.attachments:
+        body = f"[file: {parent.attachments[0].filename}]"
+    if len(body) > REPLY_EXCERPT_CHARS:
+        body = body[:REPLY_EXCERPT_CHARS].rstrip() + "…"
+    return f"↳ {_speaker(parent, bot_id, bot_name)}: {body}".rstrip()
 
-    chain: list[discord.Message] = []
-    seen: set[int] = {trigger.id}
-    current = trigger
 
-    for _ in range(LINEAGE_HOPS):
-        reference = current.reference
-        if reference is None or reference.message_id in seen:
-            break
+def _reaction_line(message: discord.Message) -> str:
+    """The reactions a message drew, as one bracketed line, or "".
 
-        parent = reference.resolved if isinstance(reference.resolved, discord.Message) else None
+    Reactions are the channel's cheapest signal — the answer everyone
+    agreed with, the joke that landed — and they are invisible in message
+    text. Custom emoji render as `:name:` because their `<:name:id>` form
+    is three tokens of id the model can do nothing with.
+    """
+    parts = []
+    for reaction in getattr(message, "reactions", None) or []:
+        emoji = getattr(reaction, "emoji", None)
+        name = getattr(emoji, "name", None)
+        label = f":{name}:" if name else str(emoji)
+        count = getattr(reaction, "count", 0) or 0
+        parts.append(f"{label} x{count}" if count > 1 else label)
+    return f"[{', '.join(parts)}]" if parts else ""
+
+
+def _turn(
+    message: discord.Message,
+    bot_id: int,
+    bot_name: str,
+    *,
+    parent: discord.Message | None = None,
+) -> ChatMessage:
+    """One message as a chat turn: what it answers, what it says, what it drew.
+
+        ↳ Alice: quelqu'un a vu le repo ?
+        Bob: ouais je regarde
+        [👍 x2]
+
+    Ours keeps the `assistant` role *and* carries our name, which is not
+    redundant: the role tells the backend whose turn it is, the name tells a
+    model reading eleven other speakers which of them it is.
+    """
+    lines = []
+    if parent is not None:
+        lines.append(_reply_line(parent, bot_id, bot_name))
+    lines.append(_transcript_line(message, bot_id, bot_name))
+    reactions = _reaction_line(message)
+    if reactions:
+        lines.append(reactions)
+
+    return ChatMessage(
+        role="assistant" if message.author.id == bot_id else "user",
+        content="\n".join(lines),
+        # Scroll-back, so the budget may drop it. Set per message rather
+        # than per block, which is what lets it go one message at a time.
+        ambient=True,
+    )
+
+
+async def _resolve_parents(
+    messages: list[discord.Message], *, budget: int = MAX_REPLY_FETCHES
+) -> dict[int, discord.Message]:
+    """Map message id → the message it replies to, for those we can reach.
+
+    Free when the parent is in the window we already fetched, or when
+    Discord resolved it for us. Anything else costs a round trip, so only
+    `budget` of them are chased and the rest render with no `↳` line —
+    a missing quote is a smaller loss than a slow reply.
+    """
+    known = {m.id: m for m in messages}
+    parents: dict[int, discord.Message] = {}
+    fetches = 0
+
+    for message in messages:
+        reference = getattr(message, "reference", None)
+        parent_id = getattr(reference, "message_id", None) if reference else None
+        if parent_id is None or parent_id == message.id:
+            continue
+
+        parent = known.get(parent_id)
         if parent is None:
+            resolved = getattr(reference, "resolved", None)
+            if isinstance(resolved, discord.Message):
+                parent = resolved
+        if parent is None and fetches < budget:
+            fetches += 1
             try:
-                parent = await current.channel.fetch_message(reference.message_id)
+                parent = await message.channel.fetch_message(parent_id)
             except Exception as exc:
                 log.debug(f"Could not fetch replied-to message: {exc}")
-                break
+        if parent is not None:
+            parents[message.id] = parent
 
-        seen.add(parent.id)
-        chain.append(parent)
-        current = parent
-
-    chain.reverse()
-    return chain
+    return parents
 
 
 async def _recent_messages(
@@ -318,59 +387,52 @@ async def build_conversation(
     bot_id: int,
     bot_name: str,
     current: ChatMessage,
+    speaker: str | None = None,
     trigger: discord.Message | None = None,
     ambient: int = DEFAULT_AMBIENT_MESSAGES,
 ) -> list[ChatMessage]:
     """Everything the model sees, ending with the message being answered.
 
-    `trigger` is the Discord message that caused this request, when there is
-    one (@mention, DM) — its reply chain becomes the protected part of the
-    conversation. `/ask` has no such message, so it's all ambient.
-    """
-    exclude = {trigger.id} if trigger else set()
-    lineage = await _reply_lineage(trigger, bot_id)
-    exclude |= {m.id for m in lineage}
+    The history is the channel as it happened — no message treated
+    differently for having been reached through a reply — so the opening of
+    this prompt is the same for every request in the channel until the next
+    message lands. That is what makes it worth a backend's prefix cache.
 
+    `current` is the message being answered, already cleaned by its caller
+    (mentions stripped, files read). It is the one message rendered from
+    something other than channel history, because for `/ask` there is no
+    channel message to render: `speaker` names whoever is asking, and
+    `trigger` — when the request came from a real message — supplies the
+    `↳` line for what that message was replying to.
+    """
+    # Only the trigger is held out, because `current` is its cleaned form.
+    # Everything else in the window renders, reply chain or not.
+    exclude = {trigger.id} if trigger else set()
     recent = await _recent_messages(
         channel, take=ambient, exclude=exclude, bot_id=bot_id
     )
 
-    messages: list[ChatMessage] = []
-    two_party = _is_two_party(channel)
+    parents = await _resolve_parents(recent)
+    messages = [
+        _turn(m, bot_id, bot_name, parent=parents.get(m.id)) for m in recent
+    ]
 
-    if two_party:
-        # Two speakers, so the roles say everything a prefix would.
-        turns = [
-            (_turn(m, bot_id, bot_name, named=False), m)
-            for m in sorted(recent + lineage, key=lambda m: m.created_at)
-        ]
-    else:
-        if recent:
-            lines = [_transcript_line(m, bot_id, bot_name) for m in recent]
-            messages.append(
-                ChatMessage(
-                    role="user", content=tag("recent", "\n".join(lines)), ambient=True
-                )
-            )
-        turns = [(_turn(m, bot_id, bot_name, named=True), m) for m in lineage]
+    # The current message gets the same shape as every line above it: what
+    # it answers, then who is speaking. Written here rather than by each
+    # caller, which is how the two entry points used to disagree about
+    # whether the asker was named at all.
+    head = []
+    if trigger is not None:
+        parent = (await _resolve_parents([trigger], budget=1)).get(trigger.id)
+        if parent is not None:
+            head.append(_reply_line(parent, bot_id, bot_name))
+    if speaker:
+        current.content = f"{speaker}: {current.content}"
+    if head:
+        current.content = "\n".join(head + [current.content])
 
-    # Attachments are read back only for turns, never for the ambient
-    # transcript: a reply chain is where someone is actually asking about the
-    # file, and it's at most LINEAGE_HOPS messages. Reconstructing every PDF
-    # in the last fifty is seconds of latency and thousands of tokens spent
-    # on context that exists to be skimmed — the transcript names the file
-    # and stops there.
-    with_files = [(turn, m.attachments) for turn, m in turns if m.attachments]
-    if with_files:
-        from bananabot.attachments import merge_attachments
-
-        await asyncio.gather(
-            *(merge_attachments(files, turn) for turn, files in with_files)
-        )
-
-    messages.extend(turn for turn, _ in turns)
     messages.append(current)
-    return _merge_same_role(messages)
+    return messages
 
 
 def _merge_same_role(messages: list[ChatMessage]) -> list[ChatMessage]:
@@ -378,9 +440,14 @@ def _merge_same_role(messages: list[ChatMessage]) -> list[ChatMessage]:
 
     Chat templates render one header per turn, so three consecutive user
     turns cost three sets of role tokens to say what one turn says — and
-    some backends reject the sequence outright. Messages carrying images are
-    left alone: merging their text would strand the picture on a different
-    turn from the words describing it.
+    some backends reject the sequence outright, Anthropic among them, which
+    a channel where four people speak before we answer produces constantly.
+    Nothing is lost by folding them: every line already names its speaker.
+
+    Runs last, after the budget, so that trimming still sees one turn per
+    message and can drop the channel a message at a time. Messages carrying
+    images are left alone: merging their text would strand the picture on a
+    different turn from the words describing it.
     """
     merged: list[ChatMessage] = []
     for message in messages:
@@ -390,8 +457,6 @@ def _merge_same_role(messages: list[ChatMessage]) -> list[ChatMessage]:
             and previous.role == message.role
             and not previous.images
             and not message.images
-            and not previous.ambient
-            and not message.ambient
         )
         if can_merge:
             previous.content = f"{previous.content}\n\n{message.content}".strip()
@@ -439,30 +504,6 @@ def _estimate_message_tokens(message: ChatMessage) -> int:
     return estimate_tokens(message.content) + IMAGE_TOKENS * len(message.images) + 4
 
 
-def _shrink_ambient(message: ChatMessage, room: int) -> ChatMessage | None:
-    """The ambient transcript with its oldest lines dropped until it fits.
-
-    All-or-nothing would throw away the entire channel over one line too
-    many; scroll-back is exactly the material where the oldest part is the
-    least useful, so it degrades line by line instead.
-    """
-    lines = [
-        line
-        for line in message.content.splitlines()
-        if line.strip() and not line.startswith("<") and not line.startswith("</")
-    ]
-
-    while lines:
-        candidate = ChatMessage(
-            role=message.role, content=tag("recent", "\n".join(lines)), ambient=True
-        )
-        if _estimate_message_tokens(candidate) <= room:
-            return candidate
-        lines.pop(0)
-
-    return None
-
-
 def _ensure_user_first(messages: list[ChatMessage]) -> list[ChatMessage]:
     """Drop leading assistant turns.
 
@@ -491,6 +532,11 @@ def fit_messages_to_context(
     actual request being answered) are never dropped — if those alone don't
     fit, there's nothing useful left to trim and the request goes out as-is
     rather than being silently gutted.
+
+    Trimming is per message, which is the granularity that matters: the
+    channel degrades by losing its oldest message, not by losing all of its
+    scroll-back over one line too many. Folding same-role runs into single
+    turns happens after, on what survived.
     """
     if not messages:
         return messages
@@ -508,12 +554,6 @@ def fit_messages_to_context(
     for message in reversed(messages[:-1]):
         cost = _estimate_message_tokens(message)
         if used + cost > budget:
-            # Ambient context is the one thing worth keeping a piece of.
-            if message.ambient:
-                shrunk = _shrink_ambient(message, budget - used)
-                if shrunk is not None:
-                    kept.append(shrunk)
-                    used += _estimate_message_tokens(shrunk)
             break
         kept.append(message)
         used += cost
@@ -525,7 +565,7 @@ def fit_messages_to_context(
             f"Context budget: kept {len(kept)}/{len(messages)} messages "
             f"(~{used + overhead} of {context_length} tok est)"
         )
-    return _ensure_user_first(kept)
+    return _merge_same_role(_ensure_user_first(kept))
 
 
 # ── Transcript rendering for callers that want text, not a conversation ───────
