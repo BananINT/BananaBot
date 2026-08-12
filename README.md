@@ -87,9 +87,24 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 
 Chat context, tool calling and the thinking trace are per-request rather than
 configured here — see the `/ask` parameters (`context`, `tools`, `thinking`,
-`show_thinking`, `show_tools`). MCP servers are configured in
-`mcp_servers.json` (see `mcp_servers.json.example`) and toggled per server at
-runtime with `/admin mcp enable|disable`, which persists across restarts.
+`show_thinking`, `show_tools`).
+
+MCP servers are configured in `mcp_servers.json` (see
+`mcp_servers.json.example`) and controlled at two levels:
+
+- `/admin mcp enable|disable <server>` sets which servers are live **by
+  default**, and persists across restarts. @mentions and DMs get exactly this
+  set, having no parameters to say otherwise.
+- `/ask mcp:` lets any user pick a different set **for that one request** —
+  comma-separated server names, or `all` / `none`. Nothing is stored; the next
+  request starts from the admin's defaults again.
+
+A server with `"adminOnly": true` in `mcp_servers.json` is exempt from the
+second level: it follows the admin's toggle for everyone, and a non-admin can
+neither add it to a request nor drop it from one (it isn't offered in the
+`mcp:` autocomplete, and naming it is rejected). Use it for servers that spend
+money, write to something, or reach somewhere users shouldn't be able to
+point the bot at.
 
 ## Project Structure
 

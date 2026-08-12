@@ -11,7 +11,7 @@ import os
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from inspect import Parameter, Signature
-from typing import Annotated, Any, Callable, Dict, List, Optional
+from typing import Annotated, Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set
 
 from mcp import ClientSession, StdioServerParameters
 
@@ -26,6 +26,11 @@ class McpServerConfig:
     env: Dict[str, str] = field(default_factory=dict)
     url: Optional[str] = None
     headers: Dict[str, str] = field(default_factory=dict)
+    # Whether only the admin may decide this server's fate. Set per server in
+    # mcp_servers.json ("adminOnly": true) rather than at runtime: a server is
+    # sensitive because of what it *is* — it spends money, writes to something,
+    # reaches inside the network — and that doesn't change between restarts.
+    admin_only: bool = False
 
 # Per server, appended to each of its tool descriptions. A server's own
 # usage notes are worth having; a small model's whole context window is not
@@ -303,7 +308,8 @@ async def init_mcp(config_path: str = "mcp_servers.json"):
                     args=srv_data.get("args", []),
                     env=srv_data.get("env", {}),
                     url=srv_data.get("url"),
-                    headers=srv_data.get("headers", {})
+                    headers=srv_data.get("headers", {}),
+                    admin_only=bool(srv_data.get("adminOnly", False)),
                 )
                 await mcp_manager.connect_to_server(name, config)
     except Exception as e:
@@ -311,10 +317,24 @@ async def init_mcp(config_path: str = "mcp_servers.json"):
 
 # ── Runtime enable/disable ────────────────────────────────────────────────────
 #
-# ENABLE_MCP is the deploy-time master switch; this is the admin's runtime one.
-# It's a *disabled* set rather than an enabled one so a newly added server is
-# live by default — the alternative silently ignores a server the admin just
-# configured until they remember to switch it on.
+# Two levels, deliberately different in kind:
+#
+#   • The admin's persisted toggle (below) sets which servers are live by
+#     default — for @mentions and DMs, which take no parameters, that is the
+#     whole story.
+#   • A /ask caller can name a different set for their one request
+#     (`resolve_mcp_selection`). Nothing is persisted: the next request starts
+#     from the admin's defaults again.
+#
+# A server marked `adminOnly` in mcp_servers.json is exempt from the second
+# level: whatever the admin set is what every non-admin request gets, and a
+# selection they send neither adds nor removes it. That's the point of the
+# flag — a server that costs money or writes to something shouldn't be
+# switchable by whoever happens to be typing.
+#
+# The admin state is a *disabled* set rather than an enabled one so a newly
+# added server is live by default — the alternative silently ignores a server
+# the admin just configured until they remember to switch it on.
 
 _MCP_STATE_PATH = "data/mcp_state.json"
 
@@ -342,14 +362,30 @@ def _save_disabled_servers(disabled: set[str]) -> None:
 _disabled_servers: set[str] = _load_disabled_servers()
 
 
-def list_mcp_servers() -> list[tuple[str, bool, int]]:
-    """Every configured server as (name, enabled, tool_count)."""
+class McpServerInfo(NamedTuple):
+    name: str
+    enabled: bool  # by the admin, i.e. the default for every request
+    admin_only: bool  # users may not override it for their own request
+    tool_count: int
+
+
+class McpSelectionError(ValueError):
+    """A /ask caller named a server that doesn't exist or isn't theirs to set."""
+
+
+def list_mcp_servers() -> list[McpServerInfo]:
+    """Every configured server, with its default state and who may change it."""
     counts: Dict[str, int] = {}
     for _, (server_name, _tool) in mcp_manager.tool_map.items():
         counts[server_name] = counts.get(server_name, 0) + 1
     return [
-        (name, name not in _disabled_servers, counts.get(name, 0))
-        for name in sorted(mcp_manager.configs)
+        McpServerInfo(
+            name=name,
+            enabled=name not in _disabled_servers,
+            admin_only=config.admin_only,
+            tool_count=counts.get(name, 0),
+        )
+        for name, config in sorted(mcp_manager.configs.items())
     ]
 
 
@@ -357,8 +393,13 @@ def is_mcp_server_enabled(name: str) -> bool:
     return name not in _disabled_servers
 
 
+def is_mcp_server_admin_only(name: str) -> bool:
+    config = mcp_manager.configs.get(name)
+    return bool(config and config.admin_only)
+
+
 def set_mcp_server_enabled(name: str, enabled: bool) -> None:
-    """Turn one server's tools on or off for every future request.
+    """Turn one server's tools on or off by default, for every future request.
 
     The connection is left up either way — reconnecting a stdio server costs
     a process spawn, and the admin toggling a server off for a noisy tool
@@ -372,15 +413,87 @@ def set_mcp_server_enabled(name: str, enabled: bool) -> None:
     log.info(f"MCP server '{name}' {'enabled' if enabled else 'disabled'} by admin.")
 
 
-def get_mcp_tools() -> List[Callable]:
-    """Return wrapped tools from every enabled MCP server.
+def default_mcp_servers() -> Set[str]:
+    """The servers the admin has left on — what a request gets by default."""
+    return {name for name in mcp_manager.configs if name not in _disabled_servers}
 
-    Which servers those are is entirely an admin runtime decision (/admin mcp
-    enable|disable, persisted in _MCP_STATE_PATH) — there's no global off
-    switch, since disabling every server does the same job.
+
+def selectable_mcp_servers(is_admin: bool) -> list[str]:
+    """Servers this caller may name in a /ask selection, in display order."""
+    return [
+        name
+        for name, config in sorted(mcp_manager.configs.items())
+        if is_admin or not config.admin_only
+    ]
+
+
+def resolve_mcp_selection(selection: Optional[str], is_admin: bool) -> Optional[Set[str]]:
+    """One request's MCP servers, from a caller-supplied selection string.
+
+    Returns None for "whatever the admin has enabled" — the default, and the
+    only answer for paths that can't carry a selection at all (@mentions, DMs).
+
+    The selection is a comma-separated list of server names, or the shorthands
+    `all` / `none`. It says which servers the caller wants *of the ones they're
+    allowed to set*; admin-only servers keep following the admin's toggle and
+    are folded back in here, so a non-admin asking for `none` still gets those.
+
+    Raises McpSelectionError, with a message meant for the caller, on a name
+    that isn't configured or isn't theirs to set.
     """
+    if selection is None or not selection.strip():
+        return None
+
+    configured = set(mcp_manager.configs)
+    selectable = set(selectable_mcp_servers(is_admin))
+    # Not the caller's to change, so their answer is the admin's answer.
+    reserved = {
+        name
+        for name in configured - selectable
+        if name not in _disabled_servers
+    }
+
+    raw = [part.strip() for part in selection.split(",") if part.strip()]
+    lowered = [part.lower() for part in raw]
+
+    if lowered == ["none"]:
+        chosen: Set[str] = set()
+    elif lowered == ["all"]:
+        chosen = set(selectable)
+    else:
+        # Match case-insensitively — Discord's autocomplete is a suggestion,
+        # not a constraint, and a typed name shouldn't fail on capitalisation.
+        by_lower = {name.lower(): name for name in configured}
+        unknown = [part for part in raw if part.lower() not in by_lower]
+        if unknown:
+            known = ", ".join(f"`{n}`" for n in sorted(selectable)) or "(none)"
+            raise McpSelectionError(
+                f"Unknown MCP server(s): {', '.join(f'`{u}`' for u in unknown)}. "
+                f"Available to you: {known}."
+            )
+        resolved = [by_lower[part.lower()] for part in raw]
+        forbidden = [name for name in resolved if name not in selectable]
+        if forbidden:
+            raise McpSelectionError(
+                f"{', '.join(f'`{f}`' for f in forbidden)} "
+                f"{'is' if len(forbidden) == 1 else 'are'} admin-only — "
+                "an admin decides whether it runs. Leave it out of your selection."
+            )
+        chosen = set(resolved)
+
+    return chosen | reserved
+
+
+def get_mcp_tools(servers: Optional[Iterable[str]] = None) -> List[Callable]:
+    """Return wrapped tools from the given servers, or from the enabled ones.
+
+    `servers` is one request's resolved selection (`resolve_mcp_selection`);
+    None means the admin's defaults, which is what every path that can't carry
+    a per-request choice uses.
+    """
+    allowed = default_mcp_servers() if servers is None else set(servers)
     return [
         wrap_mcp_tool(unique_name, tool_obj, mcp_manager._guidance.get(server_name, ""))
         for unique_name, (server_name, tool_obj) in mcp_manager.tool_map.items()
-        if server_name not in _disabled_servers
+        if server_name in allowed
     ]

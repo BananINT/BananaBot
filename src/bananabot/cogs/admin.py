@@ -69,10 +69,12 @@ class AdminCog(commands.Cog):
 
     # ── MCP servers ──────────────────────────────────────────────────────
     #
-    # ENABLE_MCP is the deploy-time switch; these are the runtime one, so a
-    # server whose tools are misbehaving can be dropped without a restart and
-    # without editing anyone's request. The choice applies to /ask and to
-    # @mentions alike — which servers are live isn't a per-request decision.
+    # These set the *default* for every request, so a server whose tools are
+    # misbehaving can be dropped without a restart. @mentions and DMs get
+    # exactly this set, since they carry no parameters to say otherwise; an
+    # /ask caller can name a different set for their own request, except for
+    # servers marked `adminOnly` in mcp_servers.json, where what's set here is
+    # what everyone gets.
 
     mcp = app_commands.Group(
         name="mcp", description="[Admin] Enable or disable MCP servers", parent=admin
@@ -94,17 +96,23 @@ class AdminCog(commands.Cog):
             return
 
         lines = [
-            f"{'✅' if enabled else '🚫'} `{name}` — {count} tool{'s' if count != 1 else ''}"
-            for name, enabled, count in servers
+            f"{'✅' if s.enabled else '🚫'} `{s.name}`{' 🔒' if s.admin_only else ''} — "
+            f"{s.tool_count} tool{'s' if s.tool_count != 1 else ''}"
+            for s in servers
         ]
+        lines.append("")
+        lines.append(
+            "🔒 = admin-only: users can't change it with `/ask mcp:`. "
+            "The rest are defaults users may override per request."
+        )
         await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
-    @mcp.command(name="enable", description="[Admin] Enable an MCP server's tools")
+    @mcp.command(name="enable", description="[Admin] Enable an MCP server by default")
     @app_commands.describe(server="Server name, or 'all'")
     async def mcp_enable(self, interaction: discord.Interaction, server: str) -> None:
         await self._set_mcp(interaction, server, True)
 
-    @mcp.command(name="disable", description="[Admin] Disable an MCP server's tools")
+    @mcp.command(name="disable", description="[Admin] Disable an MCP server by default")
     @app_commands.describe(server="Server name, or 'all'")
     async def mcp_disable(self, interaction: discord.Interaction, server: str) -> None:
         await self._set_mcp(interaction, server, False)
@@ -118,7 +126,7 @@ class AdminCog(commands.Cog):
 
         from bananabot.mcp_client import list_mcp_servers, set_mcp_server_enabled
 
-        known = {name for name, _, _ in list_mcp_servers()}
+        known = {s.name for s in list_mcp_servers()}
         targets = sorted(known) if server == "all" else [server]
 
         unknown = [t for t in targets if t not in known]
@@ -136,8 +144,9 @@ class AdminCog(commands.Cog):
         verb = "Enabled" if enabled else "Disabled"
         log.info(f"🔌 Admin {interaction.user} {verb.lower()} MCP: {', '.join(targets)}")
         await interaction.response.send_message(
-            f"✅ {verb} {', '.join(f'`{t}`' for t in targets)}. "
-            "Applies to `/ask` and @mentions from the next request.",
+            f"✅ {verb} {', '.join(f'`{t}`' for t in targets)} by default. "
+            "Applies to @mentions and to `/ask` without an `mcp:` selection, "
+            "from the next request.",
             ephemeral=True,
         )
 
@@ -150,7 +159,7 @@ class AdminCog(commands.Cog):
             return []
         from bananabot.mcp_client import list_mcp_servers
 
-        options = ["all"] + [name for name, _, _ in list_mcp_servers()]
+        options = ["all"] + [s.name for s in list_mcp_servers()]
         return [
             app_commands.Choice(name=o, value=o)
             for o in options

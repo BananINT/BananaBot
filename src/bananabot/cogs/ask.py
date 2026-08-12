@@ -24,6 +24,12 @@ from bananabot.helpers import (
     send_private_error,
 )
 from bananabot.generation import run_managed_request
+from bananabot.mcp_client import (
+    McpSelectionError,
+    resolve_mcp_selection,
+    selectable_mcp_servers,
+)
+from bananabot.permissions import is_admin
 from bananabot.tools import get_all_tools
 from bananabot.command_params import SHARED_DESCRIBES
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
@@ -89,6 +95,8 @@ class AskCog(commands.Cog):
         show_tools="Show tool calls and results in the message? (default: false)",
         tools="Enable tool calling for this request? (default: true)",
         chaos_tools="Enable chaos mode? Adds funny/dumb tools and encourages chaotic behavior. (default: false)",
+        # Discord caps a parameter description at 100 characters.
+        mcp="MCP servers for this request — names, comma-separated, or 'all'/'none' (default: admin's setting)",
         system_prompt=SHARED_DESCRIBES["system_prompt"],
     )
     @app_commands.allowed_installs(guilds=True, users=True)
@@ -105,6 +113,7 @@ class AskCog(commands.Cog):
         show_tools: bool = False,
         tools: bool | None = None,
         chaos_tools: bool = False,
+        mcp: str | None = None,
         system_prompt: str | None = None,
     ) -> None:
         # Check rate limit
@@ -114,6 +123,15 @@ class AskCog(commands.Cog):
                 rate_limit_message(retry_after),
                 ephemeral=True,
             )
+            return
+
+        # Before the defer: a rejected selection is the caller's typo to fix,
+        # and it should come back as a plain ephemeral notice rather than as a
+        # deferred "thinking..." that resolves into an error.
+        try:
+            mcp_servers = resolve_mcp_selection(mcp, is_admin(interaction.user.id))
+        except McpSelectionError as exc:
+            await interaction.response.send_message(f"⚠️ {exc}", ephemeral=True)
             return
 
         ephemeral_opts = {"ephemeral": True} if private else {}
@@ -164,12 +182,19 @@ class AskCog(commands.Cog):
                 extra_info += " 🤪 chaos"
             if thinking is False:
                 extra_info += " ⚡ no thinking"
+            # Only when it differs from the default — a footer that says
+            # "🔌 fetch" on every request stops being read.
+            if mcp_servers is not None and tools is not False:
+                extra_info += (
+                    f" 🔌 {', '.join(sorted(mcp_servers))}" if mcp_servers else " 🔌 no mcp"
+                )
 
-            # Which MCP servers are live is an admin setting (/admin mcp),
-            # not a per-request one — a caller shouldn't have to know which
-            # servers exist to ask a question.
+            # Unset `mcp` leaves the admin's enabled servers in place, so
+            # nobody has to know which servers exist to ask a question.
             active_tools = (
-                get_all_tools(include_funny=chaos_tools) if tools is not False else []
+                get_all_tools(include_funny=chaos_tools, mcp_servers=mcp_servers)
+                if tools is not False
+                else []
             )
             active_sys_prompt = _with_tool_guidance(active_sys_prompt, active_tools)
 
@@ -188,6 +213,42 @@ class AskCog(commands.Cog):
         except Exception as err:
             log.error(f"Error in ask command: {err}")
             await interaction.followup.send(lms_error_msg(err), ephemeral=True)
+
+    @ask.autocomplete("mcp")
+    async def mcp_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        """Suggest server names, appending to whatever is already typed.
+
+        The parameter is a list, so each suggestion is the *whole* value with
+        one more name on the end — picking one mid-list would otherwise wipe
+        the names before it. Admin-only servers are left out entirely for
+        everyone else: they're not the caller's to set, so offering them only
+        produces a rejection.
+        """
+        head, _, fragment = current.rpartition(",")
+        already = {part.strip().lower() for part in head.split(",") if part.strip()}
+        prefix = f"{head.strip()}, " if head.strip() else ""
+        fragment = fragment.strip().lower()
+
+        # `all` / `none` describe the whole selection, so they're only on
+        # offer while it's still empty.
+        options = [] if already else ["all", "none"]
+        options += [
+            name
+            for name in selectable_mcp_servers(is_admin(interaction.user.id))
+            if name.lower() not in already
+        ]
+
+        # A choice is capped at 100 characters, and these grow with the list:
+        # past that, the caller keeps typing rather than being sent a value
+        # Discord would reject outright.
+        suggestions = [
+            f"{prefix}{name}" for name in options if fragment in name.lower()
+        ]
+        return [
+            app_commands.Choice(name=s, value=s) for s in suggestions if len(s) <= 100
+        ][:25]
 
     # ── @mention + DM ─────────────────────────────────────────────────────────
 

@@ -2,7 +2,7 @@
 tools/__init__.py — Central registry for modular tools.
 """
 from __future__ import annotations
-from typing import Callable
+from typing import Callable, Iterable
 
 from .math_tools import TOOLS as MATH_TOOLS
 from .time_tools import get_current_time
@@ -27,14 +27,20 @@ ALL_TOOLS: list[Callable] = [
     fetch_webpage,
 ]
 
-def get_all_tools(include_funny: bool = False, include_mcp: bool = True) -> list[Callable]:
+def get_all_tools(
+    include_funny: bool = False,
+    include_mcp: bool = True,
+    mcp_servers: Iterable[str] | None = None,
+) -> list[Callable]:
     """Return every registered tool function.
 
-    MCP tools are governed by the admin's runtime toggles and the ENABLE_MCP
-    master switch, both applied inside `get_mcp_tools()` — `include_mcp` here
-    is only for callers that want the built-ins alone regardless.
+    `mcp_servers` is one request's resolved MCP selection
+    (`mcp_client.resolve_mcp_selection`); None means the admin's defaults,
+    which is what the paths with no parameters to carry a choice (@mention,
+    DM, reactions) always get. `include_mcp` is for callers that want the
+    built-ins alone regardless.
     """
-    base = ALL_TOOLS + (get_mcp_tools() if include_mcp else [])
+    base = ALL_TOOLS + (get_mcp_tools(mcp_servers) if include_mcp else [])
     if include_funny:
         return base + FUNNY_TOOLS
     return base
