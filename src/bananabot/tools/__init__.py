@@ -8,7 +8,7 @@ from .math_tools import TOOLS as MATH_TOOLS
 from .time_tools import get_current_time
 from .web_tools import web_search, fetch_webpage
 from .funny_tools import FUNNY_TOOLS
-from .knowledge_tools import add_fact, recall_facts
+from .knowledge_tools import recall, remember
 from bananabot.mcp_client import get_mcp_tools
 
 # Aggregate all tools from various modules here.
@@ -19,8 +19,8 @@ from bananabot.mcp_client import get_mcp_tools
 # ones that get skipped — "what do you know about X" is answerable by
 # web_search too, just wrongly.
 ALL_TOOLS: list[Callable] = [
-    recall_facts,
-    add_fact,
+    recall,
+    remember,
     *MATH_TOOLS,
     get_current_time,
     web_search,

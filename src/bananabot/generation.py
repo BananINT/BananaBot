@@ -141,11 +141,13 @@ async def run_managed_request(
         pick_thinking_act,
     )
     from bananabot.live_view import CHUNK_LIMIT, LiveView
+    from bananabot.tools.knowledge_tools import DEFAULT_ATTRIBUTION, attribution
 
     is_interaction = isinstance(target, discord.Interaction)
     channel_id = target.channel_id if is_interaction else target.channel.id
     requester_id = target.user.id if is_interaction else target.author.id
     requester_name = target.user.display_name if is_interaction else target.author.display_name
+    bot_name = bot.user.display_name if bot.user else DEFAULT_ATTRIBUTION
     channel = target.channel
 
     # Nothing is loaded on startup; the first request picks something rather
@@ -294,18 +296,23 @@ async def run_managed_request(
             )
             active_ops[channel_id] = op
 
-            reply, model, used_vision, tokens, tps, reasoning, tool_events = await generate_response(
-                client=bot.client,
-                system_prompt=active_sys_prompt,
-                messages=messages,
-                username=requester_name,
-                force_model=force_model,
-                on_update=wrapped_on_update,
-                channel_id=channel_id,
-                response_format=response_format,
-                tools=tools,
-                enable_thinking=enable_thinking,
-            )
+            # A tool call arrives as a bare function call with model-supplied
+            # arguments — no Discord anywhere in it — so a tool that has to
+            # credit someone (the knowledge store) reads the two names from
+            # here instead of trusting the model to pass them.
+            with attribution(requester_name, bot_name):
+                reply, model, used_vision, tokens, tps, reasoning, tool_events = await generate_response(
+                    client=bot.client,
+                    system_prompt=active_sys_prompt,
+                    messages=messages,
+                    username=requester_name,
+                    force_model=force_model,
+                    on_update=wrapped_on_update,
+                    channel_id=channel_id,
+                    response_format=response_format,
+                    tools=tools,
+                    enable_thinking=enable_thinking,
+                )
 
         # 5. Finalize
         if on_finalize_callback:

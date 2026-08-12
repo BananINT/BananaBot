@@ -154,6 +154,12 @@ async def embed_text(text: str) -> list[float]:
 
 # ── Public API ────────────────────────────────────────────────────────────────
 
+# `k` for "no limit". Spelled as a sentinel rather than a huge number because
+# it reaches the caller from a slash-command argument and a tool argument, and
+# both need one documented value to mean "everything you have".
+ALL_RESULTS = -1
+
+
 @dataclass
 class KnowledgeMatch:
     id: int
@@ -209,12 +215,21 @@ async def add_knowledge(content: str, source: str | None = None, actor: str | No
 
 
 async def search_knowledge(query: str, k: int = 5) -> list[KnowledgeMatch]:
-    """Return the k most semantically similar stored chunks to the query."""
+    """Return the k most semantically similar stored chunks to the query.
+
+    A negative `k` (see ALL_RESULTS) returns every stored entry, still ordered
+    by distance: vec0 needs a concrete k, so the row count stands in for one.
+    """
     vector = await embed_text(query)
 
     conn = _connect()
     try:
         _migrate(conn, len(vector))
+        if k < 0:
+            k = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+        # vec0 rejects k = 0, and an empty store has nothing to rank anyway.
+        if k == 0:
+            return []
         rows = conn.execute(
             """
             SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,

@@ -7,11 +7,23 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bananabot.rag import add_knowledge, search_knowledge, forget_knowledge, embedding_status
+from bananabot.rag import (
+    ALL_RESULTS,
+    add_knowledge,
+    search_knowledge,
+    forget_knowledge,
+    embedding_status,
+)
 from bananabot.permissions import deny_non_admin
+from bananabot.helpers import split_message
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
+
+# Preview length for a normal search. A full dump (limit = -1) prints entries
+# whole instead — truncating there would defeat the point of asking for
+# everything — and pays for it in messages rather than in lost content.
+PREVIEW_CHARS = 200
 
 
 class KnowledgeCog(commands.Cog):
@@ -20,17 +32,20 @@ class KnowledgeCog(commands.Cog):
 
     knowledge = app_commands.Group(name="knowledge", description="Manage BananaBot's long-term knowledge base")
 
-    @knowledge.command(name="add", description="[Admin] Store a fact/note in the knowledge base")
-    @app_commands.describe(
-        content="The text to remember",
-        source="Optional label for where this came from (e.g. a link or note title)",
-    )
-    async def add(self, interaction: discord.Interaction, content: str, source: str | None = None) -> None:
+    @knowledge.command(name="add", description="[Admin] Store an entry in the knowledge base")
+    @app_commands.describe(content="The text to remember")
+    async def add(self, interaction: discord.Interaction, content: str) -> None:
         if await deny_non_admin(interaction):
             return
         await interaction.response.defer(ephemeral=True)
         try:
-            chunk_id = await add_knowledge(content, source=source, actor=str(interaction.user))
+            # No free-text source: an entry is credited to whoever put it
+            # there, so that a recall can always answer "who told you that".
+            chunk_id = await add_knowledge(
+                content,
+                source=interaction.user.display_name,
+                actor=str(interaction.user),
+            )
             await interaction.followup.send(f"✅ Remembered as entry `#{chunk_id}`.", ephemeral=True)
         except ValueError as exc:
             await interaction.followup.send(f"⚠️ {exc}", ephemeral=True)
@@ -39,13 +54,17 @@ class KnowledgeCog(commands.Cog):
             await interaction.followup.send(f"⚠️ Failed to store entry: {exc}", ephemeral=True)
 
     @knowledge.command(name="search", description="[Admin] Search the knowledge base")
-    @app_commands.describe(query="What to search for", limit="Max results (default 5)")
+    @app_commands.describe(
+        query="What to search for",
+        limit="Max results (default 5, -1 for every entry)",
+    )
     async def search(self, interaction: discord.Interaction, query: str, limit: int = 5) -> None:
         if await deny_non_admin(interaction):
             return
         await interaction.response.defer(ephemeral=True)
+        dump_everything = limit < 0
         try:
-            results = await search_knowledge(query, k=limit)
+            results = await search_knowledge(query, k=ALL_RESULTS if dump_everything else limit)
         except Exception as exc:
             log.error(f"knowledge search failed: {exc}")
             await interaction.followup.send(f"⚠️ Search failed: {exc}", ephemeral=True)
@@ -58,8 +77,15 @@ class KnowledgeCog(commands.Cog):
         lines = []
         for r in results:
             source_str = f" ({r.source})" if r.source else ""
-            lines.append(f"`#{r.id}`{source_str} — {r.content[:200]}")
-        await interaction.followup.send("\n\n".join(lines)[:1900], ephemeral=True)
+            content = r.content if dump_everything else r.content[:PREVIEW_CHARS]
+            lines.append(f"`#{r.id}`{source_str} — {content}")
+
+        # Everything means everything: a dump runs to as many messages as it
+        # takes rather than being cut at one. Ephemeral followups can be sent
+        # repeatedly against the same interaction, so the whole run stays
+        # private to the admin who asked.
+        for page in split_message("\n\n".join(lines)):
+            await interaction.followup.send(page, ephemeral=True)
 
     @knowledge.command(name="forget", description="[Admin] Delete an entry by id")
     @app_commands.describe(entry_id="The entry id shown by /knowledge search")
