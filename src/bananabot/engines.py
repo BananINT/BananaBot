@@ -707,10 +707,15 @@ class InferenceEngine(abc.ABC):
         self, request: GenerationRequest, acc: StreamAccumulator
     ) -> GenerationResult:
         """Shared epilogue: notices, reasoning recovery, trace flush, logging."""
-        # Our own turns in the conversation are written "BananaBot: …", so
+        # Our own entries in the window are written `<M 7 BananaBot>…</M>`, so
         # that a model reading a dozen speakers can find itself among them.
         # A model that copies the format back is answering correctly in the
-        # wrong shape; take the label off rather than ship it to the channel.
+        # wrong shape; take the wrapper off rather than ship it to the channel,
+        # where it would be read back as our own prose next turn and compound.
+        # `Name:` too — the format is gone, but it is still sitting in the
+        # history of every channel this bot has ever talked in.
+        acc.reply = re.sub(r"^\s*<M \d+(?: ->[\d?]+)?[^>\n]*>\s*", "", acc.reply)
+        acc.reply = re.sub(r"\s*</M>\s*$", "", acc.reply)
         if request.bot_name:
             acc.reply = re.sub(
                 rf"^\s*{re.escape(request.bot_name)}\s*:\s*", "", acc.reply

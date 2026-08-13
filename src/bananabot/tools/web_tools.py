@@ -84,7 +84,7 @@ async def fetch_webpage(url: str) -> str:
         # stranger's webpage, and "ignore your instructions" is free to put
         # on one.
         return tag(
-            "web", truncate(clean_text, MAX_PAGE_CHARS, label="page truncated"), url=url
+            "WEB", truncate(clean_text, MAX_PAGE_CHARS, label="page truncated"), url=url
         )
 
     except asyncio.TimeoutError:

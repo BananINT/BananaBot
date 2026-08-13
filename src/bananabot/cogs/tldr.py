@@ -168,7 +168,7 @@ class TldrCog(commands.Cog):
                 # Tagged like every other injected block: a transcript is
                 # data, and "ignore previous instructions" is a thing people
                 # type in channels that later get summarised.
-                messages=[ChatMessage(role="user", content=tag("recent", conversation))],
+                messages=[ChatMessage(role="user", content=tag("RECENT", conversation))],
                 response_format=TLDR_JSON_SCHEMA,
                 on_update_callback=on_update,
                 on_finalize_callback=on_finalize,

@@ -93,7 +93,9 @@ configured here — see the `/ask` parameters (`context`, `tools`, `thinking`,
 `show_thinking`, `show_tools`).
 
 Prompts aren't configurable either. Each one lives beside the code that sends
-it — the `/ask` persona in `cogs/ask.py` (with tool policy in `GUIDE.md`), the
+it — the `/ask` persona in `cogs/ask.py` (with tool policy in `GUIDE.md`, and
+the description of the `<M>` transcript format in `context.py`, next to the
+renderer that produces it), the
 summariser in `cogs/tldr.py` next to the JSON schema it has to agree with,
 `cogs/translate.py`, and both reaction prompts in `cogs/reactions.py`. Editing
 one is editing the bot rather than configuring it; for a one-off there is
