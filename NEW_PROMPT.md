@@ -1,12 +1,31 @@
 # One markup convention, all the way down
 
-## Status: a plan, not a description
+## Status: implemented — the code is now the description
 
-Nothing here is implemented. Every file this document names still does the old
-thing, and where the two disagree **this document wins** — `context.py` renders
-`Name: text` lines today and argues for that shape in its own docstring, and
-that docstring is stale on purpose until the work below lands. Read the code to
-find out where things live, never to find out what they should do.
+All five stages landed (`23ce2cc`, `c90d69c`, `87050d3`, `bd4c486`, `28ef3c8`),
+so **this document no longer wins**: where it and the code disagree, the code
+is right and this file is history. It is kept for the reasoning, not as a
+specification — `context.py`'s own docstring, `context.transcript_guide()` and
+`tests/test_context.py` are what describe the format now.
+
+Deliberately not built, and recorded rather than written where the code says so:
+
+- §6 steps 2–4 and §Blobs' blob-dropping order — the degradation ladder beyond
+  "render it all" and "drop the oldest". Written down in `_fit_window`'s
+  docstring; at 32k they would be code that never runs.
+- The `live_view.py` guard that truncates a reply at a known participant's
+  name. `engines._finalize` strips a leading `<M …>` and a trailing `</M>` the
+  model wrote for itself, and `_strip_self_prefix` stops either compounding on
+  re-read; the participant-name rule was marked optional and stayed unbuilt.
+- Option **C** (restore the real block at finalize), as recommended — A now,
+  with `SQUEEZE_CODE_CHARS` raised to 1500 as the cheap step toward it.
+
+One divergence worth naming, because this document contradicts itself:
+§"`<` in other people's content" specifies `</?[A-Z_]{2,}`, which cannot match
+`<M ` or `</M>` — the one tag that can forge a turn, and the one the §The
+prompt example (`<M 12>`) shows neutralised. The code follows the example and
+the invariant: `M` is spelled out, everything else needs two letters or more,
+so `Vec<String>` and `<div>` still survive.
 
 Three kinds of section, and they are not read the same way:
 
