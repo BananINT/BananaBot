@@ -524,13 +524,30 @@ class InferenceEngine(abc.ABC):
             )
 
         # Models without a separate reasoning channel inline it in the reply
-        # behind <thought>/[THOUGHT] style delimiters. Recover it before the
-        # trace is flushed so it lands in the thinking thread rather than
-        # being shown to the user as part of the answer.
+        # behind <thought>/<|channel>thought/[THOUGHT] style delimiters.
+        # Recover it before the trace is flushed so it lands in the thinking
+        # thread rather than being shown to the user as part of the answer.
+        #
+        # Every block is collected, not just the first: one reply accumulates
+        # across all the tool rounds, so a model that thinks before each round
+        # leaves several. The substitution strips them all either way, and
+        # keeping only the first would drop the rest on the floor. Which
+        # capture group holds the text depends on which delimiter matched, so
+        # take whichever one is set.
+        #
+        # An empty block still counts as a match worth removing: Gemma 4 emits
+        # `<|channel>thought<channel|>` with nothing in it when thinking is
+        # disabled, and that has to come off the reply even though there is no
+        # reasoning to file under it.
         if not acc.reasoning:
-            match = re.search(config.reasoning_regex, acc.reply)
-            if match:
-                acc.reasoning = (match.group(1) or match.group(2) or "").strip()
+            matches = list(re.finditer(config.reasoning_regex, acc.reply))
+            if matches:
+                thoughts = [
+                    text
+                    for match in matches
+                    if (text := next((g for g in match.groups() if g), "").strip())
+                ]
+                acc.reasoning = "\n\n".join(thoughts)
                 acc.reply = re.sub(config.reasoning_regex, "", acc.reply).strip()
 
         acc.flush_reasoning()

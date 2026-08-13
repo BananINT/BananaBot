@@ -181,7 +181,25 @@ class Config:
 
     # ── Constants ─────────────────────────────────────────────────────────
     max_discord_embed_length: int = 1000
-    reasoning_regex: str = r"(?i)<thought>([\s\S]*?)(?:</thought>|$)|(?:\[THOUGHT\]|\[REASONING\])([\s\S]*?)(?:\[/THOUGHT\]|\[/REASONING\]|$)"
+    # Inline reasoning delimiters, one alternative per convention, each
+    # capturing the thought itself. An unclosed block runs to the end of the
+    # reply ($) — a generation cut off mid-thought still gets it lifted out
+    # rather than shown. Add alternatives freely: engines._finalize takes the
+    # first group that matched, so the count isn't fixed.
+    #
+    # The `<|channel>thought` form is Gemma 4's, and it is the one that most
+    # needs catching: it only reaches the reply text at all when the server's
+    # chat template is stale (llama.cpp says so — "detected an outdated gemma4
+    # chat template"), and left in, it would be written to Discord and read
+    # back next turn as our own prose. Google is explicit that prior thought
+    # blocks must not re-enter the history.
+    reasoning_regex: str = (
+        r"(?i)"
+        r"<\|channel>thought([\s\S]*?)(?:<channel\|>|$)"
+        r"|<thought>([\s\S]*?)(?:</thought>|$)"
+        r"|<think>([\s\S]*?)(?:</think>|$)"
+        r"|(?:\[THOUGHT\]|\[REASONING\])([\s\S]*?)(?:\[/THOUGHT\]|\[/REASONING\]|$)"
+    )
 
     @property
     def inference_root_url(self) -> str:
