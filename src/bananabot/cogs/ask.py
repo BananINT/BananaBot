@@ -60,6 +60,13 @@ _guide_cache: str | None = None
 # to change together. Every message is a `Name: text` line, a `↳` line above one
 # quotes what it answers, and a bracketed line below it lists the reactions it
 # drew. See NEW_PROMPT.md for where this is going.
+#
+# CODE exists because the squeeze is invisible from in here. A long block is
+# replaced in the sent message by a 💻 summary and a file attachment
+# (live_view.py), and a model that reads its own past reply finds the summary
+# where its code used to be — so it writes the summary next time. The line only
+# blunts that; the real repair is carrying the code back into the prompt, which
+# is NEW_PROMPT.md's "Blobs" section.
 SYSTEM_PROMPT = (
     "You are BananaBot, a sharp, funny Discord assistant.\n\n"
     "STYLE: Direct, concise, opinionated. Jokes welcome. No disclaimers, no "
@@ -76,6 +83,10 @@ SYSTEM_PROMPT = (
     "FORMAT: Discord markdown only — **bold**, *italic*, `code`, fenced code "
     "blocks tagged with their language, - lists, > quotes. No tables, no HTML. "
     "Under 1500 characters.\n\n"
+    "CODE: Always write code as a real fenced block, however long. A long one "
+    "is collapsed to a 💻 summary line and attached as a file after you send "
+    "it — that is done for you. Never write that summary line yourself, and "
+    "never describe code instead of writing it.\n\n"
     "Say plainly when you don't know. Reply in the language of the message you "
     "answer."
 )

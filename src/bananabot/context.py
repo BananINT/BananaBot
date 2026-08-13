@@ -201,7 +201,13 @@ _ARTIFACTS = [
     # the history of every channel where /ask show_tools:true was ever used.
     re.compile(r"^🔧 `[^\n]*` — \*running…\*[ \t]*\n?", re.MULTILINE),
     # Squeezed code block — a description of content, not the content.
-    re.compile(r"^💻 `[^`\n]*` — [^\n]*\*\(\d+ chars, \d+ lines\)\*[ \t]*\n?", re.MULTILINE),
+    # Consumes the rest of the line, not just trailing space: live_view appends
+    # " — attached as `snippet-N.ext`" after the char/line count
+    # (live_view._squeeze_line), and a rule that stopped at the count left that
+    # fragment behind as a line of its own. A dangling "— attached as
+    # `snippet-1.py`" is worse than the whole summary was: it reads as prose the
+    # model wrote, so the model writes it too — instead of the code.
+    re.compile(r"^💻 `[^`\n]*` — [^\n]*\*\(\d+ chars, \d+ lines\)\*[^\n]*\n?", re.MULTILINE),
     re.compile(r"^⚠️ \*\(Response cut short[^\n]*\)\*[ \t]*\n?", re.MULTILINE),
     re.compile(r"^🗑️ \*Cancelled\.\*[ \t]*\n?", re.MULTILINE),
 ]

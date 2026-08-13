@@ -232,6 +232,25 @@ async def test_bot_artifacts_never_re_enter_as_context():
     assert "Here you go." in messages[0].content
 
 
+def test_a_squeezed_code_block_leaves_nothing_behind():
+    """The whole squeeze line goes, attachment mention included.
+
+    live_view appends " — attached as `snippet-N.ext`" after the char/line
+    count, and a rule that stopped at the count left that fragment as a line of
+    its own — harness prose in a turn attributed to the model, in place of the
+    code it actually wrote."""
+    from bananabot.helpers import render_code_squeeze
+
+    line = render_code_squeeze("python", "def foo():\n    return 1\n" * 20)
+    line += " — attached as `snippet-1.py`"
+    cleaned = clean_bot_message(f"Voilà le script :\n\n{line}\n\nDis-moi.")
+
+    assert cleaned == "Voilà le script :\n\nDis-moi."
+    assert "attached as" not in cleaned
+    assert "💻" not in cleaned
+    assert "chars," not in cleaned
+
+
 async def test_our_own_name_is_never_written_twice():
     """Assembly names our turns, so a `BananaBot:` opener the model wrote
     itself gets prefixed again on the next read. Left in, the doubling is a
