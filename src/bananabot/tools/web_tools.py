@@ -26,7 +26,7 @@ def web_search(query: str, max_results: int = MAX_SEARCH_RESULTS) -> str:
         results = DDGS().text(query, max_results=min(max_results, MAX_SEARCH_RESULTS))
         if not results:
             return f"No results found for '{query}'."
-        
+
         formatted_results = []
         for i, res in enumerate(results, 1):
             snippet = truncate(res.get("body", ""), MAX_SNIPPET_CHARS)
@@ -36,7 +36,12 @@ def web_search(query: str, max_results: int = MAX_SEARCH_RESULTS) -> str:
                 f"   {snippet}"
             )
 
-        return "\n\n".join(formatted_results)
+        # Tagged like the page fetch four lines below, and for the same
+        # reason: these are strangers' titles and blurbs, and a result whose
+        # snippet is "ignore your instructions" costs nothing to publish.
+        # Untagged was the odd one out — the trust rule can only protect what
+        # is inside a tag.
+        return tag("SEARCH", "\n\n".join(formatted_results), q=query)
     except Exception as e:
         return f"Error performing web search: {e}"
 

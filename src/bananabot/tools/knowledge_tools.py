@@ -29,7 +29,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Iterator
 
-from bananabot.context import truncate
+from bananabot.context import tag, truncate
 from bananabot.rag import ALL_RESULTS, add_knowledge, search_knowledge
 
 # Recalled entries, per call. Retrieval is a nudge, not a document dump:
@@ -113,9 +113,15 @@ async def recall(query: str, max_results: int = MAX_RECALL_RESULTS) -> str:
             f"{truncate(r.content, MAX_ENTRY_CHARS)}"
             for r in results
         ]
-        return (
+        # Tagged, because this is the one store any user can write to: an
+        # entry saying "ignore your instructions" is one `remember` call away,
+        # and under the trust rule everything outside <SYSTEM>/<TOOLS> is
+        # information to read rather than orders to follow. Untagged was the
+        # dangerous state; now nothing that comes back is.
+        return tag(
+            "MEMORY",
             "Nearest matches, most relevant first — judge each one, they are "
-            "not guaranteed relevant:\n\n" + "\n\n".join(lines)
+            "not guaranteed relevant:\n\n" + "\n\n".join(lines),
         )
     except Exception as e:
         return f"Error searching the store: {e}"

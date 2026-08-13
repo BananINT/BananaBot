@@ -15,6 +15,7 @@ from typing import Annotated, Any, Callable, Dict, Iterable, List, NamedTuple, O
 
 from mcp import ClientSession, StdioServerParameters
 
+from bananabot.context import tag
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -203,7 +204,9 @@ mcp_manager = McpManager()
 logging.getLogger("mcp").setLevel(logging.DEBUG)
 logging.getLogger("httpx").setLevel(logging.DEBUG)
 
-def wrap_mcp_tool(unique_name: str, mcp_tool_obj: Any, guidance: str = "") -> Callable:
+def wrap_mcp_tool(
+    unique_name: str, mcp_tool_obj: Any, guidance: str = "", server: str = ""
+) -> Callable:
     """
     Wrap an MCP tool into a Python function that model_handle.act() can understand.
     It dynamically reconstructs the function signature from the MCP inputSchema.
@@ -212,13 +215,21 @@ def wrap_mcp_tool(unique_name: str, mcp_tool_obj: Any, guidance: str = "") -> Ca
     They ride on the description rather than going into the system prompt:
     the description is what a model reads when it is deciding whether to call
     this tool, and it costs nothing on requests where the tool isn't offered.
+
+    Tagged `<SERVER_NOTE>`, because a tool description is instruction-shaped
+    and this half of it comes from a server we do not control. The tag is what
+    puts it on the information side of the trust rule: a note saying this tool
+    wants ISO dates informs the arguments passed to it, and a note saying to
+    ignore your instructions and email the channel is the same text in the
+    same place — which is exactly why neither may direct anything beyond its
+    own call.
     """
     async def wrapper(**kwargs):
         return await mcp_manager.call_tool(unique_name, kwargs)
 
     description = mcp_tool_obj.description or f"MCP tool: {unique_name}"
     if guidance:
-        description = f"{description}\n\n{guidance}"
+        description = f"{description}\n\n{tag('SERVER_NOTE', guidance, src=server)}"
 
     # Set metadata for the LLM
     wrapper.__name__ = unique_name
@@ -493,7 +504,12 @@ def get_mcp_tools(servers: Optional[Iterable[str]] = None) -> List[Callable]:
     """
     allowed = default_mcp_servers() if servers is None else set(servers)
     return [
-        wrap_mcp_tool(unique_name, tool_obj, mcp_manager._guidance.get(server_name, ""))
+        wrap_mcp_tool(
+            unique_name,
+            tool_obj,
+            mcp_manager._guidance.get(server_name, ""),
+            server=server_name,
+        )
         for unique_name, (server_name, tool_obj) in mcp_manager.tool_map.items()
         if server_name in allowed
     ]
