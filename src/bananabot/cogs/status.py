@@ -10,7 +10,10 @@ from discord.ext import commands
 
 from bananabot.engines import engine
 from bananabot.generation import list_available_models, list_loaded_models
+from bananabot.log import get_logger
 from bananabot.model_state import get_active_model, get_vision_capable_models
+
+log = get_logger(__name__)
 
 
 class StatusCog(commands.Cog):
@@ -96,6 +99,24 @@ class StatusCog(commands.Cog):
                 inline=False
             )
             
+        # The image slot, only where there is one. A line saying "no image
+        # model" on a backend that could never have had one is noise.
+        if engine.supports_image_generation():
+            try:
+                image_model = await engine.loaded_image_model(None)
+            except Exception as exc:
+                log.debug(f"Could not read the image slot: {exc}")
+                image_model = None
+            embed.add_field(
+                name="🎨 Image Model",
+                value=(
+                    f"✅ `{image_model}`"
+                    if image_model
+                    else "Not loaded — loads on first use, or `/admin load-image`"
+                ),
+                inline=False,
+            )
+
         embed.set_footer(text="BananaBot · /help")
         await interaction.followup.send(embed=embed, ephemeral=True)
 

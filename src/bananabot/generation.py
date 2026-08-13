@@ -140,6 +140,7 @@ async def run_managed_request(
         pick_thinking_act,
     )
     from bananabot.live_view import CHUNK_LIMIT, LiveView
+    from bananabot.tools.image_tools import start_collecting, take_pending
     from bananabot.tools.knowledge_tools import DEFAULT_ATTRIBUTION, attribution
 
     is_interaction = isinstance(target, discord.Interaction)
@@ -148,6 +149,10 @@ async def run_managed_request(
     requester_name = target.user.display_name if is_interaction else target.author.display_name
     bot_name = bot.user.display_name if bot.user else DEFAULT_ATTRIBUTION
     channel = target.channel
+
+    # Fresh per request, and before any tool can run: generate_image drops
+    # its bytes here and this function attaches them to the reply.
+    start_collecting()
 
     # Checked here, before any of the streaming machinery is set up, so that
     # "nothing is loaded" is one ephemeral line rather than a failed
@@ -333,6 +338,19 @@ async def run_managed_request(
 
             footer = get_message_footer(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
 
+            # Anything generate_image produced during the tool rounds. Queued
+            # rather than sent: finalize() is the one point where the reply
+            # has stopped growing and a message can carry an attachment
+            # without being edited again straight after.
+            for image in take_pending():
+                if live:
+                    live.attach(image.filename, image.data)
+                else:
+                    log.warning(
+                        f"Generated an image for '{image.prompt[:40]}' but this "
+                        "request renders without a LiveView; it can't be attached."
+                    )
+
             async with send_lock:
                 sent_messages = await live.finalize(footer=footer, extra_blocks=extra_blocks) if live else []
 
@@ -412,12 +430,17 @@ async def resolve_model(client: Optional[Any] = None) -> Optional[str]:
 
     `model_state` is consulted first because `/admin load` has already put
     the answer there; the query is for the case where the bot started against
-    a backend that was already serving something. None means nothing is
-    loaded, which is a real answer — the caller says so rather than picking.
+    a backend that was already serving something.
+
+    With the slot genuinely empty, the first model the backend lists is
+    loaded. That is a fallback, not a choice: there is nothing to choose
+    between when nothing is running, and the alternative is a bot that
+    answers nothing until an admin notices. It mirrors what the image slot
+    does in tools.image_tools, deliberately — one rule for both.
 
     Backends where nothing is ever "loaded" (a hosted API, a plain
-    OpenAI-compatible server) report everything they serve as loaded, so this
-    resolves for them too.
+    OpenAI-compatible server) report everything they serve as loaded, so the
+    first branch answers for them and nothing is ever loaded on their behalf.
     """
     from bananabot.engines import engine
     from bananabot.model_state import get_active_model, set_active_model
@@ -427,10 +450,24 @@ async def resolve_model(client: Optional[Any] = None) -> Optional[str]:
         return active
 
     loaded = await engine.list_loaded_models(client)
-    model = loaded[0] if loaded else None
-    if model:
-        set_active_model(model)
-        log.info(f"No active model tracked; the backend has '{model}' loaded.")
+    if loaded:
+        set_active_model(loaded[0])
+        log.info(f"No active model tracked; the backend has '{loaded[0]}' loaded.")
+        return loaded[0]
+
+    available = await engine.list_available_models(client)
+    if not available:
+        return None
+
+    model = available[0]
+    try:
+        await engine.load_model(client, model)
+    except Exception as exc:
+        # Report the id anyway: on a backend with no real load step the call
+        # is a formality, and generating against it will work regardless.
+        log.warning(f"Could not load '{model}': {exc}")
+    set_active_model(model)
+    log.info(f"Nothing loaded; loaded '{model}' to answer with.")
     return model
 
 

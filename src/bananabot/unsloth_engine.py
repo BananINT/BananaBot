@@ -52,6 +52,19 @@ log = get_logger(__name__)
 LOAD_TIMEOUT_SECONDS = 900.0
 ADMIN_TIMEOUT_SECONDS = 30.0
 
+# Text-to-image families, for telling a diffusion checkpoint from an LLM in a
+# catalog that doesn't distinguish them. Kept in step with the families
+# Unsloth keys its own sampler defaults off, plus the Stable Diffusion names
+# it can load but has no default entry for.
+_IMAGE_FAMILIES = (
+    "flux.1", "flux.2", "flux-1", "flux-2", "z-image", "qwen-image",
+    "stable-diffusion", "sdxl", "sd3", "sd-3", "playground-v", "kandinsky",
+)
+
+
+def _looks_like_image_model(model_id: str) -> bool:
+    return any(family in model_id.lower() for family in _IMAGE_FAMILIES)
+
 
 class _CancelHandle:
     """What /ftg cancels for an Unsloth generation.
@@ -200,6 +213,55 @@ class UnslothEngine(OpenAIEngine):
         # None means "really unloaded" — no caveat for the admin to read,
         # unlike the generic OpenAI-compatible path.
         return None
+
+    # ── Image models ──────────────────────────────────────────────────────
+    #
+    # A slot of its own, with its own endpoints — `POST /api/inference/images/
+    # {load,unload}` and `GET /api/inference/images/status`. Only the
+    # generation call (`/v1/images/generations`, inherited from OpenAIEngine)
+    # is mounted under /v1 as well; these three are studio-only, same as
+    # /cancel.
+
+    async def loaded_image_model(self, client: Any) -> Optional[str]:
+        try:
+            status = await self._request("GET", f"{self._studio_root}/images/status")
+        except Exception as exc:
+            log.debug(f"Could not read the Unsloth image slot: {exc}")
+            return None
+        if not (status or {}).get("loaded"):
+            return None
+        return (status or {}).get("repo_id")
+
+    async def list_image_models(self, client: Any) -> list[str]:
+        """Image models in the catalog, picked out by family name.
+
+        Unsloth has no "list me the diffusion checkpoints" endpoint — the
+        catalog is one list and the diffusion slot is a different subsystem
+        from the LLM one, so nothing in an entry says which it belongs to.
+        Matching on the family names Unsloth itself keys its generation
+        defaults off (diffusion_families.default_generation_params) is the
+        available signal; `IMAGE_MODELS` overrides it where a checkpoint is
+        named something else entirely.
+        """
+        if config.image_models:
+            return sorted(config.image_models)
+        return [
+            mid
+            for entry in await self._catalog()
+            if (mid := entry.get("id")) and _looks_like_image_model(mid)
+        ]
+
+    async def load_image_model(self, client: Any, model: str) -> None:
+        await self._request(
+            "POST",
+            f"{self._studio_root}/images/load",
+            json={"model_path": model},
+            timeout=LOAD_TIMEOUT_SECONDS,
+        )
+        log.info(f"Unsloth loaded image model '{model}'.")
+
+    async def unload_image_model(self, client: Any) -> None:
+        await self._request("POST", f"{self._studio_root}/images/unload")
 
     async def cancel_run(self, cancel_id: str) -> int:
         """Stop one in-flight generation server-side. Returns how many it hit."""

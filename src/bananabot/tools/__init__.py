@@ -8,6 +8,7 @@ from .math_tools import TOOLS as MATH_TOOLS
 from .time_tools import get_current_time
 from .web_tools import web_search, fetch_webpage
 from .funny_tools import FUNNY_TOOLS
+from .image_tools import generate_image
 from .knowledge_tools import recall, remember
 from bananabot.mcp_client import get_mcp_tools
 
@@ -25,10 +26,15 @@ ALL_TOOLS: list[Callable] = [
     get_current_time,
     web_search,
     fetch_webpage,
+    generate_image,
+    # The funny tools are part of the standing set, not a mode. They used to
+    # be gated behind /ask chaos_tools, which also switched the bot's
+    # personality — the personality was the reason nobody turned it on, and
+    # the tools are harmless on their own.
+    *FUNNY_TOOLS,
 ]
 
 def get_all_tools(
-    include_funny: bool = False,
     include_mcp: bool = True,
     mcp_servers: Iterable[str] | None = None,
 ) -> list[Callable]:
@@ -39,8 +45,8 @@ def get_all_tools(
     which is what the paths with no parameters to carry a choice (@mention,
     DM, reactions) always get. `include_mcp` is for callers that want the
     built-ins alone regardless.
+
+    There is no `include_funny` any more: the funny tools are in ALL_TOOLS
+    like everything else.
     """
-    base = ALL_TOOLS + (get_mcp_tools(mcp_servers) if include_mcp else [])
-    if include_funny:
-        return base + FUNNY_TOOLS
-    return base
+    return ALL_TOOLS + (get_mcp_tools(mcp_servers) if include_mcp else [])

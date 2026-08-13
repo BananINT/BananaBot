@@ -40,13 +40,22 @@ from bananabot.unsloth_engine import UnslothEngine  # noqa: E402
 class _FakeEngine:
     """Counts how often it's asked, so caching can be asserted on."""
 
-    def __init__(self, loaded: list[str]) -> None:
+    def __init__(self, loaded: list[str], available: list[str] | None = None) -> None:
         self.loaded = loaded
+        self.available = available if available is not None else list(loaded)
         self.calls = 0
+        self.loads: list[str] = []
 
     async def list_loaded_models(self, client) -> list[str]:
         self.calls += 1
         return list(self.loaded)
+
+    async def list_available_models(self, client) -> list[str]:
+        return list(self.available)
+
+    async def load_model(self, client, model: str) -> None:
+        self.loads.append(model)
+        self.loaded = [model]
 
 
 @pytest.fixture
@@ -63,13 +72,50 @@ async def test_uses_what_the_backend_has_loaded(engine) -> None:
     assert model_state.get_active_model() == "gemma-4-26b-it"
 
 
-async def test_nothing_loaded_resolves_to_nothing(engine) -> None:
-    """No fallback to the available list. On LM Studio and Unsloth that would
-    load a model no admin asked for; everywhere it would answer as something
-    the operator didn't choose. The caller reports it instead."""
+async def test_nothing_loaded_loads_the_first_available(engine) -> None:
+    """An empty slot is the one case where the bot loads something itself.
+    There is nothing to choose between when nothing is running, and the
+    alternative is a channel that gets no answers until an admin notices."""
     engine.loaded = []
+    engine.available = ["gemma-4-26b-it", "qwen3-8b"]
+
+    assert await generation.resolve_model(None) == "gemma-4-26b-it"
+    assert engine.loads == ["gemma-4-26b-it"]
+    assert model_state.get_active_model() == "gemma-4-26b-it"
+
+
+async def test_loaded_model_is_never_displaced_by_the_catalog(engine) -> None:
+    """The fallback is for an empty slot only. With something resident it must
+    not load the first catalog entry over the top of it."""
+    engine.loaded = ["qwen3-8b"]
+    engine.available = ["gemma-4-26b-it", "qwen3-8b"]
+
+    assert await generation.resolve_model(None) == "qwen3-8b"
+    assert engine.loads == []
+
+
+async def test_nothing_loaded_and_nothing_to_load(engine) -> None:
+    """A backend serving nothing at all. The caller reports it rather than
+    the resolver inventing a model id."""
+    engine.loaded = []
+    engine.available = []
     assert await generation.resolve_model(None) is None
     assert model_state.get_active_model() is None
+
+
+async def test_a_failed_load_still_yields_the_model_id(engine) -> None:
+    """On a backend with no real load step the call is a formality, and
+    generating against the id works anyway — so a raising load_model must not
+    take the whole request down with it."""
+
+    async def _boom(client, model):
+        raise RuntimeError("no such endpoint")
+
+    engine.loaded = []
+    engine.available = ["gemma-4-26b-it"]
+    engine.load_model = _boom
+
+    assert await generation.resolve_model(None) == "gemma-4-26b-it"
 
 
 async def test_admin_load_is_authoritative_and_costs_no_round_trip(engine) -> None:

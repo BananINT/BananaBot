@@ -131,6 +131,12 @@ class Config:
     # the bot can't tell a vision model from a text one and an image request
     # is sent to whatever is loaded (see engines.discover_vision_models).
     vision_models: set[str]
+    # Text-to-image checkpoints, for the generate_image tool to load when the
+    # backend's image slot is empty. Only needed when name detection can't
+    # find them (unsloth_engine._IMAGE_FAMILIES): the catalog is one flat
+    # list, and nothing in an entry says whether it's an LLM or a diffusion
+    # checkpoint. Set, this wins outright — first entry is the one loaded.
+    image_models: set[str]
 
     # ── Prompts ───────────────────────────────────────────────────────────
     system_prompt: str
@@ -266,6 +272,7 @@ def load_config() -> Config:
         rag_db_path=_get("RAG_DB_PATH", "data/rag/knowledge.db"),
         context_length=_get_int("CONTEXT_LENGTH", 32 * 1024),
         vision_models=_get_set("VISION_MODELS"),
+        image_models=_get_set("IMAGE_MODELS"),
         stream_idle_timeout_seconds=_get_int("STREAM_IDLE_TIMEOUT_SECONDS", 60),
         tool_timeout_seconds=_get_int("TOOL_TIMEOUT_SECONDS", 30),
         max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),

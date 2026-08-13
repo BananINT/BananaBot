@@ -98,7 +98,10 @@ class LiveView:
         self._file_written = 0
         self._file_count = 0
 
-        self._files: list[tuple[str, str]] = []  # (filename, content), in order
+        # (filename, bytes), in order. Bytes rather than text because these
+        # are no longer only code snippets — a generated image arrives here
+        # too, and it has no encoding to speak of.
+        self._files: list[tuple[str, bytes]] = []
 
     # ── Public API ────────────────────────────────────────────────────────
 
@@ -109,6 +112,18 @@ class LiveView:
     @property
     def started(self) -> bool:
         return any(p.message is not None for p in self._pages)
+
+    def attach(self, filename: str, data: bytes) -> None:
+        """Queue a file to go out with the finished reply.
+
+        For content the harness produced rather than the model — a generated
+        image, so far. Nothing is sent until `finalize()`: attaching mid-stream
+        would mean editing the same message again for every later token, and
+        the reply is still growing. Unlike a squeezed snippet, there is no
+        `filename` mention in the text to place it against, so it lands on the
+        last page, which is where the reply ends up talking about it.
+        """
+        self._files.append((filename, data))
 
     async def feed(self, full_reply: str) -> None:
         """Ingest the accumulated reply so far and refresh the live view."""
@@ -289,7 +304,9 @@ class LiveView:
         if self._squeezed and self._code_file is not None:
             if len(content) > self._file_written:
                 self._code_file.write(content[self._file_written:])
-            self._files.append((self._code_filename, self._code_file.getvalue()))
+            self._files.append(
+                (self._code_filename, self._code_file.getvalue().encode("utf-8"))
+            )
             # Placement was decided at squeeze time; the summary belongs to
             # whichever page was current then, which is still the last one.
             page.text += self._squeeze_line()
@@ -416,21 +433,21 @@ class LiveView:
         if not self._files:
             return
 
-        by_page: dict[int, list[tuple[str, str]]] = {}
-        for filename, content in self._files:
+        by_page: dict[int, list[tuple[str, bytes]]] = {}
+        for filename, _data in self._files:
             marker = f"`{filename}`"
             target = next(
                 (i for i, p in enumerate(self._pages) if marker in p.text),
                 len(self._pages) - 1,
             )
-            by_page.setdefault(target, []).append((filename, content))
+            by_page.setdefault(target, []).append((filename, _data))
 
-        def _build(pairs: list[tuple[str, str]]) -> list[discord.File]:
+        def _build(pairs: list[tuple[str, bytes]]) -> list[discord.File]:
             # A discord.File's buffer is consumed by the request it's sent
             # with, so each attempt needs freshly built objects.
             return [
-                discord.File(io.BytesIO(content.encode("utf-8")), filename=filename)
-                for filename, content in pairs
+                discord.File(io.BytesIO(data), filename=filename)
+                for filename, data in pairs
             ]
 
         for idx, pairs in by_page.items():

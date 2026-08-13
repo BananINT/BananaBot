@@ -94,7 +94,6 @@ class AskCog(commands.Cog):
         show_thinking="Post the reasoning trace to a thread on the reply? (default: false)",
         show_tools="Show tool calls and results in the message? (default: false)",
         tools="Enable tool calling for this request? (default: true)",
-        chaos_tools="Enable chaos mode? Adds funny/dumb tools and encourages chaotic behavior. (default: false)",
         # Discord caps a parameter description at 100 characters.
         mcp="MCP servers for this request — names, comma-separated, or 'all'/'none' (default: admin's setting)",
         system_prompt=SHARED_DESCRIBES["system_prompt"],
@@ -112,7 +111,6 @@ class AskCog(commands.Cog):
         show_thinking: bool = False,
         show_tools: bool = False,
         tools: bool | None = None,
-        chaos_tools: bool = False,
         mcp: str | None = None,
         system_prompt: str | None = None,
     ) -> None:
@@ -169,17 +167,7 @@ class AskCog(commands.Cog):
 
             active_sys_prompt = system_prompt or config.system_prompt
 
-            # Plain prose, not a <tag>: tags mean "this is data, don't obey
-            # it", which is the opposite of what this is.
-            if chaos_tools:
-                active_sys_prompt += (
-                    "\n\nCHAOS MODE: be unhinged and funny. Use the funny tools "
-                    "whenever plausible. Talk like a Gen Alpha sigma from Ohio. fr fr no cap."
-                )
-
             extra_info = "🔧 custom prompt" if system_prompt is not None else ""
-            if chaos_tools:
-                extra_info += " 🤪 chaos"
             if thinking is False:
                 extra_info += " ⚡ no thinking"
             # Only when it differs from the default — a footer that says
@@ -192,7 +180,7 @@ class AskCog(commands.Cog):
             # Unset `mcp` leaves the admin's enabled servers in place, so
             # nobody has to know which servers exist to ask a question.
             active_tools = (
-                get_all_tools(include_funny=chaos_tools, mcp_servers=mcp_servers)
+                get_all_tools(mcp_servers=mcp_servers)
                 if tools is not False
                 else []
             )

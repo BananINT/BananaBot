@@ -59,6 +59,13 @@ async def run_tool(
     if tool is None:
         return f"Tool {name} not found."
 
+    # TOOL_TIMEOUT_SECONDS is sized for a web fetch, which is what nearly
+    # every tool is. A tool that is honestly slower says so by carrying
+    # `__tool_timeout__` (generate_image: a diffusion render is minutes, not
+    # seconds), and raising the global budget to suit it would leave every
+    # hung web request holding its channel for just as long.
+    if timeout is None:
+        timeout = getattr(tool, "__tool_timeout__", None)
     budget = float(config.tool_timeout_seconds if timeout is None else timeout)
     started = time.monotonic()
 

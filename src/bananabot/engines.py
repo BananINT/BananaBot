@@ -56,6 +56,15 @@ MAX_ATTEMPTS = 3
 INITIAL_BACKOFF_SECONDS = 1.0
 
 
+class ImageModelNotLoaded(RuntimeError):
+    """The backend can generate images but has nothing in its image slot.
+
+    Distinct from a generation failure because it is the one image error with
+    an obvious remedy — load a model and try again — which is what
+    `tools.image_tools` does with it.
+    """
+
+
 class GenerationResult(NamedTuple):
     """What a completed generation reports back to generation.py.
 
@@ -361,6 +370,39 @@ class InferenceEngine(abc.ABC):
                 "No vision-capable models identified. Image requests will go to "
                 "the active model as-is — set VISION_MODELS if it can't see them."
             )
+
+    # ── Image generation ──────────────────────────────────────────────────
+    #
+    # Optional, and separate from everything above: a backend that generates
+    # images keeps them in their own model slot, loaded and unloaded
+    # independently of the LLM. Unsupported by default so the `generate_image`
+    # tool can ask rather than the tool registry having to know which engine
+    # is configured.
+
+    def supports_image_generation(self) -> bool:
+        return False
+
+    async def generate_image(self, client: Any, prompt: str, size: str) -> bytes:
+        """Render `prompt` and return the image bytes (PNG).
+
+        Raises `ImageModelNotLoaded` when the backend has no image model in
+        its slot, which the caller may answer by loading one and retrying.
+        """
+        raise NotImplementedError(f"{self.describe()} cannot generate images.")
+
+    async def list_image_models(self, client: Any) -> list[str]:
+        """Image models this backend could load. Empty when it can't say."""
+        return []
+
+    async def loaded_image_model(self, client: Any) -> Optional[str]:
+        """Whatever is in the image slot, or None."""
+        return None
+
+    async def load_image_model(self, client: Any, model: str) -> None:
+        raise NotImplementedError(f"{self.describe()} cannot load image models.")
+
+    async def unload_image_model(self, client: Any) -> None:
+        raise NotImplementedError(f"{self.describe()} cannot unload image models.")
 
     @abc.abstractmethod
     async def load_model(self, client: Any, model: str) -> None:

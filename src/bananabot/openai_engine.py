@@ -41,6 +41,35 @@ log = get_logger(__name__)
 # before it has to answer with what it has.
 MAX_TOOL_ROUNDS = 5
 
+# Diffusion is slow, and slower still on the first call after a load. Well
+# past config.tool_timeout_seconds, which is sized for a web fetch — the tool
+# passes this as its own budget rather than inheriting that one.
+IMAGE_TIMEOUT_SECONDS = 300.0
+
+
+def _error_detail(response: Any) -> str:
+    """The human-readable half of an error body, whichever shape it took.
+
+    FastAPI backends (Unsloth) use `{"detail": ...}`, OpenAI uses
+    `{"error": {"message": ...}}`, and a proxy in between may send neither.
+    """
+    try:
+        body = response.json()
+    except Exception:
+        return (response.text or "").strip()[:300]
+    if isinstance(body, dict):
+        detail = body.get("detail")
+        if isinstance(detail, str):
+            return detail
+        if isinstance(detail, dict) and isinstance(detail.get("message"), str):
+            return detail["message"]
+        error = body.get("error")
+        if isinstance(error, dict) and isinstance(error.get("message"), str):
+            return error["message"]
+        if isinstance(error, str):
+            return error
+    return str(body)[:300]
+
 
 # ── Tool schema conversion ────────────────────────────────────────────────────
 
@@ -284,6 +313,59 @@ class OpenAIEngine(InferenceEngine):
     async def refresh_model_capabilities(self, client: Any) -> None:
         await super().refresh_model_capabilities(client)
         await self._suggest_unsloth_engine()
+
+    # ── Image generation ──────────────────────────────────────────────────
+
+    def supports_image_generation(self) -> bool:
+        # `POST /v1/images/generations` is part of the OpenAI spec, so this
+        # covers OpenAI itself and every local server that implements it
+        # (Unsloth among them). A server that doesn't will 404, which reaches
+        # the model as a tool error like any other.
+        return True
+
+    async def generate_image(self, client: Any, prompt: str, size: str) -> bytes:
+        """One image, as raw bytes.
+
+        `b64_json` rather than the default `url`: a local backend hands back
+        a URL into its own gallery, signed and reachable only from wherever
+        the bot is running — Discord could not fetch it to render it, and it
+        would rot as soon as the gallery was cleared. Bytes we can upload.
+        """
+        import base64
+
+        payload = await self._image_request(
+            client, {"prompt": prompt, "size": size, "n": 1, "response_format": "b64_json"}
+        )
+        data = (payload or {}).get("data") or []
+        b64 = data[0].get("b64_json") if data and isinstance(data[0], dict) else None
+        if not b64:
+            raise RuntimeError("The image endpoint returned no image.")
+        return base64.b64decode(b64)
+
+    async def _image_request(self, client: Any, body: dict[str, Any]) -> dict:
+        """POST to /v1/images/generations, mapping "nothing loaded" to a
+        typed error. Raw httpx rather than the OpenAI SDK: the SDK's images
+        client insists on its own model/param vocabulary, and local backends
+        take neither."""
+        import httpx
+
+        from bananabot.engines import ImageModelNotLoaded
+
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(IMAGE_TIMEOUT_SECONDS, connect=10.0),
+            headers={"Authorization": f"Bearer {config.inference_api_key}"},
+        ) as http:
+            response = await http.post(
+                f"{config.inference_base_url}/images/generations", json=body
+            )
+
+        if response.status_code == 503:
+            raise ImageModelNotLoaded(_error_detail(response) or "No image model loaded.")
+        if response.status_code >= 400:
+            raise RuntimeError(
+                _error_detail(response) or f"Image generation failed ({response.status_code})."
+            )
+        return response.json()
 
     async def _suggest_unsloth_engine(self) -> None:
         """Notice a backend that is really Unsloth Studio.

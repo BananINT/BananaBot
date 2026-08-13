@@ -67,6 +67,61 @@ class AdminCog(commands.Cog):
             log.error(f"Model unload failed: {exc}")
             await interaction.followup.send(f"⚠️ Failed to unload: {exc}", ephemeral=True)
 
+    # ── Image models ─────────────────────────────────────────────────────
+    #
+    # A separate slot from the LLM, on backends that have one at all, so it
+    # gets its own pair rather than a flag on the ones above: loading an
+    # image model must not imply unloading the model that's answering.
+    # `generate_image` loads one by itself when the slot is empty, so these
+    # are for choosing *which*, and for freeing the VRAM again afterwards.
+
+    @admin.command(name="load-image", description="[Admin] Load a text-to-image model")
+    @app_commands.describe(model="Image model identifier to load")
+    async def load_image(self, interaction: discord.Interaction, model: str) -> None:
+        if not is_admin(interaction.user.id):
+            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+
+        if not engine.supports_image_generation():
+            await interaction.followup.send(
+                f"⚠️ {engine.describe()} can't generate images.", ephemeral=True
+            )
+            return
+
+        try:
+            await engine.load_image_model(self.bot.client, model)
+            log.info(f"🤖 Admin {interaction.user} loaded image model: {model}")
+            await interaction.followup.send(f"✅ Loaded image model `{model}`.", ephemeral=True)
+        except Exception as exc:
+            log.error(f"Image model load failed: {exc}")
+            await interaction.followup.send(
+                f"⚠️ Failed to load `{model}`: {exc}", ephemeral=True
+            )
+
+    @admin.command(name="unload-image", description="[Admin] Unload the image model")
+    async def unload_image(self, interaction: discord.Interaction) -> None:
+        if not is_admin(interaction.user.id):
+            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+
+        try:
+            active = await engine.loaded_image_model(self.bot.client)
+            if not active:
+                await interaction.followup.send("No image model is loaded.", ephemeral=True)
+                return
+            await engine.unload_image_model(self.bot.client)
+            log.info(f"🤖 Admin {interaction.user} unloaded image model: {active}")
+            await interaction.followup.send(f"✅ Unloaded `{active}`.", ephemeral=True)
+        except NotImplementedError:
+            await interaction.followup.send(
+                f"⚠️ {engine.describe()} can't unload image models.", ephemeral=True
+            )
+        except Exception as exc:
+            log.error(f"Image model unload failed: {exc}")
+            await interaction.followup.send(f"⚠️ Failed to unload: {exc}", ephemeral=True)
+
     # ── MCP servers ──────────────────────────────────────────────────────
     #
     # These set the *default* for every request, so a server whose tools are
@@ -176,6 +231,26 @@ class AdminCog(commands.Cog):
         return [
             app_commands.Choice(name=m, value=m)
             for m in available if current.lower() in m.lower()
+        ][:25]
+
+    @load_image.autocomplete("model")
+    async def image_model_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        """Suggestions only. The list is name-matched out of a catalog that
+        doesn't mark which entries are diffusion checkpoints, so an image
+        model under an unusual name won't appear here — typing it still
+        works, and IMAGE_MODELS makes it show up next time."""
+        if not is_admin(interaction.user.id):
+            return []
+        try:
+            candidates = await engine.list_image_models(None)
+        except Exception as exc:
+            log.debug(f"Could not list image models: {exc}")
+            return []
+        return [
+            app_commands.Choice(name=m, value=m)
+            for m in candidates if current.lower() in m.lower()
         ][:25]
 
 
