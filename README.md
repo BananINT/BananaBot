@@ -42,10 +42,10 @@ knows there was a file rather than inventing what was in it.
 - A running inference backend — either [LM Studio](https://lmstudio.ai) with
   **Local Server** enabled, or any OpenAI-compatible server — with at least
   one model available
-- Optional, for attachments: **ffmpeg** (video — the `ffmpeg` binary alone,
-  ffprobe is not used) and **tesseract** (OCR of images, when the answering
-  model can't see). Missing either is not an error — the file is named in the
-  prompt and reported as unread.
+- Optional, for attachments: **tesseract**, for OCR of images the answering
+  model can't see. Missing it is not an error — the file is named in the
+  prompt and reported as unread. Video needs no system package: frames are
+  decoded in-process by PyAV, which `uv sync` installs with everything else.
 
 ## Setup
 

@@ -9,19 +9,17 @@ cap, the shared HTTP session, and the "we don't understand this file" case
 are each written down once instead of once per format.
 
 Handlers only ever see bytes — nothing below the dispatch knows about HTTP or
-about Discord. Parsing that burns CPU (OCR, PDF text extraction) runs in a
-worker thread: it used to run inline on the event loop, where one scanned
-page stalled every channel rather than just the one waiting on it. Video goes
-out to ffmpeg, which is a subprocess and so already off the loop.
+about Discord. Parsing that burns CPU (OCR, PDF text extraction, video
+decoding) runs in a worker thread: it used to run inline on the event loop,
+where one scanned page stalled every channel rather than just the one waiting
+on it.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
 import io
-import os
 import re
-import tempfile
 from typing import Awaitable, Callable, Sequence
 
 import aiohttp
@@ -149,114 +147,130 @@ VIDEO_FRAMES = 5
 # there are VIDEO_FRAMES of them per video.
 FRAME_LONG_EDGE = 1024
 
-# Per ffmpeg call. A malformed container can otherwise hold the channel's
-# generation lock for as long as it likes.
-FFMPEG_TIMEOUT_SECONDS = 20.0
+# Frames to decode past a seek before giving up on a still. A seek lands on
+# the keyframe at or before the wanted moment and the still is decoded forward
+# from there — a handful of frames, or up to a keyframe interval of them. A
+# file whose index lies turns that into a scan of the whole video, which is
+# what this bounds. It is the in-process replacement for the wall clock the
+# ffmpeg subprocess used to be given: the work per still is now limited by
+# construction, since there is no process left to kill when it overruns.
+MAX_DECODED_FRAMES = 500
+
+# Matroska's per-stream `DURATION` tag: `00:01:07.008000000`.
+_TAGGED_DURATION = re.compile(r"(\d+):(\d\d):(\d\d(?:\.\d+)?)")
 
 
-async def _spawn(*args: str) -> tuple[int, bytes, bytes]:
-    """One ffmpeg call, killed if it hangs. (returncode, stdout, stderr).
+def _duration_of(container, stream) -> float:
+    """A video's length in seconds, from whichever of three places has it.
 
-    Hands the exit status back rather than judging it, because one of this
-    module's two ffmpeg calls is *expected* to fail — see _video_duration.
+    The container's own duration is the one to want; a WebM straight off a
+    phone, or any Matroska written somewhere unseekable, often has none,
+    because the muxer never got to go back and fill it in. Then the video
+    stream's, then the `DURATION` tag Matroska writes into each stream's
+    metadata — and the *video* stream's tag, never the audio's, which commonly
+    runs a few ms longer and would put the last still past the final frame.
     """
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            *args,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-        )
-    except FileNotFoundError:
-        raise AttachmentError(
-            f"{args[0]} isn't installed on the bot's host, so the video was "
-            "not read"
-        )
+    import av
 
-    try:
-        stdout, stderr = await asyncio.wait_for(
-            proc.communicate(), timeout=FFMPEG_TIMEOUT_SECONDS
-        )
-    except asyncio.TimeoutError:
-        proc.kill()
-        await proc.wait()
-        raise AttachmentError(
-            f"reading the video took longer than {FFMPEG_TIMEOUT_SECONDS:.0f}s, "
-            "so it was given up on"
-        )
-    return proc.returncode, stdout, stderr
-
-
-def _diagnosis(stderr: bytes) -> str:
-    """ffmpeg's complaint, which is the last line of a great deal of banner."""
-    lines = (stderr or b"").decode("utf-8", "replace").strip().splitlines()
-    return lines[-1].strip() if lines else "no output"
-
-
-async def _run(*args: str) -> bytes:
-    """One ffmpeg call that has to succeed. stdout."""
-    code, stdout, stderr = await _spawn(*args)
-    if code != 0:
-        raise AttachmentError(f"the video could not be read ({_diagnosis(stderr)})")
-    return stdout
-
-
-# `Duration: 00:00:12.34` off the container, and the `DURATION` tag Matroska
-# writes into each stream's metadata. One pattern for both: same word, same
-# format, different case. `N/A` — which is what a container with no duration
-# prints — matches neither, and so falls through to the next candidate.
-_DURATION = re.compile(r"DURATION\s*:\s*(\d+):(\d\d):(\d\d(?:\.\d+)?)", re.IGNORECASE)
-
-
-async def _video_duration(path: str) -> float:
-    """A video's length in seconds, read out of ffmpeg's own description of
-    the input.
-
-    ffprobe answers this in one clean number and used to be asked. It is a
-    separate binary, though, and hosts carrying ffmpeg without it are common
-    enough — slim images, static builds, the pip-installed ffmpeg wheels —
-    that the second dependency was losing us videos the first one could
-    already read. `-i` with no output file makes ffmpeg describe the input and
-    then refuse to run, printing the same number on the way out, so the
-    duration and the frames now come from the one binary this cannot be done
-    without. It exits non-zero saying "At least one output file must be
-    specified"; that is the expected path, and the exit status is ignored.
-
-    Takes the container's duration first and a stream's second, in the order
-    ffmpeg prints them — a WebM straight off a phone often carries a length on
-    only one of the two — and the video stream's before the audio's, since
-    seeking past the last frame is what costs a still.
-    """
-    _, _, stderr = await _spawn("ffmpeg", "-nostdin", "-hide_banner", "-i", path)
-
-    for hours, minutes, seconds in _DURATION.findall(
-        stderr.decode("utf-8", "replace")
+    for seconds in (
+        (container.duration or 0) / av.time_base,
+        float((stream.duration or 0) * (stream.time_base or 0)),
+        _tagged_seconds(stream.metadata.get("DURATION")),
     ):
-        found = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
-        if found > 0:
-            return found
-    raise AttachmentError(
-        f"the video's duration could not be read ({_diagnosis(stderr)})"
-    )
+        if seconds > 0:
+            return seconds
+    raise AttachmentError("the video's duration could not be read")
 
 
-async def _frame_at(path: str, offset: float) -> bytes:
-    """One still, as PNG bytes.
+def _tagged_seconds(tag: str | None) -> float:
+    match = _TAGGED_DURATION.match((tag or "").strip())
+    if not match:
+        return 0.0
+    hours, minutes, seconds = match.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
 
-    `-ss` before `-i` seeks the input rather than decoding up to the
-    timestamp and throwing the result away, which is the difference between
-    five cheap calls and five that each decode the whole file.
+
+def _still_at(container, stream, when: float) -> tuple[float, bytes] | None:
+    """The first frame at or after `when`, as (its own moment, PNG bytes).
+
+    Seeking is what keeps this cheap: it jumps to the nearest keyframe before
+    the target instead of decoding the file from the top five times over.
+    Because that lands *early*, frames are then decoded and dropped until one
+    is at the target — and it is that frame's own timestamp that comes back,
+    not the one asked for, so the name on the still says where the still is.
+
+    None when nothing is there: a container whose header overstates its length
+    by a frame shouldn't cost the four stills that did decode.
     """
-    return await _run(
-        "ffmpeg", "-nostdin", "-loglevel", "error",
-        "-ss", f"{offset:.3f}", "-i", path,
-        "-frames:v", "1",
-        # min() on each edge makes the box no bigger than the source, so
-        # `decrease` can only ever scale down — the plain form would blow a
-        # 240p clip up to 1024 and charge us the bytes for it.
-        "-vf", f"scale='min({FRAME_LONG_EDGE},iw)':'min({FRAME_LONG_EDGE},ih)'"
-               ":force_original_aspect_ratio=decrease",
-        "-f", "image2", "-c:v", "png", "pipe:1",
-    )
+    container.seek(int(when / stream.time_base), stream=stream)
+    for decoded, frame in enumerate(container.decode(stream)):
+        at = float(frame.pts * stream.time_base) if frame.pts is not None else when
+        # A hair of tolerance, or a frame *at* the target is missed on the
+        # float comparison and the still comes from a frame time later.
+        if at >= when - 1e-3:
+            return at, _png(frame)
+        if decoded >= MAX_DECODED_FRAMES:
+            return None
+    return None
+
+
+def _png(frame) -> bytes:
+    """A decoded frame as PNG bytes, no bigger than FRAME_LONG_EDGE.
+
+    `thumbnail` fits the image inside the box and never scales up, which is
+    the property that matters: enlarging a 240p clip to 1024 would cost real
+    bytes on the wire for pixels that were never in the video.
+    """
+    image = frame.to_image()
+    image.thumbnail((FRAME_LONG_EDGE, FRAME_LONG_EDGE))
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _sample_frames(data: bytes) -> list[tuple[float, bytes]]:
+    """VIDEO_FRAMES stills spread across a video. CPU-bound — never call
+    directly, only through asyncio.to_thread.
+
+    Decoding happens in this process, through PyAV's bundled FFmpeg
+    libraries, rather than in an ffmpeg subprocess. It is the same library
+    doing the same work, but it arrives with `pip install`, and the ffmpeg
+    binary — which the bot had no way to install for itself, and which a lot
+    of hosts don't carry — stops being something a video depends on. It also
+    means the bytes never touch disk: libav can seek around a BytesIO, so the
+    temp file the subprocess needed is gone with it.
+    """
+    try:
+        import av
+    except ImportError:
+        # Kept even though PyAV is a declared dependency: its wheels don't
+        # cover every platform (musl, armv7, the odd SBC), and on those a
+        # video should be reported unread rather than raising ImportError
+        # from inside a worker thread.
+        raise AttachmentError(
+            "video support (PyAV) isn't installed on the bot's host, so the "
+            "video was not read"
+        )
+
+    try:
+        with av.open(io.BytesIO(data)) as container:
+            stream = next(iter(container.streams.video), None)
+            if stream is None:
+                raise AttachmentError("the file holds no video to look at")
+            # Decoding is the slow part and this is already off the event
+            # loop, so let libav use as many cores as it cares to.
+            stream.thread_type = "AUTO"
+
+            duration = _duration_of(container, stream)
+            wanted = (
+                duration * (index + 0.5) / VIDEO_FRAMES
+                for index in range(VIDEO_FRAMES)
+            )
+            stills = [_still_at(container, stream, at) for at in wanted]
+    except av.FFmpegError as exc:
+        raise AttachmentError(f"the video could not be read ({exc})")
+
+    return [still for still in stills if still]
 
 
 def _timestamp(seconds: float) -> str:
@@ -376,27 +390,7 @@ async def _handle_video(
     blurred video frames is a lot of latency for a transcription that is
     mostly noise even when a frame does hold text.
     """
-    # ffmpeg seeks, so it needs a file rather than the bytes we hold.
-    suffix = os.path.splitext(attachment.filename)[1] or ".mp4"
-    fd, path = tempfile.mkstemp(suffix=suffix, prefix="bananabot-")
-    try:
-        await asyncio.to_thread(_write_and_close, fd, data)
-
-        duration = await _video_duration(path)
-        offsets = [
-            duration * (index + 0.5) / VIDEO_FRAMES for index in range(VIDEO_FRAMES)
-        ]
-        # Settle every seek before unlinking the file under them, and keep
-        # whichever ones landed: a container whose header overstates its
-        # duration by a frame shouldn't cost the four stills that did decode.
-        frames = await asyncio.gather(
-            *(_frame_at(path, at) for at in offsets), return_exceptions=True
-        )
-    finally:
-        try:
-            os.unlink(path)
-        except OSError as exc:
-            log.debug(f"Could not remove {path}: {exc}")
+    stills = await asyncio.to_thread(_sample_frames, data)
 
     blobs = [
         Blob(
@@ -405,33 +399,21 @@ async def _handle_video(
             # stay tellable apart, and so the model can see that these five
             # pictures are one thing.
             name=f"{attachment.filename} @ {_timestamp(at)}",
-            image=base64.b64encode(frame).decode("utf-8"),
+            image=base64.b64encode(png).decode("utf-8"),
         )
-        for at, frame in zip(offsets, frames)
-        if isinstance(frame, bytes) and frame
+        for at, png in stills
     ]
-    if blobs:
-        if len(blobs) < VIDEO_FRAMES:
-            log.info(
-                f"Took {len(blobs)} of {VIDEO_FRAMES} frames from "
-                f"{attachment.filename}; the rest would not decode."
-            )
-        return blobs
+    if not blobs:
+        # Say so rather than handing back an empty list, which
+        # process_attachment would report as "read, contained nothing".
+        raise AttachmentError("no frame of the video could be read")
 
-    # Nothing decoded at all, so say why rather than handing back an empty
-    # list, which process_attachment would report as "read, contained nothing".
-    failure = next((f for f in frames if isinstance(f, BaseException)), None)
-    raise AttachmentError(
-        f"no frame of the video could be read ({failure})"
-        if failure
-        else "no frame of the video could be read"
-    )
-
-
-def _write_and_close(fd: int, data: bytes) -> None:
-    """Fill the temp file mkstemp handed us. Blocking, so it runs off-loop."""
-    with os.fdopen(fd, "wb") as handle:
-        handle.write(data)
+    if len(blobs) < VIDEO_FRAMES:
+        log.info(
+            f"Took {len(blobs)} of {VIDEO_FRAMES} frames from "
+            f"{attachment.filename}; the rest would not decode."
+        )
+    return blobs
 
 
 async def _handle_pdf(attachment: discord.Attachment, data: bytes) -> list[Blob]:

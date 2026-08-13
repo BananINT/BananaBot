@@ -25,8 +25,8 @@ import asyncio
 import base64
 import io
 import os
-import shutil
-import subprocess
+import sys
+from fractions import Fraction
 
 import pytest
 from aiohttp import web
@@ -249,12 +249,6 @@ def test_a_refused_image_degrades_the_request_instead_of_failing_it() -> None:
 
 # ── Video ─────────────────────────────────────────────────────────────────────
 
-ffmpeg_only = pytest.mark.skipif(
-    shutil.which("ffmpeg") is None,
-    reason="needs ffmpeg on PATH",
-)
-
-
 class _FakeVideo:
     def __init__(self, filename: str = "clip.mp4", content_type="video/mp4") -> None:
         self.filename = filename
@@ -264,26 +258,40 @@ class _FakeVideo:
 
 
 _STEP = 25  # brightness per elapsed second, in _clip below
+_FPS = 25
 
 
-def _clip(path, seconds: int = 10) -> bytes:
+def _clip(seconds: int = 10) -> bytes:
     """A clip whose brightness *is* its timestamp: a flat frame at luma
     `floor(t) * 25`, so reading one pixel of a still says which second it was
     taken from. Nothing burnt in as text — that would need tesseract, and a
-    host with the binary but no language data reads it as blank."""
-    subprocess.run(
-        [
-            "ffmpeg", "-y", "-loglevel", "error",
-            "-f", "lavfi",
-            "-i", f"color=c=black:size=1920x1080:rate=25:duration={seconds}"
-                  ",format=gbrp"
-                  f",geq=r='floor(T)*{_STEP}':g='floor(T)*{_STEP}'"
-                  f":b='floor(T)*{_STEP}'",
-            "-pix_fmt", "yuv420p", str(path),
-        ],
-        check=True,
-    )
-    return path.read_bytes()
+    host with the binary but no language data reads it as blank.
+
+    Encoded with the same PyAV the bot decodes with, so the video tests need
+    no ffmpeg binary either — which is the point of the exercise: they now run
+    on exactly the hosts the bot itself runs on. mpeg4 rather than h264
+    because it is native to libavcodec and so is in every build, GPL-free ones
+    included.
+    """
+    import av
+    from PIL import Image
+
+    buffer = io.BytesIO()
+    with av.open(buffer, mode="w", format="mp4") as container:
+        stream = container.add_stream("mpeg4", rate=_FPS)
+        stream.width, stream.height = 1920, 1080
+        stream.pix_fmt = "yuv420p"
+
+        for index in range(seconds * _FPS):
+            luma = int(index / _FPS) * _STEP
+            frame = av.VideoFrame.from_image(
+                Image.new("RGB", (1920, 1080), (luma, luma, luma))
+            )
+            frame.pts = index
+            container.mux(stream.encode(frame))
+        container.mux(stream.encode())  # flush what the encoder still holds
+
+    return buffer.getvalue()
 
 
 def _second_of(blob) -> int:
@@ -294,14 +302,11 @@ def _second_of(blob) -> int:
     return round(img.getpixel((img.width // 2, img.height // 2)) / _STEP)
 
 
-@ffmpeg_only
-async def test_a_video_becomes_five_timestamped_stills(tmp_path) -> None:
+async def test_a_video_becomes_five_timestamped_stills() -> None:
     """Both halves of the claim: five stills, and each one holding the moment
     its name says it does. The seek is what can silently be wrong, and a
     timestamp the model quotes back is worse than none if it's off."""
-    data = _clip(tmp_path / "clip.mp4")
-
-    blobs = await attachments._handle_video(_FakeVideo(), data)
+    blobs = await attachments._handle_video(_FakeVideo(), _clip())
 
     assert len(blobs) == attachments.VIDEO_FRAMES
     assert all(blob.kind == "IMAGE" and blob.image for blob in blobs)
@@ -313,63 +318,50 @@ async def test_a_video_becomes_five_timestamped_stills(tmp_path) -> None:
     assert [_second_of(b) for b in blobs] == [1, 3, 5, 7, 9]
 
 
-@ffmpeg_only
-async def test_frames_are_scaled_down_but_never_up(tmp_path) -> None:
+async def test_frames_are_scaled_down_but_never_up() -> None:
     from PIL import Image
 
-    big = await attachments._handle_video(_FakeVideo(), _clip(tmp_path / "b.mp4"))
+    big = await attachments._handle_video(_FakeVideo(), _clip())
     raw = Image.open(io.BytesIO(base64.b64decode(big[0].image)))
     assert max(raw.size) == attachments.FRAME_LONG_EDGE  # 1920x1080 came down
     assert raw.size == (1024, 576)  # and kept its aspect ratio
 
 
-@ffmpeg_only
-async def test_reading_a_video_asks_for_nothing_but_ffmpeg(
-    tmp_path, monkeypatch
-) -> None:
-    """ffprobe ships in its own package on a good number of hosts, and the
-    frames were being lost over a number ffmpeg prints as well."""
-    real = asyncio.create_subprocess_exec
-    binaries = []
+async def test_reading_a_video_starts_no_process_at_all(monkeypatch) -> None:
+    """The whole reason PyAV is here: a video used to need an ffmpeg binary on
+    the host, which the bot had no way to install for itself."""
+    async def _no_subprocesses(*args, **kwargs):
+        raise AssertionError(f"spawned {args[0]}")
 
-    async def _record(program, *args, **kwargs):
-        binaries.append(program)
-        return await real(program, *args, **kwargs)
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _no_subprocesses)
 
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", _record)
-
-    blobs = await attachments._handle_video(_FakeVideo(), _clip(tmp_path / "c.mp4"))
+    blobs = await attachments._handle_video(_FakeVideo(), _clip())
 
     assert len(blobs) == attachments.VIDEO_FRAMES
-    assert set(binaries) == {"ffmpeg"}
 
 
-# What ffmpeg says about a WebM whose container never learnt its own length —
-# the muxer couldn't seek back to write one — but whose streams were tagged.
-_WEBM_WITHOUT_A_CONTAINER_DURATION = b"""\
-Input #0, matroska,webm, from '/tmp/clip.webm':
-  Duration: N/A, start: 0.000000, bitrate: N/A
-  Stream #0:0: Video: vp9 (Profile 0), yuv420p(tv, progressive), 320x240
-    Metadata:
-      DURATION        : 00:01:07.000000000
-  Stream #0:1: Audio: opus, 48000 Hz, mono, fltp
-    Metadata:
-      DURATION        : 00:01:07.008000000
-At least one output file must be specified
-"""
+class _FakeStream:
+    """A video stream that knows its own length only from its metadata tag,
+    as a WebM straight off a phone does."""
+
+    duration = None
+    time_base = Fraction(1, 1000)
+
+    def __init__(self, tagged: str) -> None:
+        self.metadata = {"DURATION": tagged}
 
 
-async def test_a_container_with_no_duration_falls_back_to_its_streams(
-    monkeypatch,
-) -> None:
-    """And to the *video* stream: the audio outlasts it by 8ms here, which is
-    long enough to seek the last still past the final frame."""
-    async def _canned(*args):
-        return 1, b"", _WEBM_WITHOUT_A_CONTAINER_DURATION
+def test_a_container_with_no_duration_falls_back_to_its_stream() -> None:
+    """And to the video stream's *own* tag. The audio's commonly outlasts it
+    by a few ms, which is long enough to seek the last still past the end."""
+    class _FakeContainer:
+        duration = None
 
-    monkeypatch.setattr(attachments, "_spawn", _canned)
+    length = attachments._duration_of(
+        _FakeContainer(), _FakeStream("00:01:07.000000000")
+    )
 
-    assert await attachments._video_duration("/tmp/clip.webm") == 67.0
+    assert length == 67.0
 
 
 async def test_an_unreadable_video_names_itself_and_says_why(monkeypatch) -> None:
@@ -387,11 +379,11 @@ async def test_an_unreadable_video_names_itself_and_says_why(monkeypatch) -> Non
     assert "could not be read" in blobs[0].text
 
 
-async def test_a_host_without_ffmpeg_says_so(monkeypatch) -> None:
-    async def _no_binary(*args, **kwargs):
-        raise FileNotFoundError(args[0])
-
-    monkeypatch.setattr(asyncio, "create_subprocess_exec", _no_binary)
+async def test_a_host_without_pyav_says_so(monkeypatch) -> None:
+    """PyAV is declared, but its wheels don't cover every platform, and on the
+    ones they miss a video is unread rather than an ImportError out of a
+    worker thread."""
+    monkeypatch.setitem(sys.modules, "av", None)  # makes `import av` raise
     monkeypatch.setattr(
         attachments, "_download", lambda a: asyncio.sleep(0, result=b"whatever")
     )
