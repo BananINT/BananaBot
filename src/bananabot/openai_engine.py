@@ -163,7 +163,11 @@ _VISION_WORD_MARKERS = frozenset(
 )
 _VISION_FAMILIES = (
     "llava", "pixtral", "internvl", "minicpm-v", "moondream", "idefics",
-    "cogvlm", "molmo", "smolvlm", "gemma-3", "gemma-4", "qwen-vl", "qwen2-vl",
+    # Both spellings of the Gemma generations: quant repos are inconsistent
+    # about the hyphen ("gemma-4-26b-it", "Gemma4-26B"), and a miss here is
+    # an image silently dropped before the backend ever sees it.
+    "cogvlm", "molmo", "smolvlm", "gemma-3", "gemma3", "gemma-4", "gemma4",
+    "qwen-vl", "qwen2-vl",
     "qwen2.5-vl", "qwen3-vl", "gpt-4o", "gpt-4.1", "gpt-5", "claude-",
     "gemini-", "aya-vision", "granite-vision", "phi-3-vision",
     "phi-4-multimodal", "mistral-small-3",
