@@ -225,10 +225,6 @@ class ChatMessage:
 # Ambient scroll-back, in messages. /ask exposes it as `context:`.
 DEFAULT_AMBIENT_MESSAGES = 12
 MAX_AMBIENT_MESSAGES = 50
-# Per history line. A 3000-character paste from four messages ago
-# contributes nothing to answering the current one. The message being
-# answered is never subject to this — it arrives as `current`, whole.
-AMBIENT_LINE_CHARS = 200
 
 # What one image costs in the prompt, roughly. Counting its base64 length
 # would overstate it by an order of magnitude — vision models encode an image
@@ -499,15 +495,19 @@ def _entry(message: discord.Message, bot_id: int, bot_name: str) -> Entry:
     Ours renders exactly like anyone else's, name included. It used to carry
     the `assistant` role instead, which is what taught the model to write the
     transcript back at us — see this module's docstring.
-    """
-    body = " ".join(message_body(message, bot_id, bot_name).split())
-    if len(body) > AMBIENT_LINE_CHARS:
-        body = body[:AMBIENT_LINE_CHARS].rstrip() + "…"
 
+    In full, newlines included. There used to be a flat 200-character cap on
+    every scroll-back message, applied before the budget was consulted at all:
+    at the default 32k window with the default 12-message depth, the whole
+    untruncated channel is about 5% of the budget, so the cap was discarding
+    the back half of every long message to save ~960 tokens out of thirty
+    thousand. `</M>` is what makes this safe to do — a multi-line body has an
+    unambiguous terminator now, where a `Name: text` line did not.
+    """
     return Entry(
         id=message.id,
         author=_speaker(message, bot_id, bot_name),
-        text=body,
+        text=message_body(message, bot_id, bot_name),
         parent_id=_parent_id(message),
         blobs=[_named_blob(a.filename) for a in message.attachments],
     )
@@ -664,6 +664,25 @@ def _fit_window(
     what leaves is the front of its own content, one scroll-back entry at a
     time. `window.current` is the request being answered and stays whatever
     it costs.
+
+    Nothing is trimmed while the prompt fits, which is the normal case at
+    CONTEXT_LENGTH=32768 and above and never used to happen: every scroll-back
+    message was capped at 200 characters unconditionally, before this function
+    got to say whether there was any pressure at all.
+
+    The order to degrade in, cheapest information loss first:
+
+      1. nothing — render it all, and send it if it fits            (built)
+      2. drop scroll-back images, keeping any <IMAGE_TEXT> OCR
+      3. truncate scroll-back <CODE>/<FILE> blobs, oldest first
+      4. truncate scroll-back bodies, oldest first, progressively
+      5. drop the oldest entries entirely                           (built)
+
+    Steps 2–4 are recorded rather than written: at 32k the whole untruncated
+    channel is ~5% of the budget, so they would be code that never runs, ages
+    badly, and cannot be tested against a case anyone has. They earn their
+    keep in exactly one configuration — an 8k window with `context:` opened up
+    to 50 — and the ordering costs nothing to write down here until then.
     """
     dropped = 0
     while window.history:

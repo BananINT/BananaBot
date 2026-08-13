@@ -34,7 +34,6 @@ os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.context import (  # noqa: E402
-    AMBIENT_LINE_CHARS,
     Blob,
     ChatMessage,
     Entry,
@@ -246,8 +245,11 @@ async def test_a_dm_is_rendered_the_same_way_as_a_guild():
     )
 
 
-async def test_history_lines_are_truncated_and_attachments_are_named():
-    long_line = "x" * (AMBIENT_LINE_CHARS + 500)
+async def test_scroll_back_is_rendered_in_full_and_attachments_are_named():
+    """No flat cap on a history message: at the default window the whole
+    untruncated channel is a few percent of the budget, and `</M>` gives a
+    multi-line body the terminator a `Name: text` line never had."""
+    long_line = "x" * 700
     channel = FakeChannel(
         [
             FakeMessage(1, user("Alice", 1), long_line, order=1),
@@ -263,8 +265,7 @@ async def test_history_lines_are_truncated_and_attachments_are_named():
 
     window = await window_for(channel)
 
-    assert "…</M>" in window
-    assert len(window) < len(long_line)
+    assert f"<M 1 Alice>{long_line}</M>" in window
     # Named, not fetched — and the empty pair is what says "this exists and
     # you were not given it", by extension for a picture.
     assert "<FILE spec.pdf></FILE>" in window
