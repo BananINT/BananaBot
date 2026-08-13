@@ -79,11 +79,10 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 | `INFERENCE_API_KEY` | | `lm-studio` (none for `anthropic`) | Bearer token / API key for the backend |
 | `EMBEDDING_MODEL` | | `nomic-embed-text-v1.5` | Embedding model for `/knowledge` |
 | `EMBEDDING_HOST` | | (inference host) | Where to fetch embeddings, when the chat backend serves none (Unsloth, Anthropic) |
-| `EMBEDDING_SCHEME` / `EMBEDDING_API_KEY` | | (inference values) | Overrides for the embeddings endpoint |
+| `EMBEDDING_SCHEME` / `EMBEDDING_API_KEY` / `EMBEDDING_ENGINE` | | (inference values) | Overrides for the embeddings endpoint |
 | `RAG_DB_PATH` | | `data/rag/knowledge.db` | Local sqlite-vec knowledge store path |
 | `CONTEXT_LENGTH` | | `32768` | Context length used when a model is loaded, and the budget `context.py` fits each request into. Must match what the backend actually serves — claiming more is how a request goes out oversized and the backend accepts it, generates nothing, and never answers |
-| `IMAGE_MODELS` | | | Comma-separated text-to-image checkpoints for `generate_image`. Only needed when the name isn't recognisable (FLUX / Z-Image / Qwen-Image / SD are). First entry is the one auto-loaded |
-| `VISION_MODELS` | | | Comma-separated models that accept images, for backends that can't report it. Only affects whether an image request is flagged in the log — the loaded model answers either way |
+| `IMAGE_HOST` / `IMAGE_SCHEME` / `IMAGE_API_KEY` / `IMAGE_ENGINE` | | (inference values) | Where `generate_image` draws, when it isn't the chat server |
 | `STREAM_IDLE_TIMEOUT_SECONDS` | | `60` | Give up if a generation produces no output for this long (no cap on total time) |
 | `TOOL_TIMEOUT_SECONDS` | | `30` | Per tool call — nothing else bounds tool execution |
 | `MAX_PARALLEL_REQUESTS` | | `1` | Max parallel requests globally before queuing |

@@ -78,7 +78,7 @@ class HelpCog(commands.Cog):
 
         if not available:
             await interaction.followup.send(
-                f"⚠️ No models are available at `{config.inference_host}`.\n"
+                f"⚠️ No models are available at `{config.chat.host}`.\n"
                 "An admin needs to make sure the inference server has a model downloaded.",
                 ephemeral=True,
             )
@@ -108,7 +108,7 @@ class HelpCog(commands.Cog):
                 title="🤖 Available Models",
                 description="\n".join(lines),
             )
-            .set_footer(text=f"{config.inference_engine} • {config.inference_host}")
+            .set_footer(text=f"{config.chat.engine} • {config.chat.host}")
         )
         await interaction.followup.send(embed=embed, ephemeral=True)
 

@@ -96,10 +96,10 @@ def _new_client() -> AsyncAnthropic:
         # Retries are handled by the engine base class, which knows
         # whether anything has been shown to the user yet.
         "max_retries": 0,
-        "base_url": config.inference_root_url,
+        "base_url": config.chat.root_url,
     }
-    if config.inference_api_key:
-        kwargs["api_key"] = config.inference_api_key
+    if config.chat.api_key:
+        kwargs["api_key"] = config.chat.api_key
     return AsyncAnthropic(**kwargs)
 
 
@@ -172,12 +172,12 @@ class AnthropicEngine(InferenceEngine):
 
     def connection_error_hint(self) -> str:
         return (
-            f"⚠️ Can't reach Anthropic at `{config.inference_host}`. Check your "
+            f"⚠️ Can't reach Anthropic at `{config.chat.host}`. Check your "
             "network and that `INFERENCE_API_KEY` holds a valid API key."
         )
 
     def describe(self) -> str:
-        return f"Anthropic ({config.inference_root_url})"
+        return f"Anthropic ({config.chat.root_url})"
 
     # ── Generation ────────────────────────────────────────────────────────
 

@@ -257,10 +257,10 @@ class LMStudioEngine(InferenceEngine):
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
     def configure(self) -> None:
-        lms.configure_default_client(config.inference_host)
+        lms.configure_default_client(config.chat.host)
 
     async def create_client(self) -> Any:
-        client = lms.AsyncClient(api_host=config.inference_host)
+        client = lms.AsyncClient(api_host=config.chat.host)
         await client.__aenter__()
         return client
 
@@ -269,7 +269,7 @@ class LMStudioEngine(InferenceEngine):
 
     async def is_reachable(self, client: Any) -> bool:
         try:
-            return await lms.AsyncClient.is_valid_api_host(config.inference_host)
+            return await lms.AsyncClient.is_valid_api_host(config.chat.host)
         except Exception:
             return False
 
@@ -281,7 +281,7 @@ class LMStudioEngine(InferenceEngine):
         """
         if client is not None:
             return client, None
-        owned = lms.AsyncClient(api_host=config.inference_host)
+        owned = lms.AsyncClient(api_host=config.chat.host)
         await owned.__aenter__()
         return owned, owned
 
@@ -356,12 +356,12 @@ class LMStudioEngine(InferenceEngine):
 
     def connection_error_hint(self) -> str:
         return (
-            f"⚠️ Can't reach LM Studio at `{config.inference_host}`. "
+            f"⚠️ Can't reach LM Studio at `{config.chat.host}`. "
             "Is it running with the local server enabled?"
         )
 
     def describe(self) -> str:
-        return f"LM Studio ({config.inference_host})"
+        return f"LM Studio ({config.chat.host})"
 
     # ── Generation ────────────────────────────────────────────────────────
 

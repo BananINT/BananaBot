@@ -103,14 +103,26 @@ class UnslothEngine(OpenAIEngine):
 
     # ── Endpoints ─────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _studio(endpoint) -> str:
+        """Base for the endpoints Unsloth mounts only under /api/inference."""
+        return f"{endpoint.root_url}/api/inference"
+
     @property
     def _studio_root(self) -> str:
-        """Base for the endpoints Unsloth mounts only under /api/inference."""
-        return f"{config.inference_scheme}://{config.inference_host}/api/inference"
+        return self._studio(config.chat)
+
+    @property
+    def _image_studio_root(self) -> str:
+        """The image slot's studio base, which is a different server whenever
+        IMAGE_HOST says so. Reading config.images rather than config.chat is
+        the whole of what makes a separate diffusion box work: unset, the two
+        are the same object and this is the line above."""
+        return self._studio(config.images)
 
     @property
     def _v1_root(self) -> str:
-        return config.inference_base_url
+        return config.chat.base_url
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
@@ -120,7 +132,7 @@ class UnslothEngine(OpenAIEngine):
         client = await super().create_client()
         self._admin = httpx.AsyncClient(
             timeout=httpx.Timeout(ADMIN_TIMEOUT_SECONDS, connect=10.0),
-            headers={"Authorization": f"Bearer {config.inference_api_key}"},
+            headers={"Authorization": f"Bearer {config.chat.api_key}"},
         )
         return client
 
@@ -148,7 +160,7 @@ class UnslothEngine(OpenAIEngine):
         if client is None:
             owned = httpx.AsyncClient(
                 timeout=httpx.Timeout(ADMIN_TIMEOUT_SECONDS, connect=10.0),
-                headers={"Authorization": f"Bearer {config.inference_api_key}"},
+                headers={"Authorization": f"Bearer {config.chat.api_key}"},
             )
             client = owned
         try:
@@ -161,15 +173,22 @@ class UnslothEngine(OpenAIEngine):
 
     # ── Models ────────────────────────────────────────────────────────────
 
-    async def _catalog(self) -> list[dict]:
+    @property
+    def _image_v1_root(self) -> str:
+        return config.images.base_url
+
+    async def _catalog(self, root: str | None = None) -> list[dict]:
         """`GET /v1/models`, keeping the per-entry `loaded` flag.
 
         Read as raw JSON rather than through the OpenAI SDK: `loaded` is an
         Unsloth addition to the model object, and going through the SDK's
         typed model would mean digging it back out of the extras.
+
+        `root` defaults to the chat endpoint; the image slot passes its own,
+        which differs only when IMAGE_HOST is set.
         """
         try:
-            payload = await self._request("GET", f"{self._v1_root}/models")
+            payload = await self._request("GET", f"{root or self._v1_root}/models")
         except Exception as exc:
             log.error(f"Could not list Unsloth models: {exc}")
             return []
@@ -224,7 +243,9 @@ class UnslothEngine(OpenAIEngine):
 
     async def loaded_image_model(self, client: Any) -> Optional[str]:
         try:
-            status = await self._request("GET", f"{self._studio_root}/images/status")
+            status = await self._request(
+                "GET", f"{self._image_studio_root}/images/status"
+            )
         except Exception as exc:
             log.debug(f"Could not read the Unsloth image slot: {exc}")
             return None
@@ -233,35 +254,37 @@ class UnslothEngine(OpenAIEngine):
         return (status or {}).get("repo_id")
 
     async def list_image_models(self, client: Any) -> list[str]:
-        """Image models in the catalog, picked out by family name.
+        """Diffusion checkpoints the image endpoint could load.
 
-        Unsloth has no "list me the diffusion checkpoints" endpoint — the
-        catalog is one list and the diffusion slot is a different subsystem
-        from the LLM one, so nothing in an entry says which it belongs to.
-        Matching on the family names Unsloth itself keys its generation
-        defaults off (diffusion_families.default_generation_params) is the
-        available signal; `IMAGE_MODELS` overrides it where a checkpoint is
-        named something else entirely.
+        Unsloth has no "list me the diffusion checkpoints" call: the catalog
+        is one list, and the diffusion slot is a different subsystem from the
+        LLM one, so nothing in an entry says which it belongs to.
+
+        On a dedicated image server that doesn't matter — there are no LLMs in
+        that catalog to confuse it with, so everything it lists is a
+        candidate. Sharing a server with chat is the case that needs a filter,
+        and the family names Unsloth keys its own sampler defaults off
+        (diffusion_families.default_generation_params) are the signal
+        available. A checkpoint named something else entirely won't be found,
+        which is what `/admin load` is for.
         """
-        if config.image_models:
-            return sorted(config.image_models)
-        return [
-            mid
-            for entry in await self._catalog()
-            if (mid := entry.get("id")) and _looks_like_image_model(mid)
-        ]
+        catalog = await self._catalog(self._image_v1_root)
+        ids = [mid for entry in catalog if (mid := entry.get("id"))]
+        if config.images != config.chat:
+            return ids
+        return [mid for mid in ids if _looks_like_image_model(mid)]
 
     async def load_image_model(self, client: Any, model: str) -> None:
         await self._request(
             "POST",
-            f"{self._studio_root}/images/load",
+            f"{self._image_studio_root}/images/load",
             json={"model_path": model},
             timeout=LOAD_TIMEOUT_SECONDS,
         )
         log.info(f"Unsloth loaded image model '{model}'.")
 
     async def unload_image_model(self, client: Any) -> None:
-        await self._request("POST", f"{self._studio_root}/images/unload")
+        await self._request("POST", f"{self._image_studio_root}/images/unload")
 
     async def cancel_run(self, cancel_id: str) -> int:
         """Stop one in-flight generation server-side. Returns how many it hit."""
@@ -276,12 +299,12 @@ class UnslothEngine(OpenAIEngine):
 
     def connection_error_hint(self) -> str:
         return (
-            f"⚠️ Can't reach Unsloth Studio at `{config.inference_base_url}`. "
+            f"⚠️ Can't reach Unsloth Studio at `{config.chat.base_url}`. "
             "Is it running, and is `INFERENCE_API_KEY` a valid `sk-unsloth-…` key?"
         )
 
     def describe(self) -> str:
-        return f"Unsloth Studio ({config.inference_base_url})"
+        return f"Unsloth Studio ({config.chat.base_url})"
 
     # ── Generation ────────────────────────────────────────────────────────
 

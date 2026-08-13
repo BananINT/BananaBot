@@ -348,27 +348,28 @@ class InferenceEngine(abc.ABC):
     async def refresh_model_capabilities(self, client: Any) -> None:
         """Refresh the shared vision-capable model set (bananabot.model_state).
 
-        Whatever the engine discovers is unioned with `VISION_MODELS` rather
-        than replaced by it: discovery is authoritative where it works, and
-        the config is the escape hatch where it doesn't.
+        Whatever the engine discovers is the whole answer. There used to be a
+        `VISION_MODELS` config to union in by hand; it existed to correct a
+        bad guess back when the guess decided *routing*, and now that it only
+        decides whether a line is logged, a config knob is more upkeep than
+        the mistake it prevents.
         """
         from bananabot.model_state import set_vision_capable_models
 
         try:
-            discovered = await self.discover_vision_models(client)
+            vision_capable = await self.discover_vision_models(client)
         except Exception as exc:
             log.warning(f"Could not discover vision-capable models: {exc}")
-            discovered = set()
+            vision_capable = set()
 
-        vision_capable = discovered | set(config.vision_models)
         set_vision_capable_models(vision_capable)
 
         if vision_capable:
             log.info(f"Vision-capable models: {sorted(vision_capable)}")
         else:
             log.info(
-                "No vision-capable models identified. Image requests will go to "
-                "the active model as-is — set VISION_MODELS if it can't see them."
+                "No vision-capable models identified. Image requests go to the "
+                "loaded model as-is."
             )
 
     # ── Image generation ──────────────────────────────────────────────────
@@ -654,7 +655,7 @@ _DEFAULT_ENGINE = "openai"
 
 def get_engine(name: str | None = None) -> InferenceEngine:
     """Build a fresh engine instance for `name` (default: the configured one)."""
-    key = (name or config.inference_engine or "").lower()
+    key = (name or config.chat.engine or "").lower()
     if key not in _ENGINES:
         log.warning(
             f"Unknown INFERENCE_ENGINE '{key}'; falling back to '{_DEFAULT_ENGINE}'. "

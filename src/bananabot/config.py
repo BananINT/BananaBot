@@ -46,11 +46,6 @@ def _get_int(key: str, default: int) -> int:
         return default
 
 
-def _get_set(key: str) -> set[str]:
-    """Comma-separated list env var → set of trimmed, non-empty values."""
-    return {item.strip() for item in _get(key).split(",") if item.strip()}
-
-
 def _get_bool(key: str, default: bool = True) -> bool:
     raw = os.getenv(key, "").strip().lower()
     if raw in ("false", "0", "no"):
@@ -69,9 +64,8 @@ def _require_int(key: str) -> int:
         sys.exit(1)
 
 
-# ── Per-engine defaults ───────────────────────────────────────────────────────
+# ── Endpoints ─────────────────────────────────────────────────────────────────
 #
-# One backend, one set of INFERENCE_* settings, whatever engine talks to it.
 # All that differs between engines is what to assume when a value is left
 # unset: a local server lives on localhost, over http, behind a placeholder
 # key nothing checks — a hosted API has a real address, TLS, and a real key.
@@ -82,6 +76,75 @@ _ENGINE_DEFAULTS: dict[str, tuple[str, str, str]] = {
 }
 
 
+@dataclass(frozen=True)
+class Endpoint:
+    """One backend: which client speaks to it, and where it lives.
+
+    Chat, embeddings and images are three of these. They are frequently the
+    same server and occasionally not — Unsloth and Anthropic serve no
+    embedding models at all, and a diffusion checkpoint may well live on
+    whichever box has the spare VRAM — so each is configured the same way and
+    each falls back to the chat endpoint when it says nothing.
+
+    Frozen because two of them being equal is a fact worth being able to
+    check: `config.embeddings == config.chat` is what used to be a
+    hand-written `embeddings_are_separate`.
+    """
+
+    engine: str  # "lms" | "unsloth" | "openai" | "anthropic"
+    host: str  # host[:port], e.g. "localhost:1234", "api.anthropic.com"
+    scheme: str  # "http" | "https"
+    api_key: str  # bearer token / API key
+
+    @property
+    def root_url(self) -> str:
+        """The address with no API path attached.
+
+        For SDKs that own their own routes — the Anthropic client appends
+        `/v1/messages` to whatever base URL it's given — appending `/v1`
+        ourselves would send requests to `/v1/v1/messages`.
+        """
+        return f"{self.scheme}://{self.host}"
+
+    @property
+    def base_url(self) -> str:
+        """OpenAI-compatible base URL."""
+        return f"{self.root_url}/v1"
+
+
+def _endpoint(prefix: str, fallback: "Endpoint | None" = None) -> Endpoint:
+    """Read one `{PREFIX}_ENGINE/HOST/SCHEME/API_KEY` group.
+
+    With no `fallback` this is the primary endpoint, and unset values come
+    from the engine's own defaults. With one, an unset `{PREFIX}_HOST` means
+    "same server as chat" and the fallback is returned unchanged — so the
+    common case of one server doing everything needs no configuration, and
+    `endpoint == config.chat` stays true rather than merely equivalent.
+    """
+    if fallback is None:
+        engine = _get(f"{prefix}_ENGINE", "openai").lower()
+        host, scheme, key = _ENGINE_DEFAULTS.get(engine, _LOCAL_DEFAULTS)
+        return Endpoint(
+            engine=engine,
+            host=_get(f"{prefix}_HOST") or host,
+            scheme=(_get(f"{prefix}_SCHEME") or scheme).lower(),
+            api_key=_get(f"{prefix}_API_KEY") or key,
+        )
+
+    host = _get(f"{prefix}_HOST")
+    if not host:
+        return fallback
+
+    # A separate box, so only the address is really required: scheme and key
+    # are usually the same as chat's, and the engine almost always is too.
+    return Endpoint(
+        engine=_get(f"{prefix}_ENGINE", fallback.engine).lower(),
+        host=host,
+        scheme=(_get(f"{prefix}_SCHEME") or fallback.scheme).lower(),
+        api_key=_get(f"{prefix}_API_KEY") or fallback.api_key,
+    )
+
+
 # ── Config dataclass ──────────────────────────────────────────────────────────
 
 @dataclass
@@ -90,32 +153,26 @@ class Config:
     discord_token: str
     admin_user_id: int  # only this user can load/unload models
 
-    # ── Inference Engine ─────────────────────────────────────────────────
-    # One backend, described the same way whoever serves it: the engine says
-    # which client library speaks to it, the rest says where it is. LM Studio
-    # and Unsloth Studio differ only by engine and port; Anthropic is the
-    # same three settings pointed at a hosted address (see _ENGINE_DEFAULTS
-    # for what each engine assumes when they're left unset).
-    inference_engine: str  # "lms" | "unsloth" | "openai" | "anthropic"
-    inference_host: str  # host[:port], e.g. "localhost:1234", "api.anthropic.com"
-    inference_scheme: str  # "http" | "https"
-    inference_api_key: str  # bearer token / API key for the backend
-    # Reuse HTTP connections between requests. Off by default: see the
-    # comment in openai_engine.py:OpenAIEngine.create_client for why a pooled
-    # connection is a liability against a streaming inference backend.
+    # ── Backends ─────────────────────────────────────────────────────────
+    # Three endpoints, configured identically (INFERENCE_*, EMBEDDING_*,
+    # IMAGE_*), each defaulting to the chat one. One server usually does all
+    # three; when it doesn't, only the address has to be said again.
+    chat: Endpoint
+    # Embeddings always go over an OpenAI-compatible /v1/embeddings, whatever
+    # the chat engine is — but not necessarily the same server. Unsloth and
+    # Anthropic serve no embedding models at all, so the knowledge base needs
+    # somewhere else to go (LM Studio, Ollama, llama.cpp, OpenAI).
+    embeddings: Endpoint
+    # Text-to-image. A diffusion checkpoint is a second model in VRAM, so it
+    # is often on whichever box has room rather than beside the LLM.
+    images: Endpoint
+    # Reuse HTTP connections between requests, on the chat client. Off by
+    # default: see the comment in openai_engine.py:OpenAIEngine.create_client
+    # for why a pooled connection is a liability against a streaming backend.
     inference_http_keepalive: bool
 
     # ── RAG / Knowledge base ──────────────────────────────────────────────
-    # Embeddings always go over an OpenAI-compatible /v1/embeddings endpoint,
-    # whatever the chat engine is — but not necessarily the *same* endpoint.
-    # Unsloth Studio and Anthropic serve no embedding models at all, so the
-    # knowledge base needs its own host (LM Studio, Ollama, llama.cpp, OpenAI)
-    # when chat is pointed at one of those. Unset falls back to the inference
-    # host, which is right whenever one server does both.
     embedding_model: str
-    embedding_host: str
-    embedding_scheme: str
-    embedding_api_key: str
     rag_db_path: str
 
     # ── Model ────────────────────────────────────────────────────────────
@@ -125,18 +182,6 @@ class Config:
     # context.fit_messages_to_context for what claiming more than the backend
     # serves actually looks like.
     context_length: int
-    # Models known to accept images, for backends that can't report it.
-    # LM Studio and Anthropic detect this themselves; a generic
-    # OpenAI-compatible server has no capability endpoint, so without this
-    # the bot can't tell a vision model from a text one and an image request
-    # is sent to whatever is loaded (see engines.discover_vision_models).
-    vision_models: set[str]
-    # Text-to-image checkpoints, for the generate_image tool to load when the
-    # backend's image slot is empty. Only needed when name detection can't
-    # find them (unsloth_engine._IMAGE_FAMILIES): the catalog is one flat
-    # list, and nothing in an entry says whether it's an LLM or a diffusion
-    # checkpoint. Set, this wins outright — first entry is the one loaded.
-    image_models: set[str]
 
     # ── Prompts ───────────────────────────────────────────────────────────
     system_prompt: str
@@ -206,49 +251,12 @@ class Config:
         r"|(?:\[THOUGHT\]|\[REASONING\])([\s\S]*?)(?:\[/THOUGHT\]|\[/REASONING\]|$)"
     )
 
-    @property
-    def inference_root_url(self) -> str:
-        """The backend's address, with no API path attached.
-
-        For SDKs that own their own routes — the Anthropic client appends
-        `/v1/messages` to whatever base URL it's given — appending `/v1`
-        ourselves would send requests to `/v1/v1/messages`.
-        """
-        return f"{self.inference_scheme}://{self.inference_host}"
-
-    @property
-    def inference_base_url(self) -> str:
-        """OpenAI-compatible base URL for the chat engine."""
-        return f"{self.inference_root_url}/v1"
-
-    @property
-    def embedding_base_url(self) -> str:
-        """OpenAI-compatible base URL for /v1/embeddings.
-
-        Falls back to the inference endpoint, so a single server that does
-        both chat and embeddings needs no extra configuration.
-        """
-        if not self.embedding_host:
-            return self.inference_base_url
-        return f"{self.embedding_scheme or self.inference_scheme}://{self.embedding_host}/v1"
-
-    @property
-    def embedding_key(self) -> str:
-        return self.embedding_api_key or self.inference_api_key
-
-    @property
-    def embeddings_are_separate(self) -> bool:
-        """True when embeddings don't come from the chat endpoint."""
-        return bool(self.embedding_host) and self.embedding_base_url != self.inference_base_url
 
 
 # ── Factory ───────────────────────────────────────────────────────────────────
 
 def load_config() -> Config:
-    engine = _get("INFERENCE_ENGINE", "openai").lower()
-    host_default, scheme_default, key_default = _ENGINE_DEFAULTS.get(
-        engine, _LOCAL_DEFAULTS
-    )
+    chat = _endpoint("INFERENCE")
     return Config(
         # Required
         discord_token=_require("DISCORD_TOKEN"),
@@ -260,19 +268,13 @@ def load_config() -> Config:
         summary_reaction_prompt=_require("SUMMARY_REACTION_PROMPT"),
 
         # Optional with safe defaults
-        inference_engine=engine,
-        inference_host=_get("INFERENCE_HOST") or host_default,
-        inference_scheme=(_get("INFERENCE_SCHEME") or scheme_default).lower(),
-        inference_api_key=_get("INFERENCE_API_KEY") or key_default,
+        chat=chat,
+        embeddings=_endpoint("EMBEDDING", chat),
+        images=_endpoint("IMAGE", chat),
         inference_http_keepalive=_get_bool("INFERENCE_HTTP_KEEPALIVE", False),
         embedding_model=_get("EMBEDDING_MODEL", "nomic-embed-text-v1.5"),
-        embedding_host=_get("EMBEDDING_HOST"),
-        embedding_scheme=_get("EMBEDDING_SCHEME").lower(),
-        embedding_api_key=_get("EMBEDDING_API_KEY"),
         rag_db_path=_get("RAG_DB_PATH", "data/rag/knowledge.db"),
         context_length=_get_int("CONTEXT_LENGTH", 32 * 1024),
-        vision_models=_get_set("VISION_MODELS"),
-        image_models=_get_set("IMAGE_MODELS"),
         stream_idle_timeout_seconds=_get_int("STREAM_IDLE_TIMEOUT_SECONDS", 60),
         tool_timeout_seconds=_get_int("TOOL_TIMEOUT_SECONDS", 30),
         max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),

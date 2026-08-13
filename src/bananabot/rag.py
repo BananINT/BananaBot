@@ -113,12 +113,12 @@ def _get_embedding_client() -> AsyncOpenAI:
     global _embedding_client
     if _embedding_client is None:
         _embedding_client = AsyncOpenAI(
-            api_key=config.embedding_key,
-            base_url=config.embedding_base_url,
+            api_key=config.embeddings.api_key,
+            base_url=config.embeddings.base_url,
             timeout=60.0,
         )
-        if config.embeddings_are_separate:
-            log.info(f"Embeddings endpoint: {config.embedding_base_url}")
+        if (config.embeddings != config.chat):
+            log.info(f"Embeddings endpoint: {config.embeddings.base_url}")
     return _embedding_client
 
 
@@ -141,10 +141,10 @@ async def embed_text(text: str) -> list[float]:
     except Exception as exc:
         raise EmbeddingUnavailable(
             f"Could not embed text with '{config.embedding_model}' at "
-            f"{config.embedding_base_url}: {exc}"
+            f"{config.embeddings.base_url}: {exc}"
             + (
                 ""
-                if config.embeddings_are_separate
+                if (config.embeddings != config.chat)
                 else " — if this backend serves no embedding models, point "
                 "EMBEDDING_HOST at one that does (LM Studio, Ollama, …)."
             )
@@ -287,7 +287,7 @@ def embedding_status() -> dict[str, Any]:
             "exists": True,
             "stored_model": stored_model,
             "current_model": config.embedding_model,
-            "endpoint": config.embedding_base_url,
+            "endpoint": config.embeddings.base_url,
             "stale_chunks": stale,
             "total_chunks": total,
         }

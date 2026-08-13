@@ -221,8 +221,8 @@ async def list_openai_models(client: Optional[AsyncOpenAI] = None) -> list[str]:
     own_client = client is None
     if own_client:
         client = AsyncOpenAI(
-            api_key=config.inference_api_key,
-            base_url=config.inference_base_url,
+            api_key=config.chat.api_key,
+            base_url=config.chat.base_url,
             timeout=30.0,
         )
     try:
@@ -269,8 +269,8 @@ class OpenAIEngine(InferenceEngine):
         )
 
         return AsyncOpenAI(
-            api_key=config.inference_api_key,
-            base_url=config.inference_base_url,
+            api_key=config.chat.api_key,
+            base_url=config.chat.base_url,
             http_client=httpx.AsyncClient(timeout=timeout, limits=limits),
         )
 
@@ -330,6 +330,10 @@ class OpenAIEngine(InferenceEngine):
         a URL into its own gallery, signed and reachable only from wherever
         the bot is running — Discord could not fetch it to render it, and it
         would rot as soon as the gallery was cleared. Bytes we can upload.
+
+        Goes to `config.images`, which is the chat endpoint unless IMAGE_HOST
+        says otherwise — a diffusion checkpoint is a second model in VRAM and
+        often lives on whichever box has room for it.
         """
         import base64
 
@@ -353,10 +357,10 @@ class OpenAIEngine(InferenceEngine):
 
         async with httpx.AsyncClient(
             timeout=httpx.Timeout(IMAGE_TIMEOUT_SECONDS, connect=10.0),
-            headers={"Authorization": f"Bearer {config.inference_api_key}"},
+            headers={"Authorization": f"Bearer {config.images.api_key}"},
         ) as http:
             response = await http.post(
-                f"{config.inference_base_url}/images/generations", json=body
+                f"{config.images.base_url}/images/generations", json=body
             )
 
         if response.status_code == 503:
@@ -383,8 +387,8 @@ class OpenAIEngine(InferenceEngine):
         try:
             async with httpx.AsyncClient(timeout=5.0) as probe:
                 response = await probe.get(
-                    f"{config.inference_base_url}/status",
-                    headers={"Authorization": f"Bearer {config.inference_api_key}"},
+                    f"{config.chat.base_url}/status",
+                    headers={"Authorization": f"Bearer {config.chat.api_key}"},
                 )
             if response.status_code != 200:
                 return
@@ -394,7 +398,7 @@ class OpenAIEngine(InferenceEngine):
             return
 
         log.info(
-            f"{config.inference_base_url} looks like Unsloth Studio. Setting "
+            f"{config.chat.base_url} looks like Unsloth Studio. Setting "
             "INFERENCE_ENGINE=unsloth enables real model load/unload and "
             "server-side cancellation instead of the generic fallbacks."
         )
@@ -419,12 +423,12 @@ class OpenAIEngine(InferenceEngine):
 
     def connection_error_hint(self) -> str:
         return (
-            f"⚠️ Can't reach API endpoint at `{config.inference_base_url}`. "
+            f"⚠️ Can't reach API endpoint at `{config.chat.base_url}`. "
             "Please check your network or credentials."
         )
 
     def describe(self) -> str:
-        return f"OpenAI API ({config.inference_base_url})"
+        return f"OpenAI API ({config.chat.base_url})"
 
     # ── Generation ────────────────────────────────────────────────────────
 
