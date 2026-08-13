@@ -30,6 +30,7 @@ from typing import Any, Callable, Optional
 from openai import AsyncOpenAI, BadRequestError
 
 from bananabot.config import config
+from bananabot.context import ImageSegment
 from bananabot.engine_payloads import describe_tool, prepare_image
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
 from bananabot.log import get_logger
@@ -815,17 +816,27 @@ class _Payload:
 
 
 def _format_message(message: Any) -> dict[str, Any]:
-    """Render one ChatMessage as an OpenAI message object."""
+    """Render one ChatMessage as an OpenAI message object.
+
+    Segment order is preserved exactly, so a picture sits where its `<IMAGE
+    name>` tags are rather than at the end of the turn: the content array is
+    ordered, and nothing requires the text around an image to be contiguous.
+    That is what lets a message carrying two pictures be talked about — each
+    one is between the tags that name it.
+    """
     role = getattr(message, "role", "user")
-    content = getattr(message, "content", "")
+    segments = getattr(message, "segments", None) or []
     images = getattr(message, "images", None) or []
 
     if role != "user" or not images:
-        return {"role": role, "content": content}
+        return {"role": role, "content": getattr(message, "content", "")}
 
-    parts: list[dict[str, Any]] = [{"type": "text", "text": content}]
-    for b64 in images:
-        parts.append(
-            {"type": "image_url", "image_url": {"url": _image_data_url(b64)}}
-        )
+    parts: list[dict[str, Any]] = []
+    for segment in segments:
+        if isinstance(segment, ImageSegment):
+            parts.append(
+                {"type": "image_url", "image_url": {"url": _image_data_url(segment.data)}}
+            )
+        elif segment.text:
+            parts.append({"type": "text", "text": segment.text})
     return {"role": role, "content": parts}

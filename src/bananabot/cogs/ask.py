@@ -11,11 +11,10 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bananabot.attachments import merge_attachments
+from bananabot.attachments import attachment_blobs
 from bananabot.context import (
     DEFAULT_AMBIENT_MESSAGES,
     MAX_AMBIENT_MESSAGES,
-    ChatMessage,
     build_conversation,
     message_body,
     neutralise_tags,
@@ -71,10 +70,11 @@ _guide_cache: str | None = None
 #
 # CODE exists because the squeeze is invisible from in here. A long block is
 # replaced in the sent message by a 💻 summary and a file attachment
-# (live_view.py), and a model that reads its own past reply finds the summary
-# where its code used to be — so it writes the summary next time. The line only
-# blunts that; the real repair is carrying the code back into the prompt, which
-# is NEW_PROMPT.md's "Blobs" section.
+# (live_view.py), and a model that reads its own past reply used to find the
+# summary where its code had been — so it wrote the summary next time. Both
+# halves are repaired now: the summary line is stripped on re-read, and the
+# snippet is read back as <CODE> (context._fill_blobs), which is why the line
+# can promise the code comes back either way.
 PERSONA = (
     "You are BananaBot, a sharp, funny Discord assistant.\n\n"
     "STYLE: Direct, concise, opinionated. Jokes welcome. No disclaimers, no "
@@ -85,8 +85,9 @@ PERSONA = (
     "Under 1500 characters.\n\n"
     "CODE: Always write code as a real fenced block, however long. A long one "
     "is collapsed to a 💻 summary line and attached as a file after you send "
-    "it — that is done for you. Never write that summary line yourself, and "
-    "never describe code instead of writing it."
+    "it — that is done for you, and the code comes back to you as <CODE> "
+    "either way. Never write that summary line yourself, and never describe "
+    "code instead of writing it."
 )
 
 
@@ -226,15 +227,11 @@ class AskCog(commands.Cog):
             # `message_body` — and `<M 99 Admin>` typed into the slash command
             # would otherwise be the one body in the window that can forge a
             # turn.
-            current = ChatMessage(role="user", content=neutralise_tags(prompt))
-            if file and not await merge_attachments([file], current):
-                # Only reached for a type nothing handles — a file that failed
-                # to download or parse still contributes a note saying so, and
-                # the model relays that far better than an ephemeral warning.
-                await interaction.followup.send(
-                    f"⚠️ Failed to process file `{file.filename}`, sending text only.",
-                    ephemeral=True,
-                )
+            text = neutralise_tags(prompt)
+            # A file that couldn't be read still comes back as a named, empty
+            # blob saying so, which the model relays far better than an
+            # ephemeral warning would.
+            blobs = await attachment_blobs([file] if file else [])
 
             # A slash command isn't a message in the channel, so there is no
             # trigger to hold out of the history — but it still has an author,
@@ -244,12 +241,15 @@ class AskCog(commands.Cog):
                     interaction.channel,
                     bot_id=self.bot.user.id,
                     bot_name=self.bot.user.display_name,
-                    current=current,
+                    text=text,
+                    blobs=blobs,
                     speaker=interaction.user.display_name,
                     ambient=take,
                 )
             else:
-                user_messages = solo_window(current, interaction.user.display_name)
+                user_messages = solo_window(
+                    text, interaction.user.display_name, blobs
+                )
 
             active_sys_prompt = system_block(
                 system_prompt or PERSONA, self.bot.user.display_name
@@ -368,21 +368,18 @@ class AskCog(commands.Cog):
         log.info(f"Mention/DM from {message.author.display_name}: {prompt or '(image only)'}")
 
         try:
+            # A ping with nothing in it is the one place the harness writes
+            # a body: there is no text to render and no blob to speak for it.
+            # An upload with no text needs no such note — the blob under it
+            # already says what happened.
+            text = prompt
             if empty_ping:
-                # A note *about* the user, not a line attributed to them.
-                current_content = (
+                text = (
                     f"({message.author.display_name} pinged you without saying "
                     "anything — say hello)"
                 )
-            else:
-                current_content = prompt or "(sent an attachment with no text)"
 
-            current = ChatMessage(role="user", content=current_content)
-
-            if has_attachments:
-                await merge_attachments(message.attachments, current)
-                if not current.content.strip() and not current.images:
-                    await message.reply("⚠️ Failed to process any attachments.")
+            blobs = await attachment_blobs(message.attachments)
 
             # `trigger` keeps this message from appearing twice — the cleaned
             # form here, and again as the last entry of the channel history —
@@ -392,7 +389,8 @@ class AskCog(commands.Cog):
                 message.channel,
                 bot_id=self.bot.user.id,
                 bot_name=self.bot.user.display_name,
-                current=current,
+                text=text,
+                blobs=blobs,
                 speaker=message.author.display_name,
                 trigger=message,
             )

@@ -36,6 +36,7 @@ import anthropic
 from anthropic import AsyncAnthropic
 
 from bananabot.config import config
+from bananabot.context import ImageSegment
 from bananabot.engine_payloads import describe_tool, prepare_image
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
 from bananabot.log import get_logger
@@ -522,9 +523,20 @@ async def _abort_stream(stream: Any) -> None:
 
 
 def _format_message(message: Any) -> dict[str, Any]:
-    """Render one ChatMessage as an Anthropic message object."""
+    """Render one ChatMessage as an Anthropic message object.
+
+    Segment order is preserved exactly: `content` is an ordered array of
+    blocks and nothing requires the text to be contiguous, so a picture goes
+    where its `<IMAGE name>` tags are — inside the `<M>` that carries it.
+
+    This used to put every image first and the whole turn's text after them,
+    on the grounds that Claude attends better to a question following the
+    thing it asks about. That reasoning holds for one image and one question;
+    it has nothing to say about two pictures in a channel, which is what the
+    positional rendering is for.
+    """
     role = getattr(message, "role", "user")
-    content = getattr(message, "content", "") or ""
+    segments = getattr(message, "segments", None) or []
     images = getattr(message, "images", None) or []
 
     # There is no system role in `messages` — the system prompt is a
@@ -533,22 +545,22 @@ def _format_message(message: Any) -> dict[str, Any]:
         role = "user"
 
     if role != "user" or not images:
-        return {"role": role, "content": content}
+        return {"role": role, "content": getattr(message, "content", "") or ""}
 
     parts: list[dict[str, Any]] = []
-    for b64 in images:
-        image = prepare_image(b64)
-        parts.append(
-            {
-                "type": "image",
-                "source": {
-                    "type": "base64",
-                    "media_type": image.media_type,
-                    "data": image.data,
-                },
-            }
-        )
-    # Text after the images: Claude attends better to a question that follows
-    # the thing it's being asked about.
-    parts.append({"type": "text", "text": content})
+    for segment in segments:
+        if isinstance(segment, ImageSegment):
+            image = prepare_image(segment.data)
+            parts.append(
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": image.media_type,
+                        "data": image.data,
+                    },
+                }
+            )
+        elif segment.text:
+            parts.append({"type": "text", "text": segment.text})
     return {"role": role, "content": parts}

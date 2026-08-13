@@ -119,12 +119,12 @@ live, and unmodified — paragraphs are never squeezed.
 
 For each code block in the accumulated reply so far:
 
-- **Closed, ≤ `SQUEEZE_CODE_CHARS` (400) chars** → shown exactly as
+- **Closed, ≤ `SQUEEZE_CODE_CHARS` (1500) chars** → shown exactly as
   generated, real fence untouched.
-- **Still open (unterminated fence), ≤ 400 chars** → shown raw, but with
+- **Still open (unterminated fence), ≤ `SQUEEZE_CODE_CHARS` chars** → shown raw, but with
   a synthetic closing fence appended for display, so it always renders as
   valid markdown while it's still being written.
-- **Over 400 chars, open or closed** → collapsed to one line:
+- **Over `SQUEEZE_CODE_CHARS` chars, open or closed** → collapsed to one line:
   `💻 \`{lang}\` — {snippet}… *({chars} chars, {lines} lines)*`.
 
 At most one code block can be "open" at a time, and it's always the most
@@ -164,7 +164,7 @@ on the next read (`BananaBot: BananaBot: …`) and the model copies the doubling
   triggers a new message with a `"..."` placeholder, same as always.
 - A code block's placement is decided once, the moment its fate becomes
   known, and never revisited:
-  - **It crosses 400 chars (becomes a squeeze)** — the one-line squeeze
+  - **It crosses `SQUEEZE_CODE_CHARS` (becomes a squeeze)** — the one-line squeeze
     summary (preview + "attached as `snippet-N.ext`") is the thing being
     placed. If it fits at the end of the message that was open when the
     block started (that message's length + the summary ≤ 1900), it goes
@@ -177,7 +177,7 @@ on the next read (`BananaBot: BananaBot: …`) and the model copies the doubling
       decided to be a squeeze, and the live summary mentions it from
       then on — the filename mention isn't something that only appears
       at finalize.
-  - **It closes at ≤ 400 chars (stays raw)** — once closed, if the whole
+  - **It closes at ≤ `SQUEEZE_CODE_CHARS` chars (stays raw)** — once closed, if the whole
     block fits in the message that was open when it started (that
     message's length + the full block ≤ 1900), it's appended there as
     real fenced text. Otherwise it's the first thing of a new message.

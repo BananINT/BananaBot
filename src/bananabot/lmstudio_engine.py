@@ -85,6 +85,13 @@ def _merge_messages(messages: list[Any]) -> list[dict[str, Any]]:
     given: those belong to the caller and are reused across retries, so
     appending to their `content`/`images` in place corrupts the conversation
     (and re-merges it again on the next attempt).
+
+    This is the backend that cannot interleave: `chat.add_user_message(text,
+    images=[…])` puts the pictures at one end of the turn whatever order they
+    were in. So the flat `content`/`images` views are read here on purpose,
+    and the `<IMAGE name>` tags stay in the text where the picture belongs —
+    the model is told *where* each one sits even when the transport can't put
+    it there, which is more than the old rendering managed anywhere.
     """
     merged: list[dict[str, Any]] = []
     for m in messages:

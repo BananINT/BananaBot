@@ -18,42 +18,27 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
-from dataclasses import dataclass, field
 from typing import Awaitable, Callable, Sequence
 
 import aiohttp
 import discord
 
 from bananabot.config import config
-from bananabot.context import Blob, ChatMessage, truncate
+from bananabot.context import Blob, truncate
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
 
 # ── Result type ───────────────────────────────────────────────────────────────
-
-@dataclass
-class ProcessedAttachment:
-    """What one attachment contributes to a prompt.
-
-    Text and images aren't alternatives: an image can yield both a picture for
-    a vision model *and* a transcription for the text around it, which is why
-    this isn't a single "extracted content" string.
-    """
-
-    text: str | None = None
-    images: list[str] = field(default_factory=list)  # base64-encoded
-
-    def __bool__(self) -> bool:
-        """True when this actually contributed something to send."""
-        return bool(self.text or self.images)
-
-    def merge_into(self, message: ChatMessage) -> None:
-        """Fold this into a message being assembled for the model."""
-        if self.text:
-            message.content += f"\n\n{self.text}"
-        message.images.extend(self.images)
+#
+# One attachment becomes one or more `context.Blob`s, which is what a message
+# carries them as: named, in the body of the `<M>` they belong to. Text and
+# pixels aren't alternatives — an image yields a picture for a vision model
+# *and*, where that won't be read, a transcription for the text around it —
+# so a picture is up to two blobs, `<IMAGE>` and `<IMAGE_TEXT>`, sharing a
+# name. Sharing it is the point: it is what lets the model say which picture
+# it means when there are two.
 
 
 class AttachmentError(Exception):
@@ -176,7 +161,7 @@ def _ocr_would_help() -> bool:
 MAX_EXTRACTED_CHARS = 2000
 
 
-def _block(kind: str, filename: str, body: str) -> str:
+def _block(kind: str, filename: str, body: str) -> Blob:
     """Fence extracted content so the model can tell it from the user's words.
 
     One markup convention for the whole bot (see context.Blob) — it's what
@@ -190,43 +175,53 @@ def _block(kind: str, filename: str, body: str) -> str:
         kind=kind,
         name=filename,
         text=truncate(body, MAX_EXTRACTED_CHARS, label="file truncated"),
-    ).render()
+    )
 
 
 # ── Per-format handlers ───────────────────────────────────────────────────────
 
-async def _handle_image(attachment: discord.Attachment, data: bytes) -> ProcessedAttachment:
-    result = ProcessedAttachment(images=[base64.b64encode(data).decode("utf-8")])
+async def _handle_image(
+    attachment: discord.Attachment, data: bytes
+) -> list[Blob]:
+    blobs = [
+        Blob(
+            kind="IMAGE",
+            name=attachment.filename,
+            image=base64.b64encode(data).decode("utf-8"),
+        )
+    ]
     if _ocr_would_help():
         text = await asyncio.to_thread(_ocr_text, data)
         if text:
-            result.text = _block("IMAGE_TEXT", attachment.filename, text)
-    return result
+            blobs.append(_block("IMAGE_TEXT", attachment.filename, text))
+    return blobs
 
 
-async def _handle_pdf(attachment: discord.Attachment, data: bytes) -> ProcessedAttachment:
+async def _handle_pdf(attachment: discord.Attachment, data: bytes) -> list[Blob]:
     text = await asyncio.to_thread(_pdf_text, data)
     if not text:
         # Worth saying out loud rather than returning nothing: the model can
         # then tell the user their PDF is scanned images instead of guessing
         # at a document it was never given.
-        return ProcessedAttachment(
-            text=f"(The PDF {attachment.filename} has no extractable text — "
-            "it is most likely scanned pages rather than a text document)"
-        )
-    return ProcessedAttachment(text=_block("FILE", attachment.filename, text))
+        return [
+            _block(
+                "FILE",
+                attachment.filename,
+                "(no extractable text — most likely scanned pages rather than "
+                "a text document)",
+            )
+        ]
+    return [_block("FILE", attachment.filename, text)]
 
 
-async def _handle_text(attachment: discord.Attachment, data: bytes) -> ProcessedAttachment:
+async def _handle_text(attachment: discord.Attachment, data: bytes) -> list[Blob]:
     text = data.decode("utf-8", errors="replace").strip()
-    if not text:
-        return ProcessedAttachment(text=f"(The file {attachment.filename} is empty)")
-    return ProcessedAttachment(text=_block("FILE", attachment.filename, text))
+    return [_block("FILE", attachment.filename, text or "(empty file)")]
 
 
 # ── Dispatch ──────────────────────────────────────────────────────────────────
 
-Handler = Callable[[discord.Attachment, bytes], Awaitable[ProcessedAttachment]]
+Handler = Callable[[discord.Attachment, bytes], Awaitable[list[Blob]]]
 
 # Filename fallback for the types Discord declines to label. Code files very
 # often arrive as application/octet-stream, and matching on content type alone
@@ -251,62 +246,71 @@ def _handler_for(attachment: discord.Attachment) -> Handler | None:
     return None
 
 
-async def process_attachment(attachment: discord.Attachment) -> ProcessedAttachment:
-    """Turn one attachment into prompt material.
+def _named_only(attachment: discord.Attachment, note: str = "") -> list[Blob]:
+    """An attachment we have nothing to show for: the same empty pair the
+    scroll-back uses, which already means "this exists and you were not given
+    it". A note goes inside it when there is something worth saying about
+    why — an oversized file is context the model should have when someone
+    asks what was in it."""
+    kind = "IMAGE" if (attachment.content_type or "").startswith("image/") else "FILE"
+    return [Blob(kind=kind, name=attachment.filename, text=note)]
 
-    Total: never raises. An unsupported type yields an empty result, and a
-    failure yields a result whose text explains itself, because a request that
-    dies on a bad upload is worse than one that answers around it.
+
+async def process_attachment(attachment: discord.Attachment) -> list[Blob]:
+    """Turn one attachment into the blobs its message carries.
+
+    Total: never raises. An unsupported type yields an empty pair and a
+    failure yields one with the reason in it, because a request that dies on a
+    bad upload is worse than one that answers around it — and because a file
+    the model is never told about is a file it will cheerfully claim to have
+    read.
     """
     handler = _handler_for(attachment)
     if handler is None:
         log.debug(
             f"No handler for {attachment.filename} "
-            f"({attachment.content_type or 'untyped'}); ignoring it."
+            f"({attachment.content_type or 'untyped'}); naming it only."
         )
-        return ProcessedAttachment()
+        return _named_only(attachment)
 
     try:
         return await handler(attachment, await _download(attachment))
     except AttachmentError as exc:
         log.info(f"Declined attachment {attachment.filename}: {exc}")
-        return ProcessedAttachment(text=f"({exc})")
+        return _named_only(attachment, f"({exc})")
     except Exception as exc:
         log.error(f"Failed to process attachment {attachment.filename}: {exc}")
-        return ProcessedAttachment(
-            text=f"(Error processing attachment {attachment.filename}: {exc})"
-        )
+        return _named_only(attachment, f"(could not be read: {exc})")
 
 
-async def merge_attachments(
-    attachments: Sequence[discord.Attachment], message: ChatMessage
-) -> int:
-    """Process `attachments` concurrently and fold them all into `message`.
+async def attachment_blobs(
+    attachments: Sequence[discord.Attachment],
+) -> list[Blob]:
+    """Every attachment on one message, read concurrently, in the order they
+    were attached.
 
-    Returns how many contributed anything, so a caller can say "nothing came
-    of that file" without unpacking the results itself. gather preserves
-    argument order, so extracted text lands in the message in the order the
-    files were attached rather than the order they finished downloading.
+    gather preserves argument order, so the blobs land in the order the files
+    were attached rather than the order they finished downloading — which is
+    the order the message that talks about them assumes.
     """
     if not attachments:
-        return 0
+        return []
 
     results = await asyncio.gather(
         *(process_attachment(a) for a in attachments), return_exceptions=True
     )
 
-    merged = 0
+    blobs: list[Blob] = []
     for attachment, result in zip(attachments, results):
         # process_attachment is total, so this only fires on a bug in it —
         # but the old code dropped such results silently, which is how a
         # whole message's attachments could vanish without a trace.
         if isinstance(result, BaseException):
             log.warning(f"Processing {attachment.filename} raised: {result}")
+            blobs += _named_only(attachment)
             continue
-        if result:
-            result.merge_into(message)
-            merged += 1
-    return merged
+        blobs += result
+    return blobs
 
 
 async def download_image_as_base64(attachment: discord.Attachment) -> str | None:

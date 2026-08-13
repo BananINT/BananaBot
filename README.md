@@ -85,7 +85,8 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 | `TOOL_TIMEOUT_SECONDS` | | `30` | Per tool call — nothing else bounds tool execution |
 | `MAX_PARALLEL_REQUESTS` | | `1` | Max parallel requests globally before queuing |
 | `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | | `5` / `60` | Per-user sliding-window rate limit |
-| `SQUEEZE_CODE_CHARS` | | `400` | Anti-spam for `/ask`/`@mention`/DM replies — a code block over this many chars collapses to a one-line summary while streaming, and becomes a file attachment at finalize. Paragraphs are never squeezed |
+| `SQUEEZE_CODE_CHARS` | | `1500` | Anti-spam for `/ask`/`@mention`/DM replies — a code block over this many chars collapses to a one-line summary while streaming, and becomes a file attachment at finalize. Paragraphs are never squeezed |
+| `SCROLLBACK_BLOB_MESSAGES` | | `0` | How many of the newest history messages get their attachments read in full. `0` names them and reads none, which is what keeps a ping from costing a download and an OCR pass per file in the window |
 | `LOG_LEVEL` | | `INFO` | `DEBUG`/`INFO`/`WARNING`/`ERROR` |
 
 Chat context, tool calling and the thinking trace are per-request rather than
@@ -95,8 +96,8 @@ configured here — see the `/ask` parameters (`context`, `tools`, `thinking`,
 Prompts aren't configurable either. Each one lives beside the code that sends
 it — the `/ask` persona in `cogs/ask.py` (with tool policy in `GUIDE.md`, and
 the description of the `<M>` transcript format in `context.py`, next to the
-renderer that produces it), the
-summariser in `cogs/tldr.py` next to the JSON schema it has to agree with,
+renderer that produces it), the summariser in `cogs/tldr.py` next to the JSON
+schema it has to agree with,
 `cogs/translate.py`, and both reaction prompts in `cogs/reactions.py`. Editing
 one is editing the bot rather than configuring it; for a one-off there is
 `/ask system_prompt:`, which is per request and persists nothing.

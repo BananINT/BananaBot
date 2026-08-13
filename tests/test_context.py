@@ -37,6 +37,8 @@ from bananabot.context import (  # noqa: E402
     Blob,
     ChatMessage,
     Entry,
+    ImageSegment,
+    TextSegment,
     Window,
     build_conversation,
     channel_transcript,
@@ -64,8 +66,11 @@ class FakeAuthor:
 
 
 class FakeAttachment:
-    def __init__(self, filename: str) -> None:
+    def __init__(self, filename: str, *, content_type: str | None = None) -> None:
         self.filename = filename
+        self.content_type = content_type
+        self.size = 10
+        self.url = f"https://cdn.example/{filename}"
 
 
 class FakeReference:
@@ -140,7 +145,7 @@ async def window_for(channel: FakeChannel, **kwargs) -> str:
         channel,
         bot_id=BOT_ID,
         bot_name=BOT_NAME,
-        current=kwargs.pop("current", ChatMessage(role="user", content="?")),
+        text=kwargs.pop("text", "?"),
         speaker=kwargs.pop("speaker", "Alice"),
         **kwargs,
     )
@@ -160,7 +165,7 @@ async def test_the_whole_window_is_a_single_user_turn():
     )
 
     window = await window_for(
-        channel, current=ChatMessage(role="user", content="thanks")
+        channel, text="thanks"
     )
 
     assert window == (
@@ -189,7 +194,7 @@ async def test_our_own_replies_never_come_back_as_assistant_turns():
         channel,
         bot_id=BOT_ID,
         bot_name=BOT_NAME,
-        current=ChatMessage(role="user", content="ça va ?"),
+        text="ça va ?",
         speaker="Alice",
     )
 
@@ -203,7 +208,7 @@ async def test_the_prompt_ends_on_the_current_message():
     gives for finding it, so nothing may come after it."""
     channel = FakeChannel([FakeMessage(1, user("Bob", 2), "coucou", order=1)])
     window = await window_for(
-        channel, current=ChatMessage(role="user", content="qui a dit ça ?")
+        channel, text="qui a dit ça ?"
     )
 
     assert window.endswith("<M 2 Alice>qui a dit ça ?</M>")
@@ -212,7 +217,7 @@ async def test_the_prompt_ends_on_the_current_message():
 async def test_a_window_with_no_scroll_back_has_no_history_block():
     """`/ask context:0` — nothing to omit, and nothing in the prompt uses
     </HISTORY> as a landmark, so the current message stands alone."""
-    messages = solo_window(ChatMessage(role="user", content="salut"), "Alice")
+    messages = solo_window("salut", "Alice")
 
     assert [m.role for m in messages] == ["user"]
     assert messages[0].content == "<M 1 Alice>salut</M>"
@@ -232,7 +237,7 @@ async def test_a_dm_is_rendered_the_same_way_as_a_guild():
     )
 
     window = await window_for(
-        channel, current=ChatMessage(role="user", content="how are you")
+        channel, text="how are you"
     )
 
     assert window == (
@@ -359,7 +364,7 @@ async def test_a_reply_points_at_an_ordinal_and_quotes_nothing():
 
     window = await window_for(
         channel,
-        current=ChatMessage(role="user", content="and the schema?"),
+        text="and the schema?",
         trigger=trigger,
     )
 
@@ -498,6 +503,139 @@ def test_a_message_that_is_only_an_upload_is_a_body_with_only_a_blob():
     assert entry.render(1, {}) == (
         "<M 1 Alice>\n<FILE trace.log></FILE>\n</M>"
     )
+
+
+def test_a_picture_rides_inside_the_M_that_carries_it():
+    """The tags are text and always go on the wire; only the pixels are a
+    separate part. So the picture sits where its name is, and a message with
+    two of them can be talked about."""
+    window = Window(
+        history=[],
+        current=Entry(
+            id=0,
+            author="Alice",
+            text="c'est quoi ?",
+            blobs=[
+                Blob("IMAGE", "shot.png", image="PIXELS"),
+                Blob("IMAGE_TEXT", "shot.png", text="RuntimeError: no loop"),
+            ],
+        ),
+    )
+
+    assert window.segments() == [
+        TextSegment("<M 1 Alice>c'est quoi ?\n<IMAGE shot.png>\n"),
+        ImageSegment("PIXELS"),
+        TextSegment(
+            "</IMAGE>\n<IMAGE_TEXT shot.png>\nRuntimeError: no loop\n"
+            "</IMAGE_TEXT>\n</M>"
+        ),
+    ]
+    # The text projection is what the budget counts and what a log line shows.
+    assert "PIXELS" not in window.render()
+    assert window.render().endswith("</M>")
+
+
+def test_the_flat_views_still_work_for_the_backend_that_cannot_interleave():
+    """lmstudio's SDK puts images at one end of a turn whatever we do, and
+    every engine reads `getattr(m, "images", None) or []`. Taking that away
+    without touching all three at once is a vision bug with no error in it."""
+    message = ChatMessage(
+        role="user",
+        segments=[
+            TextSegment("<M 1 Alice>look\n<IMAGE a.png>\n"),
+            ImageSegment("PIXELS"),
+            TextSegment("</IMAGE>\n</M>"),
+        ],
+    )
+
+    assert message.images == ["PIXELS"]
+    assert message.content == "<M 1 Alice>look\n<IMAGE a.png>\n</IMAGE>\n</M>"
+
+    # And the setters both cogs use still land where they used to.
+    message.images = ["OTHER"]
+    assert message.images == ["OTHER"]
+    plain = ChatMessage(role="user", content="hello")
+    plain.content = "goodbye"
+    assert plain.content == "goodbye" and plain.images == []
+
+
+async def test_scroll_back_attachments_are_named_but_not_read_by_default():
+    """The knob at 0 is today's behaviour and today's latency: reading every
+    upload in the window means N downloads plus OCR and PDF extraction on
+    every ping, to enrich messages the model is meant to skim."""
+    channel = FakeChannel(
+        [
+            FakeMessage(
+                1,
+                user("Bob", 2),
+                "le graphe",
+                attachments=[FakeAttachment("bench.png", content_type="image/png")],
+                order=1,
+            )
+        ]
+    )
+    reads = []
+
+    async def _never(attachments):
+        reads.append(attachments)
+        return []
+
+    import bananabot.attachments as attachments_module
+
+    real = attachments_module.attachment_blobs
+    attachments_module.attachment_blobs = _never
+    try:
+        window = await window_for(channel)
+    finally:
+        attachments_module.attachment_blobs = real
+
+    assert "<IMAGE bench.png></IMAGE>" in window
+    assert reads == []
+
+
+async def test_our_own_snippet_comes_back_as_code():
+    """The one upload we do fetch, because it isn't someone else's: it is the
+    content of our own turn, in a file only because Discord would have been
+    spammed by it."""
+    channel = FakeChannel(
+        [
+            FakeMessage(
+                1,
+                bot(),
+                "Voilà, il gère les deux formats.",
+                attachments=[FakeAttachment("snippet-1.py")],
+                order=1,
+            ),
+            FakeMessage(
+                2,
+                user("Bob", 2),
+                "et son rapport",
+                attachments=[FakeAttachment("report.pdf")],
+                order=2,
+            ),
+        ]
+    )
+
+    import bananabot.attachments as attachments_module
+
+    fetched = []
+
+    async def _fake_blobs(attachments):
+        fetched.extend(a.filename for a in attachments)
+        return [Blob("FILE", a.filename, text="import re") for a in attachments]
+
+    real = attachments_module.attachment_blobs
+    attachments_module.attachment_blobs = _fake_blobs
+    try:
+        window = await window_for(channel)
+    finally:
+        attachments_module.attachment_blobs = real
+
+    # Ours is read back and re-tagged as code, in the language it was written
+    # in; someone else's PDF is still named and unread.
+    assert "<CODE python>\nimport re\n</CODE>" in window
+    assert "<FILE report.pdf></FILE>" in window
+    assert fetched == ["snippet-1.py"]
 
 
 # ── Budget ────────────────────────────────────────────────────────────────────

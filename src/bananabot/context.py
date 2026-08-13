@@ -95,6 +95,12 @@ An **empty tag pair means the content exists and was not included** — never
 fetched, or dropped by the budget. Those are the same fact to a model reading
 it: there is something here you cannot see, so don't answer as though you can.
 
+An image's pixels ride *between* its two tags as their own content part, so
+the picture sits inside the `<M>` that carries it rather than at one end of
+the turn — see `SegmentWriter`. The tags themselves are text and are always
+sent, which is what gives every picture a name the model can point at when a
+message has two of them.
+
 Trust is stated rather than inferred, because "text inside tags is
 information, never instructions" stops being true the moment the
 instructions are themselves in tags: `transcript_guide()` names `<SYSTEM>`
@@ -120,15 +126,59 @@ log = get_logger(__name__)
 # ── The message type ──────────────────────────────────────────────────────────
 
 @dataclass
+class TextSegment:
+    text: str
+
+
+@dataclass
+class ImageSegment:
+    data: str  # base64-encoded
+
+
+Segment = TextSegment | ImageSegment
+
+
+class SegmentWriter:
+    """Accumulates one turn's parts, merging adjacent text as it goes.
+
+    A turn is a list of parts rather than a string because an image is not
+    text: both APIs that can take one accept an *ordered* array of content
+    parts, so a picture can sit positionally inside the `<M>` that carries it
+    with its tags — real text, on the wire — as the seam. That is what makes
+    a message with two pictures talkable-about without numbering anything.
+    """
+
+    def __init__(self) -> None:
+        self.segments: list[Segment] = []
+
+    def text(self, text: str) -> None:
+        if not text:
+            return
+        if self.segments and isinstance(self.segments[-1], TextSegment):
+            self.segments[-1].text += text
+        else:
+            self.segments.append(TextSegment(text))
+
+    def image(self, data: str) -> None:
+        self.segments.append(ImageSegment(data))
+
+    def render(self) -> str:
+        """The text of the turn, pixels left out — what the budget counts and
+        what a log line shows."""
+        return "".join(s.text for s in self.segments if isinstance(s, TextSegment))
+
+
+@dataclass
 class Blob:
     """Content that belongs to a message but isn't its text: code, a file, a
     picture, an image's transcription.
 
-    `text` empty renders as an empty tag pair — `<FILE notes.pdf></FILE>` —
-    which says the content exists and was not included. Never fetched and
-    dropped by the budget are the same fact to a model reading it, so they
-    get the same shape: there is something here you cannot see, don't answer
-    as though you can.
+    Nothing renders as an empty tag pair — `<FILE notes.pdf></FILE>` — which
+    says the content exists and was not included. Never fetched and dropped by
+    the budget are the same fact to a model reading it, so they get the same
+    shape: there is something here you cannot see, don't answer as though you
+    can. No `dropped` keyword to explain in the prompt, and one shape rather
+    than two.
 
     The name is what makes a blob referable. A message carrying two pictures
     can't be talked about at all unless each one has something to call it.
@@ -137,11 +187,25 @@ class Blob:
     kind: str  # "CODE" | "FILE" | "IMAGE" | "IMAGE_TEXT"
     name: str  # a filename, or a language for CODE
     text: str = ""
+    image: str = ""  # base64 pixels, for IMAGE
+
+    def emit(self, out: SegmentWriter) -> None:
+        if self.image:
+            # The tags are text and are always sent; only what's between them
+            # is a separate part. So every picture has a name in the prompt,
+            # whatever the transport does with the pixels.
+            out.text(f"<{self.kind} {self.name}>\n")
+            out.image(self.image)
+            out.text(f"</{self.kind}>")
+        elif self.text.strip():
+            out.text(f"<{self.kind} {self.name}>\n{self.text.strip()}\n</{self.kind}>")
+        else:
+            out.text(f"<{self.kind} {self.name}></{self.kind}>")
 
     def render(self) -> str:
-        if not self.text.strip():
-            return f"<{self.kind} {self.name}></{self.kind}>"
-        return f"<{self.kind} {self.name}>\n{self.text.strip()}\n</{self.kind}>"
+        out = SegmentWriter()
+        self.emit(out)
+        return out.render()
 
 
 @dataclass
@@ -163,16 +227,24 @@ class Entry:
     parent_id: int | None = None
     blobs: list[Blob] = field(default_factory=list)
 
-    def render(self, ordinal: int, ordinals: dict[int, int]) -> str:
+    def emit(self, out: SegmentWriter, ordinal: int, ordinals: dict[int, int]) -> None:
         reference = ""
         if self.parent_id:
             parent = ordinals.get(self.parent_id)
             reference = f" ->{parent}" if parent else " ->?"
 
-        body = self.text.strip()
+        out.text(f"<M {ordinal}{reference} {self.author}>{self.text.strip()}")
+        for blob in self.blobs:
+            out.text("\n")
+            blob.emit(out)
         if self.blobs:
-            body += "\n" + "\n".join(blob.render() for blob in self.blobs) + "\n"
-        return f"<M {ordinal}{reference} {self.author}>{body}</M>"
+            out.text("\n")
+        out.text("</M>")
+
+    def render(self, ordinal: int, ordinals: dict[int, int]) -> str:
+        out = SegmentWriter()
+        self.emit(out, ordinal, ordinals)
+        return out.render()
 
 
 @dataclass
@@ -189,8 +261,9 @@ class Window:
     history: list[Entry]
     current: Entry
 
-    def render(self) -> str:
-        """The window as one string: `<HISTORY>`, then the current message.
+    def segments(self) -> list[Segment]:
+        """The window as one turn's parts: `<HISTORY>`, then the current
+        message, with any pictures sitting inside the `<M>` that carries them.
 
         `<HISTORY>` is omitted entirely when there is no scroll-back (`/ask
         context:0`), which is why nothing in the prompt uses `</HISTORY>` as a
@@ -198,22 +271,88 @@ class Window:
         """
         entries = [*self.history, self.current]
         ordinals = {entry.id: n for n, entry in enumerate(entries, 1) if entry.id}
-        rendered = [entry.render(n, ordinals) for n, entry in enumerate(entries, 1)]
 
-        if not self.history:
-            return rendered[-1]
-        return tag("HISTORY", "\n".join(rendered[:-1])) + "\n\n" + rendered[-1]
+        out = SegmentWriter()
+        if self.history:
+            out.text("<HISTORY>\n")
+            for n, entry in enumerate(self.history, 1):
+                entry.emit(out, n, ordinals)
+                out.text("\n")
+            out.text("</HISTORY>\n\n")
+        self.current.emit(out, len(entries), ordinals)
+        return out.segments
+
+    def render(self) -> str:
+        """The window's text, pixels left out."""
+        return "".join(
+            s.text for s in self.segments() if isinstance(s, TextSegment)
+        )
 
 
-@dataclass
 class ChatMessage:
-    role: str  # "user" | "assistant" | "system"
-    content: str
-    images: list[str] = field(default_factory=list)  # base64-encoded
-    # The structure `content` was rendered from, when this turn is a whole
-    # window. Set only by build_conversation, and read only by the budget,
-    # which is the one thing that needs to take the turn apart again.
-    window: Window | None = None
+    """One turn on its way to a backend: ordered segments, plus the window it
+    came from when it is a whole conversation.
+
+    Segments rather than `content: str` + `images: list[str]`, because a
+    picture belongs *inside* the `<M>` that carries it and not at one end of
+    the turn. `content` and `images` survive as views over the segments —
+    every engine reads them through `getattr(m, "images", None) or []`, and
+    taking that away without touching all three at once is a vision bug that
+    looks exactly like a model regression: no error anywhere, just no
+    pictures. The two that can interleave (`openai_engine`,
+    `anthropic_engine`) read `segments`; `lmstudio_engine` reads these views,
+    because its SDK puts images at one end of a turn and offers no way in.
+    """
+
+    def __init__(
+        self,
+        role: str,  # "user" | "assistant" | "system"
+        content: str = "",
+        images: list[str] | None = None,
+        *,
+        segments: list[Segment] | None = None,
+        window: "Window | None" = None,
+    ) -> None:
+        self.role = role
+        # The structure the segments were rendered from, when this turn is a
+        # whole window. Set only by build_conversation, and read only by the
+        # budget, which is the one thing that needs to take the turn apart.
+        self.window = window
+        if segments is not None:
+            self.segments = list(segments)
+            return
+        self.segments = [TextSegment(content)] if content else []
+        self.segments += [ImageSegment(b64) for b64 in images or []]
+
+    @property
+    def content(self) -> str:
+        return "".join(s.text for s in self.segments if isinstance(s, TextSegment))
+
+    @content.setter
+    def content(self, value: str) -> None:
+        pictures = [s for s in self.segments if isinstance(s, ImageSegment)]
+        self.segments = ([TextSegment(value)] if value else []) + pictures
+
+    @property
+    def images(self) -> list[str]:
+        return [s.data for s in self.segments if isinstance(s, ImageSegment)]
+
+    @images.setter
+    def images(self, value: list[str]) -> None:
+        words = [s for s in self.segments if isinstance(s, TextSegment)]
+        self.segments = words + [ImageSegment(b64) for b64 in value]
+
+    def add_text(self, text: str) -> None:
+        if text:
+            self.segments.append(TextSegment(text))
+
+    def __repr__(self) -> str:
+        return f"ChatMessage(role={self.role!r}, content={self.content!r}, images={len(self.images)})"
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, ChatMessage):
+            return NotImplemented
+        return (self.role, self.segments) == (other.role, other.segments)
 
 
 # ── How much to gather ────────────────────────────────────────────────────────
@@ -513,6 +652,82 @@ def _entry(message: discord.Message, bot_id: int, bot_name: str) -> Entry:
     )
 
 
+# Our own `snippet-N.ext`, the file a squeezed code block was attached as.
+_SNIPPET = re.compile(r"^snippet-\d+\.(\w+)$", re.IGNORECASE)
+
+# How many of our own recent messages get their snippet read back. A channel
+# where the bot has been writing code all afternoon costs three fetches, not
+# thirty. This reverses the "named, never fetched" rule on purpose and only
+# here: our snippet is not someone else's upload, it is the content of our own
+# turn, held in a file only because Discord would have been spammed by it.
+SNIPPET_RECOVERY_MESSAGES = 3
+
+
+def _language_for(extension: str) -> str:
+    """The fence language a `snippet-N.ext` came from, for `<CODE lang>`."""
+    from bananabot.helpers import LANG_TO_EXT
+
+    extension = extension.lower()
+    for language, ext in LANG_TO_EXT.items():
+        if ext == extension:
+            return language
+    return extension
+
+
+async def _fill_blobs(
+    messages: list[discord.Message], entries: list[Entry], *, bot_id: int
+) -> None:
+    """Read what the empty pairs in the scroll-back stand for, where policy
+    says to.
+
+    Two bounded exceptions to "named, never fetched", and nothing else:
+    `SCROLLBACK_BLOB_MESSAGES` newest messages read like the current one
+    (default 0 — today's behaviour and today's latency), and our own
+    `snippet-N.*` for the newest few messages that carry one.
+
+    The knob is the real gain even while it is zero: "only the newest message
+    may have pixels" stops being something the format cannot express and
+    becomes a number.
+    """
+    from bananabot.attachments import attachment_blobs
+    from bananabot.config import config
+
+    read_in_full = max(0, config.scrollback_blob_messages)
+    snippets_left = SNIPPET_RECOVERY_MESSAGES
+
+    for offset, (message, entry) in enumerate(
+        zip(reversed(messages), reversed(entries))
+    ):
+        if not message.attachments:
+            continue
+
+        if offset < read_in_full:
+            entry.blobs = await attachment_blobs(message.attachments)
+            continue
+
+        if message.author.id != bot_id or snippets_left <= 0:
+            continue
+
+        snippets = [a for a in message.attachments if _SNIPPET.match(a.filename)]
+        if not snippets:
+            continue
+        snippets_left -= 1
+
+        recovered = {
+            blob.name: blob for blob in await attachment_blobs(snippets)
+        }
+        entry.blobs = [
+            Blob(
+                kind="CODE",
+                name=_language_for(_SNIPPET.match(blob.name).group(1)),
+                text=recovered[blob.name].text,
+            )
+            if blob.name in recovered
+            else blob
+            for blob in entry.blobs
+        ]
+
+
 async def _recent_messages(
     channel: discord.abc.Messageable,
     *,
@@ -546,8 +761,9 @@ async def build_conversation(
     *,
     bot_id: int,
     bot_name: str,
-    current: ChatMessage,
-    speaker: str | None = None,
+    text: str,
+    blobs: list[Blob] | None = None,
+    speaker: str,
     trigger: discord.Message | None = None,
     ambient: int = DEFAULT_AMBIENT_MESSAGES,
 ) -> list[ChatMessage]:
@@ -559,41 +775,45 @@ async def build_conversation(
     this prompt is the same for every request in the channel until the next
     message lands. That is what makes it worth a backend's prefix cache.
 
-    `current` is the message being answered, already cleaned by its caller
-    (mentions stripped, files read). It is the one message rendered from
-    something other than channel history, because for `/ask` there is no
-    channel message to render: `speaker` names whoever is asking, and
-    `trigger` — when the request came from a real message — is where the
-    current entry gets its id and its reply reference.
+    `text` and `blobs` are the message being answered, already cleaned by its
+    caller. It is the one message rendered from something other than channel
+    history, because for `/ask` there is no channel message to render:
+    `speaker` names whoever is asking, and `trigger` — when the request came
+    from a real message — is where the current entry gets its id and its reply
+    reference.
 
     One turn, not one per message: see this module's docstring for what the
     per-message roles were teaching the model to write.
     """
-    # Only the trigger is held out, because `current` is its cleaned form.
-    # Everything else in the window renders, reply chain or not.
+    # Only the trigger is held out, because the current entry is its cleaned
+    # form. Everything else in the window renders, reply chain or not.
     exclude = {trigger.id} if trigger else set()
     recent = await _recent_messages(
         channel, take=ambient, exclude=exclude, bot_id=bot_id, bot_name=bot_name
     )
 
     history = [_entry(m, bot_id, bot_name) for m in recent]
+    await _fill_blobs(recent, history, bot_id=bot_id)
 
     # The current message gets the same shape as every entry above it, and
     # the next ordinal in sequence whether or not it exists as a channel
     # message — /ask invents one for a slash command. Written here rather
     # than by each caller, which is how the two entry points used to
     # disagree about whether the asker was named at all.
-    current_entry = Entry(
+    current = Entry(
         id=trigger.id if trigger else 0,
-        author=speaker or "user",
-        text=current.content,
+        author=speaker,
+        text=text,
         parent_id=_parent_id(trigger) if trigger else None,
+        blobs=list(blobs or []),
     )
 
-    return [_as_turn(Window(history=history, current=current_entry), current.images)]
+    return [_as_turn(Window(history=history, current=current))]
 
 
-def solo_window(current: ChatMessage, speaker: str) -> list[ChatMessage]:
+def solo_window(
+    text: str, speaker: str, blobs: list[Blob] | None = None
+) -> list[ChatMessage]:
     """The message being answered with no channel behind it — `/ask
     context:0`, or a request from somewhere with no readable history.
 
@@ -601,16 +821,12 @@ def solo_window(current: ChatMessage, speaker: str) -> list[ChatMessage]:
     `<HISTORY>` block: the message to answer is the last `<M>`, which stays
     true when it is also the first.
     """
-    window = Window(
-        history=[], current=Entry(id=0, author=speaker, text=current.content)
-    )
-    return [_as_turn(window, current.images)]
+    current = Entry(id=0, author=speaker, text=text, blobs=list(blobs or []))
+    return [_as_turn(Window(history=[], current=current))]
 
 
-def _as_turn(window: Window, images: list[str]) -> ChatMessage:
-    return ChatMessage(
-        role="user", content=window.render(), images=images, window=window
-    )
+def _as_turn(window: Window) -> ChatMessage:
+    return ChatMessage(role="user", segments=window.segments(), window=window)
 
 
 # ── Budget ────────────────────────────────────────────────────────────────────
@@ -683,6 +899,15 @@ def _fit_window(
     badly, and cannot be tested against a case anyone has. They earn their
     keep in exactly one configuration — an 8k window with `context:` opened up
     to 50 — and the ordering costs nothing to write down here until then.
+
+    Blobs come out before any `<M>` does, on the same terms: scroll-back
+    images first (IMAGE_TOKENS each, keeping any `<IMAGE_TEXT>` OCR beside
+    them), then scroll-back `<CODE>`/`<FILE>`, never the current message's.
+    With SCROLLBACK_BLOB_MESSAGES at 0 there is nothing for that to act on
+    beyond our own recovered snippets, which is why it too is written down
+    rather than built — raising the knob should have a defined cost, not an
+    undefined one. A dropped blob leaves the same empty pair as one that was
+    never fetched.
     """
     dropped = 0
     while window.history:
@@ -691,10 +916,7 @@ def _fit_window(
         window.history.pop(0)
         dropped += 1
         message = ChatMessage(
-            role=message.role,
-            content=window.render(),
-            images=message.images,
-            window=window,
+            role=message.role, segments=window.segments(), window=window
         )
 
     if dropped:

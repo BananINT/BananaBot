@@ -223,12 +223,27 @@ class Config:
     # anything can read this config (which logs while loading), so log.py
     # reads that one variable straight from the environment.
 
+    # ── Scroll-back attachments ───────────────────────────────────────────
+    # How many of the newest history messages get their attachments read in
+    # full, like the message being answered does. Zero — the default — is
+    # "named, never fetched": the model is shown `<FILE spec.pdf></FILE>` and
+    # knows to ask rather than invent, and a ping costs no downloads, no OCR
+    # and no PDF extraction for files nobody mentioned. Raise it and the
+    # newest N messages fill in, at N messages' worth of latency per request.
+    scrollback_blob_messages: int
+
     # ── Squeeze preview (long code-block anti-spam, /ask + @mention + DM only) ──
     # The moment a streaming code block passes this size it collapses, for
     # good, to a one-line summary (live_view.py) instead of dumping raw
     # growing code into the channel, and the block itself streams into a
     # snippet file attached when the reply finishes. Paragraphs are never
     # squeezed — only code blocks.
+    #
+    # Near CHUNK_LIMIT rather than the 400 (~12 lines) it used to be: the
+    # squeeze is a display decision, and most real answers crossed that line
+    # for a block that would have fitted in the message perfectly well. A
+    # block that stays in the message needs no recovery on the next read —
+    # it is simply there — so only genuinely huge ones take the lossy path.
     squeeze_code_chars: int
 
     # ── Constants ─────────────────────────────────────────────────────────
@@ -278,7 +293,8 @@ def load_config() -> Config:
         max_attachment_bytes=_get_int("MAX_ATTACHMENT_BYTES", 8 * 1024 * 1024),
         rate_limit_requests=_get_int("RATE_LIMIT_REQUESTS", 5),
         rate_limit_window_seconds=_get_int("RATE_LIMIT_WINDOW_SECONDS", 60),
-        squeeze_code_chars=_get_int("SQUEEZE_CODE_CHARS", 400),
+        scrollback_blob_messages=_get_int("SCROLLBACK_BLOB_MESSAGES", 0),
+        squeeze_code_chars=_get_int("SQUEEZE_CODE_CHARS", 1500),
     )
 
 
