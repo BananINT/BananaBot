@@ -225,8 +225,19 @@ THINKING_ACTS: list[list[str]] = [
     ["🍃", "🍃🍃", "🍃🍃🍃", "🍃🍃", "🍃"],
 ]
 
-_FRAME_SECONDS = 0.5
-_WORD_SECONDS = 1.5
+# The frame is the moving part and the word is the caption under it, so the
+# word is deliberately much slower — six frames to a word. FRAME_SECONDS is
+# also the rate the animation ticker in generation.py runs at whenever nothing
+# is streaming, so an act plays one frame at a time there rather than being
+# sampled every few seconds and reading as unrelated glyphs.
+FRAME_SECONDS = 0.5
+WORD_SECONDS = 3.0
+
+# How long a generation can go without producing anything before the indicator
+# admits it. Under this, a silent stretch is just latency and saying so would
+# be noise; past it the animation on its own claims progress we can't vouch
+# for — a tool that has been running for a minute looks exactly like a hang.
+STALL_AFTER = 30.0
 
 
 def pick_thinking_act() -> int:
@@ -237,16 +248,25 @@ def pick_thinking_act() -> int:
     return random.randrange(len(THINKING_ACTS))
 
 
-def thinking_status(act_index: int) -> str:
+def thinking_status(act_index: int, stalled_for: float = 0.0) -> str:
     """A live "model is thinking" status line: a small banana/monkey/jungle
     animation ("act") + gerund. `act_index` (from pick_thinking_act(),
     fixed for the whole generation) selects which act plays; the frame
     within it still cycles quickly, and the word keeps changing on its own
-    cadence independent of which act is showing."""
+    cadence independent of which act is showing.
+
+    `stalled_for` is how long it has been since the generation last produced
+    anything (see generation.py's ticker). Past STALL_AFTER the line says so
+    and starts counting: the animation is designed to look alive whether or
+    not anything is happening, which is the point while a tool runs and a
+    liability once "alive" is all it can honestly claim.
+    """
     now = time.monotonic()
     act = THINKING_ACTS[act_index % len(THINKING_ACTS)]
-    frame = act[int(now / _FRAME_SECONDS) % len(act)]
-    word = THINKING_WORDS[int(now / _WORD_SECONDS) % len(THINKING_WORDS)]
+    frame = act[int(now / FRAME_SECONDS) % len(act)]
+    word = THINKING_WORDS[int(now / WORD_SECONDS) % len(THINKING_WORDS)]
+    if stalled_for >= STALL_AFTER:
+        return f"{frame} {word}. *(still going — {int(stalled_for)}s)*"
     return f"{frame} {word}."
 
 

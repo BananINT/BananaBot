@@ -138,7 +138,9 @@ async def run_managed_request(
         format_thinking_trace,
         thinking_status,
         pick_thinking_act,
+        FRAME_SECONDS,
     )
+    from bananabot.engines import WRITING_UPDATE_INTERVAL
     from bananabot.live_view import CHUNK_LIMIT, LiveView
     from bananabot.tools.image_tools import start_collecting, take_pending
     from bananabot.tools.knowledge_tools import DEFAULT_ATTRIBUTION, attribution
@@ -193,6 +195,30 @@ async def run_managed_request(
     # thinking_status()'s docstring for why it shouldn't change mid-stream.
     thinking_act = pick_thinking_act()
 
+    # What the live view is currently showing, and when it last changed. The
+    # ticker below re-emits the same update to keep the indicator moving while
+    # the generation itself has gone quiet, so "when it last changed" is the
+    # only honest measure of progress — and the one the stall counter uses.
+    anim_task: Optional[asyncio.Task] = None
+    anim_done = False
+    last_update: tuple[str, str, str] | None = None  # (partial, model, state)
+    last_update_at = 0.0
+    last_content_at = time.monotonic()
+
+    def _stop_animating() -> None:
+        """Freeze the waiting animation. Every way this request can end —
+        finished, cancelled, failed — then writes final content, and a tick
+        landing after that would put a live status line back on top of it.
+
+        One-way: a cancelled request can still take an in-flight update from
+        the engine while its own teardown is awaiting, and that update must
+        not start the animation up again behind the cancellation marker."""
+        nonlocal anim_task, anim_done
+        anim_done = True
+        if anim_task is not None:
+            anim_task.cancel()
+            anim_task = None
+
     async def _send_first(content: str, files: list[discord.File] | None = None) -> discord.Message:
         if is_interaction:
             kwargs: dict = {"content": content}
@@ -218,7 +244,9 @@ async def run_managed_request(
         live = LiveView(
             send_first=_send_first,
             send_next=_send_next,
-            status_line=lambda: thinking_status(thinking_act),
+            status_line=lambda: thinking_status(
+                thinking_act, time.monotonic() - last_content_at
+            ),
             squeeze_threshold=config.squeeze_code_chars,
             header=header,
         )
@@ -230,6 +258,7 @@ async def run_managed_request(
         on_update_callback's own tracked message, and cogs like tldr/translate
         that track neither and only ever call edit_original_response() — those
         get an ephemeral notice, since only the requester needs to know."""
+        _stop_animating()
         try:
             async with send_lock:
                 if live is not None:
@@ -246,9 +275,22 @@ async def run_managed_request(
             pass
 
     async def wrapped_on_update(partial: str, model: str, state: str) -> None:
-        nonlocal sent_message, typing_task
+        nonlocal sent_message, typing_task, anim_task, anim_done
+        nonlocal last_update, last_update_at, last_content_at
         if typing_task is None:
             typing_task = asyncio.create_task(_keep_typing(channel))
+
+        now = time.monotonic()
+        if last_update is None or (partial, state) != (last_update[0], last_update[2]):
+            last_content_at = now
+        last_update = (partial, model, state)
+        last_update_at = now
+        if anim_task is None and not anim_done:
+            # Started here rather than at the top of the request: nothing is on
+            # screen until the generation has produced something (the engine
+            # gates its first push on that), and an animation ticking against a
+            # message that doesn't exist yet would send one early.
+            anim_task = asyncio.create_task(_keep_animating())
 
         # Nothing but the model's own output reaches a page. A tool call used
         # to be announced here as a "🔧 tool(args) — running…" line while it
@@ -270,6 +312,39 @@ async def run_managed_request(
                     await live.animation()
                 else:
                     await live.feed(partial)
+
+    async def _keep_animating() -> None:
+        """Keep the waiting animation moving while the generation is silent.
+
+        Live updates are *pulled* by the engine as fragments arrive, so any
+        stretch that produces no fragments — a tool round, a slow round trip
+        between rounds, a stream that has gone away — leaves the indicator
+        frozen mid-act, which looks exactly like a dead request. This re-emits
+        the last update on the frame clock to cover those gaps.
+
+        It deliberately stays out of the way while text is streaming: those
+        edits are already going out at WRITING_UPDATE_INTERVAL and the
+        indicator rides along on them, so the animation never spends the edit
+        budget the reply itself needs. Waiting for two intervals of silence
+        before taking over is what tells "between pushes" from "stopped".
+        """
+        idle_after = WRITING_UPDATE_INTERVAL * 2
+        while True:
+            await asyncio.sleep(FRAME_SECONDS)
+            now = time.monotonic()
+            if last_update is None:
+                continue
+            if now - last_content_at < idle_after:
+                continue
+            if now - last_update_at < FRAME_SECONDS:
+                continue
+            try:
+                await wrapped_on_update(*last_update)
+            except Exception as exc:
+                # Same reasoning as StreamAccumulator.emit(): a failed edit
+                # (rate limit, deleted message) must not take down the request
+                # it is only decorating.
+                log.debug(f"Animation tick failed: {exc}")
 
     try:
         # 3. Process with Global Queue
@@ -299,6 +374,8 @@ async def run_managed_request(
                     tools=tools,
                     enable_thinking=enable_thinking,
                 )
+
+        _stop_animating()
 
         # 5. Finalize
         if on_finalize_callback:
@@ -389,6 +466,7 @@ async def run_managed_request(
             await send_cancellation_dms(bot, op, channel)
         else:
             log.error(f"Error in managed request: {err}")
+            _stop_animating()
             if live is not None:
                 # Leave whatever streamed successfully on screen as final
                 # content rather than frozen mid-animation.
@@ -417,6 +495,7 @@ async def run_managed_request(
             active_ops.pop(channel_id, None)
         if typing_task:
             typing_task.cancel()
+        _stop_animating()
 
 
 async def resolve_model(client: Optional[Any] = None) -> Optional[str]:

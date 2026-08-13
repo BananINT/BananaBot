@@ -82,8 +82,12 @@ normal reply body:
 
 - **animation** — the model is emitting a separated reasoning channel,
   and we have nothing else worth showing yet, so the thinking indicator
-  (see below) is rendered in place of the reply body. This is just a
-  waiting animation; it is not the reasoning content itself.
+  (see below) is all there is to render. This is just a waiting
+  animation; it is not the reasoning content itself, which is never
+  rendered live. The indicator is *not* exclusive to this state — it
+  trails the reply text in the writing state too. What the state
+  actually selects is the edit cadence and whether there's a body above
+  it.
 - **tool_call** — removed. It fired once per round, after that round's
   stream closed and before the collected tool call(s) ran, and rendered a
   summary line into the reply. See "Tool calls" below for why there is no
@@ -91,7 +95,8 @@ normal reply body:
 - **writing** — normal reply content. See "Code-block squeezing" and
   "Pagination" below.
 
-Both engines throttle updates to ~3s (animation) / ~1.5s (writing) apart.
+Both engines throttle updates to 0.5s (animation) / 1.5s (writing) apart —
+see "Cadence" below for why those two numbers differ by that much.
 
 ### Renames
 
@@ -108,9 +113,74 @@ correctly named and was left alone.
 - One `THINKING_ACTS` entry is picked at random **once per generation**
   (`pick_thinking_act()`) and held fixed for the entire generation — the
   animation must never switch acts mid-generation.
-- Within that fixed act, the frame cycles every 0.5s.
-- The word (from `THINKING_WORDS`) cycles every 1.5s, independently of
-  which act is showing.
+- Within that fixed act, the frame cycles every `FRAME_SECONDS` (0.5s).
+- The word (from `THINKING_WORDS`) cycles every `WORD_SECONDS` (3.0s),
+  independently of which act is showing. The frame is the moving part
+  and the word is the caption under it, so the word is always the slower
+  of the two — six frames to a word.
+- The indicator is rendered in **both** states, not only while waiting:
+  `_render()` appends it under whatever is on screen, and only the final
+  `_flush()` drops it. It is on screen for the whole generation and gone
+  the moment the reply is final.
+
+### Cadence
+
+The animation must always be moving, and a Discord edit is the only way
+to move it. Message edits are rate-limited per channel, so the budget is
+shared with the edits carrying the reply text itself — and the reply is
+what the user is actually reading. Hence the split:
+
+- **Nothing else is streaming** (reasoning phase, tool round, stalled
+  stream): the animation owns the whole budget and runs at the frame
+  rate, which is the only cadence at which an act plays as one thing
+  moving rather than one arbitrary glyph per edit.
+- **Text is streaming**: edits are already going out every 1.5s to carry
+  it, and the indicator rides along on them. It never adds edits of its
+  own here, so a fast animation can't push the answer behind a rate
+  limit.
+
+### The ticker
+
+Live updates are *pulled* by the engine as fragments arrive, so anything
+that produces no fragments — a tool round, the gap between rounds, a
+stream that has gone away — would otherwise leave the indicator frozen
+mid-act, indistinguishable from a dead request. `_keep_animating()` in
+`generation.py` covers exactly those gaps: it re-emits the last update on
+the frame clock, and stands down whenever the live view changed within
+the last two writing intervals (one missed edit is the stream being
+between pushes; two is the stream being quiet).
+
+- It starts on the **first** live update, not at the top of the request.
+  Nothing is on screen before that — the engine gates its first push on
+  the generation having produced something (`push()` returns early on
+  empty text) — and ticking against a message that doesn't exist yet
+  would send one early. A model with a slow first token therefore still
+  shows nothing but the typing indicator until it produces something,
+  which is deliberate and unchanged.
+- It is cancelled on **every** exit — done, cancelled, failed
+  (`_stop_animating()`). Each of those paths writes final content, and a
+  tick landing afterwards would put a live status line back on top of it.
+- Cog callbacks (tldr/translate/reactions) go through the same
+  `wrapped_on_update`, so they are ticked too and their embeds animate on
+  the same clock.
+
+### Stalling
+
+Looking alive whether or not anything is happening is the point while a
+tool runs; it becomes a lie once that is all the indicator can honestly
+claim. After `STALL_AFTER` (30s) with no *change* to what's on screen —
+ticks don't count, only real content does — the line appends
+`*(still going — 47s)*` and counts up. The act keeps playing underneath:
+a stalled generation should not look like a dead one.
+
+A tool round that runs long counts as a stall. We know work is happening
+there and the user doesn't, but they can't tell that apart from a hang
+either, so 30s of silence gets acknowledged regardless of cause.
+
+Cogs that build their own status line (`tldr`, `translate`) call
+`thinking_status(act)` without the second argument and so never show the
+counter — they animate, they just don't degrade. Threading it through
+would mean tracking last-content time in each cog; not done.
 
 ## Code-block squeezing (live, "writing" state)
 

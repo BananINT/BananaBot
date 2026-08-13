@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple, Optional
 
 from bananabot.config import config
+from bananabot.helpers import FRAME_SECONDS
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -44,10 +45,16 @@ log = get_logger(__name__)
 # "writing". See docs/generation-flow.md.
 OnUpdate = Callable[[str, str, str], Awaitable[None]]
 
-# How far apart live Discord edits may be, per state. The thinking indicator
-# changes on every call (it animates), so it gets the slower cadence; reply
-# text is what the user is actually reading, so it refreshes faster.
-ANIMATION_UPDATE_INTERVAL = 3.0
+# How far apart live Discord edits may be, per state.
+#
+# In the animation state the indicator is the only thing on screen — the
+# reasoning text behind it is never rendered — so it gets the whole edit budget
+# and runs at the frame rate, which is the only cadence at which an act reads
+# as one thing moving rather than a random glyph per edit. In the writing state
+# the reply text is what the user is reading and what the edits are *for*; the
+# indicator rides along on them rather than adding any of its own, so a fast
+# animation can never push the answer itself behind a rate limit.
+ANIMATION_UPDATE_INTERVAL = FRAME_SECONDS
 WRITING_UPDATE_INTERVAL = 1.5
 
 # A generation is only retried while nothing has been shown to the user yet —
