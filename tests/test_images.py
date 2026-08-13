@@ -15,6 +15,9 @@ download, a re-encode and a request builder that each look correct alone:
     audio file` and takes the entire reply down with it.
   - the request builder has to leave a refused picture behind and keep the
     turn, tags included, so the answer degrades to text instead of failing.
+  - a video is only ever pictures by the time it leaves here, and the seek
+    has to land where the frame's name says it did — a timestamp the model
+    quotes back is worse than no timestamp if it's off.
 """
 from __future__ import annotations
 
@@ -22,6 +25,8 @@ import asyncio
 import base64
 import io
 import os
+import shutil
+import subprocess
 
 import pytest
 from aiohttp import web
@@ -240,3 +245,131 @@ def test_a_refused_image_degrades_the_request_instead_of_failing_it() -> None:
     # Nothing left to drop, so the same refusal now fails the request rather
     # than retrying forever.
     assert payload.degrade(refusal, "text-only-gguf") is False
+
+
+# ── Video ─────────────────────────────────────────────────────────────────────
+
+ffmpeg_only = pytest.mark.skipif(
+    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
+    reason="needs ffmpeg and ffprobe on PATH",
+)
+
+
+class _FakeVideo:
+    def __init__(self, filename: str = "clip.mp4", content_type="video/mp4") -> None:
+        self.filename = filename
+        self.content_type = content_type
+        self.size = 0
+        self.url = "http://unused"
+
+
+_STEP = 25  # brightness per elapsed second, in _clip below
+
+
+def _clip(path, seconds: int = 10) -> bytes:
+    """A clip whose brightness *is* its timestamp: a flat frame at luma
+    `floor(t) * 25`, so reading one pixel of a still says which second it was
+    taken from. Nothing burnt in as text — that would need tesseract, and a
+    host with the binary but no language data reads it as blank."""
+    subprocess.run(
+        [
+            "ffmpeg", "-y", "-loglevel", "error",
+            "-f", "lavfi",
+            "-i", f"color=c=black:size=1920x1080:rate=25:duration={seconds}"
+                  ",format=gbrp"
+                  f",geq=r='floor(T)*{_STEP}':g='floor(T)*{_STEP}'"
+                  f":b='floor(T)*{_STEP}'",
+            "-pix_fmt", "yuv420p", str(path),
+        ],
+        check=True,
+    )
+    return path.read_bytes()
+
+
+def _second_of(blob) -> int:
+    """Which second of the clip a still actually came from."""
+    from PIL import Image
+
+    img = Image.open(io.BytesIO(base64.b64decode(blob.image))).convert("L")
+    return round(img.getpixel((img.width // 2, img.height // 2)) / _STEP)
+
+
+@ffmpeg_only
+async def test_a_video_becomes_five_timestamped_stills(tmp_path) -> None:
+    """Both halves of the claim: five stills, and each one holding the moment
+    its name says it does. The seek is what can silently be wrong, and a
+    timestamp the model quotes back is worse than none if it's off."""
+    data = _clip(tmp_path / "clip.mp4")
+
+    blobs = await attachments._handle_video(_FakeVideo(), data)
+
+    assert len(blobs) == attachments.VIDEO_FRAMES
+    assert all(blob.kind == "IMAGE" and blob.image for blob in blobs)
+    # The middle of each fifth of ten seconds, not the edges: frame zero of a
+    # video is so often black or a title card.
+    assert [b.name for b in blobs] == [
+        f"clip.mp4 @ 0:0{s}" for s in (1, 3, 5, 7, 9)
+    ]
+    assert [_second_of(b) for b in blobs] == [1, 3, 5, 7, 9]
+
+
+@ffmpeg_only
+async def test_frames_are_scaled_down_but_never_up(tmp_path) -> None:
+    from PIL import Image
+
+    big = await attachments._handle_video(_FakeVideo(), _clip(tmp_path / "b.mp4"))
+    raw = Image.open(io.BytesIO(base64.b64decode(big[0].image)))
+    assert max(raw.size) == attachments.FRAME_LONG_EDGE  # 1920x1080 came down
+    assert raw.size == (1024, 576)  # and kept its aspect ratio
+
+
+async def test_an_unreadable_video_names_itself_and_says_why(monkeypatch) -> None:
+    """Total, like every other attachment failure: the model is told the clip
+    exists and couldn't be read, rather than the request dying on it."""
+    monkeypatch.setattr(
+        attachments, "_download", lambda a: asyncio.sleep(0, result=b"not a video")
+    )
+
+    blobs = await attachments.process_attachment(_FakeVideo())
+
+    assert len(blobs) == 1
+    assert blobs[0].kind == "FILE" and blobs[0].name == "clip.mp4"
+    assert not blobs[0].image
+    assert "could not be read" in blobs[0].text
+
+
+async def test_a_host_without_ffmpeg_says_so(monkeypatch) -> None:
+    async def _no_binary(*args, **kwargs):
+        raise FileNotFoundError(args[0])
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _no_binary)
+    monkeypatch.setattr(
+        attachments, "_download", lambda a: asyncio.sleep(0, result=b"whatever")
+    )
+
+    blobs = await attachments.process_attachment(_FakeVideo())
+
+    assert "isn't installed" in blobs[0].text
+
+
+@pytest.mark.parametrize(
+    "filename, content_type, handler",
+    [
+        ("clip.mp4", "video/mp4", "_handle_video"),
+        # Discord labels its own player's uploads but not always a re-upload.
+        ("clip.webm", None, "_handle_video"),
+        ("shot.png", "image/png", "_handle_image"),
+        ("notes.pdf", "application/pdf", "_handle_pdf"),
+    ],
+)
+def test_dispatch(filename, content_type, handler) -> None:
+    chosen = attachments._handler_for(_FakeVideo(filename, content_type))
+    assert chosen is getattr(attachments, handler)
+
+
+@pytest.mark.parametrize(
+    "seconds, shown",
+    [(0.4, "0:00"), (7.9, "0:07"), (62, "1:02"), (3727, "1:02:07")],
+)
+def test_timestamps_read_as_clock_positions(seconds, shown) -> None:
+    assert attachments._timestamp(seconds) == shown

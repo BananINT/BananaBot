@@ -28,6 +28,13 @@ streams the reply live — splitting into additional messages instead of
 freezing if it grows past Discord's length limit. Reasoning traces and tool
 call logs are posted to a thread on the reply when enabled.
 
+Attachments come through as prompt material: images as pixels (plus a
+tesseract transcription when the answering model can't see), PDFs and code
+files as extracted text, and a video as five stills sampled across its length
+and named with their timestamps — `<IMAGE clip.mp4 @ 0:07>` — since no local
+backend takes video itself. Anything unreadable is still named, so the model
+knows there was a file rather than inventing what was in it.
+
 ## Requirements
 
 - Python 3.11+
@@ -35,6 +42,9 @@ call logs are posted to a thread on the reply when enabled.
 - A running inference backend — either [LM Studio](https://lmstudio.ai) with
   **Local Server** enabled, or any OpenAI-compatible server — with at least
   one model available
+- Optional, for attachments: **ffmpeg** (video) and **tesseract** (OCR of
+  images, when the answering model can't see). Missing either is not an error
+  — the file is named in the prompt and reported as unread.
 
 ## Setup
 

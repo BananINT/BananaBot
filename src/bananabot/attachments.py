@@ -11,13 +11,16 @@ are each written down once instead of once per format.
 Handlers only ever see bytes — nothing below the dispatch knows about HTTP or
 about Discord. Parsing that burns CPU (OCR, PDF text extraction) runs in a
 worker thread: it used to run inline on the event loop, where one scanned
-page stalled every channel rather than just the one waiting on it.
+page stalled every channel rather than just the one waiting on it. Video goes
+out to ffmpeg, which is a subprocess and so already off the loop.
 """
 from __future__ import annotations
 
 import asyncio
 import base64
 import io
+import os
+import tempfile
 from typing import Awaitable, Callable, Sequence
 
 import aiohttp
@@ -123,6 +126,118 @@ async def _download(attachment: discord.Attachment) -> bytes:
     return bytes(data)
 
 
+# ── Video frames ──────────────────────────────────────────────────────────────
+#
+# No backend in this bot's reach takes a video. llama.cpp can be built with
+# `input_video` support, but it is behind a compile flag, and Unsloth Studio —
+# which is what stands between us and llama-server — has no video content part
+# in its request model at all, so the part would be rejected before it got
+# there. Frames are the route that needs nothing from anyone: they are ordinary
+# pictures, and sampling them is roughly what a VLM that *does* take video does
+# with it internally anyway.
+
+# How many stills to take from one video. Each one costs context.IMAGE_TOKENS
+# (~800) whether the picture is a 4K frame or a thumbnail, so five is 4k tokens
+# — a quarter of an 8k window, and the current message's blobs are the ones the
+# budget never drops. It buys enough of a video to say what happens in it;
+# raising it starts evicting the conversation the video was posted into.
+VIDEO_FRAMES = 5
+
+# Longest edge of a sampled frame. Vision models resize to their projector's
+# grid regardless, so a 4K still is bytes on the wire and nothing else — and
+# there are VIDEO_FRAMES of them per video.
+FRAME_LONG_EDGE = 1024
+
+# Per ffmpeg/ffprobe call. A malformed container can otherwise hold the
+# channel's generation lock for as long as it likes.
+FFMPEG_TIMEOUT_SECONDS = 20.0
+
+
+async def _run(*args: str) -> bytes:
+    """One ffmpeg/ffprobe call, killed if it hangs. stdout on success."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            *args,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except FileNotFoundError:
+        raise AttachmentError(
+            f"{args[0]} isn't installed on the bot's host, so the video was "
+            "not read"
+        )
+
+    try:
+        stdout, stderr = await asyncio.wait_for(
+            proc.communicate(), timeout=FFMPEG_TIMEOUT_SECONDS
+        )
+    except asyncio.TimeoutError:
+        proc.kill()
+        await proc.wait()
+        raise AttachmentError(
+            f"reading the video took longer than {FFMPEG_TIMEOUT_SECONDS:.0f}s, "
+            "so it was given up on"
+        )
+
+    if proc.returncode != 0:
+        # ffmpeg's diagnosis is on the last line of a great deal of banner.
+        detail = (stderr or b"").decode("utf-8", "replace").strip().splitlines()
+        raise AttachmentError(
+            f"the video could not be read ({detail[-1] if detail else 'no output'})"
+        )
+    return stdout
+
+
+async def _video_duration(path: str) -> float:
+    """A video's length in seconds. Asks the container first and the video
+    stream second — a WebM straight off a phone often carries a duration on
+    only one of them."""
+    out = await _run(
+        "ffprobe", "-v", "error",
+        "-show_entries", "format=duration:stream=duration",
+        "-of", "default=noprint_wrappers=1:nokey=1",
+        path,
+    )
+    for line in out.decode("utf-8", "replace").split():
+        try:
+            seconds = float(line)
+        except ValueError:
+            continue
+        if seconds > 0:
+            return seconds
+    raise AttachmentError("the video's duration could not be read")
+
+
+async def _frame_at(path: str, offset: float) -> bytes:
+    """One still, as PNG bytes.
+
+    `-ss` before `-i` seeks the input rather than decoding up to the
+    timestamp and throwing the result away, which is the difference between
+    five cheap calls and five that each decode the whole file.
+    """
+    return await _run(
+        "ffmpeg", "-nostdin", "-loglevel", "error",
+        "-ss", f"{offset:.3f}", "-i", path,
+        "-frames:v", "1",
+        # min() on each edge makes the box no bigger than the source, so
+        # `decrease` can only ever scale down — the plain form would blow a
+        # 240p clip up to 1024 and charge us the bytes for it.
+        "-vf", f"scale='min({FRAME_LONG_EDGE},iw)':'min({FRAME_LONG_EDGE},ih)'"
+               ":force_original_aspect_ratio=decrease",
+        "-f", "image2", "-c:v", "png", "pipe:1",
+    )
+
+
+def _timestamp(seconds: float) -> str:
+    """`0:07`, or `1:02:07` once there are hours to say."""
+    total = int(seconds)
+    hours, rest = divmod(total, 3600)
+    minutes, secs = divmod(rest, 60)
+    if hours:
+        return f"{hours}:{minutes:02d}:{secs:02d}"
+    return f"{minutes}:{secs:02d}"
+
+
 # ── Extraction (blocking; always called via asyncio.to_thread) ────────────────
 
 def _ocr_text(data: bytes) -> str:
@@ -214,6 +329,80 @@ async def _handle_image(
     return blobs
 
 
+async def _handle_video(
+    attachment: discord.Attachment, data: bytes
+) -> list[Blob]:
+    """A video as VIDEO_FRAMES stills, evenly spaced and timestamped.
+
+    Sampled at the *middle* of each of five equal slices rather than at their
+    edges: frame zero of a video is very often a black or title frame, and the
+    last one is whatever the encoder stopped on. Naming each still with its
+    timestamp is what makes the set a video rather than five loose pictures —
+    the model can say "by 0:34 the cat is off the counter" instead of having
+    to talk about "the fourth image".
+
+    No OCR pass, unlike a still image: five runs of tesseract over motion-
+    blurred video frames is a lot of latency for a transcription that is
+    mostly noise even when a frame does hold text.
+    """
+    # ffmpeg seeks, so it needs a file rather than the bytes we hold.
+    suffix = os.path.splitext(attachment.filename)[1] or ".mp4"
+    fd, path = tempfile.mkstemp(suffix=suffix, prefix="bananabot-")
+    try:
+        await asyncio.to_thread(_write_and_close, fd, data)
+
+        duration = await _video_duration(path)
+        offsets = [
+            duration * (index + 0.5) / VIDEO_FRAMES for index in range(VIDEO_FRAMES)
+        ]
+        # Settle every seek before unlinking the file under them, and keep
+        # whichever ones landed: a container whose header overstates its
+        # duration by a frame shouldn't cost the four stills that did decode.
+        frames = await asyncio.gather(
+            *(_frame_at(path, at) for at in offsets), return_exceptions=True
+        )
+    finally:
+        try:
+            os.unlink(path)
+        except OSError as exc:
+            log.debug(f"Could not remove {path}: {exc}")
+
+    blobs = [
+        Blob(
+            kind="IMAGE",
+            # The video's own name is in there so two clips in one message
+            # stay tellable apart, and so the model can see that these five
+            # pictures are one thing.
+            name=f"{attachment.filename} @ {_timestamp(at)}",
+            image=base64.b64encode(frame).decode("utf-8"),
+        )
+        for at, frame in zip(offsets, frames)
+        if isinstance(frame, bytes) and frame
+    ]
+    if blobs:
+        if len(blobs) < VIDEO_FRAMES:
+            log.info(
+                f"Took {len(blobs)} of {VIDEO_FRAMES} frames from "
+                f"{attachment.filename}; the rest would not decode."
+            )
+        return blobs
+
+    # Nothing decoded at all, so say why rather than handing back an empty
+    # list, which process_attachment would report as "read, contained nothing".
+    failure = next((f for f in frames if isinstance(f, BaseException)), None)
+    raise AttachmentError(
+        f"no frame of the video could be read ({failure})"
+        if failure
+        else "no frame of the video could be read"
+    )
+
+
+def _write_and_close(fd: int, data: bytes) -> None:
+    """Fill the temp file mkstemp handed us. Blocking, so it runs off-loop."""
+    with os.fdopen(fd, "wb") as handle:
+        handle.write(data)
+
+
 async def _handle_pdf(attachment: discord.Attachment, data: bytes) -> list[Blob]:
     text = await asyncio.to_thread(_pdf_text, data)
     if not text:
@@ -248,6 +437,10 @@ TEXT_EXTENSIONS = (
     ".txt", ".c", ".cpp", ".h", ".rs", ".go",
 )
 
+# Same fallback for video, which Discord labels reliably for its own player
+# but not always for a re-upload.
+VIDEO_EXTENSIONS = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v")
+
 
 def _handler_for(attachment: discord.Attachment) -> Handler | None:
     """The handler for this attachment, or None if we have nothing for it."""
@@ -256,6 +449,8 @@ def _handler_for(attachment: discord.Attachment) -> Handler | None:
 
     if content_type.startswith("image/"):
         return _handle_image
+    if content_type.startswith("video/") or filename.endswith(VIDEO_EXTENSIONS):
+        return _handle_video
     if content_type == "application/pdf" or filename.endswith(".pdf"):
         return _handle_pdf
     if content_type.startswith("text/") or filename.endswith(TEXT_EXTENSIONS):
