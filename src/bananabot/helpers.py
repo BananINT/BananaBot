@@ -233,17 +233,35 @@ THINKING_ACTS: list[list[str]] = [
 FRAME_SECONDS = 1.5
 WORD_SECONDS = 6.0
 
-# Discord renders every inline emoji at one width, so a frame's width is its
-# emoji count and a short frame can be padded back to the act's longest one.
-# Without that the word slides left and right as the act pulses — a caption
-# skating about is more movement than the animation it belongs to, and it is
-# the thing being read. Five spaces is about an emoji wide in Discord's font;
-# a pixel or two out is invisible, a whole emoji of drift is not.
-SPACES_PER_EMOJI = 5
+# The line is an ANSI code block, which is the only thing that will colour
+# *part* of a line on Discord: its markdown has no inline colour at all, and
+# `-# subtext` greys a whole line or none of it. Two things come with that
+# and are worth naming. The line renders in a monospace box, and emoji inside
+# a code block are text-sized glyphs rather than the big inline images they
+# are outside one. What it buys, besides the glow, is that every character is
+# one cell wide — so nothing here is positioned by guessing at the width of a
+# proportional font, which is what the spaces-per-emoji padding was doing.
+_FENCE = "```ansi\n{}\n```"
 
-# Between the frame and the word. Tabs rather than spaces so the gap reads as
-# a column: the frame is a picture and the word is a label, not a sentence.
-FRAME_GAP = "\t\t"
+# Discord's ANSI subset: 30 is its grey, 0 resets to the block's own colour.
+_GREY = "\u001b[0;30m"
+_RESET = "\u001b[0m"
+
+# The glow: a window of the word lit grey that travels along it and slides
+# off the right edge. It is positioned by how far through the *word's* life
+# the clock is, so every word gets exactly one sweep however long it is,
+# rather than a fixed number of characters per frame — which, at four frames
+# to a word, would light the first few letters and never reach the rest.
+# There is no finer motion available anyway: an edit only reaches Discord
+# once a frame, so any position between two frames is one nobody sees.
+GLOW_WIDTH = 5
+
+# `. → .. → ... → ..` — a ping-pong rather than a reset, so the dots breathe
+# with the act instead of snapping back from three to one. Padded out to the
+# longest of them in the line, since these are the one part that must not
+# shove what follows around as it cycles.
+DOT_CYCLE = (".", "..", "...", "..")
+DOT_WIDTH = max(len(dots) for dots in DOT_CYCLE)
 
 # How long a generation can go without producing anything before the indicator
 # admits it. Under this, a silent stretch is just latency and saying so would
@@ -260,22 +278,33 @@ def pick_thinking_act() -> int:
     return random.randrange(len(THINKING_ACTS))
 
 
-def _padded(frame: str, act: list[str]) -> str:
-    """A frame widened to the act's longest, so the word after it never moves.
+def _glowed(word: str, progress: float) -> str:
+    """The word with a GLOW_WIDTH window of it lit grey, `progress` (0–1) of
+    the way through one sweep.
 
-    Padding rather than right-alignment: the act should still grow rightwards
-    from a fixed point, which is what makes a pulse read as a pulse.
+    The window starts off the front of the word and finishes off the end of
+    it, so a sweep opens and closes on the plain word instead of the light
+    appearing and vanishing mid-letter.
     """
-    missing = max(len(other) for other in act) - len(frame)
-    return frame + " " * (SPACES_PER_EMOJI * missing)
+    start = int(progress * (len(word) + GLOW_WIDTH)) - GLOW_WIDTH
+    lit, end = max(start, 0), start + GLOW_WIDTH
+    if lit >= end:  # still off the front
+        return word
+    return f"{word[:lit]}{_GREY}{word[lit:end]}{_RESET}{word[end:]}"
 
 
 def thinking_status(act_index: int, stalled_for: float = 0.0) -> str:
-    """A live "model is thinking" status line: a small banana/monkey/jungle
-    animation ("act") + gerund. `act_index` (from pick_thinking_act(),
+    """A live "model is thinking" status line: a gerund with a glow running
+    along it, the dots after it breathing, and a small banana/monkey/jungle
+    animation ("act") at the end. `act_index` (from pick_thinking_act(),
     fixed for the whole generation) selects which act plays; the frame
     within it still cycles quickly, and the word keeps changing on its own
     cadence independent of which act is showing.
+
+    The word leads and the act trails, which is what keeps the line still:
+    the act is the one part that changes width, so everything that would be
+    shoved about by its pulse is placed to its left instead. Only the frame
+    itself moves, and moving is its whole job.
 
     `stalled_for` is how long it has been since the generation last produced
     anything (see generation.py's ticker). Past STALL_AFTER the line says so
@@ -284,12 +313,16 @@ def thinking_status(act_index: int, stalled_for: float = 0.0) -> str:
     liability once "alive" is all it can honestly claim.
     """
     now = time.monotonic()
+    step = int(now / FRAME_SECONDS)
     act = THINKING_ACTS[act_index % len(THINKING_ACTS)]
-    frame = _padded(act[int(now / FRAME_SECONDS) % len(act)], act)
+    frame = act[step % len(act)]
     word = THINKING_WORDS[int(now / WORD_SECONDS) % len(THINKING_WORDS)]
+    dots = DOT_CYCLE[step % len(DOT_CYCLE)]
+
+    line = f"{_glowed(word, now % WORD_SECONDS / WORD_SECONDS)}{dots:<{DOT_WIDTH}}"
     if stalled_for >= STALL_AFTER:
-        return f"{frame}{FRAME_GAP}{word}. *(still going — {int(stalled_for)}s)*"
-    return f"{frame}{FRAME_GAP}{word}."
+        line += f"  {_GREY}(still going — {int(stalled_for)}s){_RESET}"
+    return _FENCE.format(f"{line}  {frame}")
 
 
 # ── Footer helpers ────────────────────────────────────────────────────────────
