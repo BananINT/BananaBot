@@ -36,6 +36,13 @@ before anything was shown, and reporting token counts. A subclass
 implements only `_generate()`, which pumps its own SDK into the shared
 `StreamAccumulator`.
 
+Model positions are `ModelSlot`s — chat and image so far — and everything
+that touches one (`/admin load`, `/status`, resolve-on-demand) goes through
+that interface rather than through a per-kind function. Chat and image were
+two hand-written copies of the same four questions before, and the copies
+agreed only by coincidence. Each slot names the `config.Endpoint` it lives
+on, which is what lets images sit on a different server from chat.
+
 Capability differences are asked of the engine rather than branched on by
 engine name. `list_loaded_models()` is the current example: it is the one
 question model selection asks, and every engine can answer it, but they

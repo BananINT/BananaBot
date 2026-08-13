@@ -164,14 +164,14 @@ async def _generate_loading_if_needed(client, prompt: str, size: str) -> bytes:
     except ImageModelNotLoaded:
         pass
 
-    candidates = await engine.list_image_models(client)
-    if not candidates:
+    # Same rule the chat slot uses when it finds itself empty — loaded wins,
+    # else load the first the backend lists. Only the timing differs: chat
+    # resolves up front because generating against an unloaded model just
+    # fails, while here the 503 *is* the signal, so asking first would cost a
+    # round trip on every call and still race an admin unloading.
+    if not await engine.slots["image"].resolve(client):
         raise ImageModelNotLoaded(
-            "No image model is loaded, and none could be found to load. "
-            "Set IMAGE_MODELS if the backend has one under an unusual name."
+            "No image model is loaded, and the backend lists none to load. "
+            "Load one with /admin load slot:image."
         )
-
-    model = candidates[0]
-    log.info(f"Nothing in the image slot; loading '{model}' to serve this request.")
-    await engine.load_image_model(client, model)
     return await engine.generate_image(client, prompt, size)

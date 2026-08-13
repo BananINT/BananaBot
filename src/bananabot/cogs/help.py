@@ -8,8 +8,8 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot.config import config
+from bananabot.engines import engine
 from bananabot.generation import list_available_models, list_loaded_models
-from bananabot.model_state import get_active_model
 from bananabot.permissions import is_admin
 
 
@@ -94,7 +94,7 @@ class HelpCog(commands.Cog):
             
             if is_loaded:
                 tags.append("✅ loaded")
-            if m == get_active_model():
+            if m == engine.slots["chat"].active:
                 tags.append("🤖 active")
             if m in vision_capable_models:
                 tags.append("👁️ vision")

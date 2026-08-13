@@ -420,55 +420,22 @@ async def run_managed_request(
 
 
 async def resolve_model(client: Optional[Any] = None) -> Optional[str]:
-    """The model a request goes to: whatever the backend has loaded.
+    """The model a request goes to: whatever the chat slot resolves to.
 
     The bot does not choose. It used to — a configured default, the first
     model the backend listed, a substitution when the active model couldn't
-    see an image — and all of it amounted to the bot naming a model the
-    backend had not been asked to serve. Loading is an explicit act now,
-    `/admin load` and nothing else, and generation follows it.
-
-    `model_state` is consulted first because `/admin load` has already put
-    the answer there; the query is for the case where the bot started against
-    a backend that was already serving something.
-
-    With the slot genuinely empty, the first model the backend lists is
-    loaded. That is a fallback, not a choice: there is nothing to choose
-    between when nothing is running, and the alternative is a bot that
-    answers nothing until an admin notices. It mirrors what the image slot
-    does in tools.image_tools, deliberately — one rule for both.
+    see an image — and all of it amounted to naming a model the backend had
+    not been asked to serve. Loading is `/admin load`, and generation follows
+    it; the one exception is an empty slot, which loads rather than leaving
+    the channel unanswered (engines.ModelSlot.resolve, shared with images).
 
     Backends where nothing is ever "loaded" (a hosted API, a plain
-    OpenAI-compatible server) report everything they serve as loaded, so the
-    first branch answers for them and nothing is ever loaded on their behalf.
+    OpenAI-compatible server) report everything they serve as loaded, so
+    nothing is ever loaded on their behalf.
     """
     from bananabot.engines import engine
-    from bananabot.model_state import get_active_model, set_active_model
 
-    active = get_active_model()
-    if active:
-        return active
-
-    loaded = await engine.list_loaded_models(client)
-    if loaded:
-        set_active_model(loaded[0])
-        log.info(f"No active model tracked; the backend has '{loaded[0]}' loaded.")
-        return loaded[0]
-
-    available = await engine.list_available_models(client)
-    if not available:
-        return None
-
-    model = available[0]
-    try:
-        await engine.load_model(client, model)
-    except Exception as exc:
-        # Report the id anyway: on a backend with no real load step the call
-        # is a formality, and generating against it will work regardless.
-        log.warning(f"Could not load '{model}': {exc}")
-    set_active_model(model)
-    log.info(f"Nothing loaded; loaded '{model}' to answer with.")
-    return model
+    return await engine.slots["chat"].resolve(client)
 
 
 def warn_if_blind(model_id: str) -> None:

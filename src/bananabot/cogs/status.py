@@ -11,7 +11,7 @@ from discord.ext import commands
 from bananabot.engines import engine
 from bananabot.generation import list_available_models, list_loaded_models
 from bananabot.log import get_logger
-from bananabot.model_state import get_active_model, get_vision_capable_models
+from bananabot.model_state import get_vision_capable_models
 
 log = get_logger(__name__)
 
@@ -45,7 +45,7 @@ class StatusCog(commands.Cog):
             timestamp=discord.utils.utcnow()
         )
         
-        active_model = get_active_model()
+        active_model = engine.slots["chat"].active
 
         # Configured models status
         def get_model_status(model_id: str | None) -> str:
@@ -99,20 +99,23 @@ class StatusCog(commands.Cog):
                 inline=False
             )
             
-        # The image slot, only where there is one. A line saying "no image
-        # model" on a backend that could never have had one is noise.
-        if engine.supports_image_generation():
+        # Every slot past the chat one, which has its own field above. A
+        # backend that can't draw has no image slot at all, so there is no
+        # "not supported" line to render.
+        for key, slot in engine.slots.items():
+            if key == "chat":
+                continue
             try:
-                image_model = await engine.loaded_image_model(None)
+                loaded = await slot.list_loaded(None)
             except Exception as exc:
-                log.debug(f"Could not read the image slot: {exc}")
-                image_model = None
+                log.debug(f"Could not read the {key} slot: {exc}")
+                loaded = []
             embed.add_field(
-                name="🎨 Image Model",
+                name=f"🎨 {slot.label}",
                 value=(
-                    f"✅ `{image_model}`"
-                    if image_model
-                    else "Not loaded — loads on first use, or `/admin load-image`"
+                    f"✅ `{loaded[0]}`"
+                    if loaded
+                    else f"Not loaded — loads on first use, or `/admin load slot:{key}`"
                 ),
                 inline=False,
             )

@@ -13,9 +13,8 @@ pick one via `INFERENCE_ENGINE`.
 | `/tldr` | Summarize last N channel messages into a structured embed (summary / action items / key decisions). |
 | `/translate` | Translate text to any language. Streaming embed. |
 | `/knowledge add/search/forget/stats` | Long-term RAG knowledge base (sqlite-vec), searchable by the bot's tools and by admins directly. |
-| `/status` | Model availability, loaded/available model lists, vision capability. |
-| `/admin load-image/unload-image` | Admin-only: manage the text-to-image slot, which is separate from the LLM's. Only needed to pick a specific one or free the VRAM — `generate_image` loads one by itself. |
-| `/admin load/unload` | Admin-only: switch models at runtime. Nothing is loaded on startup, and nothing loads itself — until an admin runs this, the bot answers nothing. |
+| `/status` | Model availability, loaded/available model lists, vision capability, and every model slot the backend has. |
+| `/admin load/unload` | Admin-only: fill or empty a model slot at runtime. `slot:chat` (default) is the LLM, `slot:image` the text-to-image checkpoint. Nothing is loaded on startup; the first request that needs a slot fills it with whatever the backend lists first. |
 | `/models` | List all available models on the inference server. |
 | `/ftg` | Forget This Garbage — cancel an in-progress generation for the channel. |
 | `/help` | Show all commands. |

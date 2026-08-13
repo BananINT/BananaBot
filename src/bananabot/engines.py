@@ -65,6 +65,149 @@ class ImageModelNotLoaded(RuntimeError):
     """
 
 
+class ModelSlot(abc.ABC):
+    """One loadable model position on one backend.
+
+    Chat and image generation are the same problem twice over: a place that
+    holds at most one model, a catalog of what could go in it, a way to put a
+    model there and take it out again, and one rule for what to do when it's
+    empty. Written twice, those two copies agreed by coincidence — this is the
+    one copy, so `/admin`, `/status` and the resolve-on-demand rule can't
+    drift between slots.
+
+    A slot caches what it believes is loaded. `/admin load` writes that
+    directly, which is why the common path costs no round trip; a cold start
+    asks the backend once.
+    """
+
+    kind: str = ""  # "chat" | "image", as /admin and /status name it
+    label: str = ""  # human-facing, e.g. "Image model"
+
+    def __init__(self, engine: "InferenceEngine") -> None:
+        self._engine = engine
+        self._active: Optional[str] = None
+
+    @property
+    def active(self) -> Optional[str]:
+        return self._active
+
+    def set_active(self, model: Optional[str]) -> None:
+        self._active = model
+
+    @property
+    @abc.abstractmethod
+    def endpoint(self) -> Any:
+        """The `config.Endpoint` this slot lives on."""
+
+    @abc.abstractmethod
+    async def list_available(self, client: Any = None) -> list[str]: ...
+
+    @abc.abstractmethod
+    async def list_loaded(self, client: Any = None) -> list[str]: ...
+
+    @abc.abstractmethod
+    async def load(self, model: str, client: Any = None) -> None: ...
+
+    @abc.abstractmethod
+    async def unload(self, client: Any = None) -> Optional[str]:
+        """Free the slot. Returns a warning when it couldn't really be freed."""
+
+    async def resolve(self, client: Any = None) -> Optional[str]:
+        """What this slot should serve, loading something if it's empty.
+
+        The rule, in one place for every slot: what's already loaded wins;
+        failing that the first model the backend lists is loaded, because with
+        nothing running there is nothing to choose between and the alternative
+        is a slot that stays empty until someone notices. Nothing here picks
+        *between* models — that's `/admin load`.
+
+        None means the backend serves nothing at all, which is a real answer
+        and the caller's to report.
+        """
+        if self._active:
+            return self._active
+
+        loaded = await self.list_loaded(client)
+        if loaded:
+            self._active = loaded[0]
+            log.info(f"No {self.kind} model tracked; the backend has '{loaded[0]}' loaded.")
+            return loaded[0]
+
+        available = await self.list_available(client)
+        if not available:
+            return None
+
+        model = available[0]
+        try:
+            await self.load(model, client)
+        except Exception as exc:
+            # Report the id anyway: on a backend with no real load step the
+            # call is a formality and generating against it works regardless.
+            log.warning(f"Could not load {self.kind} model '{model}': {exc}")
+        self._active = model
+        log.info(f"Nothing in the {self.kind} slot; loaded '{model}'.")
+        return model
+
+
+class ChatSlot(ModelSlot):
+    """The LLM position. Delegates to the engine's own model methods, which
+    is where the per-backend knowledge already lives."""
+
+    kind = "chat"
+    label = "Model"
+
+    @property
+    def endpoint(self) -> Any:
+        return config.chat
+
+    async def list_available(self, client: Any = None) -> list[str]:
+        return await self._engine.list_available_models(client)
+
+    async def list_loaded(self, client: Any = None) -> list[str]:
+        return await self._engine.list_loaded_models(client)
+
+    async def load(self, model: str, client: Any = None) -> None:
+        await self._engine.load_model(client, model)
+
+    async def unload(self, client: Any = None) -> Optional[str]:
+        target = self._active
+        if not target:
+            return None
+        warning = await self._engine.unload_model(client, target)
+        self._active = None
+        return warning
+
+
+class ImageSlot(ModelSlot):
+    """The diffusion position, on whichever endpoint `config.images` names.
+
+    Holds exactly one model, and the backend reports it directly rather than
+    as a list — hence the one-element wrapping below.
+    """
+
+    kind = "image"
+    label = "Image model"
+
+    @property
+    def endpoint(self) -> Any:
+        return config.images
+
+    async def list_available(self, client: Any = None) -> list[str]:
+        return await self._engine.list_image_models(client)
+
+    async def list_loaded(self, client: Any = None) -> list[str]:
+        loaded = await self._engine.loaded_image_model(client)
+        return [loaded] if loaded else []
+
+    async def load(self, model: str, client: Any = None) -> None:
+        await self._engine.load_image_model(client, model)
+
+    async def unload(self, client: Any = None) -> Optional[str]:
+        await self._engine.unload_image_model(client)
+        self._active = None
+        return None
+
+
 class GenerationResult(NamedTuple):
     """What a completed generation reports back to generation.py.
 
@@ -313,7 +456,33 @@ class InferenceEngine(abc.ABC):
     @abc.abstractmethod
     async def is_reachable(self, client: Any) -> bool: ...
 
+    # ── Slots ─────────────────────────────────────────────────────────────
+
+    @property
+    def slots(self) -> dict[str, ModelSlot]:
+        """Every model position this backend has, keyed as /admin names them.
+
+        Built once and cached on the instance: a slot holds what it believes
+        is loaded, so rebuilding the dict would throw that away and put a
+        round trip back on every request.
+
+        The image slot is absent — not empty — on a backend that can't draw,
+        which is what lets /admin and /status offer only what exists rather
+        than each re-deriving it from `supports_image_generation()`.
+        """
+        cached = getattr(self, "_slots", None)
+        if cached is None:
+            cached = {"chat": ChatSlot(self)}
+            if self.supports_image_generation():
+                cached["image"] = ImageSlot(self)
+            self._slots = cached
+        return cached
+
     # ── Models ────────────────────────────────────────────────────────────
+    #
+    # The per-backend half of the slots above: a slot says *what* to ask, and
+    # these say how to ask this particular server. Call them through the slot
+    # rather than directly — it is the slot that caches, resolves and reports.
     #
     # `client` may be None: /status and /admin's autocomplete call these
     # without one, so every implementation has to cope with that (typically

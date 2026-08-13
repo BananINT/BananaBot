@@ -66,9 +66,9 @@ class BananaBot(commands.Bot):
             log.info(f"Loaded cog: {cog.split('.')[-1]}")
 
     async def on_ready(self) -> None:
-        from bananabot.model_state import get_active_model
+        from bananabot.engines import engine
         log.info(f"BananaBot online as {self.user}")
-        log.info(f"  🤖 Model : {get_active_model() or '(none loaded — admin: /admin load)'}")
+        log.info(f"  🤖 Model : {engine.slots['chat'].active or '(none loaded — admin: /admin load)'}")
         log.info(f"  Engine  : {engine.describe()}")
 
         # Start capabilities refresh loop in background

@@ -1,29 +1,21 @@
 """
-model_state.py — Runtime tracking of the currently active model.
+model_state.py — which models the active backend can see images with.
 
-Nothing is loaded on startup, so this starts as None. `/admin load` sets it,
-and generation.resolve_model fills it in from whatever the backend already had
-loaded when the bot came up. Nothing else nominates a model.
+Refreshed at startup by whichever inference engine is configured (see
+engines.InferenceEngine.refresh_model_capabilities) and read from anywhere
+that renders a model list, so callers don't need to know which engine
+populated it.
 
-Also tracks which models are known to support vision, refreshed by whichever
-inference engine is active (see engines.py) — kept here rather than on an
-engine module so callers don't need to know which engine populated it.
+Which model is *loaded* is deliberately not here. That used to be a module
+global beside this one, until the image slot needed the same thing and there
+was nowhere to put it; it now lives on the slot that owns it
+(engines.ModelSlot.active), one per position, reachable as
+`engine.slots["chat"].active`.
 """
 from __future__ import annotations
 
-from typing import Optional
 
-_active_model: Optional[str] = None
 _vision_capable_models: set[str] = set()
-
-
-def get_active_model() -> Optional[str]:
-    return _active_model
-
-
-def set_active_model(model_id: Optional[str]) -> None:
-    global _active_model
-    _active_model = model_id
 
 
 def get_vision_capable_models() -> set[str]:

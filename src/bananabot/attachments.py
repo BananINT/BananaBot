@@ -162,9 +162,10 @@ def _ocr_would_help() -> bool:
     that can't report capabilities) assume it's blind and transcribe anyway: a
     redundant transcription is much cheaper than an image nobody reads.
     """
-    from bananabot.model_state import get_active_model, get_vision_capable_models
+    from bananabot.engines import engine
+    from bananabot.model_state import get_vision_capable_models
 
-    active = get_active_model()
+    active = engine.slots["chat"].active
     return not (active and active in get_vision_capable_models())
 
 

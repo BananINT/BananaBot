@@ -31,7 +31,7 @@ for _key in (
 os.environ.setdefault("ADMIN_USER_ID", "1")
 
 import bananabot.engines as engines_module  # noqa: E402
-from bananabot.engines import ImageModelNotLoaded  # noqa: E402
+from bananabot.engines import ImageModelNotLoaded, ImageSlot  # noqa: E402
 from bananabot.tools import image_tools  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"pretend this is pixels"
@@ -44,6 +44,9 @@ class _FakeEngine:
         self.loads: list[str] = []
         self.prompts: list[tuple[str, str]] = []
         self.payload = PNG
+        # A real ImageSlot over a fake backend, so the load-when-empty rule
+        # under test is the same code the chat slot runs.
+        self.slots = {"image": ImageSlot(self)}
 
     def supports_image_generation(self) -> bool:
         return True
@@ -59,6 +62,9 @@ class _FakeEngine:
 
     async def list_image_models(self, client) -> list[str]:
         return list(self.catalog)
+
+    async def loaded_image_model(self, client) -> str | None:
+        return self.catalog[0] if (self.loaded and self.catalog) else None
 
     async def load_image_model(self, client, model: str) -> None:
         self.loads.append(model)
@@ -114,7 +120,7 @@ async def test_empty_slot_with_no_candidates_reports_instead_of_hanging(engine) 
     result = await image_tools.generate_image("a sloth")
 
     assert result.startswith("Error:")
-    assert "load-image" in result
+    assert "/admin load" in result
     assert image_tools.take_pending() == []
 
 
