@@ -324,7 +324,6 @@ class AskCog(commands.Cog):
                 target=message,
                 system_prompt=active_sys_prompt,
                 messages=user_messages,
-                force_model=None,
                 extra_info="",
                 tools=active_tools,
                 show_tools=False,

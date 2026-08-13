@@ -14,7 +14,7 @@ pick one via `INFERENCE_ENGINE`.
 | `/translate` | Translate text to any language. Streaming embed. |
 | `/knowledge add/search/forget/stats` | Long-term RAG knowledge base (sqlite-vec), searchable by the bot's tools and by admins directly. |
 | `/status` | Model availability, loaded/available model lists, vision capability. |
-| `/admin load/unload` | Admin-only: switch models at runtime. Nothing is loaded on startup — the first request adopts a model on its own (see `DEFAULT_MODEL`). |
+| `/admin load/unload` | Admin-only: switch models at runtime. Nothing is loaded on startup, and nothing loads itself — until an admin runs this, the bot answers nothing. |
 | `/models` | List all available models on the inference server. |
 | `/ftg` | Forget This Garbage — cancel an in-progress generation for the channel. |
 | `/help` | Show all commands. |
@@ -53,10 +53,13 @@ uv sync
 uv run bananabot
 ```
 
-Nothing is loaded on startup. The first request picks a model on its own —
-`DEFAULT_MODEL` if set, otherwise whatever the backend already has resident or
-the first model it lists — and an admin (`ADMIN_USER_ID`) can switch it at any
-time with `/admin load`.
+Nothing is loaded on startup, and the bot never picks a model. Requests go to
+whatever the backend has loaded; an admin (`ADMIN_USER_ID`) decides what that is
+with `/admin load` and `/admin unload`, and `/status` shows what's available
+against what's live. With nothing loaded, requests are declined with a note
+saying so rather than loading something nobody asked for. (On a hosted API or a
+plain OpenAI-compatible server nothing is ever really "resident", so everything
+served counts as loaded and the bot answers straight away.)
 
 ## Configuration (`.env`)
 
@@ -75,9 +78,8 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 | `EMBEDDING_HOST` | | (inference host) | Where to fetch embeddings, when the chat backend serves none (Unsloth, Anthropic) |
 | `EMBEDDING_SCHEME` / `EMBEDDING_API_KEY` | | (inference values) | Overrides for the embeddings endpoint |
 | `RAG_DB_PATH` | | `data/rag/knowledge.db` | Local sqlite-vec knowledge store path |
-| `CONTEXT_LENGTH` | | `16384` | Context length used when a model is loaded, and the budget `context.py` fits each request into. Must match what the backend actually serves — claiming more is how a request goes out oversized and the backend accepts it, generates nothing, and never answers |
-| `DEFAULT_MODEL` | | | Model to answer with before anyone runs `/admin load`. Unset, the backend picks: whatever is already loaded, else the first model it lists |
-| `VISION_MODELS` | | | Comma-separated models that accept images, for backends that can't report it |
+| `CONTEXT_LENGTH` | | `32768` | Context length used when a model is loaded, and the budget `context.py` fits each request into. Must match what the backend actually serves — claiming more is how a request goes out oversized and the backend accepts it, generates nothing, and never answers |
+| `VISION_MODELS` | | | Comma-separated models that accept images, for backends that can't report it. Only affects whether an image request is flagged in the log — the loaded model answers either way |
 | `STREAM_IDLE_TIMEOUT_SECONDS` | | `60` | Give up if a generation produces no output for this long (no cap on total time) |
 | `TOOL_TIMEOUT_SECONDS` | | `30` | Per tool call — nothing else bounds tool execution |
 | `MAX_PARALLEL_REQUESTS` | | `1` | Max parallel requests globally before queuing |

@@ -263,9 +263,6 @@ class OpenAIEngine(InferenceEngine):
         # "available" and "loaded" are the same list here.
         return await list_openai_models(client)
 
-    # default_model: the base class already takes the first model listed,
-    # which is all a generic OpenAI-compatible server supports — /v1/models
-    # reports what it serves and nothing about what's resident.
 
     async def discover_vision_models(self, client: Any) -> set[str]:
         """Guess from model ids, because the spec offers nothing better.
@@ -275,8 +272,8 @@ class OpenAIEngine(InferenceEngine):
         every vision family happens to follow. That is genuinely a guess —
         it will miss a model with an unusual name, and `VISION_MODELS` is
         the documented way to correct it. It is still much better than the
-        alternative of reporting nothing, which leaves pick_model unable to
-        route an image away from a text-only model.
+        alternative of reporting nothing, which leaves generation.warn_if_blind
+        unable to tell a text-only model from one that can see.
         """
         return {m for m in await list_openai_models(client) if _looks_like_vision(m)}
 

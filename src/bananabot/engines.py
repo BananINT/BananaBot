@@ -77,9 +77,9 @@ class GenerationResult(NamedTuple):
 class GenerationRequest:
     """One resolved generation, as an engine sees it.
 
-    `model_id` is already decided here — model selection is engine-agnostic
-    (see generation.pick_model) and happens once, in `generate_response`,
-    rather than separately inside each backend.
+    `model_id` is already resolved here — it is whichever model the backend
+    has loaded (see generation.resolve_model), looked up once in
+    `generate_response` rather than separately inside each backend.
     """
 
     client: Any
@@ -316,33 +316,23 @@ class InferenceEngine(abc.ABC):
     @abc.abstractmethod
     async def list_loaded_models(self, client: Any) -> list[str]: ...
 
-    async def default_model(self, client: Any) -> Optional[str]:
-        """Model to fall back on when no admin has run `/admin load` yet.
-
-        The first model the backend lists. Refusing instead would be a worse
-        answer everywhere: on a hosted API or a plain OpenAI-compatible
-        server it would be permanent, since nothing is ever "loaded" there
-        and no `/admin load` could change it — and on a backend that *can*
-        report an empty slot, having a model available and declining to use
-        it only makes the bot look broken.
-
-        None is still possible, and means the backend lists nothing at all.
-        Engines that know which model is already resident override this to
-        prefer it, so a first request adopts what's loaded rather than
-        loading a second one.
-        """
-        available = await self.list_available_models(client)
-        return available[0] if available else None
+    # There is deliberately no `default_model`. Nothing here nominates a model
+    # to answer with: `generation.resolve_model` takes the first *loaded* one,
+    # which on a hosted API or a plain OpenAI-compatible server is the first
+    # one served (nothing is ever resident there, so the two lists are equal),
+    # and on LM Studio or Unsloth is genuinely what is in VRAM. An engine that
+    # nominated a model would be asking the backend to load something no admin
+    # asked for.
 
     async def discover_vision_models(self, client: Any) -> set[str]:
         """Which of this backend's models can actually see images.
 
         The default is "no idea", which is honest for a backend with no
-        capability endpoint — but it must not be the *whole* answer, because
-        generation.pick_model uses this set to re-route an image request away
-        from a text-only model, and an always-empty set turns that re-routing
-        into dead code that silently drops the images. `VISION_MODELS` in the
-        config exists to fill the gap by hand wherever discovery can't.
+        capability endpoint. Nothing is re-routed on the strength of this —
+        the loaded model answers regardless — but it decides whether an image
+        request is logged as suspect (generation.warn_if_blind), so a backend
+        that can tell should say so. `VISION_MODELS` in the config fills the
+        gap by hand wherever discovery can't.
         """
         return set()
 
@@ -417,7 +407,6 @@ class InferenceEngine(abc.ABC):
         messages: list[Any],
         username: str,
         bot_name: str = "",
-        force_model: str | None = None,
         on_update: OnUpdate | None = None,
         channel_id: int | None = None,
         response_format: dict | None = None,
@@ -429,20 +418,18 @@ class InferenceEngine(abc.ABC):
         Returns (reply, model_used, used_vision, token_count,
         tokens_per_second, reasoning, tool_events).
         """
-        from bananabot.generation import pick_model
+        from bananabot.generation import resolve_model, warn_if_blind
 
-        prompt_text = next(
-            (
-                getattr(m, "content", "")
-                for m in reversed(messages)
-                if getattr(m, "role", "") == "user"
-            ),
-            "",
-        )
-        has_images = any(getattr(m, "images", None) for m in messages)
-        model_id = force_model or pick_model(prompt_text, has_images)
+        # Which model answers is not this layer's decision, nor any caller's:
+        # it is whichever one the backend has loaded. Resolved per request
+        # rather than held, so an /admin load between two requests takes
+        # effect on the second without anything having to invalidate a cache.
+        model_id = await resolve_model(client)
         if not model_id:
             raise RuntimeError("No model is loaded — ask an admin to run /admin load.")
+
+        if any(getattr(m, "images", None) for m in messages):
+            warn_if_blind(model_id)
 
         request = GenerationRequest(
             client=client,

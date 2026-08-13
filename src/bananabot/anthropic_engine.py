@@ -147,9 +147,8 @@ class AnthropicEngine(InferenceEngine):
         # available on demand, so the two lists are the same.
         return await self._models(client)
 
-    # default_model: the base class takes the first model listed, and
-    # models.list is ordered newest first — so an unconfigured bot answers
-    # with the newest Claude, and DEFAULT_MODEL pins another one.
+    # models.list is ordered newest first, so with nothing loaded by an
+    # admin, resolve_model lands on the newest Claude.
 
     async def discover_vision_models(self, client: Any) -> set[str]:
         return {m for m in await self._models(client) if m not in _TEXT_ONLY_MODELS}

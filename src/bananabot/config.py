@@ -119,13 +119,12 @@ class Config:
     rag_db_path: str
 
     # ── Model ────────────────────────────────────────────────────────────
-    # Context length applied whenever a model is loaded — by /admin load, or
-    # by the first request adopting one on a backend that loads at all.
+    # Applied at both ends of the same window: the context a model is loaded
+    # with (`/admin load`), and the budget the conversation is trimmed to
+    # before it goes out. They have to agree — see the note above
+    # context.fit_messages_to_context for what claiming more than the backend
+    # serves actually looks like.
     context_length: int
-    # Model to answer with when no admin has run /admin load yet. Unset lets
-    # the engine decide (engines.InferenceEngine.default_model): whatever is
-    # already resident, else the first model the backend lists.
-    default_model: str
     # Models known to accept images, for backends that can't report it.
     # LM Studio and Anthropic detect this themselves; a generic
     # OpenAI-compatible server has no capability endpoint, so without this
@@ -265,8 +264,7 @@ def load_config() -> Config:
         embedding_scheme=_get("EMBEDDING_SCHEME").lower(),
         embedding_api_key=_get("EMBEDDING_API_KEY"),
         rag_db_path=_get("RAG_DB_PATH", "data/rag/knowledge.db"),
-        context_length=_get_int("CONTEXT_LENGTH", 16384),
-        default_model=_get("DEFAULT_MODEL"),
+        context_length=_get_int("CONTEXT_LENGTH", 32 * 1024),
         vision_models=_get_set("VISION_MODELS"),
         stream_idle_timeout_seconds=_get_int("STREAM_IDLE_TIMEOUT_SECONDS", 60),
         tool_timeout_seconds=_get_int("TOOL_TIMEOUT_SECONDS", 30),

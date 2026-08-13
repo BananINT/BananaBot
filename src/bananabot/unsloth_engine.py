@@ -177,27 +177,11 @@ class UnslothEngine(OpenAIEngine):
             if entry.get("loaded") and (mid := entry.get("id"))
         ]
 
-    async def default_model(self, client: Any) -> Optional[str]:
-        # Unlike a generic OpenAI-compatible server, Unsloth says which model
-        # is resident — so adopt that rather than the first one listed, which
-        # may well be a GGUF sitting on disk that nothing has loaded. With
-        # nothing resident there's nothing to prefer, so take the first one
-        # listed instead of refusing.
-        loaded = await self.list_loaded_models(client)
-        if loaded:
-            return loaded[0]
-
-        model = await super().default_model(client)
-        if model:
-            # Unsloth has a real load step, so unlike an OpenAI-compatible
-            # server naming the model isn't enough — generating against an
-            # unloaded one just fails. A failed load is worth reporting but
-            # not fatal: the model id is still the best answer available.
-            try:
-                await self.load_model(client, model)
-            except Exception as exc:
-                log.warning(f"Could not load '{model}' to answer with: {exc}")
-        return model
+    # No `default_model` override: `list_loaded_models` above is the honest
+    # answer, and it is the one generation.resolve_model asks for. Unsloth
+    # has a real load step, so nominating an unloaded GGUF off the catalog
+    # would have meant loading it — which is now `/admin load` and nothing
+    # else.
 
     async def load_model(self, client: Any, model: str) -> None:
         result = await self._request(

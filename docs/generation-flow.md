@@ -37,12 +37,17 @@ implements only `_generate()`, which pumps its own SDK into the shared
 `StreamAccumulator`.
 
 Capability differences are asked of the engine rather than branched on by
-engine name. `default_model()` is the current example: every engine ends
-up naming a model, but they know different things about which one. A
-generic OpenAI-compatible server and Anthropic can't report what's
-resident, so the base class takes the first model listed; LM Studio and
-Unsloth can, so they name that instead and only fall back to the first
-listed when nothing is loaded.
+engine name. `list_loaded_models()` is the current example: it is the one
+question model selection asks, and every engine can answer it, but they
+mean different things by it. LM Studio and Unsloth report what is actually
+in VRAM; a generic OpenAI-compatible server and Anthropic have no such
+notion, so they report everything they serve — which is the honest answer
+there, and the reason `resolve_model` needs no per-backend branching.
+
+There used to be a `default_model()` beside it, letting an engine nominate
+something to answer with before any admin had loaded anything. It was
+removed: nominating a model the backend hadn't been asked to serve meant
+LM Studio and Unsloth quietly loading one on the first request.
 
 (Historical note: the modules were previously named `lms_engine.py` and
 `openai_client.py`, and `engines.py` held a `Protocol` plus both concrete

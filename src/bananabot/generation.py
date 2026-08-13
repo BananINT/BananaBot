@@ -104,7 +104,6 @@ async def run_managed_request(
     target: discord.Interaction | discord.Message,
     system_prompt: str,
     messages: list[ChatMessage],
-    force_model: str | None = None,
     response_format: dict | None = None,
     extra_info: str = "",
     header: str = "",
@@ -150,37 +149,19 @@ async def run_managed_request(
     bot_name = bot.user.display_name if bot.user else DEFAULT_ATTRIBUTION
     channel = target.channel
 
-    # Nothing is loaded on startup; the first request picks something rather
-    # than making the channel wait on an admin.
-    from bananabot.model_state import get_active_model, set_active_model
-    effective_model = force_model or get_active_model()
-
-    if not effective_model:
-        # DEFAULT_MODEL wins when it's set: it's an explicit statement of what
-        # to answer with before anyone has run /admin load, so it shouldn't
-        # lose to whatever the backend happens to volunteer. Failing that, the
-        # engine picks — which model is already resident, if it can tell, and
-        # otherwise the first one it serves. Cache the result so we don't
-        # re-query on every request.
-        from bananabot.engines import engine
-        effective_model = config.default_model or await engine.default_model(bot.client)
-        if effective_model:
-            set_active_model(effective_model)
-            log.info(f"No active model tracked; adopted '{effective_model}'.")
-
-    if not effective_model:
-        # Only reachable when the backend serves nothing at all — every engine
-        # names its first model otherwise.
+    # Checked here, before any of the streaming machinery is set up, so that
+    # "nothing is loaded" is one ephemeral line rather than a failed
+    # generation the channel watches happen.
+    if not await resolve_model(bot.client):
         no_model_msg = (
-            "⚠️ The inference backend isn't serving any models. Ask an admin to "
-            "check it, or to run `/admin load`."
+            "⚠️ No model is loaded. Ask an admin to run `/admin load` — "
+            "`/status` lists what the backend can serve."
         )
         if is_interaction:
             await target.followup.send(no_model_msg, ephemeral=True)
         else:
             await send_private_error(bot, requester_id, no_model_msg, fallback=target)
         return
-    force_model = effective_model
 
     # Inject environment context into the system prompt
     active_sys_prompt = system_prompt + environment_tag(target)
@@ -307,7 +288,6 @@ async def run_managed_request(
                     messages=messages,
                     username=requester_name,
                     bot_name=bot_name,
-                    force_model=force_model,
                     on_update=wrapped_on_update,
                     channel_id=channel_id,
                     response_format=response_format,
@@ -421,36 +401,58 @@ async def run_managed_request(
             typing_task.cancel()
 
 
-def pick_model(prompt: str, has_images: bool = False) -> Optional[str]:
-    """Return the currently admin-loaded model, or None if nothing is loaded.
-    Falls back to another loaded vision model if the active one can't see."""
-    from bananabot.model_state import get_active_model, get_vision_capable_models
+async def resolve_model(client: Optional[Any] = None) -> Optional[str]:
+    """The model a request goes to: whatever the backend has loaded.
+
+    The bot does not choose. It used to — a configured default, the first
+    model the backend listed, a substitution when the active model couldn't
+    see an image — and all of it amounted to the bot naming a model the
+    backend had not been asked to serve. Loading is an explicit act now,
+    `/admin load` and nothing else, and generation follows it.
+
+    `model_state` is consulted first because `/admin load` has already put
+    the answer there; the query is for the case where the bot started against
+    a backend that was already serving something. None means nothing is
+    loaded, which is a real answer — the caller says so rather than picking.
+
+    Backends where nothing is ever "loaded" (a hosted API, a plain
+    OpenAI-compatible server) report everything they serve as loaded, so this
+    resolves for them too.
+    """
+    from bananabot.engines import engine
+    from bananabot.model_state import get_active_model, set_active_model
 
     active = get_active_model()
-    if not active:
-        return None
-
-    if not has_images:
+    if active:
         return active
 
-    vision_capable_models = get_vision_capable_models()
-    if active in vision_capable_models:
-        return active
+    loaded = await engine.list_loaded_models(client)
+    model = loaded[0] if loaded else None
+    if model:
+        set_active_model(model)
+        log.info(f"No active model tracked; the backend has '{model}' loaded.")
+    return model
 
-    if vision_capable_models:
-        substitute = sorted(vision_capable_models)[0]
-        log.info(f"'{active}' can't see images; using '{substitute}' for this request.")
-        return substitute
 
-    # Nothing is known to handle images. Send them to the active model anyway
-    # — refusing would be worse, and plenty of backends simply can't report
-    # the capability — but say so, because a model that silently ignores the
-    # attachment looks like the bot losing the picture.
+def warn_if_blind(model_id: str) -> None:
+    """Say so when images are going to a model not known to see them.
+
+    Nothing is re-routed on the strength of this — the loaded model is the
+    one that answers. But a model that silently ignores an attachment looks
+    exactly like the bot losing the picture, and that is worth a line in the
+    log to tell the two apart.
+    """
+    from bananabot.model_state import get_vision_capable_models
+
+    vision_capable = get_vision_capable_models()
+    if model_id in vision_capable:
+        return
+
     log.warning(
-        f"Sending images to '{active}', which is not known to be vision-capable. "
-        "If it can't see them, add it to VISION_MODELS."
+        f"Sending images to '{model_id}', which is not known to be "
+        "vision-capable. If it can't see them, load a model that can — or "
+        "add it to VISION_MODELS if it can and the backend can't say so."
     )
-    return active
 
 
 # ── Active operations registry ────────────────────────────────────────────────
@@ -498,7 +500,6 @@ async def generate_response(
     messages: list[ChatMessage],
     username: str,
     bot_name: str = "",
-    force_model: str | None = None,
     on_update: Callable[[str, str, str], Awaitable[None]] | None = None,
     channel_id: int | None = None,
     response_format: dict | None = None,
@@ -520,7 +521,6 @@ async def generate_response(
         messages=messages,
         username=username,
         bot_name=bot_name,
-        force_model=force_model,
         on_update=on_update,
         channel_id=channel_id,
         response_format=response_format,

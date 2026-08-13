@@ -134,7 +134,6 @@ class ReactionsCog(commands.Cog):
             target=message,
             system_prompt=config.banana_reaction_prompt,
             messages=[user_msg],
-            force_model=None,
             extra_info=f"Reacted by {requester_name}",
         )
 
@@ -154,7 +153,6 @@ class ReactionsCog(commands.Cog):
             target=message,
             system_prompt=config.summary_reaction_prompt,
             messages=[user_msg],
-            force_model=None,
             extra_info=f"Requested by {requester_name}",
             header="📝 **Message Summary**",
         )
