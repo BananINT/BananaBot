@@ -225,13 +225,25 @@ THINKING_ACTS: list[list[str]] = [
     ["🍃", "🍃🍃", "🍃🍃🍃", "🍃🍃", "🍃"],
 ]
 
-# The frame is the moving part and the word is the caption under it, so the
-# word is deliberately much slower — six frames to a word. FRAME_SECONDS is
+# The frame is the moving part and the word is the caption beside it, so the
+# word is deliberately much slower — four frames to a word. FRAME_SECONDS is
 # also the rate the animation ticker in generation.py runs at whenever nothing
 # is streaming, so an act plays one frame at a time there rather than being
 # sampled every few seconds and reading as unrelated glyphs.
-FRAME_SECONDS = 0.5
-WORD_SECONDS = 3.0
+FRAME_SECONDS = 1.5
+WORD_SECONDS = 6.0
+
+# Discord renders every inline emoji at one width, so a frame's width is its
+# emoji count and a short frame can be padded back to the act's longest one.
+# Without that the word slides left and right as the act pulses — a caption
+# skating about is more movement than the animation it belongs to, and it is
+# the thing being read. Five spaces is about an emoji wide in Discord's font;
+# a pixel or two out is invisible, a whole emoji of drift is not.
+SPACES_PER_EMOJI = 5
+
+# Between the frame and the word. Tabs rather than spaces so the gap reads as
+# a column: the frame is a picture and the word is a label, not a sentence.
+FRAME_GAP = "\t\t"
 
 # How long a generation can go without producing anything before the indicator
 # admits it. Under this, a silent stretch is just latency and saying so would
@@ -246,6 +258,16 @@ def pick_thinking_act() -> int:
     call for it, so the animation stays one consistent bit throughout
     rather than jumping between scenes."""
     return random.randrange(len(THINKING_ACTS))
+
+
+def _padded(frame: str, act: list[str]) -> str:
+    """A frame widened to the act's longest, so the word after it never moves.
+
+    Padding rather than right-alignment: the act should still grow rightwards
+    from a fixed point, which is what makes a pulse read as a pulse.
+    """
+    missing = max(len(other) for other in act) - len(frame)
+    return frame + " " * (SPACES_PER_EMOJI * missing)
 
 
 def thinking_status(act_index: int, stalled_for: float = 0.0) -> str:
@@ -263,11 +285,11 @@ def thinking_status(act_index: int, stalled_for: float = 0.0) -> str:
     """
     now = time.monotonic()
     act = THINKING_ACTS[act_index % len(THINKING_ACTS)]
-    frame = act[int(now / FRAME_SECONDS) % len(act)]
+    frame = _padded(act[int(now / FRAME_SECONDS) % len(act)], act)
     word = THINKING_WORDS[int(now / WORD_SECONDS) % len(THINKING_WORDS)]
     if stalled_for >= STALL_AFTER:
-        return f"{frame} {word}. *(still going — {int(stalled_for)}s)*"
-    return f"{frame} {word}."
+        return f"{frame}{FRAME_GAP}{word}. *(still going — {int(stalled_for)}s)*"
+    return f"{frame}{FRAME_GAP}{word}."
 
 
 # ── Footer helpers ────────────────────────────────────────────────────────────

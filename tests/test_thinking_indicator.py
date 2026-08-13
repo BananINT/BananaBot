@@ -23,10 +23,13 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.engines import ANIMATION_UPDATE_INTERVAL  # noqa: E402
 from bananabot.helpers import (  # noqa: E402
+    FRAME_GAP,
     FRAME_SECONDS,
+    SPACES_PER_EMOJI,
     STALL_AFTER,
     THINKING_ACTS,
     WORD_SECONDS,
+    _padded,
     pick_thinking_act,
     thinking_status,
 )
@@ -34,6 +37,24 @@ from bananabot.helpers import (  # noqa: E402
 
 def test_word_is_slower_than_the_frame():
     assert WORD_SECONDS > FRAME_SECONDS
+
+
+def _width(padded: str) -> int:
+    """The rendered width of a frame, in spaces — which is the unit the
+    padding is counted in, an emoji being SPACES_PER_EMOJI of them."""
+    spaces = padded.count(" ")
+    return spaces + (len(padded) - spaces) * SPACES_PER_EMOJI
+
+
+def test_the_word_holds_still_while_the_act_pulses():
+    """Every frame of an act pads out to the same width, so the caption beside
+    it stays where it is. A word skating left and right as the frame breathes
+    is more distracting than the animation it labels, and it's the half being
+    read."""
+    for act in THINKING_ACTS:
+        assert len({_width(_padded(frame, act)) for frame in act}) == 1
+
+    assert FRAME_GAP in thinking_status(0)
 
 
 def test_animation_edits_at_the_frame_rate():
