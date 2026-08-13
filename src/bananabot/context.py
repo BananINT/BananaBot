@@ -16,12 +16,30 @@ from nothing.
 
 ## Shape of a conversation
 
-    [channel history]  ← one turn per message, oldest first, roles intact
-    [current message]  ← what we're answering
+The whole window — the channel and the message being answered — is **one
+`user` turn**, in the order the channel actually happened:
 
-One flat run, in the order the channel actually happened. There used to be
-a split — an ambient `<recent>` transcript plus the reply chain lifted out
-of it into real turns — and it cost more than it bought:
+    Alice: anyone got the deploy script
+    BananaBot: ops/deploy.sh, yes
+    Alice: thanks            ← the message being answered, last
+
+Not one turn per message, and in particular *never* an `assistant` turn
+for one of our own past replies. A history rendered as real roles taught
+the model to imitate the transcript instead of answering it: every
+assistant turn in the window showed it a `↳ quote` line and a
+`BananaBot:` prefix as an example of its own output, so it wrote them —
+and, being shown a channel log rather than a turn, it ran past where its
+own turn ended and wrote the next speaker's line too. One turn removes the
+example: there is no assistant-position text in the window at all, and the
+boundaries between speakers are in the content, where no chat template can
+mangle them.
+
+Roles do not disappear from the codebase — a generation that calls a tool
+still appends real `assistant`/`tool` turns (`_Payload.add_assistant_tool_calls`)
+— only the channel history stops using them.
+
+There used to be a further split: an ambient `<recent>` transcript plus the
+reply chain lifted out of it into real turns. It cost more than it bought:
 
   - **It made the prompt unstable.** The messages pulled into the chain
     depended on which message was being answered, so two questions in the
@@ -37,13 +55,7 @@ of it into real turns — and it cost more than it bought:
 Every message renders the same way, and what a split encoded structurally
 is now written on the message itself: what it replies to on the line above
 (`↳`), the reactions it drew on the line below. Speakers are always named,
-ours included — the roles say who spoke to a backend, the names say it to
-a model reading a dozen humans in one window.
-
-Roles survive because the merge runs last, after the budget: consecutive
-turns from the same role fold into one block only once trimming has had
-its say, so the budget still drops the channel a message at a time while
-what leaves is a legal alternating conversation.
+ours included, because a name is the only thing left saying who spoke.
 
 ## Markup
 
@@ -81,13 +93,32 @@ log = get_logger(__name__)
 # ── The message type ──────────────────────────────────────────────────────────
 
 @dataclass
+class Window:
+    """The channel and the message being answered, before they are one string.
+
+    Kept structured until the budget has had its say: the whole window is a
+    single turn, so trimming means dropping entries from the *front of the
+    turn's own content* rather than dropping turns. `history` is one rendered
+    block per scroll-back message, oldest first; `current` is the message
+    being answered and is never dropped.
+    """
+
+    history: list[str]
+    current: str
+
+    def render(self) -> str:
+        return "\n".join([*self.history, self.current])
+
+
+@dataclass
 class ChatMessage:
     role: str  # "user" | "assistant" | "system"
     content: str
     images: list[str] = field(default_factory=list)  # base64-encoded
-    # Channel scroll-back rather than the message being answered. Set per
-    # message, so the budget drops the history one message at a time.
-    ambient: bool = False
+    # The structure `content` was rendered from, when this turn is a whole
+    # window. Set only by build_conversation, and read only by the budget,
+    # which is the one thing that needs to take the turn apart again.
+    window: Window | None = None
 
 
 # ── How much to gather ────────────────────────────────────────────────────────
@@ -322,22 +353,23 @@ def _reaction_line(message: discord.Message) -> str:
     return f"[{', '.join(parts)}]" if parts else ""
 
 
-def _turn(
+def _entry(
     message: discord.Message,
     bot_id: int,
     bot_name: str,
     *,
     parent: discord.Message | None = None,
-) -> ChatMessage:
-    """One message as a chat turn: what it answers, what it says, what it drew.
+) -> str:
+    """One message's block in the window: what it answers, what it says,
+    what it drew.
 
         ↳ Alice: quelqu'un a vu le repo ?
         Bob: ouais je regarde
         [👍 x2]
 
-    Ours keeps the `assistant` role *and* carries our name, which is not
-    redundant: the role tells the backend whose turn it is, the name tells a
-    model reading eleven other speakers which of them it is.
+    Ours renders exactly like anyone else's, name included. It used to carry
+    the `assistant` role instead, which is what taught the model to write the
+    transcript back at us — see this module's docstring.
     """
     lines = []
     if parent is not None:
@@ -347,13 +379,7 @@ def _turn(
     if reactions:
         lines.append(reactions)
 
-    return ChatMessage(
-        role="assistant" if message.author.id == bot_id else "user",
-        content="\n".join(lines),
-        # Scroll-back, so the budget may drop it. Set per message rather
-        # than per block, which is what lets it go one message at a time.
-        ambient=True,
-    )
+    return "\n".join(lines)
 
 
 async def _resolve_parents(
@@ -431,7 +457,8 @@ async def build_conversation(
     trigger: discord.Message | None = None,
     ambient: int = DEFAULT_AMBIENT_MESSAGES,
 ) -> list[ChatMessage]:
-    """Everything the model sees, ending with the message being answered.
+    """Everything the model sees, as one `user` turn ending with the message
+    being answered.
 
     The history is the channel as it happened — no message treated
     differently for having been reached through a reply — so the opening of
@@ -444,6 +471,9 @@ async def build_conversation(
     channel message to render: `speaker` names whoever is asking, and
     `trigger` — when the request came from a real message — supplies the
     `↳` line for what that message was replying to.
+
+    One turn, not one per message: see this module's docstring for what the
+    per-message roles were teaching the model to write.
     """
     # Only the trigger is held out, because `current` is its cleaned form.
     # Everything else in the window renders, reply chain or not.
@@ -453,9 +483,7 @@ async def build_conversation(
     )
 
     parents = await _resolve_parents(recent)
-    messages = [
-        _turn(m, bot_id, bot_name, parent=parents.get(m.id)) for m in recent
-    ]
+    history = [_entry(m, bot_id, bot_name, parent=parents.get(m.id)) for m in recent]
 
     # The current message gets the same shape as every line above it: what
     # it answers, then who is speaking. Written here rather than by each
@@ -471,38 +499,15 @@ async def build_conversation(
     if head:
         current.content = "\n".join(head + [current.content])
 
-    messages.append(current)
-    return messages
-
-
-def _merge_same_role(messages: list[ChatMessage]) -> list[ChatMessage]:
-    """Fold runs of same-role turns into one.
-
-    Chat templates render one header per turn, so three consecutive user
-    turns cost three sets of role tokens to say what one turn says — and
-    some backends reject the sequence outright, Anthropic among them, which
-    a channel where four people speak before we answer produces constantly.
-    Nothing is lost by folding them: every line already names its speaker.
-
-    Runs last, after the budget, so that trimming still sees one turn per
-    message and can drop the channel a message at a time. Messages carrying
-    images are left alone: merging their text would strand the picture on a
-    different turn from the words describing it.
-    """
-    merged: list[ChatMessage] = []
-    for message in messages:
-        previous = merged[-1] if merged else None
-        can_merge = (
-            previous is not None
-            and previous.role == message.role
-            and not previous.images
-            and not message.images
+    window = Window(history=history, current=current.content)
+    return [
+        ChatMessage(
+            role="user",
+            content=window.render(),
+            images=current.images,
+            window=window,
         )
-        if can_merge:
-            previous.content = f"{previous.content}\n\n{message.content}".strip()
-        else:
-            merged.append(message)
-    return merged
+    ]
 
 
 # ── Budget ────────────────────────────────────────────────────────────────────
@@ -547,18 +552,35 @@ def _estimate_message_tokens(message: ChatMessage) -> int:
     return estimate_tokens(message.content) + IMAGE_TOKENS * len(message.images) + 4
 
 
-def _ensure_user_first(messages: list[ChatMessage]) -> list[ChatMessage]:
-    """Drop leading assistant turns.
+def _fit_window(
+    message: ChatMessage, window: Window, budget: int
+) -> ChatMessage:
+    """Trim the oldest entries out of a whole-window turn until it fits.
 
-    Only reachable when trimming eats the ambient block off the front of a
-    conversation that opens on a reply to one of our own messages. Anthropic
-    rejects a leading assistant turn outright, and a chat template that
-    accepts one renders a conversation the model appears to have started.
+    The turn is the conversation, so there is nothing to drop *around* it —
+    what leaves is the front of its own content, one scroll-back entry at a
+    time. `window.current` is the request being answered and stays whatever
+    it costs.
     """
-    index = 0
-    while index < len(messages) and messages[index].role == "assistant":
-        index += 1
-    return messages[index:] if index else messages
+    dropped = 0
+    while window.history:
+        if _estimate_message_tokens(message) <= budget:
+            break
+        window.history.pop(0)
+        dropped += 1
+        message = ChatMessage(
+            role=message.role,
+            content=window.render(),
+            images=message.images,
+            window=window,
+        )
+
+    if dropped:
+        log.info(
+            f"Context budget: dropped the {dropped} oldest messages from the "
+            f"window (~{_estimate_message_tokens(message)} tok est left)"
+        )
+    return message
 
 
 def fit_messages_to_context(
@@ -571,15 +593,17 @@ def fit_messages_to_context(
 ) -> list[ChatMessage]:
     """Drop context until the prompt fits the window, oldest first.
 
-    The system prompt, the tool definitions and the final message (the
-    actual request being answered) are never dropped — if those alone don't
-    fit, there's nothing useful left to trim and the request goes out as-is
-    rather than being silently gutted.
+    The system prompt, the tool definitions and the message being answered
+    are never dropped — if those alone don't fit, there's nothing useful
+    left to trim and the request goes out as-is rather than being silently
+    gutted.
 
     Trimming is per message, which is the granularity that matters: the
     channel degrades by losing its oldest message, not by losing all of its
-    scroll-back over one line too many. Folding same-role runs into single
-    turns happens after, on what survived.
+    scroll-back over one line too many. A conversation built by
+    `build_conversation` is a single turn holding the whole window, so that
+    happens inside it (`_fit_window`); anything else — the one-shot
+    commands, which send a single message — degrades by losing whole turns.
     """
     if not messages:
         return messages
@@ -589,6 +613,10 @@ def fit_messages_to_context(
 
     overhead = estimate_tokens(system_prompt) + _estimate_tool_tokens(tools) + reserve
     budget = context_length - overhead
+
+    window = messages[-1].window
+    if window is not None:
+        return [*messages[:-1], _fit_window(messages[-1], window, budget)]
 
     # The newest message is the request itself; keep it whatever it costs.
     kept: list[ChatMessage] = [messages[-1]]
@@ -608,7 +636,7 @@ def fit_messages_to_context(
             f"Context budget: kept {len(kept)}/{len(messages)} messages "
             f"(~{used + overhead} of {context_length} tok est)"
         )
-    return _merge_same_role(_ensure_user_first(kept))
+    return kept
 
 
 # ── Transcript rendering for callers that want text, not a conversation ───────

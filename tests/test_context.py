@@ -25,6 +25,7 @@ from bananabot import context  # noqa: E402
 from bananabot.context import (  # noqa: E402
     AMBIENT_LINE_CHARS,
     ChatMessage,
+    Window,
     build_conversation,
     channel_transcript,
     clean_bot_message,
@@ -131,9 +132,9 @@ def bot() -> FakeAuthor:
     return FakeAuthor(BOT_ID, BOT_NAME)
 
 
-# ── Flat channel history ──────────────────────────────────────────────────────
+# ── The window is one user turn ───────────────────────────────────────────────
 
-async def test_history_is_one_named_turn_per_message_in_order():
+async def test_the_whole_window_is_a_single_user_turn():
     channel = FakeChannel(
         [
             FakeMessage(1, user("Alice", 1), "anyone got the deploy script", order=1),
@@ -151,16 +152,40 @@ async def test_history_is_one_named_turn_per_message_in_order():
     )
 
     # No tagged blob and no lifted-out chain: the channel, then the question.
-    assert [(m.role, m.content) for m in messages] == [
-        ("user", "Alice: anyone got the deploy script"),
-        ("user", "Bob: it's in ops/"),
-        ("assistant", f"{BOT_NAME}: ops/deploy.sh, yes"),
-        ("user", "Alice: thanks"),
-    ]
-    assert "<recent>" not in "".join(m.content for m in messages)
-    assert "said:" not in "".join(m.content for m in messages)
-    # Only the history is droppable; the question is not.
-    assert [m.ambient for m in messages] == [True, True, True, False]
+    assert len(messages) == 1
+    assert messages[0].role == "user"
+    assert messages[0].content == (
+        "Alice: anyone got the deploy script\n"
+        "Bob: it's in ops/\n"
+        f"{BOT_NAME}: ops/deploy.sh, yes\n"
+        "Alice: thanks"
+    )
+    assert "<recent>" not in messages[0].content
+    assert "said:" not in messages[0].content
+
+
+async def test_our_own_replies_never_come_back_as_assistant_turns():
+    """The imitation bug, as an invariant: an assistant-position turn is an
+    example of our own output, so a history rendered into one teaches the
+    model to write the transcript rather than answer it."""
+    channel = FakeChannel(
+        [
+            FakeMessage(1, user("Alice", 1), "salut", order=1),
+            FakeMessage(2, bot(), "Salut Alice !", order=2, reply_to=1),
+        ]
+    )
+
+    messages = await build_conversation(
+        channel,
+        bot_id=BOT_ID,
+        bot_name=BOT_NAME,
+        current=ChatMessage(role="user", content="ça va ?"),
+        speaker="Alice",
+    )
+
+    assert [m.role for m in messages] == ["user"]
+    # Our reply is still in the window — as a named line, like everyone else's.
+    assert f"{BOT_NAME}: Salut Alice !" in messages[0].content
 
 
 async def test_a_dm_is_named_the_same_way_as_a_guild():
@@ -185,9 +210,7 @@ async def test_a_dm_is_named_the_same_way_as_a_guild():
     )
 
     assert [(m.role, m.content) for m in messages] == [
-        ("user", "Alice: hey"),
-        ("assistant", f"{BOT_NAME}: hello"),
-        ("user", "Alice: how are you"),
+        ("user", f"Alice: hey\n{BOT_NAME}: hello\nAlice: how are you"),
     ]
 
 
@@ -209,11 +232,12 @@ async def test_history_lines_are_truncated_and_name_attachments():
         current=ChatMessage(role="user", content="?"),
     )
 
-    assert "…" in messages[0].content
-    assert len(messages[0].content) < len(long_line)
+    window = messages[0].content
+    assert "…" in window
+    assert len(window) < len(long_line)
     # Named, not fetched: reading every PDF in the scroll-back is what the
     # line cap exists to avoid.
-    assert "[file: spec.pdf]" in messages[1].content
+    assert "[file: spec.pdf]" in window
 
 
 async def test_bot_artifacts_never_re_enter_as_context():
@@ -270,8 +294,10 @@ async def test_our_own_name_is_never_written_twice():
         current=ChatMessage(role="user", content="thanks"),
     )
 
-    assert messages[0].content == f"{BOT_NAME}: sure, here it is."
-    assert messages[1].content == f"{BOT_NAME}: and again."
+    assert messages[0].content.splitlines()[:2] == [
+        f"{BOT_NAME}: sure, here it is.",
+        f"{BOT_NAME}: and again.",
+    ]
 
 
 def test_a_quoted_name_further_down_a_reply_is_left_alone():
@@ -298,7 +324,7 @@ async def test_a_message_that_is_only_our_name_drops_out_of_the_history():
         current=ChatMessage(role="user", content="?"),
     )
 
-    assert [m.content for m in messages] == ["Alice: hello?", "?"]
+    assert messages[0].content == "Alice: hello?\n?"
 
 
 # ── Replies and reactions ─────────────────────────────────────────────────────
@@ -324,17 +350,18 @@ async def test_a_reply_is_annotated_in_place_not_lifted_out_of_the_channel():
 
     # Everything in the channel, in channel order — the replied-to messages
     # stay where they happened instead of being hoisted to the front.
-    assert [m.content.splitlines()[-1] for m in messages] == [
+    window = messages[0].content
+    assert [line for line in window.splitlines() if not line.startswith("↳")] == [
         "Alice: what's the rag db path",
         f"{BOT_NAME}: data/rag/knowledge.db",
         *[f"Bob: unrelated {i}" for i in range(5)],
         "Alice: and the schema?",
     ]
     # The reply target is written on the message that answers it, above it.
-    assert messages[1].content.startswith("↳ Alice: what's the rag db path")
-    assert messages[-1].content.startswith(f"↳ {BOT_NAME}: data/rag/knowledge.db")
+    assert "↳ Alice: what's the rag db path" in window
+    assert window.splitlines()[-2] == f"↳ {BOT_NAME}: data/rag/knowledge.db"
     # The trigger appears once: as `current`, never also from history.
-    assert sum("and the schema?" in m.content for m in messages) == 1
+    assert window.count("and the schema?") == 1
 
 
 async def test_reply_excerpt_is_capped():
@@ -350,7 +377,7 @@ async def test_reply_excerpt_is_capped():
         current=ChatMessage(role="user", content="?"),
     )
 
-    reply_line = messages[1].content.splitlines()[0]
+    reply_line = messages[0].content.splitlines()[1]
     assert reply_line.startswith("↳ Alice: ")
     assert reply_line.endswith("…")
     assert len(reply_line) < len(long_body)
@@ -404,7 +431,7 @@ async def test_reactions_are_listed_under_the_message():
     )
 
     # Under the message, and a custom emoji keeps its name, not its id.
-    assert messages[0].content == "Alice: ship it\n[👍 x3, :banana:]"
+    assert messages[0].content.startswith("Alice: ship it\n[👍 x3, :banana:]")
 
 
 async def test_a_message_with_no_reactions_gets_no_bracket_line():
@@ -415,47 +442,7 @@ async def test_a_message_with_no_reactions_gets_no_bracket_line():
         bot_name=BOT_NAME,
         current=ChatMessage(role="user", content="?"),
     )
-    assert messages[0].content == "Alice: plain"
-
-
-# ── Merging ───────────────────────────────────────────────────────────────────
-
-def test_consecutive_same_role_turns_are_merged():
-    merged = context._merge_same_role(
-        [
-            ChatMessage(role="user", content="one"),
-            ChatMessage(role="user", content="two"),
-            ChatMessage(role="assistant", content="three"),
-        ]
-    )
-    assert [(m.role, m.content) for m in merged] == [
-        ("user", "one\n\ntwo"),
-        ("assistant", "three"),
-    ]
-
-
-def test_scroll_back_merges_too_so_the_role_sequence_stays_legal():
-    """Four people speaking before we answer is four `user` turns in a row,
-    which Anthropic rejects outright. The names inside carry what the role
-    split used to, so folding them costs nothing."""
-    merged = context._merge_same_role(
-        [
-            ChatMessage(role="user", content="Alice: one", ambient=True),
-            ChatMessage(role="user", content="Bob: two", ambient=True),
-            ChatMessage(role="user", content="Alice: three"),
-        ]
-    )
-    assert [m.content for m in merged] == ["Alice: one\n\nBob: two\n\nAlice: three"]
-
-
-def test_messages_with_images_are_never_merged():
-    merged = context._merge_same_role(
-        [
-            ChatMessage(role="user", content="look", images=["b64"]),
-            ChatMessage(role="user", content="at this"),
-        ]
-    )
-    assert len(merged) == 2
+    assert messages[0].content == "Alice: plain\n?"
 
 
 # ── Budget ────────────────────────────────────────────────────────────────────
@@ -479,31 +466,42 @@ def test_current_message_survives_a_window_it_cannot_fit():
 
 
 def test_history_is_trimmed_message_by_message_not_dropped_whole():
-    history = [
-        ChatMessage(
-            role="user", content=f"Alice: message number {i} " + "y" * 100, ambient=True
-        )
-        for i in range(60)
-    ]
-    current = ChatMessage(role="user", content="what did I just say")
+    """The window is one turn, so trimming takes entries off the front of that
+    turn's own content — the channel degrades by losing its oldest message,
+    not by losing all of its scroll-back over one line too many."""
+    history = [f"Alice: message number {i} " + "y" * 100 for i in range(60)]
+    window = Window(history=list(history), current="Alice: what did I just say")
 
     kept = fit_messages_to_context(
         system_prompt="sys",
-        messages=[*history, current],
+        messages=[
+            ChatMessage(role="user", content=window.render(), window=window)
+        ],
         tools=None,
         context_length=2048,
     )
 
-    # Same-role turns fold into one block on the way out, so this is the
-    # whole conversation: what survived of the channel, then the question.
     assert len(kept) == 1
     survived = kept[0].content
     # Something survived, but not everything…
-    assert len(survived) < sum(len(m.content) for m in history)
+    assert len(survived) < sum(len(entry) for entry in history)
     # …and what survived is the *newest* end of the channel.
     assert "message number 59" in survived
     assert "message number 0 " not in survived
-    assert survived.endswith("what did I just say")
+    assert survived.endswith("Alice: what did I just say")
+
+
+def test_the_message_being_answered_survives_a_window_it_alone_overflows():
+    window = Window(history=["Alice: old"], current="Alice: " + "x" * 40_000)
+    kept = fit_messages_to_context(
+        system_prompt="sys",
+        messages=[ChatMessage(role="user", content=window.render(), window=window)],
+        tools=None,
+        context_length=2048,
+    )
+    assert len(kept) == 1
+    assert kept[0].content == window.current
+    assert window.history == []
 
 
 def test_tools_are_charged_against_the_budget():
@@ -514,34 +512,25 @@ def test_tools_are_charged_against_the_budget():
     # is not far off this, which is the case that used to go out anyway.
     a_tool.__doc__ = "z" * 16_000
 
-    messages = [
-        ChatMessage(role="user", content="old " * 200),
-        ChatMessage(role="user", content="new"),
-    ]
+    def window() -> Window:
+        return Window(history=["Alice: old " * 200], current="Alice: new")
+
+    loose, tight = window(), window()
     without = fit_messages_to_context(
-        system_prompt="sys", messages=messages, tools=None, context_length=4096
+        system_prompt="sys",
+        messages=[ChatMessage(role="user", content=loose.render(), window=loose)],
+        tools=None,
+        context_length=4096,
     )
     with_tools = fit_messages_to_context(
-        system_prompt="sys", messages=messages, tools=[a_tool], context_length=4096
+        system_prompt="sys",
+        messages=[ChatMessage(role="user", content=tight.render(), window=tight)],
+        tools=[a_tool],
+        context_length=4096,
     )
-    # Counted by what survives, not by turn count: the merge folds a kept
-    # run of same-role turns into one block on the way out.
     assert "old" in without[-1].content
     assert "old" not in with_tools[-1].content
-    assert with_tools[-1].content == "new"
-
-
-def test_conversation_never_starts_on_an_assistant_turn():
-    kept = fit_messages_to_context(
-        system_prompt="sys",
-        messages=[
-            ChatMessage(role="assistant", content="I said this first"),
-            ChatMessage(role="user", content="and I replied"),
-        ],
-        tools=None,
-        context_length=8192,
-    )
-    assert [m.role for m in kept] == ["user"]
+    assert with_tools[-1].content == "Alice: new"
 
 
 # ── Shared transcript (/tldr) ─────────────────────────────────────────────────
