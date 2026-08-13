@@ -9,7 +9,6 @@ import discord
 from discord.ext import commands
 
 from bananabot.attachments import download_image_as_base64
-from bananabot.config import config
 from bananabot.helpers import lms_error_msg
 from bananabot.context import ChatMessage
 from bananabot.generation import run_managed_request
@@ -20,6 +19,19 @@ log = get_logger(__name__)
 
 BANANA = "🍌"
 NOTEPAD = "📝"
+
+# One reaction, one operation on one message, so each prompt is the whole
+# instruction — neither of these paths carries a persona, a history or a tool.
+BANANA_PROMPT = (
+    "You are BananaBot, an unhinged banana. Roast the message with absurd "
+    "banana-themed chaos. Start immediately, stay punchy, 3 sentences maximum. "
+    "Never explain the joke. Same language as the message."
+)
+
+NOTEPAD_PROMPT = (
+    "Give the core point of the message in 1-2 sentences, under 300 "
+    "characters. Drop greetings and filler. Same language as the message."
+)
 
 
 class ReactionsCog(commands.Cog):
@@ -132,7 +144,7 @@ class ReactionsCog(commands.Cog):
         await run_managed_request(
             bot=self.bot,
             target=message,
-            system_prompt=config.banana_reaction_prompt,
+            system_prompt=BANANA_PROMPT,
             messages=[user_msg],
             extra_info=f"Reacted by {requester_name}",
         )
@@ -151,7 +163,7 @@ class ReactionsCog(commands.Cog):
         await run_managed_request(
             bot=self.bot,
             target=message,
-            system_prompt=config.summary_reaction_prompt,
+            system_prompt=NOTEPAD_PROMPT,
             messages=[user_msg],
             extra_info=f"Requested by {requester_name}",
             header="📝 **Message Summary**",

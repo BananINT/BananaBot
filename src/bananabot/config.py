@@ -2,8 +2,17 @@
 config.py — Loads and validates all environment variables.
 Exposes a single `config` singleton used across the bot.
 
-No default values for secrets or prompts — everything must be set in .env.
-See .env.example for all required keys.
+No default values for secrets — DISCORD_TOKEN and ADMIN_USER_ID must be set in
+.env. See .env.example for all recognised keys.
+
+Prompts are not here, and are not configurable. Each one lives beside the code
+that sends it — the /ask persona in cogs/ask.py, the summariser in cogs/tldr.py
+next to the schema it has to agree with, and so on. As environment variables
+they were five strings describing behaviour written down a long way from the
+behaviour, and they drifted: the paragraph explaining the transcript format
+lived in .env while context.py rendered it, and ended up describing a format
+that no longer existed. A per-request override is still available where it
+makes sense to have one (`/ask system_prompt:`).
 """
 from __future__ import annotations
 
@@ -183,13 +192,6 @@ class Config:
     # serves actually looks like.
     context_length: int
 
-    # ── Prompts ───────────────────────────────────────────────────────────
-    system_prompt: str
-    tldr_prompt: str
-    translate_prompt: str
-    banana_reaction_prompt: str
-    summary_reaction_prompt: str
-
     # ── Behaviour ─────────────────────────────────────────────────────────
     # Chat context, tool calling, MCP and the thinking trace are all per-request
     # decisions now — /ask exposes them as parameters and the defaults live at
@@ -261,11 +263,6 @@ def load_config() -> Config:
         # Required
         discord_token=_require("DISCORD_TOKEN"),
         admin_user_id=_require_int("ADMIN_USER_ID"),
-        system_prompt=_require("SYSTEM_PROMPT"),
-        tldr_prompt=_require("TLDR_PROMPT"),
-        translate_prompt=_require("TRANSLATE_PROMPT"),
-        banana_reaction_prompt=_require("BANANA_REACTION_PROMPT"),
-        summary_reaction_prompt=_require("SUMMARY_REACTION_PROMPT"),
 
         # Optional with safe defaults
         chat=chat,

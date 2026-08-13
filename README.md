@@ -71,7 +71,6 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 |---|---|---|---|
 | `DISCORD_TOKEN` | ✅ | — | Bot token from Discord Developer Portal |
 | `ADMIN_USER_ID` | ✅ | — | Discord user ID allowed to `/admin load`/`unload` |
-| `SYSTEM_PROMPT` / `TLDR_PROMPT` / `TRANSLATE_PROMPT` / `BANANA_REACTION_PROMPT` / `SUMMARY_REACTION_PROMPT` | ✅ | — | Prompts for each feature |
 | `INFERENCE_ENGINE` | | `openai` | `lms` (native LM Studio SDK), `unsloth` (Unsloth Studio), `anthropic` (Claude Messages API), or `openai` (any other OpenAI-compatible REST endpoint) |
 | `INFERENCE_HOST` | | `localhost:1234` (`api.anthropic.com` for `anthropic`) | `host[:port]` of the inference server |
 | `INFERENCE_SCHEME` | | `http` (`https` for `anthropic`) | `http`/`https` |
@@ -92,6 +91,13 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 Chat context, tool calling and the thinking trace are per-request rather than
 configured here — see the `/ask` parameters (`context`, `tools`, `thinking`,
 `show_thinking`, `show_tools`).
+
+Prompts aren't configurable either. Each one lives beside the code that sends
+it — the `/ask` persona in `cogs/ask.py` (with tool policy in `GUIDE.md`), the
+summariser in `cogs/tldr.py` next to the JSON schema it has to agree with,
+`cogs/translate.py`, and both reaction prompts in `cogs/reactions.py`. Editing
+one is editing the bot rather than configuring it; for a one-off there is
+`/ask system_prompt:`, which is per request and persists nothing.
 
 MCP servers are configured in `mcp_servers.json` (see
 `mcp_servers.json.example`) and controlled at two levels:

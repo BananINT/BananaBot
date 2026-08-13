@@ -19,15 +19,7 @@ import pytest
 
 # config.py exits the process on a missing variable, and it's imported
 # transitively by nearly everything. Satisfy it before the first import.
-for _key in (
-    "DISCORD_TOKEN",
-    "SYSTEM_PROMPT",
-    "TLDR_PROMPT",
-    "TRANSLATE_PROMPT",
-    "BANANA_REACTION_PROMPT",
-    "SUMMARY_REACTION_PROMPT",
-):
-    os.environ.setdefault(_key, "x")
+os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot import mcp_client  # noqa: E402

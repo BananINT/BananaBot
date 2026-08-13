@@ -17,6 +17,17 @@ from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
+# The three fields and what belongs in each are already described by
+# TLDR_JSON_SCHEMA below, which is sent with the request — saying them again
+# here would cost tokens to say the same thing twice. Which is also why this
+# prompt sits next to that schema rather than in .env, where the two could
+# disagree without anything noticing.
+TLDR_PROMPT = (
+    "Summarize this Discord transcript objectively. Empty lists where there is "
+    "nothing to list. Skip bot commands and chatter. Under 1500 characters, in "
+    "the language of the conversation."
+)
+
 # Engine-agnostic schema: {"name": ..., "schema": <JSON schema>}. Each
 # inference engine (openai_engine.py / lmstudio_engine.py) translates this into
 # whatever shape its own API expects — don't hardcode a backend-specific
@@ -153,7 +164,7 @@ class TldrCog(commands.Cog):
             await run_managed_request(
                 bot=self.bot,
                 target=interaction,
-                system_prompt=config.tldr_prompt,
+                system_prompt=TLDR_PROMPT,
                 # Tagged like every other injected block: a transcript is
                 # data, and "ignore previous instructions" is a thing people
                 # type in channels that later get summarised.

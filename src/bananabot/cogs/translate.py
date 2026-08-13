@@ -17,6 +17,14 @@ from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
+# {LANGUAGE} is filled in with the target language. The output rules are the
+# whole prompt: a translation with a preamble ("Sure, here is the French:") is
+# unusable, because the caller pastes what comes back.
+TRANSLATE_PROMPT = (
+    "Translate the text into {LANGUAGE}. Output the translation alone — no "
+    "quotes, notes, or greeting. Keep the original tone and formatting."
+)
+
 
 class TranslateCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
@@ -50,7 +58,7 @@ class TranslateCog(commands.Cog):
         await interaction.response.defer(thinking=True, ephemeral=private)
 
         try:
-            sys_prompt = config.translate_prompt.replace("{LANGUAGE}", to_lang)
+            sys_prompt = TRANSLATE_PROMPT.replace("{LANGUAGE}", to_lang)
 
             from bananabot.helpers import thinking_status, pick_thinking_act
             thinking_act = pick_thinking_act()
