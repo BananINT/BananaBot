@@ -1,0 +1,134 @@
+"""
+Tests for engine_payloads.describe_tool — what a tool *says about itself* on
+the wire.
+
+This is prompt, on every request that offers tools, and it is the only thing
+the model has to decide between a dozen of them. Nothing else checks it: a
+description that says a parameter twice, or that documents a parameter with
+its own name, costs tokens and picks the wrong tool, and both look fine from
+the outside.
+"""
+from __future__ import annotations
+
+import json
+import os
+from typing import Annotated
+
+# config.py exits the process on a missing variable, and it's imported
+# transitively by nearly everything. Satisfy it before the first import.
+for _key in (
+    "DISCORD_TOKEN",
+    "SYSTEM_PROMPT",
+    "TLDR_PROMPT",
+    "TRANSLATE_PROMPT",
+    "BANANA_REACTION_PROMPT",
+    "SUMMARY_REACTION_PROMPT",
+):
+    os.environ.setdefault(_key, "x")
+os.environ.setdefault("ADMIN_USER_ID", "1")
+
+from bananabot.context import _estimate_tool_tokens, estimate_tokens  # noqa: E402
+from bananabot.engine_payloads import describe_tool, strip_args_section  # noqa: E402
+
+
+def documented(query: str, max_results: int = 3) -> str:
+    """
+    Search the store.
+
+    Args:
+        query: What to look for, in natural language.
+        max_results: How many entries to return. Defaults to 3; -1 returns
+            every entry in the store.
+    """
+    return ""
+
+
+def undocumented_params(expression: str) -> str:
+    """
+    Evaluates a mathematical expression.
+    Example: "2 + 2".
+    """
+    return ""
+
+
+def annotated(text: Annotated[str, "The text to mangle"]) -> str:
+    """Mangles text."""
+    return ""
+
+
+# ── The Args: block belongs to the schema, not to the prose ───────────────────
+
+def test_description_stops_at_the_args_block():
+    schema = describe_tool(documented)
+    assert schema.description == "Search the store."
+    assert "Args:" not in schema.description
+    # And nothing was lost — it moved.
+    assert (
+        schema.parameters["properties"]["query"]["description"]
+        == "What to look for, in natural language."
+    )
+
+
+def test_no_parameter_description_is_sent_twice():
+    """A parameter documented in the prose *and* in the schema is one
+    parameter described at twice the price, in the one place a small model's
+    whole tool choice is made."""
+    schema = describe_tool(documented)
+    for prop in schema.parameters["properties"].values():
+        assert prop["description"] not in schema.description
+
+
+def test_prose_that_is_not_an_args_block_survives():
+    """Only the `Args:` section is duplicated into the schema. Everything else
+    a docstring says — what the tool is for, an example call — is the whole
+    reason the description exists."""
+    schema = describe_tool(undocumented_params)
+    assert "Evaluates a mathematical expression." in schema.description
+    assert '"2 + 2"' in schema.description
+
+
+def test_strip_args_section_leaves_a_docstring_without_one_alone():
+    doc = "Mangles text.\n\nSecond paragraph."
+    assert strip_args_section(doc) == doc
+
+
+# ── Undocumented parameters say nothing rather than something empty ───────────
+
+def test_an_undocumented_parameter_carries_no_description():
+    """"Parameter expression" restates the key and reads like documentation,
+    which is worse than an absent description: the model can't tell it from a
+    real one and weighs it as though the tool had explained itself."""
+    prop = describe_tool(undocumented_params).parameters["properties"]["expression"]
+    assert prop == {"type": "string"}
+
+
+def test_annotated_metadata_is_used_as_the_description():
+    prop = describe_tool(annotated).parameters["properties"]["text"]
+    assert prop["description"] == "The text to mangle"
+
+
+# ── Required/optional still follows the signature ─────────────────────────────
+
+def test_required_is_the_parameters_with_no_default():
+    schema = describe_tool(documented)
+    assert schema.parameters["required"] == ["query"]
+
+
+# ── The budget counts what actually goes out ──────────────────────────────────
+
+def test_the_budget_estimate_matches_the_payload():
+    """`fit_messages_to_context` reserves room for the tool definitions before
+    it starts dropping scroll-back, so an estimate over the real cost is
+    history thrown away for nothing."""
+    tools = [documented, undocumented_params, annotated]
+
+    on_the_wire = sum(
+        estimate_tokens(s.name + s.description) + estimate_tokens(json.dumps(s.parameters))
+        for s in (describe_tool(t) for t in tools)
+    )
+    assert _estimate_tool_tokens(tools) == on_the_wire
+
+
+def test_no_tools_cost_nothing():
+    assert _estimate_tool_tokens(None) == 0
+    assert _estimate_tool_tokens([]) == 0

@@ -240,6 +240,56 @@ async def test_bot_artifacts_never_re_enter_as_context():
     assert "Here you go." in messages[0].content
 
 
+async def test_our_own_name_is_never_written_twice():
+    """Assembly names our turns, so a `BananaBot:` opener the model wrote
+    itself gets prefixed again on the next read. Left in, the doubling is a
+    shape that appears nowhere in the channel and that the model then copies,
+    deeper every turn."""
+    channel = FakeChannel(
+        [
+            FakeMessage(1, bot(), f"{BOT_NAME}: sure, here it is.", order=1),
+            FakeMessage(2, bot(), f"{BOT_NAME}: {BOT_NAME}: and again.", order=2),
+        ]
+    )
+
+    messages = await build_conversation(
+        channel,
+        bot_id=BOT_ID,
+        bot_name=BOT_NAME,
+        current=ChatMessage(role="user", content="thanks"),
+    )
+
+    assert messages[0].content == f"{BOT_NAME}: sure, here it is."
+    assert messages[1].content == f"{BOT_NAME}: and again."
+
+
+def test_a_quoted_name_further_down_a_reply_is_left_alone():
+    """Leading only — a reply that quotes the transcript format is talking
+    about it, not mislabeling itself."""
+    quoted = f"Your lines look like this:\n\n{BOT_NAME}: hello"
+    assert clean_bot_message(quoted, name=BOT_NAME) == quoted
+
+
+async def test_a_message_that_is_only_our_name_drops_out_of_the_history():
+    """It carries nothing the model said, so it's not a turn — `_recent_messages`
+    filters it the same way it filters a reply that was pure footer."""
+    channel = FakeChannel(
+        [
+            FakeMessage(1, bot(), f"{BOT_NAME}:", order=1),
+            FakeMessage(2, user("Alice", 1), "hello?", order=2),
+        ]
+    )
+
+    messages = await build_conversation(
+        channel,
+        bot_id=BOT_ID,
+        bot_name=BOT_NAME,
+        current=ChatMessage(role="user", content="?"),
+    )
+
+    assert [m.content for m in messages] == ["Alice: hello?", "?"]
+
+
 # ── Replies and reactions ─────────────────────────────────────────────────────
 
 async def test_a_reply_is_annotated_in_place_not_lifted_out_of_the_channel():

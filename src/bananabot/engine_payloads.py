@@ -21,6 +21,7 @@ from __future__ import annotations
 import base64
 import inspect
 import io
+import re
 from typing import (
     Annotated,
     Any,
@@ -76,6 +77,29 @@ def json_schema_for_annotation(annotation: Any) -> dict[str, Any]:
     return schema
 
 
+# The "Args:" heading, on its own line. Google-style, which is what
+# bananabot/tools/*.py uses throughout.
+_ARGS_HEADING = re.compile(r"(?m)^[ \t]*(?:Args|Arguments)[ \t]*:[ \t]*$")
+
+
+def strip_args_section(doc: str) -> str:
+    """A docstring with its `Args:` block removed.
+
+    That block's contents already reach the model, one entry at a time, as the
+    `description` on each parameter in the schema below — so leaving it in the
+    tool's own description sends every parameter twice. Across the standing
+    toolset that was ~165 tokens of pure restatement on every request that
+    offers tools.
+
+    The shape costs more than the tokens, though: `description` is the one
+    field a model reads as prose, and a Python `Args:` block sitting in it is a
+    demonstration of calls written as source text — which is exactly what a
+    small model does with it instead of emitting a tool call.
+    """
+    match = _ARGS_HEADING.search(doc)
+    return doc[: match.start()].rstrip() if match else doc
+
+
 def parse_docstring_args(doc: str) -> dict[str, str]:
     """Best-effort extraction of per-parameter descriptions from a
     Google-style "Args:" docstring section — the convention used across
@@ -124,7 +148,9 @@ def describe_tool(func: Callable) -> ToolSchema:
 
     name = getattr(func, "__name__", "tool")
     doc = inspect.getdoc(func) or ""
-    description = doc or f"Tool: {name}"
+    # What the tool does and when to reach for it — the `Args:` block is read
+    # separately and shipped as the parameter descriptions, not as prose.
+    description = strip_args_section(doc) or f"Tool: {name}"
     arg_descriptions = parse_docstring_args(doc)
 
     # A signature may have been attached explicitly (MCP tools, custom wrappers).
@@ -156,11 +182,13 @@ def describe_tool(func: Callable) -> ToolSchema:
                 annotated_desc = next((m for m in args[1:] if isinstance(m, str)), None)
 
             prop = json_schema_for_annotation(annotation)
-            prop["description"] = (
-                annotated_desc
-                or arg_descriptions.get(param_name)
-                or f"Parameter {param_name}"
-            )
+            # Only when there is something to say. The old fallback wrote
+            # "Parameter query", which says nothing the key doesn't and reads
+            # as though the parameter had been documented — a model weighing
+            # two tools can't tell that apart from a real description.
+            described = annotated_desc or arg_descriptions.get(param_name)
+            if described:
+                prop["description"] = described
             properties[param_name] = prop
 
             if param.default is inspect.Parameter.empty:

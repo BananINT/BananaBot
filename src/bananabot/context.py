@@ -65,7 +65,6 @@ being read as instructions.
 """
 from __future__ import annotations
 
-import inspect
 import json
 import re
 from dataclasses import dataclass, field
@@ -73,6 +72,7 @@ from typing import Callable, Sequence
 
 import discord
 
+from bananabot.engine_payloads import describe_tool
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -207,16 +207,45 @@ _ARTIFACTS = [
 ]
 
 
-def clean_bot_message(content: str) -> str:
+def _strip_self_prefix(content: str, name: str) -> str:
+    """Drop a `Name:` opener the model wrote for itself.
+
+    Assembly puts our name on our own turns (`_transcript_line`), because a
+    model reading a dozen speakers needs to know which one it is. The cost is
+    that every assistant turn in the window demonstrates the `BananaBot: …`
+    shape, and the system prompt's one line asking for no prefix loses to a
+    dozen demonstrations of the opposite.
+
+    When it loses, the prefix is in the Discord message, so the next read of
+    the channel prefixes it again — `BananaBot: BananaBot: …`, a shape that
+    appears nowhere in the channel and that the model then copies, deeper each
+    turn. Stripping it here is what stops it compounding: the name on the line
+    is ours to add, so a second one is an artifact like any other.
+
+    Leading only. A reply that quotes `BananaBot: ...` further down is quoting
+    something, not mislabeling itself.
+    """
+    if not name:
+        return content
+
+    prefix = f"{name}:"
+    while content[: len(prefix)].casefold() == prefix.casefold():
+        content = content[len(prefix) :].lstrip()
+    return content
+
+
+def clean_bot_message(content: str, *, name: str = "") -> str:
     """Strip harness artifacts from one of our own Discord messages.
 
-    Everything that survives is text the model actually produced. Collapses
-    the blank runs the removals leave behind so the turn doesn't read as
-    though it had gaps in it.
+    Everything that survives is text the model actually produced, minus the
+    speaker label assembly is about to add back (`name`). Collapses the blank
+    runs the removals leave behind so the turn doesn't read as though it had
+    gaps in it.
     """
     for pattern in _ARTIFACTS:
         content = pattern.sub("", content)
-    return re.sub(r"\n{3,}", "\n\n", content).strip()
+    content = re.sub(r"\n{3,}", "\n\n", content).strip()
+    return _strip_self_prefix(content, name)
 
 
 # ── Assembly ──────────────────────────────────────────────────────────────────
@@ -225,11 +254,11 @@ def _speaker(message: discord.Message, bot_id: int, bot_name: str) -> str:
     return bot_name if message.author.id == bot_id else message.author.display_name
 
 
-def _body(message: discord.Message, bot_id: int) -> str:
+def _body(message: discord.Message, bot_id: int, bot_name: str = "") -> str:
     """One message's text, as the model should see it — ours cleaned of
     harness decoration, anyone else's verbatim."""
     if message.author.id == bot_id:
-        return clean_bot_message(message.content)
+        return clean_bot_message(message.content, name=bot_name)
     return message.content.strip()
 
 
@@ -243,7 +272,7 @@ def _transcript_line(message: discord.Message, bot_id: int, bot_name: str) -> st
     for context that exists to be skimmed. The one file that *is* read is the
     one on the message being answered, which arrives through `current`.
     """
-    body = " ".join(_body(message, bot_id).split())
+    body = " ".join(_body(message, bot_id, bot_name).split())
     if len(body) > AMBIENT_LINE_CHARS:
         body = body[:AMBIENT_LINE_CHARS].rstrip() + "…"
 
@@ -261,7 +290,7 @@ def _reply_line(parent: discord.Message, bot_id: int, bot_name: str) -> str:
     a human scrolling past would use to place the reply. The parent is
     usually a few lines above in full, so this only has to identify it.
     """
-    body = " ".join(_body(parent, bot_id).split())
+    body = " ".join(_body(parent, bot_id, bot_name).split())
     if not body and parent.attachments:
         body = f"[file: {parent.attachments[0].filename}]"
     if len(body) > REPLY_EXCERPT_CHARS:
@@ -359,7 +388,12 @@ async def _resolve_parents(
 
 
 async def _recent_messages(
-    channel: discord.abc.Messageable, *, take: int, exclude: set[int], bot_id: int
+    channel: discord.abc.Messageable,
+    *,
+    take: int,
+    exclude: set[int],
+    bot_id: int,
+    bot_name: str = "",
 ) -> list[discord.Message]:
     """The last `take` messages worth showing, oldest first."""
     if take <= 0:
@@ -376,7 +410,7 @@ async def _recent_messages(
     kept = [
         m
         for m in reversed(history)
-        if m.id not in exclude and (_body(m, bot_id) or m.attachments)
+        if m.id not in exclude and (_body(m, bot_id, bot_name) or m.attachments)
     ]
     return kept[-take:]
 
@@ -409,7 +443,7 @@ async def build_conversation(
     # Everything else in the window renders, reply chain or not.
     exclude = {trigger.id} if trigger else set()
     recent = await _recent_messages(
-        channel, take=ambient, exclude=exclude, bot_id=bot_id
+        channel, take=ambient, exclude=exclude, bot_id=bot_id, bot_name=bot_name
     )
 
     parents = await _resolve_parents(recent)
@@ -484,19 +518,22 @@ def estimate_tokens(text: str) -> int:
 
 def _estimate_tool_tokens(tools: Sequence[Callable] | None) -> int:
     """Tool definitions are part of the prompt too, and with a dozen tools
-    they're far from free."""
+    they're far from free.
+
+    Counted off the same `ToolSchema` the engines put on the wire rather than
+    from a second reading of the docstring. That second reading billed the
+    whole docstring plus a flat 60 for a parameter schema it never looked at,
+    which came out ~20% over the real thing — and every token of the excess is
+    scroll-back this function then drops for no reason.
+    """
     if not tools:
         return 0
 
     total = 0
     for tool in tools:
-        schema = getattr(tool, "__tool_json_schema__", None)
-        if schema:
-            total += estimate_tokens(json.dumps(schema))
-        else:
-            doc = inspect.getdoc(tool) or ""
-            total += estimate_tokens(getattr(tool, "__name__", "") + doc)
-            total += 60  # the parameter schema this gets rendered into
+        schema = describe_tool(tool)
+        total += estimate_tokens(schema.name + schema.description)
+        total += estimate_tokens(json.dumps(schema.parameters))
     return total
 
 
@@ -582,11 +619,13 @@ async def channel_transcript(
     Lines aren't truncated here: the whole point of the command is that it
     read what was actually said.
     """
-    messages = await _recent_messages(channel, take=take, exclude=set(), bot_id=bot_id)
+    messages = await _recent_messages(
+        channel, take=take, exclude=set(), bot_id=bot_id, bot_name=bot_name
+    )
     lines = [
-        f"{_speaker(m, bot_id, bot_name)}: {' '.join(_body(m, bot_id).split())}"
+        f"{_speaker(m, bot_id, bot_name)}: {' '.join(_body(m, bot_id, bot_name).split())}"
         for m in messages
-        if _body(m, bot_id)
+        if _body(m, bot_id, bot_name)
     ]
     return "\n".join(lines), len(lines)
 

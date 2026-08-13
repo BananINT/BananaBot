@@ -151,6 +151,11 @@ Anything the harness writes into a reply has to be stripped by
 That covers the footer, squeeze lines, cut-short and cancellation markers,
 and the inline tool-event block.
 
+It also covers a `BananaBot:` opener the model wrote for itself. Assembly adds
+our name to our own turns, so one left in the message text gets prefixed again
+on the next read (`BananaBot: BananaBot: …`) and the model copies the doubling
+— the same feedback loop as the removed tool-call line, one turn slower.
+
 ## Pagination (live, "writing" state)
 
 - The bot edits a single Discord message live as content streams in.
