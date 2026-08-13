@@ -90,9 +90,12 @@ def func_to_openai_tool(func: Callable) -> dict[str, Any]:
 # ── Payload helpers ───────────────────────────────────────────────────────────
 
 
-def _image_data_url(b64: str) -> str:
-    """Build a data: URL for an image, in the shape OpenAI content parts want."""
+def _image_data_url(b64: str) -> str | None:
+    """Build a data: URL for an image, in the shape OpenAI content parts want.
+    None for an image nothing can decode — see `prepare_image`."""
     image = prepare_image(b64)
+    if image is None:
+        return None
     return f"data:{image.media_type};base64,{image.data}"
 
 
@@ -171,6 +174,35 @@ def _rejected_stream_options(exc: BadRequestError) -> bool:
     if _error_field(exc, "param") == "stream_options":
         return True
     return "stream_options" in str(exc).lower()
+
+
+def _rejected_images(exc: BadRequestError) -> bool:
+    """The server won't take the pictures in this request.
+
+    Two different refusals, one remedy. A backend that guards its vision
+    models rejects a picture sent to a text-only one outright — Unsloth
+    Studio answers `Image provided but current GGUF model does not support
+    vision` where a plain llama.cpp server would have quietly ignored it —
+    and a backend whose decoder can't read the bytes rejects them too
+    (`Failed to load image or audio file`, stb_image's verdict via mtmd).
+
+    Either way the picture is not going to be looked at, and the rest of the
+    turn — the question, the transcription, the scroll-back — still is.
+    """
+    msg = str(exc).lower()
+    if "image" not in msg and "vision" not in msg:
+        return False
+    return any(
+        phrase in msg
+        for phrase in (
+            "not support vision",
+            "does not support image",
+            "image input is not supported",
+            "failed to load image",
+            "failed to process image",
+            "invalid image",
+        )
+    )
 
 
 def _context_length_exceeded(exc: BadRequestError) -> bool:
@@ -454,9 +486,11 @@ class OpenAIEngine(InferenceEngine):
     async def _generate(
         self, request: GenerationRequest, acc: StreamAccumulator
     ) -> None:
-        acc.used_vision = request.has_images
-
         payload = _Payload(request, self.thinking_fields(request.enable_thinking))
+        # What was actually put on the wire, not what was attached: an image
+        # nothing could decode never made it into the payload, and the footer
+        # badge shouldn't claim the model was shown one.
+        acc.used_vision = payload.has_images
         tool_map = {
             getattr(t, "__name__", "tool"): t for t in (request.tools or [])
         }
@@ -596,6 +630,10 @@ class OpenAIEngine(InferenceEngine):
             except BadRequestError as exc:
                 if not payload.degrade(exc, acc.model_id):
                     raise
+                # The vision badge on the footer says the model was shown a
+                # picture. Once the pictures are gone it would be claiming
+                # something that didn't happen.
+                acc.used_vision = payload.has_images
 
 
 def _merge_tool_call_deltas(
@@ -705,6 +743,9 @@ class _Payload:
         self.want_tools = bool(self.tools)
         self.want_usage = True
         self.want_thinking = bool(self._thinking)
+        self.has_images = any(
+            isinstance(m.get("content"), list) for m in self.messages
+        )
 
     def build(self, model_id: str) -> dict[str, Any]:
         kwargs: dict[str, Any] = {
@@ -767,6 +808,15 @@ class _Payload:
             )
             return True
 
+        if self.has_images and _rejected_images(exc):
+            log.warning(
+                f"{model_id}'s backend refused the images in this request "
+                f"({_error_field(exc, 'message') or exc}); retrying with the "
+                "text alone."
+            )
+            self._drop_images()
+            return True
+
         # Keep the system prompt (index 0) and the most recent message (the
         # actual request); drop the oldest context message first.
         if _context_length_exceeded(exc) and len(self.messages) > 2:
@@ -778,6 +828,24 @@ class _Payload:
             return True
 
         return False
+
+    def _drop_images(self) -> None:
+        """Flatten every multimodal turn back to the string it wraps.
+
+        The `<IMAGE name></IMAGE>` tags are text parts, so they survive the
+        flattening — which is exactly what should be left behind: an empty
+        tag pair already means "this exists and you were not given it", so
+        the model answers around the picture instead of pretending it saw one.
+        """
+        for message in self.messages:
+            content = message.get("content")
+            if isinstance(content, list):
+                message["content"] = "".join(
+                    part.get("text", "")
+                    for part in content
+                    if part.get("type") == "text"
+                )
+        self.has_images = False
 
     def add_assistant_tool_calls(self, content: str, calls: list[dict]) -> None:
         self.messages.append(
@@ -834,9 +902,17 @@ def _format_message(message: Any) -> dict[str, Any]:
     parts: list[dict[str, Any]] = []
     for segment in segments:
         if isinstance(segment, ImageSegment):
-            parts.append(
-                {"type": "image_url", "image_url": {"url": _image_data_url(segment.data)}}
-            )
+            if (url := _image_data_url(segment.data)) is not None:
+                parts.append({"type": "image_url", "image_url": {"url": url}})
         elif segment.text:
             parts.append({"type": "text", "text": segment.text})
+
+    # Every picture turned out to be unreadable: send the turn as the plain
+    # string it now is. A content array that no longer holds an image is a
+    # multimodal message for no reason, and an empty one — a turn that was
+    # nothing but a dropped picture — is a shape some chat templates render
+    # as nothing at all.
+    if not any(part["type"] == "image_url" for part in parts):
+        return {"role": role, "content": getattr(message, "content", "")}
+
     return {"role": role, "content": parts}

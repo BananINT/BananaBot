@@ -213,8 +213,9 @@ class PreparedImage(NamedTuple):
     data: str  # base64, no data: prefix
 
 
-def prepare_image(b64: str) -> PreparedImage:
-    """Re-encode an image to a format every backend can actually decode.
+def prepare_image(b64: str) -> PreparedImage | None:
+    """Re-encode an image to a format every backend can actually decode, or
+    None for one that can't be read at all.
 
     Local servers in particular are fussy — llama.cpp's stb_image-based
     loader can't handle WebP, animated GIF, CMYK JPEG or 16-bit PNG, so
@@ -222,6 +223,15 @@ def prepare_image(b64: str) -> PreparedImage:
     fail to load. Re-encoding to PNG (when alpha matters) or JPEG sidesteps
     all of it, and also normalises the media type, which both APIs require
     to be accurate.
+
+    None rather than the original bytes when Pillow can't open them, because
+    "sent as-is" is not a fallback here: anything Pillow declines (an SVG, a
+    HEIC, a half-downloaded JPEG) is precisely what a backend's own decoder
+    declines too, and it declines it by rejecting the whole request —
+    llama.cpp answers `Failed to load image or audio file`, which costs the
+    user the entire reply rather than one picture. Dropping the part leaves
+    the `<IMAGE name></IMAGE>` tags around it, which already say there is
+    something here the model wasn't given.
     """
     try:
         from PIL import Image
@@ -242,5 +252,5 @@ def prepare_image(b64: str) -> PreparedImage:
             media_type, base64.b64encode(buf.getvalue()).decode("utf-8")
         )
     except Exception as exc:
-        log.warning(f"Failed to re-encode an image; sending it as-is: {exc}")
-        return PreparedImage("image/jpeg", b64)
+        log.warning(f"Unreadable image, leaving it out of the prompt: {exc}")
+        return None

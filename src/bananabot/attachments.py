@@ -59,6 +59,11 @@ class AttachmentError(Exception):
 
 _session: aiohttp.ClientSession | None = None
 
+# How much of a body to take per await. Only a batching knob — the whole file
+# is read either way — so it's sized to keep a big picture from costing
+# hundreds of round trips through the event loop.
+_READ_CHUNK_BYTES = 256 * 1024
+
 
 def _downloads_session() -> aiohttp.ClientSession:
     """The shared session, created on first use.
@@ -86,6 +91,14 @@ async def _download(attachment: discord.Attachment) -> bytes:
     Discord reports `size` before we ask for a single byte, so an oversized
     upload costs nothing to turn down. The read is bounded a second time
     anyway — `size` is metadata, and the cap is the whole point of the check.
+
+    Read chunk by chunk rather than with `content.read(cap + 1)`: aiohttp's
+    `read(n)` returns *up to* n bytes — whatever has been buffered when it is
+    called — so it hands back the first ~32 KB of a picture and calls it a
+    file. Nothing downstream can tell that from a small image: the bytes are a
+    valid prefix, so the JPEG header parses and only the decoder further in
+    fails, at which point the image is already on its way to a backend that
+    answers `Failed to load image or audio file`.
     """
     cap = config.max_attachment_bytes
     if attachment.size > cap:
@@ -94,16 +107,20 @@ async def _download(attachment: discord.Attachment) -> bytes:
             f"over the {cap // 1024} KB limit, so it was not read"
         )
 
+    data = bytearray()
     async with _downloads_session().get(attachment.url) as resp:
         resp.raise_for_status()
-        data = await resp.content.read(cap + 1)
-
-    if len(data) > cap:
-        raise AttachmentError(
-            f"The file {attachment.filename} turned out to be larger than the "
-            f"{cap // 1024} KB limit, so it was not read"
-        )
-    return data
+        async for chunk in resp.content.iter_chunked(_READ_CHUNK_BYTES):
+            data += chunk
+            if len(data) > cap:
+                # Stop pulling bytes we've already decided to throw away —
+                # `size` lied (or wasn't set), and the rest of the body is
+                # bandwidth spent on a file that isn't going in the prompt.
+                raise AttachmentError(
+                    f"The file {attachment.filename} turned out to be larger "
+                    f"than the {cap // 1024} KB limit, so it was not read"
+                )
+    return bytes(data)
 
 
 # ── Extraction (blocking; always called via asyncio.to_thread) ────────────────

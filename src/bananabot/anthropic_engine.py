@@ -550,17 +550,26 @@ def _format_message(message: Any) -> dict[str, Any]:
     parts: list[dict[str, Any]] = []
     for segment in segments:
         if isinstance(segment, ImageSegment):
-            image = prepare_image(segment.data)
-            parts.append(
-                {
-                    "type": "image",
-                    "source": {
-                        "type": "base64",
-                        "media_type": image.media_type,
-                        "data": image.data,
-                    },
-                }
-            )
+            # None for an image nothing can decode: leave it out rather than
+            # have the API reject the whole turn over it (see prepare_image).
+            if (image := prepare_image(segment.data)) is not None:
+                parts.append(
+                    {
+                        "type": "image",
+                        "source": {
+                            "type": "base64",
+                            "media_type": image.media_type,
+                            "data": image.data,
+                        },
+                    }
+                )
         elif segment.text:
             parts.append({"type": "text", "text": segment.text})
+
+    # No picture survived, so this is a text turn — and Anthropic rejects a
+    # message whose content array is empty, which is what a turn that was
+    # nothing but a dropped image would be.
+    if not any(part["type"] == "image" for part in parts):
+        return {"role": role, "content": getattr(message, "content", "") or ""}
+
     return {"role": role, "content": parts}
