@@ -250,8 +250,8 @@ def test_a_refused_image_degrades_the_request_instead_of_failing_it() -> None:
 # ── Video ─────────────────────────────────────────────────────────────────────
 
 ffmpeg_only = pytest.mark.skipif(
-    shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None,
-    reason="needs ffmpeg and ffprobe on PATH",
+    shutil.which("ffmpeg") is None,
+    reason="needs ffmpeg on PATH",
 )
 
 
@@ -321,6 +321,55 @@ async def test_frames_are_scaled_down_but_never_up(tmp_path) -> None:
     raw = Image.open(io.BytesIO(base64.b64decode(big[0].image)))
     assert max(raw.size) == attachments.FRAME_LONG_EDGE  # 1920x1080 came down
     assert raw.size == (1024, 576)  # and kept its aspect ratio
+
+
+@ffmpeg_only
+async def test_reading_a_video_asks_for_nothing_but_ffmpeg(
+    tmp_path, monkeypatch
+) -> None:
+    """ffprobe ships in its own package on a good number of hosts, and the
+    frames were being lost over a number ffmpeg prints as well."""
+    real = asyncio.create_subprocess_exec
+    binaries = []
+
+    async def _record(program, *args, **kwargs):
+        binaries.append(program)
+        return await real(program, *args, **kwargs)
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", _record)
+
+    blobs = await attachments._handle_video(_FakeVideo(), _clip(tmp_path / "c.mp4"))
+
+    assert len(blobs) == attachments.VIDEO_FRAMES
+    assert set(binaries) == {"ffmpeg"}
+
+
+# What ffmpeg says about a WebM whose container never learnt its own length —
+# the muxer couldn't seek back to write one — but whose streams were tagged.
+_WEBM_WITHOUT_A_CONTAINER_DURATION = b"""\
+Input #0, matroska,webm, from '/tmp/clip.webm':
+  Duration: N/A, start: 0.000000, bitrate: N/A
+  Stream #0:0: Video: vp9 (Profile 0), yuv420p(tv, progressive), 320x240
+    Metadata:
+      DURATION        : 00:01:07.000000000
+  Stream #0:1: Audio: opus, 48000 Hz, mono, fltp
+    Metadata:
+      DURATION        : 00:01:07.008000000
+At least one output file must be specified
+"""
+
+
+async def test_a_container_with_no_duration_falls_back_to_its_streams(
+    monkeypatch,
+) -> None:
+    """And to the *video* stream: the audio outlasts it by 8ms here, which is
+    long enough to seek the last still past the final frame."""
+    async def _canned(*args):
+        return 1, b"", _WEBM_WITHOUT_A_CONTAINER_DURATION
+
+    monkeypatch.setattr(attachments, "_spawn", _canned)
+
+    assert await attachments._video_duration("/tmp/clip.webm") == 67.0
 
 
 async def test_an_unreadable_video_names_itself_and_says_why(monkeypatch) -> None:

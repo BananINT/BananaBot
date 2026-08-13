@@ -20,6 +20,7 @@ import asyncio
 import base64
 import io
 import os
+import re
 import tempfile
 from typing import Awaitable, Callable, Sequence
 
@@ -148,13 +149,17 @@ VIDEO_FRAMES = 5
 # there are VIDEO_FRAMES of them per video.
 FRAME_LONG_EDGE = 1024
 
-# Per ffmpeg/ffprobe call. A malformed container can otherwise hold the
-# channel's generation lock for as long as it likes.
+# Per ffmpeg call. A malformed container can otherwise hold the channel's
+# generation lock for as long as it likes.
 FFMPEG_TIMEOUT_SECONDS = 20.0
 
 
-async def _run(*args: str) -> bytes:
-    """One ffmpeg/ffprobe call, killed if it hangs. stdout on success."""
+async def _spawn(*args: str) -> tuple[int, bytes, bytes]:
+    """One ffmpeg call, killed if it hangs. (returncode, stdout, stderr).
+
+    Hands the exit status back rather than judging it, because one of this
+    module's two ffmpeg calls is *expected* to fail — see _video_duration.
+    """
     try:
         proc = await asyncio.create_subprocess_exec(
             *args,
@@ -178,34 +183,60 @@ async def _run(*args: str) -> bytes:
             f"reading the video took longer than {FFMPEG_TIMEOUT_SECONDS:.0f}s, "
             "so it was given up on"
         )
+    return proc.returncode, stdout, stderr
 
-    if proc.returncode != 0:
-        # ffmpeg's diagnosis is on the last line of a great deal of banner.
-        detail = (stderr or b"").decode("utf-8", "replace").strip().splitlines()
-        raise AttachmentError(
-            f"the video could not be read ({detail[-1] if detail else 'no output'})"
-        )
+
+def _diagnosis(stderr: bytes) -> str:
+    """ffmpeg's complaint, which is the last line of a great deal of banner."""
+    lines = (stderr or b"").decode("utf-8", "replace").strip().splitlines()
+    return lines[-1].strip() if lines else "no output"
+
+
+async def _run(*args: str) -> bytes:
+    """One ffmpeg call that has to succeed. stdout."""
+    code, stdout, stderr = await _spawn(*args)
+    if code != 0:
+        raise AttachmentError(f"the video could not be read ({_diagnosis(stderr)})")
     return stdout
 
 
+# `Duration: 00:00:12.34` off the container, and the `DURATION` tag Matroska
+# writes into each stream's metadata. One pattern for both: same word, same
+# format, different case. `N/A` — which is what a container with no duration
+# prints — matches neither, and so falls through to the next candidate.
+_DURATION = re.compile(r"DURATION\s*:\s*(\d+):(\d\d):(\d\d(?:\.\d+)?)", re.IGNORECASE)
+
+
 async def _video_duration(path: str) -> float:
-    """A video's length in seconds. Asks the container first and the video
-    stream second — a WebM straight off a phone often carries a duration on
-    only one of them."""
-    out = await _run(
-        "ffprobe", "-v", "error",
-        "-show_entries", "format=duration:stream=duration",
-        "-of", "default=noprint_wrappers=1:nokey=1",
-        path,
+    """A video's length in seconds, read out of ffmpeg's own description of
+    the input.
+
+    ffprobe answers this in one clean number and used to be asked. It is a
+    separate binary, though, and hosts carrying ffmpeg without it are common
+    enough — slim images, static builds, the pip-installed ffmpeg wheels —
+    that the second dependency was losing us videos the first one could
+    already read. `-i` with no output file makes ffmpeg describe the input and
+    then refuse to run, printing the same number on the way out, so the
+    duration and the frames now come from the one binary this cannot be done
+    without. It exits non-zero saying "At least one output file must be
+    specified"; that is the expected path, and the exit status is ignored.
+
+    Takes the container's duration first and a stream's second, in the order
+    ffmpeg prints them — a WebM straight off a phone often carries a length on
+    only one of the two — and the video stream's before the audio's, since
+    seeking past the last frame is what costs a still.
+    """
+    _, _, stderr = await _spawn("ffmpeg", "-nostdin", "-hide_banner", "-i", path)
+
+    for hours, minutes, seconds in _DURATION.findall(
+        stderr.decode("utf-8", "replace")
+    ):
+        found = int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+        if found > 0:
+            return found
+    raise AttachmentError(
+        f"the video's duration could not be read ({_diagnosis(stderr)})"
     )
-    for line in out.decode("utf-8", "replace").split():
-        try:
-            seconds = float(line)
-        except ValueError:
-            continue
-        if seconds > 0:
-            return seconds
-    raise AttachmentError("the video's duration could not be read")
 
 
 async def _frame_at(path: str, offset: float) -> bytes:
