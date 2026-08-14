@@ -27,6 +27,8 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 from bananabot import helpers  # noqa: E402
 from bananabot.engines import ANIMATION_UPDATE_INTERVAL  # noqa: E402
 from bananabot.helpers import (  # noqa: E402
+    _GLOW,
+    _RESET,
     DOT_CYCLE,
     FRAME_SECONDS,
     GLOW_WIDTH,
@@ -39,9 +41,10 @@ from bananabot.helpers import (  # noqa: E402
 )
 
 _COLOUR = re.compile("\u001b\\[[0-9;]*m")
-# What the grey window is wrapped in — the glow, and nothing else, on a line
-# that isn't reporting a stall.
-_LIT = re.compile("\u001b\\[0;30m(.*?)\u001b\\[0m")
+# What the glow wraps, taken from the constants themselves: which of Discord's
+# eight colours it is has already changed once, and is not what these tests
+# are about.
+_LIT = re.compile(f"{re.escape(_GLOW)}(.*?){re.escape(_RESET)}")
 
 
 def _at(seconds: float, stalled_for: float = 0.0, act: int = 0) -> str:
@@ -93,7 +96,7 @@ def test_dots_swell_and_shrink_rather_than_snapping_back():
 
 def test_the_glow_crosses_the_whole_word_once_per_word():
     """The window is positioned by how far through the word's life the clock
-    is, so a long word gets the same one sweep a short one does — a fixed
+    is, so a long word gets the same single sweep a short one does — a fixed
     number of characters per frame would light the first few letters of a
     long word and never reach the end of it."""
     starts = []

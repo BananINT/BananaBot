@@ -243,12 +243,17 @@ WORD_SECONDS = 6.0
 # proportional font, which is what the spaces-per-emoji padding was doing.
 _FENCE = "```ansi\n{}\n```"
 
-# Discord's ANSI subset: 30 is its grey, 0 resets to the block's own colour.
-_GREY = "\u001b[0;30m"
+# Discord's ANSI subset is eight colours, one weight and an underline: no
+# dim, and no way to name a shade. Its 30 is documented as grey but renders
+# near-black in either theme, which reads as a hole punched in the word
+# rather than a light passing over it. So the glow is bold yellow — the
+# brightest of the eight against the block's own off-white, and a banana is
+# yellow. 0 resets to that off-white.
+_GLOW = "\u001b[1;33m"
 _RESET = "\u001b[0m"
 
-# The glow: a window of the word lit grey that travels along it and slides
-# off the right edge. It is positioned by how far through the *word's* life
+# The glow: a lit window travelling along the word and sliding off its right
+# edge. It is positioned by how far through the *word's* life
 # the clock is, so every word gets exactly one sweep however long it is,
 # rather than a fixed number of characters per frame — which, at four frames
 # to a word, would light the first few letters and never reach the rest.
@@ -279,8 +284,8 @@ def pick_thinking_act() -> int:
 
 
 def _glowed(word: str, progress: float) -> str:
-    """The word with a GLOW_WIDTH window of it lit grey, `progress` (0–1) of
-    the way through one sweep.
+    """The word with a GLOW_WIDTH window of it lit, `progress` (0–1) of the
+    way through one sweep.
 
     The window starts off the front of the word and finishes off the end of
     it, so a sweep opens and closes on the plain word instead of the light
@@ -290,7 +295,7 @@ def _glowed(word: str, progress: float) -> str:
     lit, end = max(start, 0), start + GLOW_WIDTH
     if lit >= end:  # still off the front
         return word
-    return f"{word[:lit]}{_GREY}{word[lit:end]}{_RESET}{word[end:]}"
+    return f"{word[:lit]}{_GLOW}{word[lit:end]}{_RESET}{word[end:]}"
 
 
 def thinking_status(act_index: int, stalled_for: float = 0.0) -> str:
@@ -321,7 +326,7 @@ def thinking_status(act_index: int, stalled_for: float = 0.0) -> str:
 
     line = f"{_glowed(word, now % WORD_SECONDS / WORD_SECONDS)}{dots:<{DOT_WIDTH}}"
     if stalled_for >= STALL_AFTER:
-        line += f"  {_GREY}(still going — {int(stalled_for)}s){_RESET}"
+        line += f"  (still going — {int(stalled_for)}s)"
     return _FENCE.format(f"{line}  {frame}")
 
 
