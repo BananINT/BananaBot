@@ -184,6 +184,12 @@ class Config:
     embedding_model: str
     rag_db_path: str
 
+    # ── Reminders ─────────────────────────────────────────────────────────
+    # A separate file from the knowledge base on purpose: this one is a queue
+    # that empties itself, and it holds no vectors, so it has nothing to say
+    # about EMBEDDING_MODEL and nothing to lose if it's deleted.
+    reminder_db_path: str
+
     # ── Model ────────────────────────────────────────────────────────────
     # Applied at both ends of the same window: the context a model is loaded
     # with (`/admin load`), and the budget the conversation is trimmed to
@@ -286,6 +292,7 @@ def load_config() -> Config:
         inference_http_keepalive=_get_bool("INFERENCE_HTTP_KEEPALIVE", False),
         embedding_model=_get("EMBEDDING_MODEL", "nomic-embed-text-v1.5"),
         rag_db_path=_get("RAG_DB_PATH", "data/rag/knowledge.db"),
+        reminder_db_path=_get("REMINDER_DB_PATH", "data/reminders/reminders.db"),
         context_length=_get_int("CONTEXT_LENGTH", 32 * 1024),
         stream_idle_timeout_seconds=_get_int("STREAM_IDLE_TIMEOUT_SECONDS", 60),
         tool_timeout_seconds=_get_int("TOOL_TIMEOUT_SECONDS", 30),

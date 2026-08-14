@@ -17,6 +17,14 @@ conversation — preferences, decisions, links, snippets, running jokes — so
 the tools are named for remembering rather than for facts, and nothing in
 their descriptions invites the model to filter for what sounds encyclopedic.
 
+`forget` is the counterpart `remember` spent a long time without: a wrong
+entry, once stored, was recalled forever and only an admin with an id could
+remove it. It deletes by id rather than by query on purpose — a vector
+search's nearest hit is routinely only adjacent to what was asked for, and
+deleting the wrong memory is not a mistake anyone in the channel can see
+happen. Nothing is really destroyed either way: `rag.forget_knowledge`
+snapshots the content into the audit log with whoever caused it.
+
 `source` is never the model's to invent. Every entry is attributed to whoever
 it came from: the user whose request produced it, or the bot itself when
 storing was its own idea. A tool call carries no notion of who asked, so
@@ -30,7 +38,15 @@ from contextvars import ContextVar
 from typing import Iterator
 
 from bananabot.context import tag, truncate
-from bananabot.rag import ALL_RESULTS, add_knowledge, search_knowledge
+from bananabot.log import get_logger
+from bananabot.rag import (
+    ALL_RESULTS,
+    add_knowledge,
+    forget_knowledge,
+    search_knowledge,
+)
+
+log = get_logger(__name__)
 
 # Recalled entries, per call. Retrieval is a nudge, not a document dump:
 # five entries of unbounded length can fill a small model's window with
@@ -86,6 +102,33 @@ async def remember(content: str, unprompted: bool = False) -> str:
         return f"Remembered as entry #{chunk_id}."
     except Exception as e:
         return f"Error storing entry: {e}"
+
+
+async def forget(entry_id: int) -> str:
+    """
+    Delete one stored entry, by the #id recall gives you. Use it when
+    something you stored is wrong or out of date — recall first if you don't
+    have the id, and never guess at one.
+
+    Args:
+        entry_id: The #id shown beside an entry by recall.
+    """
+    try:
+        deleted = await forget_knowledge(entry_id, actor=_source(unprompted=False))
+    except Exception as e:
+        return f"Error deleting entry: {e}"
+
+    if deleted is None:
+        # Not an error worth apologising for: an entry that isn't there is the
+        # state the caller wanted. Said plainly so the model doesn't claim to
+        # have deleted something that was never stored.
+        return f"There is no entry #{entry_id}. Nothing was deleted."
+
+    log.info(f"Forgot entry #{entry_id} at {_source(False)}'s request: {deleted[:60]}")
+    # Quoted back so the deletion is visible in the reply: an id says nothing
+    # about what was actually removed, and this is the one operation here that
+    # can't be undone from the channel.
+    return f"Deleted entry #{entry_id}: {truncate(deleted, MAX_ENTRY_CHARS)}"
 
 
 async def recall(query: str, max_results: int = MAX_RECALL_RESULTS) -> str:

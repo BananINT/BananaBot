@@ -6,10 +6,11 @@ from typing import Callable, Iterable
 
 from .math_tools import TOOLS as MATH_TOOLS
 from .time_tools import get_current_time
+from .reminder_tools import set_reminder
 from .web_tools import web_search, fetch_webpage
 from .funny_tools import FUNNY_TOOLS
 from .image_tools import generate_image
-from .knowledge_tools import recall, remember
+from .knowledge_tools import forget, recall, remember
 from bananabot.mcp_client import get_mcp_tools
 
 # Aggregate all tools from various modules here.
@@ -22,8 +23,16 @@ from bananabot.mcp_client import get_mcp_tools
 ALL_TOOLS: list[Callable] = [
     recall,
     remember,
+    # After the two it depends on: forgetting is always a follow-up to a
+    # recall that turned something wrong up, never the first move.
+    forget,
     *MATH_TOOLS,
     get_current_time,
+    # Straight after the clock, because that is the pair: a reminder for a
+    # named time is get_current_time followed by set_reminder, and a model
+    # that has just read the two descriptions together is far likelier to do
+    # the subtraction than to guess at it.
+    set_reminder,
     web_search,
     fetch_webpage,
     generate_image,

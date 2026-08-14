@@ -31,6 +31,18 @@ log = get_logger(__name__)
 
 CANCELLED_MARKER = "🗑️ *Cancelled.*"
 
+# The first thing a live reply says, before there is anything to show. It is
+# on screen for about a second — but a Discord notification quotes a message
+# as it was created and never re-reads it, so for anyone who sees this reply
+# as a notification rather than in the channel, this line *is* the message.
+# See LiveView._render.
+#
+# No markdown in it: a notification quotes the message source, and clients
+# disagree about which markers they strip on the way to the lock screen. A
+# stray asterisk is a poor first impression from a line whose entire job is
+# to read well there.
+OPENING_NOTICE = "🍌 {bot} is working on your request…"
+
 
 # ── Concurrency & Queuing ─────────────────────────────────────────────────────
 
@@ -86,6 +98,32 @@ class RequestContext:
 request_manager = RequestManager()
 
 
+@dataclass
+class ChannelTarget:
+    """A request nobody sent: the bot addressing a channel on its own account.
+
+    `run_managed_request` reads who asked and where to answer off the
+    Interaction or Message that triggered it. A reminder has neither — it is
+    fired by a clock, hours after the request that scheduled it, and that
+    request may have been a slash command (no message to reply to) or a
+    message since deleted. Carrying the same three facts by hand keeps every
+    other part of the pipeline — the queue, the channel lock, /ftg, the live
+    view, the context budget — exactly as it is for a request with a person
+    behind it.
+
+    The reply is a plain message rather than a reply-to-something, which is
+    also the honest rendering: there is nothing in the channel it answers.
+    """
+
+    channel: discord.abc.Messageable
+    requester_id: int
+    requester_name: str
+
+    @property
+    def guild(self) -> discord.Guild | None:
+        return getattr(self.channel, "guild", None)
+
+
 async def _keep_typing(channel: discord.abc.Messageable) -> None:
     """Send typing indicator repeatedly until cancelled."""
     try:
@@ -101,7 +139,7 @@ async def _keep_typing(channel: discord.abc.Messageable) -> None:
 async def run_managed_request(
     *,
     bot: discord.Client,
-    target: discord.Interaction | discord.Message,
+    target: discord.Interaction | discord.Message | ChannelTarget,
     system_prompt: str,
     messages: list[ChatMessage],
     response_format: dict | None = None,
@@ -142,14 +180,23 @@ async def run_managed_request(
         seconds_to_next_frame,
     )
     from bananabot.engines import WRITING_UPDATE_INTERVAL
+    from bananabot.diagrams import image_name, render_mermaid
     from bananabot.live_view import CHUNK_LIMIT, LiveView
     from bananabot.tools.image_tools import start_collecting, take_pending
     from bananabot.tools.knowledge_tools import DEFAULT_ATTRIBUTION, attribution
+    from bananabot.tools.reminder_tools import origin as reminder_origin
 
     is_interaction = isinstance(target, discord.Interaction)
+    # Self-addressed: no message to reply to and no interaction to answer, so
+    # every send is a plain one into the channel.
+    is_self = isinstance(target, ChannelTarget)
     channel_id = target.channel_id if is_interaction else target.channel.id
-    requester_id = target.user.id if is_interaction else target.author.id
-    requester_name = target.user.display_name if is_interaction else target.author.display_name
+    if is_interaction:
+        requester_id, requester_name = target.user.id, target.user.display_name
+    elif is_self:
+        requester_id, requester_name = target.requester_id, target.requester_name
+    else:
+        requester_id, requester_name = target.author.id, target.author.display_name
     bot_name = bot.user.display_name if bot.user else DEFAULT_ATTRIBUTION
     channel = target.channel
 
@@ -168,11 +215,15 @@ async def run_managed_request(
         if is_interaction:
             await target.followup.send(no_model_msg, ephemeral=True)
         else:
-            await send_private_error(bot, requester_id, no_model_msg, fallback=target)
+            await send_private_error(
+                bot, requester_id, no_model_msg, fallback=channel if is_self else target
+            )
         return
 
-    # Inject environment context into the system prompt
-    active_sys_prompt = system_prompt + environment_tag(target)
+    # Inject environment context into the system prompt. A ChannelTarget is
+    # not a thing environment_tag can read a channel off, so it is handed the
+    # channel itself — the branch it already has for a bare Messageable.
+    active_sys_prompt = system_prompt + environment_tag(channel if is_self else target)
 
     # Fit the conversation to the context window before it reaches any engine.
     messages = fit_messages_to_context(
@@ -227,6 +278,8 @@ async def run_managed_request(
                 kwargs["attachments"] = files
             await target.edit_original_response(**kwargs)
             return await target.original_response()
+        if is_self:
+            return await channel.send(content, files=files or None)
         return await target.reply(content, files=files or None)
 
     async def _send_next(content: str, files: list[discord.File] | None = None) -> discord.Message:
@@ -250,6 +303,11 @@ async def run_managed_request(
             ),
             squeeze_threshold=config.squeeze_code_chars,
             header=header,
+            # What the first send says, and therefore what the push
+            # notification says — an animation frame reads as nonsense there.
+            # The bot's own name rather than a fixed one: it is whatever the
+            # guild renamed it to, which is the name the person is expecting.
+            opening_notice=OPENING_NOTICE.format(bot=bot_name),
         )
 
     async def _notify_cancelled() -> None:
@@ -373,9 +431,13 @@ async def run_managed_request(
 
             # A tool call arrives as a bare function call with model-supplied
             # arguments — no Discord anywhere in it — so a tool that has to
-            # credit someone (the knowledge store) reads the two names from
-            # here instead of trusting the model to pass them.
-            with attribution(requester_name, bot_name):
+            # credit someone (the knowledge store) or address someone later
+            # (a reminder) reads who and where from here instead of trusting
+            # the model to pass them.
+            with (
+                attribution(requester_name, bot_name),
+                reminder_origin(channel_id, requester_id, requester_name),
+            ):
                 reply, model, used_vision, tokens, tps, reasoning, tool_events = await generate_response(
                     client=bot.client,
                     system_prompt=active_sys_prompt,
@@ -428,6 +490,21 @@ async def run_managed_request(
                     extra_blocks = split_message(formatted_tools.strip(), CHUNK_LIMIT)
 
             footer = get_message_footer(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
+
+            # Every ```mermaid block the reply wrote, as a picture. Rendered
+            # here rather than as the block closed: a render is a round trip
+            # to a server, and the reply is worth more than the diagram
+            # decorating it — so the stream never waits on one. Each PNG is
+            # placed beside the summary line standing where its source was.
+            if live:
+                for diagram in live.take_diagrams():
+                    image = await render_mermaid(diagram.source)
+                    if image:
+                        live.attach(
+                            image_name(diagram.source_name, image),
+                            image,
+                            near=diagram.source_name,
+                        )
 
             # Anything generate_image produced during the tool rounds. Queued
             # rather than sent: finalize() is the one point where the reply
@@ -494,7 +571,10 @@ async def run_managed_request(
                 if is_interaction:
                     await target.followup.send(error_text, ephemeral=True)
                 else:
-                    await send_private_error(bot, requester_id, error_text, fallback=target)
+                    await send_private_error(
+                        bot, requester_id, error_text,
+                        fallback=channel if is_self else target,
+                    )
             except Exception:
                 pass
     finally:

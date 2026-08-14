@@ -249,13 +249,30 @@ async def search_knowledge(query: str, k: int = 5) -> list[KnowledgeMatch]:
         conn.close()
 
 
-async def forget_knowledge(chunk_id: int, actor: str | None = None) -> bool:
-    """Delete a chunk by id. Returns False if it didn't exist."""
+async def forget_knowledge(chunk_id: int, actor: str | None = None) -> Optional[str]:
+    """Delete a chunk by id. Returns what was deleted, or None if there was no
+    such entry.
+
+    The content rather than a bare "did it work": both callers say what was
+    forgotten — the admin command in its confirmation, the tool in the sentence
+    the model relays — and it has to be read before the DELETE either way,
+    since the audit log snapshots it.
+    """
     conn = _connect()
     try:
+        # A store nothing was ever added to has no tables at all, and unlike
+        # its two siblings this function has no vector to size `_migrate`'s
+        # vec0 table with — nor any reason to create one. "Nothing to delete"
+        # is the honest answer, and the alternative is a caller relaying
+        # `no such table: chunks` to somebody in a Discord channel.
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunks'"
+        ).fetchone() is None:
+            return None
+
         row = conn.execute("SELECT content FROM chunks WHERE id = ?", (chunk_id,)).fetchone()
         if row is None:
-            return False
+            return None
 
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         conn.execute(
@@ -266,7 +283,7 @@ async def forget_knowledge(chunk_id: int, actor: str | None = None) -> bool:
         conn.execute("DELETE FROM vec_chunks WHERE rowid = ?", (chunk_id,))
         conn.execute("DELETE FROM chunks WHERE id = ?", (chunk_id,))
         conn.commit()
-        return True
+        return row["content"]
     finally:
         conn.close()
 

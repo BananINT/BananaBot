@@ -12,10 +12,11 @@ pick one via `INFERENCE_ENGINE`.
 | `/ask` | Ask anything. Streams partial responses live, paginating into new messages as a reply grows. Large code blocks collapse to a one-line summary while streaming (and become a file attachment once the reply finishes) to avoid dumping walls of code into the channel — plain text is never touched. Dynamic model choice from loaded models. Tool-calling (built-in tools + MCP) when enabled. |
 | `/tldr` | Summarize last N channel messages into a structured embed (summary / action items / key decisions). |
 | `/translate` | Translate text to any language. Streaming embed. |
-| `/knowledge add/search/forget/stats` | Long-term RAG knowledge base (sqlite-vec), searchable by the bot's tools and by admins directly. |
+| `/knowledge add/search/forget/stats` | Long-term RAG knowledge base (sqlite-vec), searchable by the bot's tools and by admins directly. The bot can store, recall and delete entries itself (`remember` / `recall` / `forget`); every deletion snapshots what it removed and who asked into an audit log, so nothing is really destroyed. |
 | `/status` | Model availability, loaded/available model lists, vision capability, and every model slot the backend has. |
 | `/admin load/unload` | Admin-only: fill or empty a model slot at runtime. `slot:chat` (default) is the LLM, `slot:image` the text-to-image checkpoint. Nothing is loaded on startup; the first request that needs a slot fills it with whatever the backend lists first. |
 | `/models` | List all available models on the inference server. |
+| `/reminders list/cancel` | See or drop the reminders you asked for. Setting one is the bot's job — ask it in plain words ("remind me in an hour to…", "every morning at 9…") and its `set_reminder` tool schedules it; when it comes due the bot prompts itself in the same channel and pings you with the reminder. A recurring one keeps its id for as long as it runs, and a cycle missed while the bot was down fires once rather than catching up. Survives a restart. |
 | `/ftg` | Forget This Garbage — cancel an in-progress generation for the channel. |
 | `/help` | Show all commands. |
 | `@mention` / DM | Chat publicly by mentioning BananaBot or sliding into its DMs. |
@@ -27,6 +28,19 @@ gerund, e.g. "✢ Pondering."), an "acting" placeholder during tool calls, and
 streams the reply live — splitting into additional messages instead of
 freezing if it grows past Discord's length limit. Reasoning traces and tool
 call logs are posted to a thread on the reply when enabled.
+
+A ```mermaid block in a reply is rendered to an image and attached: the source
+collapses to a one-line summary and goes out as `diagram-N.mmd`, and the
+picture lands beside it. Rendering is `mermaid-py`, which posts the diagram to
+[mermaid.ink](https://mermaid.ink). A diagram that won't render costs the
+picture and nothing else — the source is attached either way.
+
+The one exception is the first message of a reply, which goes out reading
+"🍌 BananaBot is working on your request…". A Discord notification quotes a
+message as it was *created* and never re-reads it, so that single send is what
+a mention or a reminder ping actually shows on someone's phone — an animation
+frame makes a poor lock screen. The indicator takes over from the next edit
+onwards, where it can animate.
 
 Attachments come through as prompt material: images as pixels (plus a
 tesseract transcription when the answering model can't see), PDFs and code
@@ -146,7 +160,9 @@ src/bananabot/
 ├── engine_payloads.py   # Shared tool-schema derivation and image preparation
 ├── model_state.py       # Runtime active-model / vision-capability tracking
 ├── mcp_client.py         # MCP server integration (SSE, auto-reconnect, tool wrapping)
+├── diagrams.py           # ```mermaid blocks rendered to an image via mermaid-py
 ├── rag.py                # sqlite-vec knowledge base for /knowledge
+├── reminders.py          # sqlite queue behind set_reminder, polled by cogs/reminders.py
 ├── rate_limiter.py       # Per-user sliding-window rate limiting
 ├── permissions.py        # Admin check
 ├── context.py            # What the model is shown: history assembly, <tag> markup, token budget
@@ -157,6 +173,7 @@ src/bananabot/
     ├── tldr.py           # /tldr
     ├── translate.py      # /translate
     ├── knowledge.py       # /knowledge add/search/forget/stats
+    ├── reminders.py       # /reminders + the clock that delivers due reminders
     ├── status.py          # /status
     ├── admin.py           # /admin load/unload
     ├── reactions.py       # 🍌 📝

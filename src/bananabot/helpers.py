@@ -92,6 +92,9 @@ LANG_TO_EXT = {
     "sql": "sql", "rust": "rs", "go": "go", "c": "c", "cpp": "cpp", "c++": "cpp",
     "java": "java", "ruby": "rb", "php": "php", "markdown": "md", "md": "md",
     "xml": "xml", "diff": "diff", "toml": "toml",
+    # Also what tells a rendered diagram's source apart from a code snippet
+    # when it is read back out of a message (context._SNIPPET).
+    "mermaid": "mmd",
 }
 
 
@@ -456,18 +459,26 @@ async def send_private_error(
     bot: discord.Client,
     user_id: int,
     error_text: str,
-    fallback: discord.Message | None = None,
+    fallback: discord.Message | discord.abc.Messageable | None = None,
 ) -> None:
     """DM the calling user with an error instead of posting it publicly in the
     channel. Falls back to a channel reply only if the DM itself fails (e.g.
-    the user has DMs disabled), so the error isn't silently dropped."""
+    the user has DMs disabled), so the error isn't silently dropped.
+
+    A message is replied to and a channel is posted in: a request the bot
+    raised itself (generation.ChannelTarget — a reminder coming due) has no
+    message behind it, and `.reply` on the channel would only fail into the
+    same silence this function exists to avoid."""
     try:
         user = bot.get_user(user_id) or await bot.fetch_user(user_id)
         await user.send(error_text)
     except Exception:
         if fallback is not None:
+            send = getattr(fallback, "reply", None) or getattr(fallback, "send", None)
+            if send is None:
+                return
             try:
-                await fallback.reply(error_text)
+                await send(error_text)
             except Exception:
                 pass
 

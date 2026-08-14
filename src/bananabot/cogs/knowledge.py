@@ -93,11 +93,16 @@ class KnowledgeCog(commands.Cog):
         if await deny_non_admin(interaction):
             return
         await interaction.response.defer(ephemeral=True)
-        ok = await forget_knowledge(entry_id, actor=str(interaction.user))
-        if ok:
-            await interaction.followup.send(f"🗑️ Forgot entry `#{entry_id}`.", ephemeral=True)
-        else:
+        deleted = await forget_knowledge(entry_id, actor=str(interaction.user))
+        if deleted is None:
             await interaction.followup.send(f"⚠️ No entry `#{entry_id}` found.", ephemeral=True)
+        else:
+            # Quoted back, because an id is not something anyone can check
+            # against their memory of what they meant to delete.
+            await interaction.followup.send(
+                f"🗑️ Forgot entry `#{entry_id}` — {deleted[:PREVIEW_CHARS]}",
+                ephemeral=True,
+            )
 
     @knowledge.command(name="stats", description="[Admin] Show knowledge base status")
     async def stats(self, interaction: discord.Interaction) -> None:

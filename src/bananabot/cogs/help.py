@@ -18,6 +18,7 @@ def _build_help_embed(show_admin: bool = False) -> discord.Embed:
         "`/ask` — Ask me anything. Public by default.",
         "`/tldr` — Summarize the last N messages. Private by default.",
         "`/translate` — Translate text. Private by default.",
+        "`/reminders` — See or cancel the reminders you've asked me for.",
         "`/status` — Check bot health, model availability, and active tasks.",
         "`/models` — List all available models on the inference server.",
         "`/ftg` — Forget This Garbage. Cancel the ongoing operation.",

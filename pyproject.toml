@@ -19,6 +19,7 @@ dependencies = [
     "httpx>=0.27",
     "lmstudio>=1.5.0",
     "mcp>=1.27.2",
+    "mermaid-py>=0.8.4",
     "openai>=2.50.0",
     # Imported directly (attachments.py, engine_payloads.py), not just pulled
     # in behind pytesseract.

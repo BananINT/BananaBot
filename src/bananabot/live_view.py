@@ -33,7 +33,7 @@ from __future__ import annotations
 
 import io
 from dataclasses import dataclass
-from typing import Awaitable, Callable
+from typing import Awaitable, Callable, NamedTuple
 
 import discord
 
@@ -56,6 +56,34 @@ _SUMMARY_GROWTH_MARGIN = 48
 Sender = Callable[..., Awaitable[discord.Message]]
 
 
+def is_mermaid(lang: str) -> bool:
+    """Whether a fence's language tag says this block is a diagram.
+
+    The tag and nothing else. A block that opens with `graph TD` under no tag
+    at all is very likely mermaid too, and guessing at it was rejected on
+    purpose: the cost of a false positive is a code block silently replaced by
+    a broken-render summary line, which is worse than a diagram that stayed
+    text.
+    """
+    return lang.strip().lower() == "mermaid"
+
+
+class Diagram(NamedTuple):
+    """One mermaid block, waiting to be rendered once the reply is written."""
+
+    source_name: str  # diagram-N.mmd, as the message's summary line names it
+    source: str
+
+
+class _Attachment(NamedTuple):
+    filename: str
+    data: bytes
+    # The filename the message text mentions, when it isn't this one's —
+    # a rendered PNG rides to the page that names its `.mmd` source, since
+    # nothing in the text mentions the picture.
+    near: str = ""
+
+
 @dataclass
 class _Page:
     """One Discord message. `text` is content that has been placed for good;
@@ -76,11 +104,17 @@ class LiveView:
         status_line: Callable[[], str],
         squeeze_threshold: int,
         header: str = "",
+        opening_notice: str = "",
     ) -> None:
         self._send_first = send_first
         self._send_next = send_next
         self._status_line = status_line
         self._threshold = squeeze_threshold
+        # What the very first message says at the moment it is *created* —
+        # see _render. Empty means "no different from any other draw", which
+        # is the old behaviour and what a caller with nothing to announce
+        # should pass.
+        self._opening_notice = opening_notice
 
         self._pages: list[_Page] = []
         if header:
@@ -97,11 +131,19 @@ class LiveView:
         self._code_filename = ""
         self._file_written = 0
         self._file_count = 0
+        self._diagram_count = 0
 
-        # (filename, bytes), in order. Bytes rather than text because these
-        # are no longer only code snippets — a generated image arrives here
-        # too, and it has no encoding to speak of.
-        self._files: list[tuple[str, bytes]] = []
+        # In order. Bytes rather than text because these are no longer only
+        # code snippets — a generated image arrives here too, and it has no
+        # encoding to speak of.
+        self._files: list[_Attachment] = []
+
+        # Mermaid sources found while streaming, for the caller to render once
+        # the reply is finished. Not rendered here: this class knows about
+        # Discord messages and nothing else, and a render is a round trip to
+        # a server that has no business being reached from the middle of a
+        # stream.
+        self._diagrams: list[Diagram] = []
 
     # ── Public API ────────────────────────────────────────────────────────
 
@@ -113,17 +155,31 @@ class LiveView:
     def started(self) -> bool:
         return any(p.message is not None for p in self._pages)
 
-    def attach(self, filename: str, data: bytes) -> None:
+    def attach(self, filename: str, data: bytes, *, near: str = "") -> None:
         """Queue a file to go out with the finished reply.
 
         For content the harness produced rather than the model — a generated
-        image, so far. Nothing is sent until `finalize()`: attaching mid-stream
-        would mean editing the same message again for every later token, and
-        the reply is still growing. Unlike a squeezed snippet, there is no
-        `filename` mention in the text to place it against, so it lands on the
-        last page, which is where the reply ends up talking about it.
+        image, a rendered diagram. Nothing is sent until `finalize()`:
+        attaching mid-stream would mean editing the same message again for
+        every later token, and the reply is still growing.
+
+        `near` is the filename the text *does* mention, for a file the text
+        can't name itself: a rendered diagram belongs beside the summary line
+        that stands where its source was, not on whichever page the reply
+        happened to end on. Without it, and for a generated image where no
+        line refers to anything, the file lands on the last page — which is
+        where the reply ends up talking about it.
         """
-        self._files.append((filename, data))
+        self._files.append(_Attachment(filename, data, near))
+
+    def take_diagrams(self) -> list[Diagram]:
+        """Hand over the mermaid blocks this reply wrote, and reset.
+
+        Taken rather than read, so that a caller which renders them and calls
+        `attach` can't be handed the same diagram twice.
+        """
+        diagrams, self._diagrams = self._diagrams, []
+        return diagrams
 
     async def feed(self, full_reply: str) -> None:
         """Ingest the accumulated reply so far and refresh the live view."""
@@ -269,7 +325,12 @@ class LiveView:
     async def _on_code_grew(self) -> None:
         lang, content = self._code_parts()
         if not self._squeezed:
-            if len(content) <= self._threshold:
+            # A diagram squeezes at any size. The threshold asks "is this too
+            # much text to put in a message?", which is the wrong question for
+            # a block whose content is about to be replaced by a picture of
+            # itself: four lines of mermaid are no more use to a reader than
+            # forty.
+            if not is_mermaid(lang) and len(content) <= self._threshold:
                 return
             await self._begin_squeeze(lang, content)
         elif self._code_file is not None and len(content) > self._file_written:
@@ -282,9 +343,16 @@ class LiveView:
         """The block just crossed the threshold: name its file, place its
         summary line for good, and start streaming the block into the file."""
         self._squeezed = True
-        self._file_count += 1
-        ext = LANG_TO_EXT.get(lang.lower(), "txt")
-        self._code_filename = f"snippet-{self._file_count}.{ext}"
+        if is_mermaid(lang):
+            # Named apart from the snippets so a channel full of both can be
+            # told apart at a glance, and so the rendered picture has an
+            # obvious name of its own (Diagram.image_name).
+            self._diagram_count += 1
+            self._code_filename = f"diagram-{self._diagram_count}.mmd"
+        else:
+            self._file_count += 1
+            ext = LANG_TO_EXT.get(lang.lower(), "txt")
+            self._code_filename = f"snippet-{self._file_count}.{ext}"
         self._code_file = io.StringIO()
         self._code_file.write(content)
         self._file_written = len(content)
@@ -304,9 +372,12 @@ class LiveView:
         if self._squeezed and self._code_file is not None:
             if len(content) > self._file_written:
                 self._code_file.write(content[self._file_written:])
+            source = self._code_file.getvalue()
             self._files.append(
-                (self._code_filename, self._code_file.getvalue().encode("utf-8"))
+                _Attachment(self._code_filename, source.encode("utf-8"))
             )
+            if is_mermaid(lang):
+                self._diagrams.append(Diagram(self._code_filename, source))
             # Placement was decided at squeeze time; the summary belongs to
             # whichever page was current then, which is still the last one.
             page.text += self._squeeze_line()
@@ -360,8 +431,27 @@ class LiveView:
     async def _render(self) -> None:
         page = self._last()
         body = page.text + self._tail_render()
-        status = self._status_line()
-        display = f"{body}\n\n{status}" if body.strip() else status
+
+        # A Discord notification quotes a message as it was *created*: later
+        # edits change the channel and never the notification, so whatever
+        # goes out on the first send is what a person reads on their phone
+        # and, often, the only version of this reply they ever read there.
+        # A frame of the thinking animation — "✢ Ponder_i_ng.. 🐒" — is a poor
+        # thing to be woken up by, and it is the frame, not the reply, that
+        # gets quoted. So the first send says what is happening in words. The
+        # animation takes over on the next draw, a second later, in the
+        # channel where it can actually animate.
+        #
+        # Only the status line is substituted. The committed text goes out as
+        # it stands, because the header is where a ping lives (reminders) and
+        # a mention added by a later edit notifies nobody.
+        first_send = not self.started and self._opening_notice
+        status = self._opening_notice if first_send else self._status_line()
+        # rstrip, so the one blank line between the reply and the status line
+        # is one blank line: a header page already ends in a newline of its
+        # own, which used to put four of them above the notice this send is
+        # being read for.
+        display = f"{body.rstrip()}\n\n{status}" if body.strip() else status
         if len(display) > HARD_LIMIT:
             display = body[:HARD_LIMIT]
         await self._show(page, display)
@@ -433,21 +523,22 @@ class LiveView:
         if not self._files:
             return
 
-        by_page: dict[int, list[tuple[str, bytes]]] = {}
-        for filename, _data in self._files:
-            marker = f"`{filename}`"
+        by_page: dict[int, list[_Attachment]] = {}
+        for attachment in self._files:
+            # `near` for a file the text can't name — a rendered diagram is
+            # placed by the mention of the source it came from.
+            marker = f"`{attachment.near or attachment.filename}`"
             target = next(
                 (i for i, p in enumerate(self._pages) if marker in p.text),
                 len(self._pages) - 1,
             )
-            by_page.setdefault(target, []).append((filename, _data))
+            by_page.setdefault(target, []).append(attachment)
 
-        def _build(pairs: list[tuple[str, bytes]]) -> list[discord.File]:
+        def _build(pairs: list[_Attachment]) -> list[discord.File]:
             # A discord.File's buffer is consumed by the request it's sent
             # with, so each attempt needs freshly built objects.
             return [
-                discord.File(io.BytesIO(data), filename=filename)
-                for filename, data in pairs
+                discord.File(io.BytesIO(a.data), filename=a.filename) for a in pairs
             ]
 
         for idx, pairs in by_page.items():
@@ -456,7 +547,10 @@ class LiveView:
                 await self._show(page, page.text or "...", files=_build(pairs))
                 continue
             except Exception as exc:
-                log.warning(f"Could not attach {[f for f, _ in pairs]} to its own message: {exc}")
+                log.warning(
+                    f"Could not attach {[a.filename for a in pairs]} to its own "
+                    f"message: {exc}"
+                )
 
             last = self._last()
             try:

@@ -657,8 +657,17 @@ def _entry(message: discord.Message, bot_id: int, bot_name: str) -> Entry:
     )
 
 
-# Our own `snippet-N.ext`, the file a squeezed code block was attached as.
-_SNIPPET = re.compile(r"^snippet-\d+\.(\w+)$", re.IGNORECASE)
+# Our own `snippet-N.ext` / `diagram-N.mmd`: the file a squeezed code block,
+# or the source of a rendered mermaid diagram, was attached as.
+#
+# The rendered picture sitting beside a `diagram-N.mmd` is deliberately
+# excluded. It matches the name shape, and recovering it would build a
+# `<CODE>` blob out of an image — an empty one, since a picture has no text —
+# putting a hole in the turn exactly where the diagram's source used to be.
+# Both extensions a render can come back as (diagrams.image_name).
+_SNIPPET = re.compile(
+    r"^(?:snippet|diagram)-\d+\.(?!(?:png|jpg)$)(\w+)$", re.IGNORECASE
+)
 
 # How many of our own recent messages get their snippet read back. A channel
 # where the bot has been writing code all afternoon costs three fetches, not

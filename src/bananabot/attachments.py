@@ -447,7 +447,7 @@ Handler = Callable[[discord.Attachment, bytes], Awaitable[list[Blob]]]
 # drops them on the floor.
 TEXT_EXTENSIONS = (
     ".py", ".js", ".ts", ".md", ".json", ".yaml", ".yml",
-    ".txt", ".c", ".cpp", ".h", ".rs", ".go",
+    ".txt", ".c", ".cpp", ".h", ".rs", ".go", ".mmd",
 )
 
 # Same fallback for video, which Discord labels reliably for its own player

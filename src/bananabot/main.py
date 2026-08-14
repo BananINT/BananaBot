@@ -27,6 +27,7 @@ COGS = [
     "bananabot.cogs.reactions",
     "bananabot.cogs.status",
     "bananabot.cogs.knowledge",
+    "bananabot.cogs.reminders",
     "bananabot.cogs.admin",
 ]
 

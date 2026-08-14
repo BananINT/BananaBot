@@ -63,7 +63,7 @@ _guide_cache: str | None = None
 # Prefer deleting a rule over shortening all of them.
 #
 # Tool policy is GUIDE.md, appended as <TOOLS> on requests that offer tools
-# (see _with_tool_guidance) — it costs nothing on requests with none, and it is
+# (see with_tool_guidance) — it costs nothing on requests with none, and it is
 # the last thing the model reads on the ones that have them. Nothing about
 # tools goes here: a rule stated in both places is one rule's worth of
 # behaviour at two rules' worth of budget.
@@ -91,6 +91,18 @@ PERSONA = (
 )
 
 
+# Sits with the harness description rather than in the persona for the same
+# reason the CODE rule exists: what happens to the block is invisible from
+# inside. The model writes a fenced block, and what lands in the channel is a
+# summary line and a picture.
+DIAGRAM_RULE = (
+    "DIAGRAMS: For anything with a shape — a flow, a sequence, a hierarchy, a "
+    "state machine — write a ```mermaid block. It is rendered to an image and "
+    "attached to your reply for you, so talk about it as a picture that is "
+    "already there, and never say you can't draw one."
+)
+
+
 def system_block(persona: str, bot_name: str) -> str:
     """The persona and the harness guide, as one `<SYSTEM>` block.
 
@@ -101,12 +113,15 @@ def system_block(persona: str, bot_name: str) -> str:
     The guide goes last, unconditionally, which puts the description of the
     format immediately before the thing it describes — and means a custom
     `/ask system_prompt:` replaces the character without taking the format
-    description with it.
+    description with it. What the harness does to a reply — collapsing a
+    diagram into a picture — travels with it, for the same reason.
     """
-    return tag("SYSTEM", f"{persona}\n\n{transcript_guide(bot_name)}")
+    return tag(
+        "SYSTEM", f"{persona}\n\n{DIAGRAM_RULE}\n\n{transcript_guide(bot_name)}"
+    )
 
 
-def _with_tool_guidance(prompt: str, tools: list) -> str:
+def with_tool_guidance(prompt: str, tools: list) -> str:
     """Append the local tool guide as `<TOOLS>`, when there are tools for it
     to describe.
 
@@ -272,7 +287,7 @@ class AskCog(commands.Cog):
                 if tools is not False
                 else []
             )
-            active_sys_prompt = _with_tool_guidance(active_sys_prompt, active_tools)
+            active_sys_prompt = with_tool_guidance(active_sys_prompt, active_tools)
 
             await run_managed_request(
                 bot=self.bot,
@@ -396,7 +411,7 @@ class AskCog(commands.Cog):
             )
 
             active_tools = get_all_tools()
-            active_sys_prompt = _with_tool_guidance(
+            active_sys_prompt = with_tool_guidance(
                 system_block(PERSONA, self.bot.user.display_name), active_tools
             )
 
