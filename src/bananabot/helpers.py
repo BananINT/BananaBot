@@ -234,24 +234,24 @@ FRAME_SECONDS = 1.5
 WORD_SECONDS = 6.0
 FRAMES_PER_WORD = max(1, round(WORD_SECONDS / FRAME_SECONDS))
 
-# The line is an ANSI code block, which is the only thing that will colour
-# *part* of a line on Discord: its markdown has no inline colour at all, and
-# `-# subtext` greys a whole line or none of it. Two things come with that
-# and are worth naming. The line renders in a monospace box, and emoji inside
-# a code block are text-sized glyphs rather than the big inline images they
-# are outside one. What it buys, besides the glow, is that every character is
-# one cell wide — so nothing here is positioned by guessing at the width of a
-# proportional font, which is what the spaces-per-emoji padding was doing.
-_FENCE = "```ansi\n{}\n```"
-
-# Discord's ANSI subset is eight colours, one weight and an underline: no
-# dim, and no way to name a shade. Its 30 is documented as grey but renders
-# near-black in either theme, which reads as a hole punched in the word
-# rather than a light passing over it. So the glow is bold yellow — the
-# brightest of the eight against the block's own off-white, and a banana is
-# yellow. 0 resets to that off-white.
-_GLOW = "\u001b[1;33m"
-_RESET = "\u001b[0m"
+# The lit window is markdown bold, and the line is plain message text.
+#
+# Colour would read better, and Discord has exactly one way to give it to
+# part of a line — an ```ansi code block, its markdown having no inline colour
+# at all and `-# subtext` grey being all-or-nothing per line. But ANSI in a
+# code block is a desktop and web feature. A phone is where that colour
+# quietly fails to arrive, and an indicator that animates on one client and
+# sits still on another is worse than one that never had colour to lose.
+# Bold is in the markdown every client renders.
+#
+# Two things come back with the code block gone, both accepted rather than
+# solved. The line is in a proportional font, so nothing in it can be held
+# exactly still by padding — the dots are still padded to their longest, which
+# gets close, and the act is last, so the act is all that is left to drift.
+# And emoji are large inline images again rather than the text-sized glyphs
+# they were inside the box.
+_GLOW = "**"
+_RESET = "**"
 
 # The glow: a lit window travelling along the word and sliding off its right
 # edge. It is positioned by how far through the *word's* life the frame is,
@@ -336,6 +336,10 @@ def _glowed(word: str, progress: float) -> str:
     it, so the light slides in and out rather than appearing and vanishing
     mid-letter. Both endpoints are therefore *dark* — which is why the caller
     samples the middle of each frame and never 0 or 1.
+
+    Nothing in THINKING_WORDS contains a markdown character, so the word goes
+    between the markers unescaped; a word with an underscore in it would need
+    escaping before this could wrap part of it.
     """
     start = int(progress * (len(word) + GLOW_WIDTH)) - GLOW_WIDTH
     lit, end = max(start, 0), start + GLOW_WIDTH
@@ -352,10 +356,10 @@ def thinking_status(act_index: int, stalled_for: float = 0.0) -> str:
     within it still cycles quickly, and the word keeps changing on its own
     cadence independent of which act is showing.
 
-    The word leads and the act trails, which is what keeps the line still:
-    the act is the one part that changes width, so everything that would be
-    shoved about by its pulse is placed to its left instead. Only the frame
-    itself moves, and moving is its whole job.
+    The word leads and the act trails, which is what keeps the line as still
+    as a proportional font allows: the act is the part whose width changes
+    most, so everything its pulse would shove about is placed to its left
+    instead, and the act itself has nothing to its right to shove.
 
     `stalled_for` is how long it has been since the generation last produced
     anything (see generation.py's ticker). Past STALL_AFTER the line says so
@@ -382,7 +386,7 @@ def thinking_status(act_index: int, stalled_for: float = 0.0) -> str:
     line = f"{_glowed(word, sweep)}{dots:<{DOT_WIDTH}}"
     if stalled_for >= STALL_AFTER:
         line += f"  (still going — {int(stalled_for)}s)"
-    return _FENCE.format(f"{line}  {frame}")
+    return f"{line}  {frame}"
 
 
 # ── Footer helpers ────────────────────────────────────────────────────────────

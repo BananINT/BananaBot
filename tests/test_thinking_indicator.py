@@ -44,33 +44,37 @@ from bananabot.helpers import (  # noqa: E402
     thinking_status,
 )
 
-_COLOUR = re.compile("\u001b\\[[0-9;]*m")
-# What the glow wraps, taken from the constants themselves: which of Discord's
-# eight colours it is has already changed once, and is not what these tests
-# are about.
+# What the glow wraps, and the markers themselves — both taken from the
+# constants rather than written out. Which markup lights the window has
+# changed twice now (ansi grey, ansi yellow, bold), and is not what these
+# tests are about.
+_MARKER = re.compile(re.escape(_GLOW) + "|" + re.escape(_RESET))
 _LIT = re.compile(f"{re.escape(_GLOW)}(.*?){re.escape(_RESET)}")
 
 
 def _at(seconds: float, stalled_for: float = 0.0, act: int = 0) -> str:
-    """The status line at a given moment, out of its ansi fence."""
+    """The status line at a given moment."""
     with patch.object(helpers.time, "monotonic", return_value=seconds):
-        return thinking_status(act, stalled_for).splitlines()[1]
+        return thinking_status(act, stalled_for)
 
 
 def _plain(line: str) -> str:
-    """The line as it reads once the colour codes are taken back out."""
-    return _COLOUR.sub("", line)
+    """The line as it reads once the markup is taken back out."""
+    return _MARKER.sub("", line)
 
 
 def test_word_is_slower_than_the_frame():
     assert WORD_SECONDS > FRAME_SECONDS
 
 
-def test_the_line_is_an_ansi_block():
-    """Discord has no inline colour in its markdown, so the glow can only
-    exist inside a code block that it highlights."""
+def test_the_line_renders_on_every_client():
+    """The glow used to be ANSI inside a ```ansi block, which Discord only
+    highlights on desktop and web — on a phone the animation lost the part
+    that was moving. Nothing here may depend on a code block."""
     status = thinking_status(0)
-    assert status.startswith("```ansi\n") and status.endswith("\n```")
+    assert "```" not in status
+    assert "\u001b" not in status
+    assert status == status.splitlines()[0]  # one line, no fence around it
 
 
 def test_nothing_left_of_the_act_moves_while_it_pulses():
