@@ -232,6 +232,7 @@ THINKING_ACTS: list[list[str]] = [
 # sampled every few seconds and reading as unrelated glyphs.
 FRAME_SECONDS = 1.5
 WORD_SECONDS = 6.0
+FRAMES_PER_WORD = max(1, round(WORD_SECONDS / FRAME_SECONDS))
 
 # The line is an ANSI code block, which is the only thing that will colour
 # *part* of a line on Discord: its markdown has no inline colour at all, and
@@ -253,12 +254,12 @@ _GLOW = "\u001b[1;33m"
 _RESET = "\u001b[0m"
 
 # The glow: a lit window travelling along the word and sliding off its right
-# edge. It is positioned by how far through the *word's* life
-# the clock is, so every word gets exactly one sweep however long it is,
-# rather than a fixed number of characters per frame — which, at four frames
-# to a word, would light the first few letters and never reach the rest.
-# There is no finer motion available anyway: an edit only reaches Discord
-# once a frame, so any position between two frames is one nobody sees.
+# edge. It is positioned by how far through the *word's* life the frame is,
+# so every word gets exactly one sweep however long it is, rather than a
+# fixed number of characters per frame — which, at four frames to a word,
+# would light the first few letters and never reach the rest. Four positions
+# is all the motion there is to have: an edit only reaches Discord once a
+# frame, so anything between two frames is a position nobody sees.
 GLOW_WIDTH = 5
 
 # `. → .. → ... → ..` — a ping-pong rather than a reset, so the dots breathe
@@ -283,13 +284,58 @@ def pick_thinking_act() -> int:
     return random.randrange(len(THINKING_ACTS))
 
 
+# ── One clock for the whole line ──────────────────────────────────────────────
+#
+# Every moving part of the status line — the glow, the dots, the act's frame,
+# the caption — is a function of the frame index and nothing else. Two things
+# follow, and both are the point.
+#
+# Rendering twice inside one frame produces the *same string*, so a redundant
+# draw costs nothing: LiveView._show already drops an edit whose content
+# matches what's displayed, and the embed cogs' single edit per push lands on
+# an unchanged embed. While the glow was positioned by the raw clock the line
+# was never twice the same, so that check could never fire and every draw
+# became a Discord edit — several per visible frame, spending a rate-limit
+# budget on sub-frame motion nobody can see.
+#
+# And a redraw can be *scheduled* against the grid rather than against the
+# last edit. Both drivers used to measure "one frame" from whenever they last
+# drew, which included the edit's own round trip: ~1.5s of sleep plus a few
+# hundred ms of Discord, against a 1.5s grid. The phase slipped a little every
+# frame until a whole frame fell between two draws — the act jumping two
+# glyphs, the skip the eye actually catches.
+
+
+def frame_index(at: float | None = None) -> int:
+    """Which frame of the animation a moment belongs to.
+
+    Absolute rather than relative to when a generation started: two things
+    drawing the same line have to agree about what frame it is, and the only
+    clock they share is the wall.
+    """
+    return int((time.monotonic() if at is None else at) / FRAME_SECONDS)
+
+
+def seconds_to_next_frame(at: float | None = None) -> float:
+    """How long until the next frame begins.
+
+    What an animation ticker should sleep for. Sleeping a flat FRAME_SECONDS
+    instead measures from the end of the last draw, so every edit's own
+    latency pushes the next tick further off the grid until one frame is
+    skipped outright.
+    """
+    now = time.monotonic() if at is None else at
+    return FRAME_SECONDS - (now % FRAME_SECONDS)
+
+
 def _glowed(word: str, progress: float) -> str:
     """The word with a GLOW_WIDTH window of it lit, `progress` (0–1) of the
     way through one sweep.
 
     The window starts off the front of the word and finishes off the end of
-    it, so a sweep opens and closes on the plain word instead of the light
-    appearing and vanishing mid-letter.
+    it, so the light slides in and out rather than appearing and vanishing
+    mid-letter. Both endpoints are therefore *dark* — which is why the caller
+    samples the middle of each frame and never 0 or 1.
     """
     start = int(progress * (len(word) + GLOW_WIDTH)) - GLOW_WIDTH
     lit, end = max(start, 0), start + GLOW_WIDTH
@@ -316,15 +362,24 @@ def thinking_status(act_index: int, stalled_for: float = 0.0) -> str:
     and starts counting: the animation is designed to look alive whether or
     not anything is happening, which is the point while a tool runs and a
     liability once "alive" is all it can honestly claim.
+
+    Everything here comes off `step` — the glow included — so the line is one
+    string per frame rather than a fresh one per draw. See `frame_index` for
+    why that matters more than the sub-frame smoothness it gives up.
     """
-    now = time.monotonic()
-    step = int(now / FRAME_SECONDS)
+    step = frame_index()
     act = THINKING_ACTS[act_index % len(THINKING_ACTS)]
     frame = act[step % len(act)]
-    word = THINKING_WORDS[int(now / WORD_SECONDS) % len(THINKING_WORDS)]
+    word = THINKING_WORDS[step // FRAMES_PER_WORD % len(THINKING_WORDS)]
     dots = DOT_CYCLE[step % len(DOT_CYCLE)]
 
-    line = f"{_glowed(word, now % WORD_SECONDS / WORD_SECONDS)}{dots:<{DOT_WIDTH}}"
+    # The middle of the frame, not its edge. A frame stands for the whole
+    # interval it covers, and its two edges are the degenerate positions: at
+    # 0 the window is still entirely off the front of the word and nothing is
+    # lit at all, and at 1 it has slid entirely past the end.
+    sweep = (step % FRAMES_PER_WORD + 0.5) / FRAMES_PER_WORD
+
+    line = f"{_glowed(word, sweep)}{dots:<{DOT_WIDTH}}"
     if stalled_for >= STALL_AFTER:
         line += f"  (still going — {int(stalled_for)}s)"
     return _FENCE.format(f"{line}  {frame}")

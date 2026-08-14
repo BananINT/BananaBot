@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple, Optional
 
 from bananabot.config import config
-from bananabot.helpers import FRAME_SECONDS
+from bananabot.helpers import frame_index
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -45,16 +45,16 @@ log = get_logger(__name__)
 # "writing". See docs/generation-flow.md.
 OnUpdate = Callable[[str, str, str], Awaitable[None]]
 
-# How far apart live Discord edits may be, per state.
-#
-# In the animation state the indicator is the only thing on screen — the
-# reasoning text behind it is never rendered — so it gets the whole edit budget
-# and runs at the frame rate, which is the only cadence at which an act reads
-# as one thing moving rather than a random glyph per edit. In the writing state
-# the reply text is what the user is reading and what the edits are *for*; the
-# indicator rides along on them rather than adding any of its own, so a fast
+# How far apart live Discord edits may be while the reply itself is streaming.
+# That text is what the user is reading and what the edits are *for*; the
+# indicator rides along on them rather than adding any of its own, so the
 # animation can never push the answer itself behind a rate limit.
-ANIMATION_UPDATE_INTERVAL = FRAME_SECONDS
+#
+# There is no matching constant for the animation state, and deliberately not:
+# it is not throttled by an interval at all. It draws on the frame grid
+# (`helpers.frame_index`) — one edit per frame, phase-locked to the same grid
+# generation.py's ticker uses, so the two drivers cannot land twice in one
+# frame between them or drift a frame apart.
 WRITING_UPDATE_INTERVAL = 1.5
 
 # A generation is only retried while nothing has been shown to the user yet —
@@ -414,17 +414,26 @@ class StreamAccumulator:
             log.debug(f"Live update failed ({state}): {exc}")
 
     async def push(self, *, force: bool = False) -> None:
-        """Push a throttled live update for whatever is current."""
+        """Push a throttled live update for whatever is current.
+
+        The two states are throttled differently because they are throttled
+        for different reasons. Writing is rate-limit protection: keep edits
+        this far apart, measured from the last one. Animation is a frame
+        clock: draw once per frame of the shared grid (`helpers.frame_index`),
+        which both bounds the rate *and* keeps this driver in step with the
+        ticker in generation.py. Measuring a frame from the last push instead
+        let each edit's own latency push the next one further off the grid,
+        until a frame fell between two draws and the act skipped a glyph.
+        """
         if not self._on_update:
             return
-        interval = (
-            ANIMATION_UPDATE_INTERVAL
-            if self._state == "animation"
-            else WRITING_UPDATE_INTERVAL
-        )
         now = time.monotonic()
-        if not force and now - self._last_update < interval:
-            return
+        if not force:
+            if self._state == "animation":
+                if frame_index(now) == frame_index(self._last_update):
+                    return
+            elif now - self._last_update < WRITING_UPDATE_INTERVAL:
+                return
         text = self.reasoning if self._state == "animation" else self.reply
         if not text.strip():
             return

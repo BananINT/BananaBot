@@ -138,7 +138,8 @@ async def run_managed_request(
         format_thinking_trace,
         thinking_status,
         pick_thinking_act,
-        FRAME_SECONDS,
+        frame_index,
+        seconds_to_next_frame,
     )
     from bananabot.engines import WRITING_UPDATE_INTERVAL
     from bananabot.live_view import CHUNK_LIMIT, LiveView
@@ -327,16 +328,29 @@ async def run_managed_request(
         indicator rides along on them, so the animation never spends the edit
         budget the reply itself needs. Waiting for two intervals of silence
         before taking over is what tells "between pushes" from "stopped".
+
+        It ticks on the frame grid rather than every FRAME_SECONDS. A flat
+        sleep measures the gap from the end of the last draw, so the edit's
+        own round trip is added to every period and the phase creeps until a
+        whole frame falls between two ticks — the act jumping two glyphs at
+        once, which is the skip that actually shows. Sleeping to the next
+        boundary re-aligns on every pass instead of accumulating, and the
+        engine's own pusher (StreamAccumulator.push) reads the same grid, so
+        the two drivers agree on which frame it is rather than each keeping
+        its own drifting count.
         """
         idle_after = WRITING_UPDATE_INTERVAL * 2
         while True:
-            await asyncio.sleep(FRAME_SECONDS)
+            await asyncio.sleep(seconds_to_next_frame())
             now = time.monotonic()
             if last_update is None:
                 continue
             if now - last_content_at < idle_after:
                 continue
-            if now - last_update_at < FRAME_SECONDS:
+            # Someone has already drawn this frame — the engine pushing, or a
+            # slow edit of ours landing late. A second edit would carry the
+            # same string, since the whole line is a function of the frame.
+            if frame_index(last_update_at) == frame_index(now):
                 continue
             try:
                 await wrapped_on_update(*last_update)

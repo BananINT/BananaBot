@@ -95,8 +95,9 @@ normal reply body:
 - **writing** — normal reply content. See "Code-block squeezing" and
   "Pagination" below.
 
-Both engines throttle updates to 0.5s (animation) / 1.5s (writing) apart —
-see "Cadence" below for why those two numbers differ by that much.
+Both engines throttle writing updates to 1.5s apart, and draw the animation
+once per frame of a shared grid rather than on an interval of their own —
+see "Cadence" below.
 
 ### Renames
 
@@ -139,6 +140,21 @@ what the user is actually reading. Hence the split:
   own here, so a fast animation can't push the answer behind a rate
   limit.
 
+The animation half of that is a *grid*, not an interval, and the
+difference is the whole reason frames used to be dropped. Both drivers —
+`StreamAccumulator.push()` and the ticker below — decide whether to draw
+by asking `helpers.frame_index()` which frame it is, and every moving
+part of the line (glow included) is a function of that same index. So:
+
+- Two draws inside one frame render the identical string, and the second
+  one costs nothing — `LiveView._show` drops an edit that matches what is
+  displayed. While the glow was positioned by the raw clock, the line was
+  never twice the same and that check could never fire.
+- Neither driver can drift. Measuring "one frame" from the last edit adds
+  that edit's round trip to every period, so the phase slips a little
+  each time until a whole frame falls between two draws — the act jumping
+  two glyphs, which is the skip the eye catches.
+
 ### The ticker
 
 Live updates are *pulled* by the engine as fragments arrive, so anything
@@ -149,6 +165,11 @@ mid-act, indistinguishable from a dead request. `_keep_animating()` in
 the frame clock, and stands down whenever the live view changed within
 the last two writing intervals (one missed edit is the stream being
 between pushes; two is the stream being quiet).
+
+- It sleeps to the next frame **boundary** (`seconds_to_next_frame()`),
+  not for a flat frame's length, so a slow edit is absorbed by the next
+  sleep instead of accumulating into a skipped frame. And it stands down
+  if the frame it woke into has already been drawn by the engine.
 
 - It starts on the **first** live update, not at the top of the request.
   Nothing is on screen before that — the engine gates its first push on
