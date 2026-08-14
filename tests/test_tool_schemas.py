@@ -10,6 +10,7 @@ the outside.
 """
 from __future__ import annotations
 
+import functools
 import json
 import os
 from typing import Annotated
@@ -123,4 +124,33 @@ def test_the_budget_estimate_matches_the_payload():
 
 def test_no_tools_cost_nothing():
     assert _estimate_tool_tokens(None) == 0
+
+
+# ── Deriving a schema happens once per tool ───────────────────────────────────
+
+def test_a_schema_is_derived_once_and_reused():
+    """Every request describes each tool at least twice — once for the context
+    budget, once building the payload — and the derivation is a signature read,
+    a type-hint resolution and a docstring parse."""
+    def fresh(query: str) -> str:
+        """Does a thing.
+
+        Args:
+            query: what to do it to
+        """
+        return query
+
+    first = describe_tool(fresh)
+    assert describe_tool(fresh) is first
+
+
+def test_a_callable_that_cannot_hold_the_cache_still_describes():
+    """`functools.partial` has no `__dict__`; deriving the schema again is
+    slow, not wrong, so it must not raise."""
+    tool = functools.partial(documented)
+
+    # Twice, because the failure mode is the write-back raising rather than
+    # the read: the second call takes the same uncached path as the first.
+    assert describe_tool(tool).parameters["required"] == ["query"]
+    assert describe_tool(tool).parameters["required"] == ["query"]
     assert _estimate_tool_tokens([]) == 0

@@ -133,7 +133,34 @@ def parse_docstring_args(doc: str) -> dict[str, str]:
 
 
 def describe_tool(func: Callable) -> ToolSchema:
-    """Derive name/description/parameter-schema for one tool callable."""
+    """What one tool says about itself on the wire.
+
+    Memoised on the callable, because a tool's schema is fixed for the life of
+    the object and deriving it is not cheap: `inspect.signature`,
+    `get_type_hints` and a docstring parse, per tool. Every request paid that
+    at least twice — once for the context budget (`context._estimate_tool_
+    tokens`) and once building the payload — across a dozen-odd tools.
+
+    Keyed on the function object rather than its name, so nothing has to be
+    invalidated: an MCP server that reconnects builds new wrappers
+    (`mcp_client.wrap_mcp_tool`) and the old schemas go with the old objects.
+    Not every callable can hold an attribute — `functools.partial` has no
+    `__dict__` — and for those, deriving it again is slow, not wrong.
+    """
+    cached = getattr(func, "__tool_schema__", None)
+    if cached is not None:
+        return cached
+
+    schema = _derive_tool_schema(func)
+    try:
+        func.__tool_schema__ = schema
+    except (AttributeError, TypeError):
+        pass
+    return schema
+
+
+def _derive_tool_schema(func: Callable) -> ToolSchema:
+    """Read name/description/parameter-schema off one tool callable."""
     # MCP tools carry their original JSON Schema (see mcp_client.wrap_mcp_tool)
     # — use it directly rather than re-deriving one from the reconstructed
     # Python signature below, which can't represent "items"/"enum" precisely.
