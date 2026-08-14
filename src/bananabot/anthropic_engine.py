@@ -44,10 +44,6 @@ from bananabot.tool_runner import run_tool
 
 log = get_logger(__name__)
 
-# How many times Claude may call tools and be given the results back before it
-# has to answer with what it has. Matches the other engines.
-MAX_TOOL_ROUNDS = 5
-
 # Required by the API, and it bounds thinking + reply together. Generous
 # enough for a long answer; replies are paginated on the Discord side anyway.
 DEFAULT_MAX_TOKENS = 16000
@@ -225,7 +221,11 @@ class AnthropicEngine(InferenceEngine):
             tools=tools,
         )
 
-        for _ in range(MAX_TOOL_ROUNDS):
+        # Uncapped, like the other engines: Claude calls tools until it stops
+        # asking. The idle timeout, the per-tool timeout and /ftg are what end
+        # a runaway — note that on a metered API those are the only things
+        # that do, so a loop that keeps calling tools keeps costing.
+        while True:
             calls = await self._run_round(acc, messages, system, state)
             if acc.timed_out or not calls:
                 break
@@ -249,22 +249,6 @@ class AnthropicEngine(InferenceEngine):
             # splitting them across messages is what trains the model out of
             # calling tools in parallel.
             messages.append({"role": "user", "content": results})
-        else:
-            log.warning(
-                f"{acc.model_id} still requesting tools after {MAX_TOOL_ROUNDS} rounds; "
-                "asking it to answer with what it has."
-            )
-            state.tools = []
-            messages.append(
-                {
-                    "role": "user",
-                    "content": (
-                        "You have reached the tool call limit. Answer now using the "
-                        "results you already have, without calling any more tools."
-                    ),
-                }
-            )
-            await self._run_round(acc, messages, system, state)
 
     async def _run_round(
         self,

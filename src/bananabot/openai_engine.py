@@ -38,10 +38,6 @@ from bananabot.tool_runner import run_tool
 
 log = get_logger(__name__)
 
-# How many times the model may call tools and be given the results back
-# before it has to answer with what it has.
-MAX_TOOL_ROUNDS = 5
-
 # Diffusion is slow, and slower still on the first call after a load. Well
 # past config.tool_timeout_seconds, which is sized for a web fetch — the tool
 # passes this as its own budget rather than inheriting that one.
@@ -495,7 +491,15 @@ class OpenAIEngine(InferenceEngine):
             getattr(t, "__name__", "tool"): t for t in (request.tools or [])
         }
 
-        for round_index in range(1, MAX_TOOL_ROUNDS + 1):
+        # Rounds are not capped: the model calls tools until it stops asking
+        # for them. What ends a runaway is the same thing that ends any other
+        # stalled generation — the per-round idle timeout
+        # (config.stream_idle_timeout_seconds), the per-tool timeout, or /ftg
+        # — rather than a round count, so a model working through a genuinely
+        # long chain isn't cut off mid-way and told to answer from half of it.
+        round_index = 0
+        while True:
+            round_index += 1
             calls = await self._run_round(acc, payload, round_index)
             if acc.timed_out or not calls:
                 break
@@ -508,20 +512,6 @@ class OpenAIEngine(InferenceEngine):
                 )
                 acc.record_result(call["id"], result)
                 payload.add_tool_result(call["id"], result)
-        else:
-            # Fell out of the loop still wanting tools. Rather than returning
-            # whatever half-thought was on screen, tell the model the tools
-            # are gone and let it answer from what it already gathered.
-            log.warning(
-                f"{acc.model_id} still requesting tools after {MAX_TOOL_ROUNDS} rounds; "
-                "asking it to answer with what it has."
-            )
-            payload.disable_tools()
-            payload.add_user_note(
-                "You have reached the tool call limit. Answer now using the "
-                "results you already have, without calling any more tools."
-            )
-            await self._run_round(acc, payload, MAX_TOOL_ROUNDS + 1)
 
     async def _run_round(
         self,
@@ -875,12 +865,6 @@ class _Payload:
         self.messages.append(
             {"role": "tool", "tool_call_id": call_id, "content": content}
         )
-
-    def add_user_note(self, text: str) -> None:
-        self.messages.append({"role": "user", "content": text})
-
-    def disable_tools(self) -> None:
-        self.want_tools = False
 
 
 def _format_message(message: Any) -> dict[str, Any]:

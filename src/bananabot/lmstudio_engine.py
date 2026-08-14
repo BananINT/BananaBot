@@ -43,9 +43,6 @@ from bananabot.tool_runner import run_tool
 
 log = get_logger(__name__)
 
-# Ceiling on act()'s own multi-round loop, matching the openai engine's.
-MAX_TOOL_ROUNDS = 5
-
 # Pushed into the fragment queue by the act task's done-callback, so the
 # reader stops on completion instead of polling for it.
 _DONE = object()
@@ -497,7 +494,12 @@ class LMStudioEngine(InferenceEngine):
             model.act(
                 chat,
                 tools=tools,
-                max_prediction_rounds=MAX_TOOL_ROUNDS,
+                # None, not a number: act() runs an unbounded round counter
+                # when no limit is given (lmstudio.async_api), so the model
+                # keeps calling tools until it stops asking — matching the
+                # other engines. The idle timeout in _drain and /ftg are what
+                # end a runaway.
+                max_prediction_rounds=None,
                 config=prediction_config or None,
                 on_prediction_fragment=bridge.on_fragment,
                 on_message=bridge.on_message,
