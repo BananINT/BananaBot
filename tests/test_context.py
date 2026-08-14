@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import os
 from datetime import datetime, timedelta, timezone
+from itertools import count
 
 import pytest
 
@@ -34,6 +35,7 @@ os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.context import (  # noqa: E402
+    DEFAULT_AMBIENT_MESSAGES,
     Blob,
     ChatMessage,
     Entry,
@@ -106,11 +108,18 @@ class FakeMessage:
         self.created_at = _EPOCH + timedelta(minutes=order)
 
 
+_channel_ids = count(1)
+
+
 class FakeChannel:
     def __init__(self, messages: list[FakeMessage], *, guild: object | None = "guild") -> None:
         self.messages = messages
         self.guild = guild
         self.name = "general"
+        # Unique per instance: the window anchor (context._anchors) is keyed by
+        # channel id and outlives a request, so two tests sharing an id would
+        # share a window.
+        self.id = next(_channel_ids)
         self.fetch_calls = 0
         for m in messages:
             m.channel = self
@@ -348,6 +357,87 @@ async def test_a_message_that_is_only_our_name_drops_out_of_the_window():
     assert window == (
         "<HISTORY>\n<M 1 Alice>hello?</M>\n</HISTORY>\n\n<M 2 Alice>?</M>"
     )
+
+
+# ── The window's opening holds still ──────────────────────────────────────────
+#
+# What a prefix cache can follow, stated as a property of the rendered text:
+# consecutive windows over the same channel must share a *prefix*, not merely
+# a set of messages. A window that slides — always the last N — changes at the
+# front on every request, and everything after it renumbers, so a backend
+# holding a KV cache for the channel finds nothing to reuse past <HISTORY>.
+
+
+def history_lines(window: str) -> list[str]:
+    """The `<M …>` lines inside `<HISTORY>`, in order."""
+    block = window.split("</HISTORY>")[0].removeprefix("<HISTORY>\n")
+    return [line for line in block.splitlines() if line.startswith("<M ")]
+
+
+def channel_of(count_: int, *, first: int = 1) -> FakeChannel:
+    return FakeChannel(
+        [
+            FakeMessage(i, user("Alice", 1), f"line {i}", order=i)
+            for i in range(first, first + count_)
+        ]
+    )
+
+
+async def test_the_window_grows_by_appending_rather_than_sliding():
+    channel = channel_of(12)
+    before = history_lines(await window_for(channel))
+
+    channel.messages.append(FakeMessage(13, bot(), "sure", order=13))
+    channel.messages.append(FakeMessage(14, user("Alice", 1), "line 14", order=14))
+    after = history_lines(await window_for(channel))
+
+    # Not "the same messages are present": the same *text*, in the same
+    # positions, with the same ordinals — the two prompts share a prefix.
+    assert after[: len(before)] == before
+    assert len(after) == len(before) + 2
+    assert after[0] == "<M 1 Alice>line 1</M>"
+
+
+async def test_the_anchor_moves_once_the_window_has_doubled():
+    """The window is allowed to grow to ANCHOR_GROWTH × the depth, then snaps
+    back to the depth. That jump is the one request in `take` that pays for a
+    full re-read; every other request rides the prefix."""
+    channel = channel_of(12)
+    await window_for(channel)
+
+    for i in range(13, 25):
+        channel.messages.append(FakeMessage(i, user("Alice", 1), f"line {i}", order=i))
+    at_limit = history_lines(await window_for(channel))
+    assert len(at_limit) == 24
+    assert at_limit[0] == "<M 1 Alice>line 1</M>"
+
+    channel.messages.append(FakeMessage(25, user("Alice", 1), "line 25", order=25))
+    moved = history_lines(await window_for(channel))
+    assert len(moved) == DEFAULT_AMBIENT_MESSAGES
+    assert moved[0] == "<M 1 Alice>line 14</M>"
+
+
+async def test_a_deleted_anchor_re_anchors_rather_than_emptying_the_window():
+    channel = channel_of(12)
+    await window_for(channel)
+
+    del channel.messages[0]
+    window = history_lines(await window_for(channel))
+
+    assert len(window) == 11
+    assert window[0] == "<M 1 Alice>line 2</M>"
+
+
+async def test_two_depths_over_one_channel_keep_their_own_windows():
+    """`/ask context:3` must not drag an @mention's default depth down to
+    three messages, or the other way about."""
+    channel = channel_of(12)
+
+    shallow = history_lines(await window_for(channel, ambient=3))
+    deep = history_lines(await window_for(channel))
+
+    assert len(shallow) == 3
+    assert len(deep) == 12
 
 
 # ── Replies ───────────────────────────────────────────────────────────────────

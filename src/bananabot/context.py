@@ -49,7 +49,10 @@ reply chain lifted out of it into real turns. It cost more than it bought:
     same channel a minute apart shared almost no prefix. A flat history
     changes only by being appended to, which is exactly the shape a KV
     cache can reuse: same channel, same opening tokens, no re-read of the
-    scroll-back on every request.
+    scroll-back on every request. That is only true of a window that holds
+    its *opening* still, which is what `_anchor_window` is for — "the last
+    twelve messages" is a window that changes at the front every time
+    anyone speaks.
   - **It made the same message look different depending on the route.** A
     message reached through a reply carried its full text and its files; a
     message one line above it in the same channel was a truncated line in a
@@ -361,7 +364,9 @@ class ChatMessage:
 # What fits an 8k window and what helps a 7B model answer are different
 # numbers; this file picks the second one.
 
-# Ambient scroll-back, in messages. /ask exposes it as `context:`.
+# Ambient scroll-back, in messages. /ask exposes it as `context:`. A floor
+# rather than a cap for a conversation: an anchored window holds this many at
+# its narrowest and grows to ANCHOR_GROWTH times it before the anchor moves.
 DEFAULT_AMBIENT_MESSAGES = 12
 MAX_AMBIENT_MESSAGES = 50
 
@@ -728,6 +733,70 @@ async def _fill_blobs(
         ]
 
 
+# ── Where a channel's window starts ───────────────────────────────────────────
+#
+# The oldest message in the window, per channel and depth. Kept in memory only:
+# losing it on restart costs one channel its prefix once, which is what a
+# restart costs anyway.
+#
+# Keyed by depth as well as channel because `/ask context:3` and an @mention's
+# default 12 are two different windows over the same channel, and one anchor
+# for both would let the shallower request drag the deeper one down to its own
+# size.
+_anchors: dict[tuple[int, int], int] = {}
+
+# How far an anchored window may grow past `take` before the anchor moves.
+# 2 means the channel is re-read from the top once every `take` messages
+# rather than on every request, and the window sits between `take` and
+# `2 * take` messages — call it 5–10% of a 32k budget at the default depth.
+ANCHOR_GROWTH = 2
+
+
+def _anchor_window(
+    kept: list[discord.Message], *, take: int, key: tuple[int, int]
+) -> list[discord.Message]:
+    """Choose the slice of `kept` to show, holding its first message still.
+
+    A window that is always "the last `take` messages" changes at the *front*
+    every time anyone speaks, and the front of the window is the front of the
+    prompt: the oldest message falls off, every `<M n>` after it renumbers, and
+    a backend holding a KV cache for this channel finds nothing it can reuse
+    past `<HISTORY>`. Between two pings there are at least two new messages —
+    the ping and our reply — so that was every request, in every channel.
+
+    So the window is anchored instead. It starts as the last `take` messages
+    and then only ever *grows*, by appending, which is the one shape a prefix
+    cache can follow; when it reaches `ANCHOR_GROWTH * take` the anchor jumps
+    forward to the newest `take` and the channel is re-read once. Amortised,
+    that is one full prompt reprocess per `take` messages instead of one per
+    request.
+
+    Re-anchoring on a missing anchor covers the rest: a deleted message, a
+    channel that moved further than one fetch can see, a restart.
+    """
+    high_water = take * ANCHOR_GROWTH
+    anchor = _anchors.get(key)
+
+    window: list[discord.Message] = []
+    if anchor is not None:
+        for index, message in enumerate(kept):
+            if message.id == anchor:
+                window = kept[index:]
+                break
+
+    if len(window) < take or len(window) > high_water:
+        window = kept[-take:]
+        if window and _anchors.get(key) != window[0].id:
+            log.debug(
+                f"Context anchor for {key[0]} moved to message {window[0].id} "
+                f"(depth {take}); the channel is re-read from there."
+            )
+
+    if window:
+        _anchors[key] = window[0].id
+    return window
+
+
 async def _recent_messages(
     channel: discord.abc.Messageable,
     *,
@@ -735,15 +804,26 @@ async def _recent_messages(
     exclude: set[int],
     bot_id: int,
     bot_name: str = "",
+    anchored: bool = False,
 ) -> list[discord.Message]:
-    """The last `take` messages worth showing, oldest first."""
+    """The messages worth showing, oldest first.
+
+    `anchored` asks for a window that holds its opening still across requests
+    (`_anchor_window`) rather than the plain last `take`, which is what a
+    conversation wants and what a one-shot summary of "the last N lines"
+    (/tldr) does not.
+    """
     if take <= 0:
         return []
 
+    # Room for an anchored window to have grown, plus slack: empties, excluded
+    # messages and our own pure-artifact replies are filtered out below and
+    # would otherwise leave us short. Capped at what Discord serves in one
+    # request — past 100 discord.py paginates, and a second round trip costs
+    # more than re-anchoring a little early does.
+    wanted = take * ANCHOR_GROWTH if anchored else take
     try:
-        # Over-fetch: empties, excluded messages and our own pure-artifact
-        # replies are filtered out below and would otherwise leave us short.
-        history = [m async for m in channel.history(limit=take + 10)]
+        history = [m async for m in channel.history(limit=min(wanted + 10, 100))]
     except Exception as exc:
         log.error(f"Failed to fetch channel history: {exc}")
         return []
@@ -753,7 +833,11 @@ async def _recent_messages(
         for m in reversed(history)
         if m.id not in exclude and (message_body(m, bot_id, bot_name) or m.attachments)
     ]
-    return kept[-take:]
+
+    channel_id = getattr(channel, "id", 0) if anchored else 0
+    if not channel_id:
+        return kept[-take:]
+    return _anchor_window(kept, take=take, key=(channel_id, take))
 
 
 async def build_conversation(
@@ -789,7 +873,12 @@ async def build_conversation(
     # form. Everything else in the window renders, reply chain or not.
     exclude = {trigger.id} if trigger else set()
     recent = await _recent_messages(
-        channel, take=ambient, exclude=exclude, bot_id=bot_id, bot_name=bot_name
+        channel,
+        take=ambient,
+        exclude=exclude,
+        bot_id=bot_id,
+        bot_name=bot_name,
+        anchored=True,
     )
 
     history = [_entry(m, bot_id, bot_name) for m in recent]
