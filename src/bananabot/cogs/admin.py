@@ -229,6 +229,94 @@ class AdminCog(commands.Cog):
             if current.lower() in o.lower()
         ][:25]
 
+    # ── Built-in tool families ───────────────────────────────────────────
+    #
+    # Same idea as the MCP toggle above, for the tools that ship with the
+    # bot rather than being plugged in: knowledge, math, time, reminders,
+    # web, image, music, chaos (families.py / tools/__init__.py's
+    # TOOL_FAMILIES). Persisted, so it survives a restart, and there's no
+    # per-request override — unlike an MCP server these aren't anyone's to
+    # opt out of individually, only the admin's to switch off wholesale.
+
+    tools_group = app_commands.Group(
+        name="tools", description="[Admin] Enable or disable tool families", parent=admin
+    )
+
+    @tools_group.command(name="list", description="[Admin] Show tool families and their status")
+    async def tools_list(self, interaction: discord.Interaction) -> None:
+        if not is_admin(interaction.user.id):
+            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
+            return
+
+        from bananabot.tools import TOOL_FAMILIES
+        from bananabot.tools.families import list_families
+
+        lines = [
+            f"{'✅' if f.enabled else '🚫'} `{f.name}` — "
+            f"{f.tool_count} tool{'s' if f.tool_count != 1 else ''}"
+            for f in list_families(TOOL_FAMILIES)
+        ]
+        await interaction.response.send_message("\n".join(lines), ephemeral=True)
+
+    @tools_group.command(name="enable", description="[Admin] Enable a tool family")
+    @app_commands.describe(family="Family name, or 'all'")
+    async def tools_enable(self, interaction: discord.Interaction, family: str) -> None:
+        await self._set_family(interaction, family, True)
+
+    @tools_group.command(name="disable", description="[Admin] Disable a tool family")
+    @app_commands.describe(family="Family name, or 'all'")
+    async def tools_disable(self, interaction: discord.Interaction, family: str) -> None:
+        await self._set_family(interaction, family, False)
+
+    async def _set_family(
+        self, interaction: discord.Interaction, family: str, enabled: bool
+    ) -> None:
+        if not is_admin(interaction.user.id):
+            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
+            return
+
+        from bananabot.tools import TOOL_FAMILIES
+        from bananabot.tools.families import set_family_enabled
+
+        known = set(TOOL_FAMILIES)
+        targets = sorted(known) if family == "all" else [family]
+
+        unknown = [t for t in targets if t not in known]
+        if unknown:
+            await interaction.response.send_message(
+                f"⚠️ Unknown tool family/families: {', '.join(f'`{u}`' for u in unknown)}. "
+                f"Known: {', '.join(f'`{k}`' for k in sorted(known))}.",
+                ephemeral=True,
+            )
+            return
+
+        for target in targets:
+            set_family_enabled(target, enabled)
+
+        verb = "Enabled" if enabled else "Disabled"
+        log.info(f"🧰 Admin {interaction.user} {verb.lower()} tool families: {', '.join(targets)}")
+        await interaction.response.send_message(
+            f"✅ {verb} {', '.join(f'`{t}`' for t in targets)}. "
+            "Applies from the next request.",
+            ephemeral=True,
+        )
+
+    @tools_enable.autocomplete("family")
+    @tools_disable.autocomplete("family")
+    async def tools_autocomplete(
+        self, interaction: discord.Interaction, current: str
+    ) -> list[app_commands.Choice[str]]:
+        if not is_admin(interaction.user.id):
+            return []
+        from bananabot.tools import TOOL_FAMILIES
+
+        options = ["all"] + list(TOOL_FAMILIES)
+        return [
+            app_commands.Choice(name=o, value=o)
+            for o in options
+            if current.lower() in o.lower()
+        ][:25]
+
     @load.autocomplete("model")
     async def model_autocomplete(
         self, interaction: discord.Interaction, current: str

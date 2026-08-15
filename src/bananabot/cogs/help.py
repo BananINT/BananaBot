@@ -27,6 +27,7 @@ def _build_help_embed(show_admin: bool = False) -> discord.Embed:
     if show_admin:
         commands_list.append("`/admin load` / `/admin unload` — Load/unload a model (admin only).")
         commands_list.append("`/admin mcp` — Set which MCP servers are on by default (admin only).")
+        commands_list.append("`/admin tools` — Enable/disable a family of built-in tools (admin only).")
         commands_list.append("`/knowledge` — Curate the long-term knowledge base (admin only).")
 
     return (
