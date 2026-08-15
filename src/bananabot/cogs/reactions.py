@@ -1,5 +1,5 @@
 """
-cogs/reactions.py — 🍌 (banana) and 📝 (notepad) reaction handlers.
+cogs/reactions.py — 🍌 (banana), 📝 (notepad), and 🗑️ (delete) reaction handlers.
 """
 from __future__ import annotations
 
@@ -19,6 +19,7 @@ log = get_logger(__name__)
 
 BANANA = "🍌"
 NOTEPAD = "📝"
+DELETE = "🗑️"
 
 # One reaction, one operation on one message, so each prompt is the whole
 # instruction — neither of these paths carries a persona, a history or a tool.
@@ -41,7 +42,7 @@ class ReactionsCog(commands.Cog):
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         emoji = str(payload.emoji)
-        if emoji not in (BANANA, NOTEPAD):
+        if emoji not in (BANANA, NOTEPAD, DELETE):
             return
 
         # Ignore bot reactions
@@ -59,6 +60,10 @@ class ReactionsCog(commands.Cog):
         try:
             message = await channel.fetch_message(payload.message_id)
         except Exception:
+            return
+
+        if emoji == DELETE:
+            await self._handle_delete(channel, message)
             return
 
         # Ignore empty messages (no content, no embeds, no attachments)
@@ -128,6 +133,30 @@ class ReactionsCog(commands.Cog):
                 await message.reply(lms_error_msg(err))
             except Exception:
                 pass
+
+    # ── Delete 🗑️ ─────────────────────────────────────────────────────────────
+
+    async def _handle_delete(
+        self,
+        channel: discord.abc.Messageable,
+        message: discord.Message,
+    ) -> None:
+        """Let a user delete BananaBot's own DM messages by reacting 🗑️.
+
+        Restricted to DMs and to bot-authored messages: a guild reaction
+        could target someone else's message, or one only a moderator should
+        be able to remove, and this listener carries no permission check
+        beyond "it's a DM, so the only other party is the bot itself."
+        """
+        if not isinstance(channel, discord.DMChannel):
+            return
+        if not message.author.bot or message.author.id != self.bot.user.id:
+            return
+
+        try:
+            await message.delete()
+        except Exception as exc:
+            log.warning(f"Could not delete message {message.id}: {exc}")
 
     # ── Banana 🍌 ─────────────────────────────────────────────────────────────
 
