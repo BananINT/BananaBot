@@ -25,6 +25,11 @@ deleting the wrong memory is not a mistake anyone in the channel can see
 happen. Nothing is really destroyed either way: `rag.forget_knowledge`
 snapshots the content into the audit log with whoever caused it.
 
+`edit` is the same tradeoff for a wrong-but-not-gone entry: by id, never by
+query, and the old text is snapshotted before it's overwritten. It keeps the
+id rather than forgetting and re-remembering, since the model has usually
+already pointed at that #id in the conversation.
+
 `source` is never the model's to invent. Every entry is attributed to whoever
 it came from: the user whose request produced it, or the bot itself when
 storing was its own idea. A tool call carries no notion of who asked, so
@@ -42,6 +47,7 @@ from bananabot.log import get_logger
 from bananabot.rag import (
     ALL_RESULTS,
     add_knowledge,
+    edit_knowledge,
     forget_knowledge,
     search_knowledge,
 )
@@ -129,6 +135,29 @@ async def forget(entry_id: int) -> str:
     # about what was actually removed, and this is the one operation here that
     # can't be undone from the channel.
     return f"Deleted entry #{entry_id}: {truncate(deleted, MAX_ENTRY_CHARS)}"
+
+
+async def edit(entry_id: int, content: str) -> str:
+    """
+    Correct one stored entry in place, by the #id recall gives you — same id,
+    new text. Use it instead of forget-then-remember when an entry is only
+    outdated or wrong, not gone; recall first if you don't have the id, and
+    never guess at one.
+
+    Args:
+        entry_id: The #id shown beside an entry by recall.
+        content: The corrected text to replace it with.
+    """
+    try:
+        old = await edit_knowledge(entry_id, content, source=_source(unprompted=False))
+    except Exception as e:
+        return f"Error editing entry: {e}"
+
+    if old is None:
+        return f"There is no entry #{entry_id}. Nothing was edited."
+
+    log.info(f"Edited entry #{entry_id} at {_source(False)}'s request: {old[:60]} -> {content[:60]}")
+    return f"Entry #{entry_id} now reads: {truncate(content, MAX_ENTRY_CHARS)}"
 
 
 async def recall(query: str, max_results: int = MAX_RECALL_RESULTS) -> str:

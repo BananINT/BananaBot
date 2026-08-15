@@ -76,7 +76,7 @@ def _migrate(conn: sqlite3.Connection, dim: int) -> None:
             CREATE TABLE IF NOT EXISTS audit_log (
                 id INTEGER PRIMARY KEY,
                 ts TEXT NOT NULL,
-                action TEXT NOT NULL,      -- 'add' | 'forget'
+                action TEXT NOT NULL,      -- 'add' | 'edit' | 'forget'
                 chunk_id INTEGER,
                 actor TEXT,
                 content_snapshot TEXT
@@ -282,6 +282,52 @@ async def forget_knowledge(chunk_id: int, actor: str | None = None) -> Optional[
         )
         conn.execute("DELETE FROM vec_chunks WHERE rowid = ?", (chunk_id,))
         conn.execute("DELETE FROM chunks WHERE id = ?", (chunk_id,))
+        conn.commit()
+        return row["content"]
+    finally:
+        conn.close()
+
+
+async def edit_knowledge(
+    chunk_id: int, content: str, source: str | None = None, actor: str | None = None
+) -> Optional[str]:
+    """Replace a chunk's content in place, re-embedding it. Returns the old
+    content, or None if there was no such entry.
+
+    Same id, new text and vector — a correction is still the entry the model
+    already pointed a #id at, not a delete-and-re-add that would hand out a
+    new one. The audit log snapshots what was there before the change, same
+    as `forget_knowledge`.
+    """
+    vector = await embed_text(content)
+
+    conn = _connect()
+    try:
+        if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunks'"
+        ).fetchone() is None:
+            return None
+
+        row = conn.execute(
+            "SELECT content, source FROM chunks WHERE id = ?", (chunk_id,)
+        ).fetchone()
+        if row is None:
+            return None
+
+        now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        conn.execute(
+            "INSERT INTO audit_log (ts, action, chunk_id, actor, content_snapshot) "
+            "VALUES (?, 'edit', ?, ?, ?)",
+            (now, chunk_id, actor, row["content"]),
+        )
+        conn.execute(
+            "UPDATE chunks SET content = ?, source = ?, embedding_model = ? WHERE id = ?",
+            (content, source if source is not None else row["source"], config.embedding_model, chunk_id),
+        )
+        conn.execute(
+            "UPDATE vec_chunks SET embedding = ? WHERE rowid = ?",
+            (sqlite_vec.serialize_float32(vector), chunk_id),
+        )
         conn.commit()
         return row["content"]
     finally:
