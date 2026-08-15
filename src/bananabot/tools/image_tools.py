@@ -1,5 +1,5 @@
 """
-image_tools.py — text-to-image, as a tool the model can call.
+image_tools.py — putting a picture in the reply, generated or borrowed.
 
 The awkward part is not the generation, it's the return path. Every other
 tool answers with a string that goes back into the conversation for the model
@@ -7,9 +7,9 @@ to read. An image can't: base64 in a tool result would be tens of thousands of
 tokens of noise that evicts the conversation and that the model can't see
 anyway (it is the *reply* that needs the picture, not the prompt).
 
-So this tool answers in two directions at once. The model gets a sentence
-saying the image was made and will be attached — enough for it to write a
-reply that makes sense next to a picture — and the bytes go into a per-request
+So both tools here answer in two directions at once. The model gets a
+sentence saying the image will be attached — enough for it to write a reply
+that makes sense next to a picture — and the bytes go into a per-request
 holding area that `generation.py` drains onto the outgoing Discord message.
 
 That holding area is a ContextVar, which is what makes it safe: each
@@ -17,12 +17,23 @@ generation runs in its own asyncio task, contexts are copied per task, and two
 channels generating at once therefore cannot collect each other's images. A
 module-level list would have been a race with no symptom until the day someone
 else's picture arrived in your reply.
+
+attach_image exists because Discord does not render `![alt](url)` — that
+markdown extension simply isn't part of its parser, so a model told to "just
+link the image" writes a line that displays as literal text. A bare image URL
+on its own line *does* auto-embed, but that's an unfurl the client generates
+client-side: unstyled, capped at a handful per message, and gone the moment
+the link stops resolving. A real attachment (this tool, exactly like
+generate_image) is the only reliable way to put a picture the model didn't
+generate itself into a reply.
 """
 from __future__ import annotations
 
 import re
 from contextvars import ContextVar
 from typing import NamedTuple
+
+import aiohttp
 
 from bananabot.log import get_logger
 
@@ -148,6 +159,73 @@ async def generate_image(prompt: str, size: str = DEFAULT_SIZE) -> str:
 # handed the bare callable — there is no call site in between that knows this
 # tool is the slow one.
 generate_image.__tool_timeout__ = GENERATE_TIMEOUT_SECONDS
+
+# Discord's own CDN can be slow on a cold fetch, but this is still "download
+# one file," not a render — nowhere near GENERATE_TIMEOUT_SECONDS territory.
+ATTACH_TIMEOUT_SECONDS = 20.0
+
+# Matches web_tools.fetch_webpage's — some hosts block requests with no
+# browser-shaped User-Agent, and there's no reason for the two fetchers in
+# this codebase to be told apart by one.
+_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
+
+
+async def attach_image(url: str, caption: str = "") -> str:
+    """
+    Attach an existing picture to your reply so it actually shows up — a
+    result from web_search, an image link on a page you fetched, anything
+    with a direct image URL that isn't one you're generating from
+    scratch. Never write ![](url) or paste a bare link and call it shown —
+    Discord doesn't render the markdown and a bare link is an unstyled,
+    unreliable client-side unfurl at best. This is the only real way to
+    put someone else's picture in front of the person you're answering.
+
+    Args:
+        url: The direct http(s) URL of the image — not a webpage that
+            contains one, the image file itself.
+        caption: What it's a picture of, for the filename. Optional.
+    """
+    url = (url or "").strip()
+    if not url.lower().startswith(("http://", "https://")):
+        return "Error: give a direct http(s) URL to the image file itself."
+
+    try:
+        headers = {"User-Agent": _USER_AGENT}
+        timeout = aiohttp.ClientTimeout(total=ATTACH_TIMEOUT_SECONDS)
+        async with aiohttp.ClientSession(headers=headers, timeout=timeout) as session:
+            async with session.get(url) as resp:
+                if resp.status != 200:
+                    return f"Error: fetching that URL returned HTTP {resp.status}."
+                content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
+                if not content_type.startswith("image/"):
+                    return f"Error: that URL isn't an image ({content_type or 'unknown type'})."
+
+                data = bytearray()
+                async for chunk in resp.content.iter_chunked(65536):
+                    data += chunk
+                    if len(data) > MAX_UPLOAD_BYTES:
+                        return (
+                            f"Error: that image is over the "
+                            f"{MAX_UPLOAD_BYTES // (1024 * 1024)}MB upload limit."
+                        )
+    except Exception as exc:
+        log.warning(f"attach_image failed fetching {url}: {exc}")
+        return f"Error fetching that image: {exc}"
+
+    ext = content_type.split("/")[-1].lower() or "png"
+    if ext == "jpeg":
+        ext = "jpg"
+    filename = f"{_filename(caption or url).rsplit('.', 1)[0]}.{ext}"
+
+    _hold(GeneratedImage(filename, bytes(data), caption or url))
+    log.info(f"Attached an external image ({len(data) // 1024}KB) from: {url[:80]}")
+    return (
+        f"Done — the image is attached to your reply. Comment on it "
+        "naturally; don't link it or write ![]() for it."
+    )
 
 
 async def _generate_loading_if_needed(client, prompt: str, size: str) -> bytes:

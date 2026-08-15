@@ -9,7 +9,7 @@ from .time_tools import get_current_time
 from .reminder_tools import set_reminder
 from .web_tools import web_search, fetch_webpage
 from .funny_tools import FUNNY_TOOLS
-from .image_tools import generate_image
+from .image_tools import attach_image, generate_image
 from .music_tools import list_music_tracks, play_music
 from .knowledge_tools import edit, forget, list_knowledge_dbs, recall, remember
 from .history_tools import reload_image
@@ -41,7 +41,7 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     "time": [get_current_time],
     "reminders": [set_reminder],
     "web": [web_search, fetch_webpage],
-    "image": [generate_image],
+    "image": [generate_image, attach_image],
     # A title has to come from the library before it can be played, so list
     # goes right before play — the pairing recall/remember use too.
     "music": [list_music_tracks, play_music],
