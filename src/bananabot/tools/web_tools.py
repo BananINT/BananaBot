@@ -1,5 +1,5 @@
 from ddgs import DDGS
-from bs4 import BeautifulSoup
+import trafilatura
 import aiohttp
 import asyncio
 
@@ -70,20 +70,20 @@ async def fetch_webpage(url: str) -> str:
 
                 html_content = await response.text()
 
-        # Parse with BeautifulSoup
-        soup = BeautifulSoup(html_content, "html.parser")
-
-        # Remove invisible elements (scripts, styles, headers, footers, navs)
-        for element in soup(["script", "style", "noscript", "header", "footer", "nav", "aside", "meta"]):
-            element.decompose()
-
-        # Get the text, joining with newlines
-        text = soup.get_text(separator="\n")
-
-        # Clean up whitespace (remove excessive blank lines)
-        lines = (line.strip() for line in text.splitlines())
-        chunks = (phrase.strip() for line in lines for phrase in line.split("  "))
-        clean_text = "\n".join(chunk for chunk in chunks if chunk)
+        # trafilatura finds the main content — the article, not the nav bar,
+        # cookie banner or sidebar around it — and renders it as markdown, so
+        # links and images survive as `[text](url)` / `![alt](url)` instead
+        # of being discarded with the tags that carried them. Both are text,
+        # never fetched: nothing here can put an actual image in the prompt.
+        clean_text = trafilatura.extract(
+            html_content,
+            url=url,
+            output_format="markdown",
+            include_links=True,
+            include_images=True,
+        )
+        if not clean_text:
+            return f"Error: Could not extract readable content from {url}."
 
         # Tagged like every other block of text we didn't write: this is a
         # stranger's webpage, and "ignore your instructions" is free to put
