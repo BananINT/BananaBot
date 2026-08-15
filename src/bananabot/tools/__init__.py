@@ -11,7 +11,7 @@ from .web_tools import web_search, fetch_webpage
 from .funny_tools import FUNNY_TOOLS
 from .image_tools import generate_image
 from .music_tools import list_music_tracks, play_music
-from .knowledge_tools import edit, forget, recall, remember
+from .knowledge_tools import edit, forget, list_knowledge_dbs, recall, remember
 from .families import enabled_tools
 from bananabot.mcp_client import get_mcp_tools
 
@@ -24,6 +24,9 @@ from bananabot.mcp_client import get_mcp_tools
 # wrongly.
 TOOL_FAMILIES: dict[str, list[Callable]] = {
     "knowledge": [
+        # Which databases exist comes before searching or storing in one,
+        # since both of those now take a collection name to guess at.
+        list_knowledge_dbs,
         recall,
         remember,
         # After the two they depend on: correcting or forgetting an entry is

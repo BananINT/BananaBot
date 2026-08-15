@@ -187,7 +187,12 @@ async def run_managed_request(
         start_collecting as start_collecting_tracks,
         take_pending as take_pending_tracks,
     )
-    from bananabot.tools.knowledge_tools import DEFAULT_ATTRIBUTION, attribution
+    from bananabot.tools.knowledge_tools import (
+        DEFAULT_ATTRIBUTION,
+        attribution,
+        start_collecting as start_collecting_media,
+        take_pending as take_pending_media,
+    )
     from bananabot.tools.reminder_tools import origin as reminder_origin
 
     is_interaction = isinstance(target, discord.Interaction)
@@ -208,6 +213,7 @@ async def run_managed_request(
     # its bytes here and this function attaches them to the reply.
     start_collecting()
     start_collecting_tracks()
+    start_collecting_media()
 
     # Checked here, before any of the streaming machinery is set up, so that
     # "nothing is loaded" is one ephemeral line rather than a failed
@@ -532,6 +538,16 @@ async def run_managed_request(
                     log.warning(
                         f"Sent the track '{track.title[:40]}' but this request "
                         "renders without a LiveView; it can't be attached."
+                    )
+
+            # Anything recall pulled out of the knowledge base, the same way.
+            for media in take_pending_media():
+                if live:
+                    live.attach(media.filename, media.data)
+                else:
+                    log.warning(
+                        f"Recalled '{media.filename[:40]}' from the knowledge base "
+                        "but this request renders without a LiveView; it can't be attached."
                     )
 
             async with send_lock:

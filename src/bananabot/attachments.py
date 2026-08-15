@@ -552,3 +552,22 @@ async def download_image_as_base64(attachment: discord.Attachment) -> str | None
     except Exception as exc:
         log.error(f"Failed to download image {attachment.filename}: {exc}")
         return None
+
+
+async def download_attachment_bytes(attachment: discord.Attachment) -> bytes | None:
+    """Any attachment's raw bytes, with no type-specific parsing.
+
+    For callers that want the file itself rather than something extracted
+    from it — knowledge_tools.remember saving an image or audio clip
+    alongside its caption. Same size cap and shared session as the full
+    pipeline; unlike process_attachment, a type nothing else understands is
+    not an error here, only a file with no other meaning attached to it.
+    """
+    try:
+        return await _download(attachment)
+    except AttachmentError as exc:
+        log.info(f"Skipped attachment {attachment.filename}: {exc}")
+        return None
+    except Exception as exc:
+        log.error(f"Failed to download attachment {attachment.filename}: {exc}")
+        return None

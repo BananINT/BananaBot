@@ -61,7 +61,7 @@ def _audit() -> list[sqlite3.Row]:
 async def test_what_is_remembered_can_be_forgotten():
     with attribution("Alice", "BananaBot"):
         stored = await remember("Alice's deploy window is Thursday")
-        entry_id = int(stored.split("#")[1].rstrip("."))
+        entry_id = int(stored.split("#")[1].split()[0].rstrip("."))
 
         assert "Thursday" in await recall("deploy window")
         await forget(entry_id)
@@ -73,7 +73,7 @@ async def test_the_deletion_says_what_it_deleted():
     the model can do here that nobody in the channel can undo."""
     with attribution("Alice", "BananaBot"):
         stored = await remember("The staging key rotates on the 1st")
-        entry_id = int(stored.split("#")[1].rstrip("."))
+        entry_id = int(stored.split("#")[1].split()[0].rstrip("."))
 
         result = await forget(entry_id)
 
@@ -98,7 +98,7 @@ async def test_a_deletion_is_recoverable_and_attributed():
     model: the content is snapshotted, and whoever asked for it is named."""
     with attribution("Alice", "BananaBot"):
         stored = await remember("Bob hates pineapple")
-        entry_id = int(stored.split("#")[1].rstrip("."))
+        entry_id = int(stored.split("#")[1].split()[0].rstrip("."))
         await forget(entry_id)
 
     deletion = [row for row in _audit() if row["action"] == "forget"]
@@ -112,7 +112,7 @@ async def test_an_unattributed_deletion_still_names_someone():
     writing NULL into the one record of who removed something."""
     with attribution("Alice", "BananaBot"):
         stored = await remember("something")
-        entry_id = int(stored.split("#")[1].rstrip("."))
+        entry_id = int(stored.split("#")[1].split()[0].rstrip("."))
 
     await forget(entry_id)
 

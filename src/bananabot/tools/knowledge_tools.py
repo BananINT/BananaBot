@@ -40,7 +40,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Iterator
+from typing import Iterator, NamedTuple
 
 from bananabot.context import tag, truncate
 from bananabot.log import get_logger
@@ -49,6 +49,7 @@ from bananabot.rag import (
     add_knowledge,
     edit_knowledge,
     forget_knowledge,
+    list_collections,
     search_knowledge,
 )
 
@@ -60,6 +61,10 @@ log = get_logger(__name__)
 # model can still ask for ALL_RESULTS when it genuinely wants the store.
 MAX_RECALL_RESULTS = 3
 MAX_ENTRY_CHARS = 400
+
+# How far back to look for a named attachment `remember` is asked to store —
+# same bound and same reasoning as history_tools.reload_image.
+HISTORY_SEARCH_LIMIT = 200
 
 # Fallback when a generation runs outside run_managed_request — nothing does
 # today, but an unattributed entry is worse than one credited to the bot.
@@ -91,21 +96,138 @@ def _source(unprompted: bool) -> str:
     return requester or bot_name or DEFAULT_ATTRIBUTION
 
 
-async def remember(content: str, unprompted: bool = False) -> str:
+# ── Recalled media ───────────────────────────────────────────────────────────
+#
+# The store doesn't embed pixels or audio, only captions — but `recall` still
+# has to hand a stored file back, the same way generate_image hands back one
+# it just made: a sentence for the model, bytes in a per-request holding area
+# that generation.py drains onto the outgoing Discord message. Same ContextVar
+# shape as image_tools/music_tools, for the same reason (one per asyncio task,
+# so concurrent channels can't collect each other's files).
+
+class RecalledMedia(NamedTuple):
+    filename: str
+    data: bytes
+
+
+_pending_media: ContextVar[list[RecalledMedia] | None] = ContextVar(
+    "bananabot_pending_recalled_media", default=None
+)
+
+
+def start_collecting() -> None:
+    """Open a fresh holding area for this request. Called by generation.py."""
+    _pending_media.set([])
+
+
+def take_pending() -> list[RecalledMedia]:
+    """Hand over everything recalled during this request, and reset."""
+    media = _pending_media.get() or []
+    _pending_media.set([])
+    return media
+
+
+def _hold_media(item: RecalledMedia) -> None:
+    media = _pending_media.get()
+    if media is None:
+        log.warning("Recalled media with nothing collecting it; discarding.")
+        return
+    media.append(item)
+
+
+def _read_media(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as f:
+            return f.read()
+    except OSError as exc:
+        log.warning(f"Could not read stored media at {path}: {exc}")
+        return None
+
+
+async def _resolve_attachment(filename: str) -> tuple[bytes, str, str, str | None] | str:
+    """Find a named attachment in this channel and download it.
+
+    Returns (data, filename, kind, mime), or an error string for the caller
+    to relay as-is. Same lookup history_tools.reload_image uses — scan recent
+    history for a matching filename — since that's the only handle a tool
+    call has on a file: an attachment tag, not the bytes themselves.
+    """
+    from bananabot.attachments import download_attachment_bytes
+    from bananabot.tools.discord_context import current
+
+    ctx = current()
+    if ctx.channel is None:
+        return "Error: no channel to search from here."
+
+    filename = (filename or "").strip()
+    if not filename:
+        return "Error: no filename given — use the name from the file's tag."
+
+    async for message in ctx.channel.history(limit=HISTORY_SEARCH_LIMIT):
+        for attachment in message.attachments:
+            if attachment.filename != filename:
+                continue
+            data = await download_attachment_bytes(attachment)
+            if data is None:
+                return f"Error: '{filename}' could not be downloaded."
+            content_type = attachment.content_type or ""
+            kind = (
+                "image" if content_type.startswith("image/")
+                else "audio" if content_type.startswith("audio/")
+                else "file"
+            )
+            return data, filename, kind, content_type or None
+
+    return (
+        f"Error: no attachment named '{filename}' found in the last "
+        f"{HISTORY_SEARCH_LIMIT} messages of this channel."
+    )
+
+
+async def remember(
+    content: str,
+    collection: str = "general",
+    attachment_name: str | None = None,
+    unprompted: bool = False,
+) -> str:
     """
     Store anything worth keeping past this conversation — a preference, a
-    decision, a link, a snippet, a running joke, any data.
+    decision, a link, a snippet, a running joke, an image, an audio clip, any
+    data. To remember a file, pass its exact name from its <IMAGE name> or
+    <FILE name> tag as attachment_name; content is then its caption, which is
+    what recall searches — not the file itself.
 
     Args:
-        content: What to store.
+        content: What to store, or a caption for attachment_name.
+        collection: Which knowledge database to store it in. Defaults to
+            "general" — call list_knowledge_dbs if a more specific one might fit.
+        attachment_name: Exact filename from an <IMAGE name> or <FILE name>
+            tag, to store that file alongside the caption. Omit for text only.
         unprompted: True when storing this was your own idea, False when
             someone asked you to remember it.
     """
     try:
+        if attachment_name:
+            resolved = await _resolve_attachment(attachment_name)
+            if isinstance(resolved, str):
+                return resolved
+            data, filename, kind, mime = resolved
+            chunk_id = await add_knowledge(
+                content,
+                source=_source(unprompted),
+                actor="ai",
+                collection=collection,
+                kind=kind,
+                media_data=data,
+                media_filename=filename,
+                media_mime=mime,
+            )
+            return f"Remembered '{filename}' as entry #{chunk_id} in '{collection}'."
+
         chunk_id = await add_knowledge(
-            content, source=_source(unprompted), actor="ai"
+            content, source=_source(unprompted), actor="ai", collection=collection
         )
-        return f"Remembered as entry #{chunk_id}."
+        return f"Remembered as entry #{chunk_id} in '{collection}'."
     except Exception as e:
         return f"Error storing entry: {e}"
 
@@ -160,31 +282,42 @@ async def edit(entry_id: int, content: str) -> str:
     return f"Entry #{entry_id} now reads: {truncate(content, MAX_ENTRY_CHARS)}"
 
 
-async def recall(query: str, max_results: int = MAX_RECALL_RESULTS) -> str:
+async def recall(query: str, collection: str = "general", max_results: int = MAX_RECALL_RESULTS) -> str:
     """
     Search everything you were asked to remember and everything you stored
-    yourself: people, projects, decisions, preferences, links, in-jokes —
-    anything you weren't told in this conversation. Search with the user's
-    own words.
+    yourself: people, projects, decisions, preferences, links, in-jokes,
+    images, audio clips — anything you weren't told in this conversation. A
+    hit that's a stored file is attached to your reply automatically; you
+    don't need any other tool to fetch it. Search with the user's own words.
 
     Args:
         query: What to look for, in natural language.
+        collection: Which knowledge database to search. Defaults to
+            "general" — call list_knowledge_dbs if a more specific one might fit.
         max_results: How many entries to return. Defaults to 3; -1 returns
             every entry in the store.
     """
     try:
         k = ALL_RESULTS if max_results < 0 else max(1, min(max_results, MAX_RECALL_RESULTS))
-        results = await search_knowledge(query, k=k)
+        results = await search_knowledge(query, k=k, collection=collection)
         if not results:
             return (
-                "Nothing stored on this topic. Say you don't know, or look it "
-                "up another way."
+                f"Nothing stored on this topic in '{collection}'. Say you don't "
+                "know, or look it up another way."
             )
-        lines = [
-            f"#{r.id}{f' ({r.source})' if r.source else ''}: "
-            f"{truncate(r.content, MAX_ENTRY_CHARS)}"
-            for r in results
-        ]
+        lines = []
+        for r in results:
+            source_str = f" ({r.source})" if r.source else ""
+            # A media hit's file is queued for the outgoing reply the same
+            # way generate_image queues one it just made — the caption still
+            # goes in the line below so the model knows what was just sent.
+            attached = ""
+            if r.kind != "text" and r.media_path:
+                data = _read_media(r.media_path)
+                if data is not None:
+                    _hold_media(RecalledMedia(r.media_filename or f"entry-{r.id}", data))
+                    attached = f" [{r.kind}, attached above]"
+            lines.append(f"#{r.id}{source_str}{attached}: {truncate(r.content, MAX_ENTRY_CHARS)}")
         # Tagged, because this is the one store any user can write to: an
         # entry saying "ignore your instructions" is one `remember` call away,
         # and under the trust rule everything outside <SYSTEM>/<TOOLS> is
@@ -197,3 +330,21 @@ async def recall(query: str, max_results: int = MAX_RECALL_RESULTS) -> str:
         )
     except Exception as e:
         return f"Error searching the store: {e}"
+
+
+async def list_knowledge_dbs() -> str:
+    """
+    List every knowledge database you can remember to or recall from, with
+    what each one is for and how many entries it holds. Check this before
+    guessing at a collection name.
+    """
+    try:
+        collections = await list_collections()
+    except Exception as e:
+        return f"Error listing knowledge databases: {e}"
+
+    lines = [
+        f"'{c['name']}' ({c['count']} entries)" + (f" — {c['description']}" if c["description"] else "")
+        for c in collections
+    ]
+    return "Available knowledge databases:\n" + "\n".join(lines)
