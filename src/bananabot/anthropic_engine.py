@@ -193,6 +193,8 @@ class AnthropicEngine(InferenceEngine):
     async def _generate(
         self, request: GenerationRequest, acc: StreamAccumulator
     ) -> None:
+        from bananabot.tools.history_tools import take_pending as take_reloaded_images
+
         acc.used_vision = request.has_images
 
         messages = [_format_message(m) for m in request.messages]
@@ -245,10 +247,33 @@ class AnthropicEngine(InferenceEngine):
                         "content": output,
                     }
                 )
+            # reload_image dropped bytes here rather than in its own string
+            # result (see tools/history_tools.py). They join the same user
+            # message as the tool_results rather than a message of their
+            # own: Anthropic requires strict user/assistant alternation, so a
+            # second consecutive user turn would be rejected outright — a
+            # content array can freely mix tool_result and image blocks.
+            reloaded = take_reloaded_images()
+            image_blocks = []
+            for image in reloaded:
+                if (prepared := prepare_image(image.data)) is not None:
+                    image_blocks.append(
+                        {
+                            "type": "image",
+                            "source": {
+                                "type": "base64",
+                                "media_type": prepared.media_type,
+                                "data": prepared.data,
+                            },
+                        }
+                    )
+            if image_blocks:
+                acc.used_vision = True
+
             # Every tool_result for a turn goes back in one user message —
             # splitting them across messages is what trains the model out of
             # calling tools in parallel.
-            messages.append({"role": "user", "content": results})
+            messages.append({"role": "user", "content": results + image_blocks})
 
     async def _run_round(
         self,

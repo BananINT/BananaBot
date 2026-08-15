@@ -482,6 +482,8 @@ class OpenAIEngine(InferenceEngine):
     async def _generate(
         self, request: GenerationRequest, acc: StreamAccumulator
     ) -> None:
+        from bananabot.tools.history_tools import take_pending as take_reloaded_images
+
         payload = _Payload(request, self.thinking_fields(request.enable_thinking))
         # What was actually put on the wire, not what was attached: an image
         # nothing could decode never made it into the payload, and the footer
@@ -512,6 +514,15 @@ class OpenAIEngine(InferenceEngine):
                 )
                 acc.record_result(call["id"], result)
                 payload.add_tool_result(call["id"], result)
+
+            # reload_image dropped bytes here rather than in its own string
+            # result (see tools/history_tools.py) — splice them in as a fresh
+            # user turn so the next round actually sees the picture, not just
+            # a sentence saying it's there.
+            reloaded = take_reloaded_images()
+            if reloaded:
+                payload.add_image_message(reloaded)
+                acc.used_vision = True
 
     async def _run_round(
         self,
@@ -865,6 +876,33 @@ class _Payload:
         self.messages.append(
             {"role": "tool", "tool_call_id": call_id, "content": content}
         )
+
+    def add_image_message(self, images: list) -> None:
+        """Splice reload_image's bytes in as a fresh user turn.
+
+        Not appended to the tool result itself: the spec has no image part
+        for the `tool` role, so a plain `user` message right after it — which
+        every OpenAI-compatible server already accepts mid-tool-round, there
+        being no strict role-alternation rule here unlike Anthropic's — is
+        the one shape guaranteed to actually reach the model as a picture.
+        """
+        parts: list[dict[str, Any]] = []
+        names: list[str] = []
+        for image in images:
+            if (url := _image_data_url(image.data)) is not None:
+                parts.append({"type": "image_url", "image_url": {"url": url}})
+                names.append(image.name)
+        if not parts:
+            return
+        parts.append(
+            {
+                "type": "text",
+                "text": f"(the image{'s' if len(names) > 1 else ''} you just "
+                f"reloaded: {', '.join(names)})",
+            }
+        )
+        self.messages.append({"role": "user", "content": parts})
+        self.has_images = True
 
 
 def _format_message(message: Any) -> dict[str, Any]:

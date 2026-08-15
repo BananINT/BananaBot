@@ -187,6 +187,7 @@ async def run_managed_request(
         start_collecting as start_collecting_tracks,
         take_pending as take_pending_tracks,
     )
+    from bananabot.tools.history_tools import start_collecting as start_collecting_reloads
     from bananabot.tools.knowledge_tools import (
         DEFAULT_ATTRIBUTION,
         attribution,
@@ -194,6 +195,7 @@ async def run_managed_request(
         take_pending as take_pending_media,
     )
     from bananabot.tools.reminder_tools import origin as reminder_origin
+    from bananabot.tools import discord_context
 
     is_interaction = isinstance(target, discord.Interaction)
     # Self-addressed: no message to reply to and no interaction to answer, so
@@ -213,6 +215,7 @@ async def run_managed_request(
     # its bytes here and this function attaches them to the reply.
     start_collecting()
     start_collecting_tracks()
+    start_collecting_reloads()
     start_collecting_media()
 
     # Checked here, before any of the streaming machinery is set up, so that
@@ -448,6 +451,7 @@ async def run_managed_request(
             with (
                 attribution(requester_name, bot_name),
                 reminder_origin(channel_id, requester_id, requester_name),
+                discord_context.bind(bot, channel),
             ):
                 reply, model, used_vision, tokens, tps, reasoning, tool_events = await generate_response(
                     client=bot.client,
