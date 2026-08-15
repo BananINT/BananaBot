@@ -17,6 +17,7 @@ from mcp import ClientSession, StdioServerParameters
 
 from bananabot.context import tag
 from bananabot.log import get_logger
+from bananabot.persisted_state import load_disabled_set, save_disabled_set
 
 log = get_logger(__name__)
 
@@ -349,28 +350,7 @@ async def init_mcp(config_path: str = "mcp_servers.json"):
 
 _MCP_STATE_PATH = "data/mcp_state.json"
 
-
-def _load_disabled_servers() -> set[str]:
-    try:
-        with open(_MCP_STATE_PATH, "r") as f:
-            return set(json.load(f).get("disabled", []))
-    except FileNotFoundError:
-        return set()
-    except Exception as exc:
-        log.warning(f"Could not read MCP state from {_MCP_STATE_PATH}: {exc}")
-        return set()
-
-
-def _save_disabled_servers(disabled: set[str]) -> None:
-    try:
-        os.makedirs(os.path.dirname(_MCP_STATE_PATH) or ".", exist_ok=True)
-        with open(_MCP_STATE_PATH, "w") as f:
-            json.dump({"disabled": sorted(disabled)}, f, indent=2)
-    except Exception as exc:
-        log.warning(f"Could not persist MCP state to {_MCP_STATE_PATH}: {exc}")
-
-
-_disabled_servers: set[str] = _load_disabled_servers()
+_disabled_servers: set[str] = load_disabled_set(_MCP_STATE_PATH)
 
 
 class McpServerInfo(NamedTuple):
@@ -420,7 +400,7 @@ def set_mcp_server_enabled(name: str, enabled: bool) -> None:
         _disabled_servers.discard(name)
     else:
         _disabled_servers.add(name)
-    _save_disabled_servers(_disabled_servers)
+    save_disabled_set(_MCP_STATE_PATH, _disabled_servers)
     log.info(f"MCP server '{name}' {'enabled' if enabled else 'disabled'} by admin.")
 
 

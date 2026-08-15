@@ -12,6 +12,7 @@ import time
 import discord
 from typing import TYPE_CHECKING
 
+from bananabot.footer_state import is_footer_enabled
 from bananabot.log import get_logger
 
 if TYPE_CHECKING:
@@ -419,6 +420,9 @@ def get_footer_text(
     reasoning: str = "",
     tool_events: list | None = None,
 ) -> str:
+    if not is_footer_enabled():
+        return ""
+
     tag = capability_badges(used_vision, reasoning, tool_events)
 
     parts = [f"{tag} {model}"]
@@ -441,7 +445,8 @@ def get_message_footer(
     reasoning: str = "",
     tool_events: list | None = None,
 ) -> str:
-    return f"\n-# {get_footer_text(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)}"
+    text = get_footer_text(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
+    return f"\n-# {text}" if text else ""
 
 
 # ── Error messages ────────────────────────────────────────────────────────────

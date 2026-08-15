@@ -317,6 +317,51 @@ class AdminCog(commands.Cog):
             if current.lower() in o.lower()
         ][:25]
 
+    # ── Attribution footer ────────────────────────────────────────────────
+    #
+    # The small "-# 💬 model • tokens • …" line appended under every reply.
+    # Bot-wide and persisted like the toggles above, not per-request: it's
+    # the admin's call whether the deployment shows that line at all.
+
+    footer_group = app_commands.Group(
+        name="footer", description="[Admin] Enable or disable the attribution footer", parent=admin
+    )
+
+    @footer_group.command(name="status", description="[Admin] Show whether the attribution footer is on")
+    async def footer_status(self, interaction: discord.Interaction) -> None:
+        if not is_admin(interaction.user.id):
+            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
+            return
+
+        from bananabot.footer_state import is_footer_enabled
+
+        state = "✅ enabled" if is_footer_enabled() else "🚫 disabled"
+        await interaction.response.send_message(f"Attribution footer: {state}.", ephemeral=True)
+
+    @footer_group.command(name="enable", description="[Admin] Show the attribution footer on replies")
+    async def footer_enable(self, interaction: discord.Interaction) -> None:
+        await self._set_footer(interaction, True)
+
+    @footer_group.command(name="disable", description="[Admin] Hide the attribution footer on replies")
+    async def footer_disable(self, interaction: discord.Interaction) -> None:
+        await self._set_footer(interaction, False)
+
+    async def _set_footer(self, interaction: discord.Interaction, enabled: bool) -> None:
+        if not is_admin(interaction.user.id):
+            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
+            return
+
+        from bananabot.footer_state import set_footer_enabled
+
+        set_footer_enabled(enabled)
+
+        verb = "Enabled" if enabled else "Disabled"
+        log.info(f"📝 Admin {interaction.user} {verb.lower()} the attribution footer.")
+        await interaction.response.send_message(
+            f"✅ {verb} the attribution footer. Applies from the next reply.",
+            ephemeral=True,
+        )
+
     @load.autocomplete("model")
     async def model_autocomplete(
         self, interaction: discord.Interaction, current: str

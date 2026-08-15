@@ -92,7 +92,7 @@ class TranslateCog(commands.Cog):
                         value=prefix + ensure_closed_markdown(reply[:config.max_discord_embed_length]),
                         inline=False,
                     )
-                    .set_footer(text=get_footer_text(model, used_vision, "", tokens, tps, reasoning, used_tools))
+                    .set_footer(text=get_footer_text(model, used_vision, "", tokens, tps, reasoning, used_tools) or None)
                 )
 
                 await interaction.edit_original_response(embeds=[embed])

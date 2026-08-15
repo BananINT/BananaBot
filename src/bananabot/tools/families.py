@@ -16,38 +16,16 @@ admin's toggle is simply what every request gets.
 """
 from __future__ import annotations
 
-import json
-import os
 from typing import Callable, NamedTuple
 
 from bananabot.log import get_logger
+from bananabot.persisted_state import load_disabled_set, save_disabled_set
 
 log = get_logger(__name__)
 
 _STATE_PATH = "data/tool_family_state.json"
 
-
-def _load_disabled() -> set[str]:
-    try:
-        with open(_STATE_PATH, "r") as f:
-            return set(json.load(f).get("disabled", []))
-    except FileNotFoundError:
-        return set()
-    except Exception as exc:
-        log.warning(f"Could not read tool family state from {_STATE_PATH}: {exc}")
-        return set()
-
-
-def _save_disabled(disabled: set[str]) -> None:
-    try:
-        os.makedirs(os.path.dirname(_STATE_PATH) or ".", exist_ok=True)
-        with open(_STATE_PATH, "w") as f:
-            json.dump({"disabled": sorted(disabled)}, f, indent=2)
-    except Exception as exc:
-        log.warning(f"Could not persist tool family state to {_STATE_PATH}: {exc}")
-
-
-_disabled_families: set[str] = _load_disabled()
+_disabled_families: set[str] = load_disabled_set(_STATE_PATH)
 
 
 class FamilyInfo(NamedTuple):
@@ -73,7 +51,7 @@ def set_family_enabled(name: str, enabled: bool) -> None:
         _disabled_families.discard(name)
     else:
         _disabled_families.add(name)
-    _save_disabled(_disabled_families)
+    save_disabled_set(_STATE_PATH, _disabled_families)
     log.info(f"Tool family '{name}' {'enabled' if enabled else 'disabled'} by admin.")
 
 

@@ -150,7 +150,7 @@ class TldrCog(commands.Cog):
                             value="\n".join(f"• {dec}" for dec in key_decisions),
                             inline=False
                         )
-                    embed.set_footer(text=get_footer_text(model, used_vision, "Structured TL;DR", tokens, tps, reasoning, used_tools))
+                    embed.set_footer(text=get_footer_text(model, used_vision, "Structured TL;DR", tokens, tps, reasoning, used_tools) or None)
                     await interaction.edit_original_response(embeds=[embed])
                 except Exception:
                     embed = discord.Embed(
@@ -158,7 +158,7 @@ class TldrCog(commands.Cog):
                         title=f"📋 TL;DR — Last {line_count} messages",
                         description=prefix + ensure_closed_markdown(reply[:config.max_discord_embed_length])
                     )
-                    embed.set_footer(text=get_footer_text(model, used_vision, "Summarized", tokens, tps, reasoning, used_tools))
+                    embed.set_footer(text=get_footer_text(model, used_vision, "Summarized", tokens, tps, reasoning, used_tools) or None)
                     await interaction.edit_original_response(embeds=[embed])
 
             await run_managed_request(
