@@ -252,6 +252,13 @@ class Config:
     # it is simply there — so only genuinely huge ones take the lossy path.
     squeeze_code_chars: int
 
+    # ── Music ─────────────────────────────────────────────────────────────
+    # The library the bot can pick tracks from and attach, as a JSON manifest
+    # `{tracks: [{title, filename, url, bytes, mimeType}, ...]}`. `url` is
+    # resolved against this same host, so a manifest generated for one
+    # deployment works unchanged on another that serves the same files.
+    music_manifest_url: str
+
     # ── Constants ─────────────────────────────────────────────────────────
     max_discord_embed_length: int = 1000
     # Inline reasoning delimiters, one alternative per convention, each
@@ -302,6 +309,7 @@ def load_config() -> Config:
         rate_limit_window_seconds=_get_int("RATE_LIMIT_WINDOW_SECONDS", 60),
         scrollback_blob_messages=_get_int("SCROLLBACK_BLOB_MESSAGES", 0),
         squeeze_code_chars=_get_int("SQUEEZE_CODE_CHARS", 1500),
+        music_manifest_url=_get("MUSIC_MANIFEST_URL", "http://localhost/audio/manifest.json"),
     )
 
 

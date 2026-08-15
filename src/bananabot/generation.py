@@ -183,6 +183,10 @@ async def run_managed_request(
     from bananabot.diagrams import image_name, render_mermaid
     from bananabot.live_view import CHUNK_LIMIT, LiveView
     from bananabot.tools.image_tools import start_collecting, take_pending
+    from bananabot.tools.music_tools import (
+        start_collecting as start_collecting_tracks,
+        take_pending as take_pending_tracks,
+    )
     from bananabot.tools.knowledge_tools import DEFAULT_ATTRIBUTION, attribution
     from bananabot.tools.reminder_tools import origin as reminder_origin
 
@@ -203,6 +207,7 @@ async def run_managed_request(
     # Fresh per request, and before any tool can run: generate_image drops
     # its bytes here and this function attaches them to the reply.
     start_collecting()
+    start_collecting_tracks()
 
     # Checked here, before any of the streaming machinery is set up, so that
     # "nothing is loaded" is one ephemeral line rather than a failed
@@ -517,6 +522,16 @@ async def run_managed_request(
                     log.warning(
                         f"Generated an image for '{image.prompt[:40]}' but this "
                         "request renders without a LiveView; it can't be attached."
+                    )
+
+            # Anything play_music sent during the tool rounds, the same way.
+            for track in take_pending_tracks():
+                if live:
+                    live.attach(track.filename, track.data)
+                else:
+                    log.warning(
+                        f"Sent the track '{track.title[:40]}' but this request "
+                        "renders without a LiveView; it can't be attached."
                     )
 
             async with send_lock:

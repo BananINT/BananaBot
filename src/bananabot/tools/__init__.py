@@ -10,7 +10,8 @@ from .reminder_tools import set_reminder
 from .web_tools import web_search, fetch_webpage
 from .funny_tools import FUNNY_TOOLS
 from .image_tools import generate_image
-from .knowledge_tools import forget, recall, remember
+from .music_tools import list_music_tracks, play_music
+from .knowledge_tools import edit, forget, recall, remember
 from bananabot.mcp_client import get_mcp_tools
 
 # Aggregate all tools from various modules here.
@@ -23,8 +24,10 @@ from bananabot.mcp_client import get_mcp_tools
 ALL_TOOLS: list[Callable] = [
     recall,
     remember,
-    # After the two it depends on: forgetting is always a follow-up to a
-    # recall that turned something wrong up, never the first move.
+    # After the two they depend on: correcting or forgetting an entry is
+    # always a follow-up to a recall that turned something wrong up, never
+    # the first move.
+    edit,
     forget,
     *MATH_TOOLS,
     get_current_time,
@@ -36,6 +39,10 @@ ALL_TOOLS: list[Callable] = [
     web_search,
     fetch_webpage,
     generate_image,
+    # Paired the same way recall/remember are: a title has to come from the
+    # library before it can be played, so list goes right before play.
+    list_music_tracks,
+    play_music,
     # The funny tools are part of the standing set, not a mode. They used to
     # be gated behind /ask chaos_tools, which also switched the bot's
     # personality — the personality was the reason nobody turned it on, and
