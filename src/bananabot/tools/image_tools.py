@@ -93,10 +93,10 @@ def _filename(prompt: str) -> str:
 
 async def generate_image(prompt: str, size: str = DEFAULT_SIZE) -> str:
     """
-    Draw an image from a description. Use it whenever someone asks for a
-    picture, drawing, artwork or illustration. The image is attached to your
-    reply automatically — describe it or comment on it, but never claim you
-    cannot send images, and never paste a link or a file name.
+    Draw a new image from a description, when asked for a picture, drawing,
+    artwork or illustration that doesn't exist yet. The image is attached to
+    your reply automatically — describe it or comment on it, but never claim
+    you cannot send images, and never paste a link or a file name.
 
     Args:
         prompt: What to draw, in English, as descriptive as you can make it.

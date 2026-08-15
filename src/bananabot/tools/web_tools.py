@@ -1,3 +1,6 @@
+import json
+import re
+
 from ddgs import DDGS
 import trafilatura
 import aiohttp
@@ -12,6 +15,10 @@ from bananabot.context import tag, truncate
 MAX_SEARCH_RESULTS = 3
 MAX_SNIPPET_CHARS = 200
 MAX_PAGE_CHARS = 3000
+# Below this, trafilatura likely only caught a JS app's loading shell (nav,
+# "Loading...", cookie banner) rather than real content — worth trying the
+# embedded-JSON fallback even though extraction technically "succeeded".
+MIN_CONTENT_CHARS = 200
 
 
 def web_search(query: str, max_results: int = MAX_SEARCH_RESULTS) -> str:
@@ -45,12 +52,58 @@ def web_search(query: str, max_results: int = MAX_SEARCH_RESULTS) -> str:
     except Exception as e:
         return f"Error performing web search: {e}"
 
-async def fetch_webpage(url: str) -> str:
+def _collect_strings(value, out: list[str], min_len: int = 20) -> None:
+    if isinstance(value, str):
+        stripped = value.strip()
+        if len(stripped) >= min_len:
+            out.append(stripped)
+    elif isinstance(value, dict):
+        for v in value.values():
+            _collect_strings(v, out, min_len)
+    elif isinstance(value, list):
+        for v in value:
+            _collect_strings(v, out, min_len)
+
+
+def _extract_from_embedded_json(html: str) -> str | None:
+    """
+    Fallback for JS-rendered pages: we never execute JS, so trafilatura only
+    ever sees the pre-render shell. Many frameworks (Next.js, Nuxt, SvelteKit...)
+    still embed the page's data as <script type="application/json"> in that
+    shell, so pull readable strings out of it instead of giving up.
+    """
+    texts: list[str] = []
+    for match in re.finditer(
+        r'<script[^>]+type=["\']application/json["\'][^>]*>(.*?)</script>',
+        html,
+        re.DOTALL | re.IGNORECASE,
+    ):
+        try:
+            data = json.loads(match.group(1))
+        except json.JSONDecodeError:
+            continue
+        _collect_strings(data, texts)
+
+    if not texts:
+        return None
+    return "\n".join(texts)
+
+
+async def fetch_webpage(url: str, force_js_fallback: bool = False) -> str:
     """
     Read the text of a webpage — a link from a search, or one the user gave you.
 
+    We don't execute JavaScript, so pages that render their content client-side
+    can come back empty or nearly empty. If a first read looks broken or too
+    sparse to be real, call this again with force_js_fallback=True to dig the
+    content out of the page's embedded JSON data instead.
+
     Args:
         url: The full http(s) URL to read.
+        force_js_fallback: Set True to force extraction from embedded JSON
+            (e.g. Next.js/Nuxt data blobs) instead of trusting the normal
+            extractor. Use this when a previous read came back empty or
+            suspiciously thin for a page you know has real content.
     """
     try:
         # Define a standard user agent so sites don't immediately block us
@@ -82,6 +135,14 @@ async def fetch_webpage(url: str) -> str:
             include_links=True,
             include_images=True,
         )
+        if force_js_fallback or not clean_text or len(clean_text) < MIN_CONTENT_CHARS:
+            fallback_text = _extract_from_embedded_json(html_content)
+            # Prefer the fallback outright when explicitly requested; otherwise
+            # only swap in if it actually found more than the sparse extract.
+            if fallback_text and (
+                force_js_fallback or len(fallback_text) > len(clean_text or "")
+            ):
+                clean_text = fallback_text
         if not clean_text:
             return f"Error: Could not extract readable content from {url}."
 
