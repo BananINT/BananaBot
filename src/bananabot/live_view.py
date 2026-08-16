@@ -48,6 +48,11 @@ log = get_logger(__name__)
 CHUNK_LIMIT = 1900
 HARD_LIMIT = 2000
 
+# Discord's hard cap on attachments in one message. Past this the whole
+# request is rejected — not just the extras — so _attach_files batches
+# rather than trusting a page never accumulates more than this.
+MAX_ATTACHMENTS_PER_MESSAGE = 10
+
 # A squeezed block's summary keeps growing while the block does (its char
 # and line counts climb), so its placement is decided with a little room to
 # spare rather than against its length at the exact moment it squeezed.
@@ -519,7 +524,10 @@ class LiveView:
     async def _attach_files(self) -> None:
         """Attach each snippet to the page whose text mentions it. If that
         page can't be edited to carry an attachment any more, fall back to
-        the last message."""
+        the last message. Whatever doesn't fit even one message — Discord
+        rejects the whole request past MAX_ATTACHMENTS_PER_MESSAGE, so a
+        round with several image tool calls in it can't all land on one
+        page — spills into extra plain messages, batched the same way."""
         if not self._files:
             return
 
@@ -541,19 +549,36 @@ class LiveView:
                 discord.File(io.BytesIO(a.data), filename=a.filename) for a in pairs
             ]
 
+        overflow: list[_Attachment] = []
         for idx, pairs in by_page.items():
             page = self._pages[idx]
+            batch = pairs[:MAX_ATTACHMENTS_PER_MESSAGE]
+            overflow += pairs[MAX_ATTACHMENTS_PER_MESSAGE:]
             try:
-                await self._show(page, page.text or "...", files=_build(pairs))
+                await self._show(page, page.text or "...", files=_build(batch))
                 continue
             except Exception as exc:
                 log.warning(
-                    f"Could not attach {[a.filename for a in pairs]} to its own "
+                    f"Could not attach {[a.filename for a in batch]} to its own "
                     f"message: {exc}"
                 )
 
             last = self._last()
             try:
-                await self._show(last, last.text or "...", files=_build(pairs))
+                await self._show(last, last.text or "...", files=_build(batch))
             except Exception as exc:
                 log.warning(f"Could not attach snippet files to the last message either: {exc}")
+
+        # Nothing in the reply names these specifically — there's no page
+        # left to edit them onto — so each remaining batch goes out as its
+        # own attachment-only follow-up.
+        for start in range(0, len(overflow), MAX_ATTACHMENTS_PER_MESSAGE):
+            batch = overflow[start : start + MAX_ATTACHMENTS_PER_MESSAGE]
+            try:
+                page = self._new_page()
+                page.message = await self._send_next("", files=_build(batch))
+                page.displayed = ""
+            except Exception as exc:
+                log.warning(
+                    f"Could not send overflow attachments {[a.filename for a in batch]}: {exc}"
+                )
