@@ -55,6 +55,17 @@ def _get_int(key: str, default: int) -> int:
         return default
 
 
+def _get_float(key: str, default: float) -> float:
+    raw = os.getenv(key, "").strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        log.warning(f"{key} must be a number, got '{raw}'. Using default: {default}")
+        return default
+
+
 def _get_bool(key: str, default: bool = True) -> bool:
     raw = os.getenv(key, "").strip().lower()
     if raw in ("false", "0", "no"):
@@ -252,6 +263,17 @@ class Config:
     # it is simply there — so only genuinely huge ones take the lossy path.
     squeeze_code_chars: int
 
+    # ── Random pop-ins ───────────────────────────────────────────────────
+    # The bot occasionally chiming into a guild channel unprompted, with a
+    # short funny/weird line — see cogs/banter.py. Gated three ways so it
+    # reads as "occasionally, in a channel that's actually alive" rather
+    # than a metronome: a per-message coin flip, a floor on how many
+    # messages must have passed since the last one, and a cooldown on top
+    # of that so a suddenly-busy channel doesn't get several in a row.
+    banter_chance: float
+    banter_min_messages: int
+    banter_cooldown_seconds: int
+
     # ── Music ─────────────────────────────────────────────────────────────
     # The library the bot can pick tracks from and attach, as a JSON manifest
     # `{tracks: [{title, filename, url, bytes, mimeType}, ...]}`. `url` is
@@ -310,6 +332,9 @@ def load_config() -> Config:
         scrollback_blob_messages=_get_int("SCROLLBACK_BLOB_MESSAGES", 0),
         squeeze_code_chars=_get_int("SQUEEZE_CODE_CHARS", 1500),
         music_manifest_url=_get("MUSIC_MANIFEST_URL", "http://localhost/audio/manifest.json"),
+        banter_chance=_get_float("BANTER_CHANCE", 0.015),
+        banter_min_messages=_get_int("BANTER_MIN_MESSAGES", 8),
+        banter_cooldown_seconds=_get_int("BANTER_COOLDOWN_SECONDS", 1800),
     )
 
 

@@ -362,6 +362,50 @@ class AdminCog(commands.Cog):
             ephemeral=True,
         )
 
+    # ── Random pop-ins ────────────────────────────────────────────────────
+    #
+    # Whether the bot may chime unprompted into a live channel — cogs/banter.py.
+    # Bot-wide and persisted like the footer toggle above: it's the admin's
+    # call whether this deployment does that at all, not a per-request choice.
+
+    banter_group = app_commands.Group(
+        name="banter", description="[Admin] Enable or disable random pop-ins", parent=admin
+    )
+
+    @banter_group.command(name="status", description="[Admin] Show whether random pop-ins are on")
+    async def banter_status(self, interaction: discord.Interaction) -> None:
+        if not is_admin(interaction.user.id):
+            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
+            return
+
+        from bananabot.banter_state import is_banter_enabled
+
+        state = "✅ enabled" if is_banter_enabled() else "🚫 disabled"
+        await interaction.response.send_message(f"Random pop-ins: {state}.", ephemeral=True)
+
+    @banter_group.command(name="enable", description="[Admin] Let the bot pop into channels unprompted")
+    async def banter_enable(self, interaction: discord.Interaction) -> None:
+        await self._set_banter(interaction, True)
+
+    @banter_group.command(name="disable", description="[Admin] Stop the bot popping into channels unprompted")
+    async def banter_disable(self, interaction: discord.Interaction) -> None:
+        await self._set_banter(interaction, False)
+
+    async def _set_banter(self, interaction: discord.Interaction, enabled: bool) -> None:
+        if not is_admin(interaction.user.id):
+            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
+            return
+
+        from bananabot.banter_state import set_banter_enabled
+
+        set_banter_enabled(enabled)
+
+        verb = "Enabled" if enabled else "Disabled"
+        log.info(f"🎭 Admin {interaction.user} {verb.lower()} random pop-ins.")
+        await interaction.response.send_message(
+            f"✅ {verb} random pop-ins.", ephemeral=True
+        )
+
     @load.autocomplete("model")
     async def model_autocomplete(
         self, interaction: discord.Interaction, current: str
