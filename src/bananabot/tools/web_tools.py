@@ -20,6 +20,15 @@ MAX_PAGE_CHARS = 3000
 # embedded-JSON fallback even though extraction technically "succeeded".
 MIN_CONTENT_CHARS = 200
 
+# Free, keyless reader service that actually executes JS in a real browser.
+# Reserved for the explicit force_js_fallback retry (not the first read of
+# every URL): it's a third-party round trip, slower than a plain GET, and
+# some SPAs (bananint.fr among them) render their content asynchronously
+# after mount, so we tell it to wait until <body> has something in it rather
+# than serializing whatever's there at first paint.
+JINA_READER_URL = "https://r.jina.ai/"
+JS_RENDER_TIMEOUT = 25
+
 
 def web_search(query: str, max_results: int = MAX_SEARCH_RESULTS) -> str:
     """
@@ -89,21 +98,65 @@ def _extract_from_embedded_json(html: str) -> str | None:
     return "\n".join(texts)
 
 
+def _guess_mount_selector(html: str) -> str:
+    """
+    Pick a selector that only starts matching once the SPA has actually
+    rendered into it. `body` (or `body *`) is useless here — the empty
+    `<div id="root"></div>` shell itself matches immediately, so a reader
+    told to wait for it "succeeds" before any JS has run. Almost every
+    framework scaffold (Vite/CRA React -> #root, Vue -> #app, Next.js ->
+    #__next, Nuxt -> #__nuxt) mounts into a single empty div with an id, so
+    grabbing that id and waiting for *its children* to appear is the generic
+    version of the trick that unblocked bananint.fr.
+    """
+    match = re.search(
+        r'<body[^>]*>\s*<div[^>]+id=["\']([\w-]+)["\']', html, re.IGNORECASE
+    )
+    return f"#{match.group(1)} *" if match else "body *"
+
+
+async def _fetch_via_js_render(url: str, wait_selector: str) -> str | None:
+    """
+    Last-resort fallback for SPAs that fetch their own content after mount
+    (so there's no embedded JSON blob to fall back to either): hand the URL
+    to a reader service that runs a real browser, waits for the page to
+    actually populate, and serializes the result to markdown.
+    """
+    try:
+        headers = {
+            "x-timeout": str(JS_RENDER_TIMEOUT),
+            "x-wait-for-selector": wait_selector,
+            "x-no-cache": "true",
+        }
+        async with aiohttp.ClientSession(headers=headers) as session:
+            async with session.get(
+                JINA_READER_URL + url, timeout=JS_RENDER_TIMEOUT + 5
+            ) as response:
+                if response.status != 200:
+                    return None
+                text = (await response.text()).strip()
+                return text or None
+    except Exception:
+        return None
+
+
 async def fetch_webpage(url: str, force_js_fallback: bool = False) -> str:
     """
     Read the text of a webpage — a link from a search, or one the user gave you.
 
-    We don't execute JavaScript, so pages that render their content client-side
-    can come back empty or nearly empty. If a first read looks broken or too
-    sparse to be real, call this again with force_js_fallback=True to dig the
-    content out of the page's embedded JSON data instead.
+    We don't execute JavaScript by default, so pages that render their content
+    client-side can come back empty or nearly empty. If a first read looks
+    broken or too sparse to be real, call this again with
+    force_js_fallback=True: it will dig through the page's embedded JSON data
+    AND render the page in a real headless browser (slower, waits for the
+    page to actually populate) to recover the content.
 
     Args:
         url: The full http(s) URL to read.
-        force_js_fallback: Set True to force extraction from embedded JSON
-            (e.g. Next.js/Nuxt data blobs) instead of trusting the normal
-            extractor. Use this when a previous read came back empty or
-            suspiciously thin for a page you know has real content.
+        force_js_fallback: Set True to force the JS-rendering fallbacks
+            instead of trusting the normal extractor. Use this when a
+            previous read came back empty or suspiciously thin for a page
+            you know has real content.
     """
     try:
         # Define a standard user agent so sites don't immediately block us
@@ -136,13 +189,24 @@ async def fetch_webpage(url: str, force_js_fallback: bool = False) -> str:
             include_images=True,
         )
         if force_js_fallback or not clean_text or len(clean_text) < MIN_CONTENT_CHARS:
-            fallback_text = _extract_from_embedded_json(html_content)
-            # Prefer the fallback outright when explicitly requested; otherwise
-            # only swap in if it actually found more than the sparse extract.
-            if fallback_text and (
-                force_js_fallback or len(fallback_text) > len(clean_text or "")
-            ):
-                clean_text = fallback_text
+            candidates = [clean_text] if clean_text else []
+
+            json_text = _extract_from_embedded_json(html_content)
+            if json_text:
+                candidates.append(json_text)
+
+            # Embedded JSON only helps frameworks that bake their data into
+            # the shell (Next.js/Nuxt...). SPAs that fetch everything after
+            # mount — bananint.fr, for one — have nothing there either, so
+            # this tier is the one worth paying the external round trip for.
+            if force_js_fallback:
+                wait_selector = _guess_mount_selector(html_content)
+                rendered_text = await _fetch_via_js_render(url, wait_selector)
+                if rendered_text:
+                    candidates.append(rendered_text)
+
+            if candidates:
+                clean_text = max(candidates, key=len)
         if not clean_text:
             return f"Error: Could not extract readable content from {url}."
 
