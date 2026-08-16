@@ -465,8 +465,8 @@ def transcript_guide(bot_name: str) -> str:
         "empty pair, like <FILE notes.pdf></FILE>, means that content exists "
         "and you were not given it. The message to answer is the last <M>.\n\n"
         "OUTPUT: Write the text of your reply and nothing else — no <M>, no "
-        "tag of any kind, no number, no name, and never a line for another "
-        "speaker."
+        "<IMAGE>, no ![](url), no tag of any kind, no number, no name, and "
+        "never a line for another speaker."
     )
 
 
