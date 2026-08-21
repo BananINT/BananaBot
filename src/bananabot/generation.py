@@ -211,6 +211,21 @@ async def run_managed_request(
     bot_name = bot.user.display_name if bot.user else DEFAULT_ATTRIBUTION
     channel = target.channel
 
+    # Refused before anything else — the queue, a tool's start_collecting,
+    # even resolve_model's own round trip — so a locked-down bot costs a
+    # locked requester nothing but one ephemeral/DM line.
+    from bananabot.lockdown_state import is_locked
+
+    if is_locked():
+        lockdown_msg = "🔒 The bot is locked down by an admin. Try again later."
+        if is_interaction:
+            await target.followup.send(lockdown_msg, ephemeral=True)
+        else:
+            await send_private_error(
+                bot, requester_id, lockdown_msg, fallback=channel if is_self else target
+            )
+        return
+
     # Fresh per request, and before any tool can run: generate_image drops
     # its bytes here and this function attaches them to the reply.
     start_collecting()

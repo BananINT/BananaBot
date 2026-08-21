@@ -406,6 +406,77 @@ class AdminCog(commands.Cog):
             f"✅ {verb} random pop-ins.", ephemeral=True
         )
 
+    # ── Lockdown ──────────────────────────────────────────────────────────
+    #
+    # The kill switch: cancels every request currently running, on every
+    # channel, and refuses new ones until lifted. Unlike the toggles above
+    # (banter, footer, tool families), engaging this one has to act on
+    # in-flight state, not just future requests — so `enable` also walks
+    # active_ops the same way /ftg cancels a single one.
+
+    lockdown_group = app_commands.Group(
+        name="lockdown", description="[Admin] Cancel everything and refuse new requests", parent=admin
+    )
+
+    @lockdown_group.command(name="status", description="[Admin] Show whether lockdown is engaged")
+    async def lockdown_status(self, interaction: discord.Interaction) -> None:
+        if not is_admin(interaction.user.id):
+            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
+            return
+
+        from bananabot.lockdown_state import is_locked
+
+        state = "🔒 engaged" if is_locked() else "🔓 lifted"
+        await interaction.response.send_message(f"Lockdown: {state}.", ephemeral=True)
+
+    @lockdown_group.command(name="enable", description="[Admin] Cancel all requests and block new ones")
+    async def lockdown_enable(self, interaction: discord.Interaction) -> None:
+        if not is_admin(interaction.user.id):
+            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
+            return
+        await interaction.response.defer(ephemeral=True)
+
+        from bananabot.generation import active_ops
+        from bananabot.lockdown_state import set_locked
+
+        # Set the flag first so a request that slips past the cancel loop
+        # below (registers its op a moment later) still hits the early
+        # refusal in run_managed_request rather than running to completion.
+        set_locked(True)
+
+        cancelled = 0
+        for op in list(active_ops.values()):
+            op.aborted_by_id = interaction.user.id
+            op.aborted_by_name = interaction.user.display_name
+            if op.stream:
+                try:
+                    await op.stream.cancel()
+                except Exception:
+                    pass
+            elif op.task:
+                op.task.cancel()
+            cancelled += 1
+
+        log.info(f"🔒 Admin {interaction.user} engaged lockdown, cancelling {cancelled} operation(s).")
+        await interaction.followup.send(
+            f"🔒 Lockdown engaged. Cancelled {cancelled} ongoing operation"
+            f"{'s' if cancelled != 1 else ''}; new requests are refused until `/admin lockdown disable`.",
+            ephemeral=True,
+        )
+
+    @lockdown_group.command(name="disable", description="[Admin] Allow requests again")
+    async def lockdown_disable(self, interaction: discord.Interaction) -> None:
+        if not is_admin(interaction.user.id):
+            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
+            return
+
+        from bananabot.lockdown_state import set_locked
+
+        set_locked(False)
+
+        log.info(f"🔓 Admin {interaction.user} lifted lockdown.")
+        await interaction.response.send_message("🔓 Lockdown lifted. Requests are accepted again.", ephemeral=True)
+
     @load.autocomplete("model")
     async def model_autocomplete(
         self, interaction: discord.Interaction, current: str
