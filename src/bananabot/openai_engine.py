@@ -651,7 +651,9 @@ def _merge_tool_call_deltas(
         if key is None:
             key = getattr(tc, "id", None) or len(collected)
 
-        entry = collected.setdefault(key, {"id": "", "name": "", "arguments": ""})
+        entry = collected.setdefault(
+            key, {"id": "", "name": "", "arguments": "", "extra_content": None}
+        )
         if getattr(tc, "id", None):
             entry["id"] = tc.id
         function = getattr(tc, "function", None)
@@ -660,6 +662,17 @@ def _merge_tool_call_deltas(
                 entry["name"] = function.name
             if getattr(function, "arguments", None):
                 entry["arguments"] += function.arguments
+
+        # Gemini's OpenAI-compat layer signs each function-call part with a
+        # `thought_signature` (Gemini 2.5/3 thinking models), carried as a
+        # non-standard `extra_content.google.thought_signature` on the tool
+        # call — not part of the OpenAI schema, so every other backend simply
+        # never sends it. Gemini rejects the *next* turn's replayed tool call
+        # if this isn't echoed back unchanged (see add_assistant_tool_calls),
+        # so it is captured here verbatim rather than parsed.
+        extra_content = getattr(tc, "extra_content", None)
+        if isinstance(extra_content, dict):
+            entry["extra_content"] = extra_content
 
 
 def _finalize_tool_calls(
@@ -680,6 +693,7 @@ def _finalize_tool_calls(
                 "name": entry["name"] or "unknown",
                 "args": _safe_args(entry["arguments"]),
                 "raw_arguments": entry["arguments"],
+                "extra_content": entry.get("extra_content"),
             }
         )
     return calls
@@ -866,6 +880,14 @@ class _Payload:
                             "name": call["name"],
                             "arguments": call["raw_arguments"] or "{}",
                         },
+                        # Echoed back exactly as received — see
+                        # _merge_tool_call_deltas — since Gemini rejects a
+                        # replayed function call that dropped its signature.
+                        **(
+                            {"extra_content": call["extra_content"]}
+                            if call.get("extra_content")
+                            else {}
+                        ),
                     }
                     for call in calls
                 ],
