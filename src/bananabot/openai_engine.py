@@ -440,13 +440,18 @@ class OpenAIEngine(InferenceEngine):
         )
 
     async def load_model(self, client: Any, model: str) -> None:
-        # No standard "load" endpoint — a minimal completion forces the
-        # backend to JIT-load it, and surfaces a bad model id as an error.
-        await client.chat.completions.create(
-            model=model,
-            messages=[{"role": "user", "content": "hi"}],
-            max_tokens=1,
-        )
+        """Nothing to call: this class doesn't know of a load endpoint.
+
+        A server-side `/load` is what UnslothEngine overrides this for; here
+        there isn't one, so every model this backend reports is already
+        being served — a hosted API (OpenAI, Gemini) has no concept of
+        "not loaded" to begin with, and a plain llama.cpp/vLLM instance is
+        already running whatever it was started with. `/admin load` on a
+        backend like that is just telling the ChatSlot cache which model to
+        send requests to, which costs nothing to do — a bad model id still
+        surfaces, just on the first real generation instead of here.
+        """
+        return
 
     async def unload_model(self, client: Any, model: str) -> Optional[str]:
         return (
