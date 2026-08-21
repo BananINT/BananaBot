@@ -271,6 +271,13 @@ async def list_openai_models(client: Optional[AsyncOpenAI] = None) -> list[str]:
 class OpenAIEngine(InferenceEngine):
     """OpenAI-compatible REST backend (Unsloth, vLLM, llama.cpp, …)."""
 
+    # The request-body class this engine builds tool-call replays with.
+    # A subclass whose server attaches non-standard data to a streamed tool
+    # call (see _capture_tool_call_extra/_decorate_tool_call below) swaps in
+    # its own payload class to echo that data back, without this class
+    # needing to know it exists.
+    payload_cls: type["_Payload"] = None  # set below, once _Payload exists
+
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
     async def create_client(self) -> Any:
@@ -484,7 +491,7 @@ class OpenAIEngine(InferenceEngine):
     ) -> None:
         from bananabot.tools.history_tools import take_pending as take_reloaded_images
 
-        payload = _Payload(request, self.thinking_fields(request.enable_thinking))
+        payload = self.payload_cls(request, self.thinking_fields(request.enable_thinking))
         # What was actually put on the wire, not what was attached: an image
         # nothing could decode never made it into the payload, and the footer
         # badge shouldn't claim the model was shown one.
@@ -587,7 +594,7 @@ class OpenAIEngine(InferenceEngine):
                     acc.add_reply(delta.content)
 
                 if delta.tool_calls:
-                    _merge_tool_call_deltas(collected, delta.tool_calls)
+                    self._merge_tool_call_deltas(collected, delta.tool_calls)
 
                 await acc.push()
         finally:
@@ -603,9 +610,69 @@ class OpenAIEngine(InferenceEngine):
         if acc.timed_out or not collected:
             return []
 
-        calls = _finalize_tool_calls(collected, round_index)
+        calls = self._finalize_tool_calls(collected, round_index)
         payload.add_assistant_tool_calls(assistant_content, calls)
         return calls
+
+    def _merge_tool_call_deltas(
+        self, collected: dict[Any, dict[str, Any]], deltas: list[Any]
+    ) -> None:
+        """Reassemble streamed tool calls, which arrive a few characters at a
+        time.
+
+        Keyed by the delta's `index` where the server sends one. Some
+        backends omit it entirely; falling back to the call id (and then to
+        positional order) keeps parallel calls from being merged into one
+        mangled call.
+        """
+        for tc in deltas:
+            key = getattr(tc, "index", None)
+            if key is None:
+                key = getattr(tc, "id", None) or len(collected)
+
+            entry = collected.setdefault(key, {"id": "", "name": "", "arguments": ""})
+            if getattr(tc, "id", None):
+                entry["id"] = tc.id
+            function = getattr(tc, "function", None)
+            if function is not None:
+                if getattr(function, "name", None):
+                    entry["name"] = function.name
+                if getattr(function, "arguments", None):
+                    entry["arguments"] += function.arguments
+            self._capture_tool_call_extra(entry, tc)
+
+    def _capture_tool_call_extra(self, entry: dict[str, Any], tc: Any) -> None:
+        """Hook for a backend that attaches non-standard data to a streamed
+        tool-call delta. No-op on the plain OpenAI wire format; see
+        GeminiEngine for Gemini's `thought_signature`."""
+        return
+
+    def _finalize_tool_calls(
+        self, collected: dict[Any, dict[str, Any]], round_index: int
+    ) -> list[dict]:
+        """Turn reassembled deltas into calls with usable ids and parsed args.
+
+        Some backends stream tool calls without ever sending an id. An empty
+        id still has to round-trip to the tool result that answers it, so it
+        gets a synthetic one rather than pairing "" with "".
+        """
+        calls: list[dict] = []
+        for position, entry in enumerate(collected.values()):
+            call_id = entry["id"] or f"call_{round_index}_{position}"
+            call = {
+                "id": call_id,
+                "name": entry["name"] or "unknown",
+                "args": _safe_args(entry["arguments"]),
+                "raw_arguments": entry["arguments"],
+            }
+            self._decorate_tool_call(call, entry)
+            calls.append(call)
+        return calls
+
+    def _decorate_tool_call(self, call: dict[str, Any], entry: dict[str, Any]) -> None:
+        """Hook mirroring `_capture_tool_call_extra`: attach whatever the
+        entry picked up onto the finalized call dict. No-op here."""
+        return
 
     async def _open_stream(
         self, acc: StreamAccumulator, payload: "_Payload"
@@ -635,68 +702,6 @@ class OpenAIEngine(InferenceEngine):
                 # picture. Once the pictures are gone it would be claiming
                 # something that didn't happen.
                 acc.used_vision = payload.has_images
-
-
-def _merge_tool_call_deltas(
-    collected: dict[Any, dict[str, Any]], deltas: list[Any]
-) -> None:
-    """Reassemble streamed tool calls, which arrive a few characters at a time.
-
-    Keyed by the delta's `index` where the server sends one. Some backends
-    omit it entirely; falling back to the call id (and then to positional
-    order) keeps parallel calls from being merged into one mangled call.
-    """
-    for tc in deltas:
-        key = getattr(tc, "index", None)
-        if key is None:
-            key = getattr(tc, "id", None) or len(collected)
-
-        entry = collected.setdefault(
-            key, {"id": "", "name": "", "arguments": "", "extra_content": None}
-        )
-        if getattr(tc, "id", None):
-            entry["id"] = tc.id
-        function = getattr(tc, "function", None)
-        if function is not None:
-            if getattr(function, "name", None):
-                entry["name"] = function.name
-            if getattr(function, "arguments", None):
-                entry["arguments"] += function.arguments
-
-        # Gemini's OpenAI-compat layer signs each function-call part with a
-        # `thought_signature` (Gemini 2.5/3 thinking models), carried as a
-        # non-standard `extra_content.google.thought_signature` on the tool
-        # call — not part of the OpenAI schema, so every other backend simply
-        # never sends it. Gemini rejects the *next* turn's replayed tool call
-        # if this isn't echoed back unchanged (see add_assistant_tool_calls),
-        # so it is captured here verbatim rather than parsed.
-        extra_content = getattr(tc, "extra_content", None)
-        if isinstance(extra_content, dict):
-            entry["extra_content"] = extra_content
-
-
-def _finalize_tool_calls(
-    collected: dict[Any, dict[str, Any]], round_index: int
-) -> list[dict]:
-    """Turn reassembled deltas into calls with usable ids and parsed args.
-
-    Some backends stream tool calls without ever sending an id. An empty id
-    still has to round-trip to the tool result that answers it, so it gets a
-    synthetic one rather than pairing "" with "".
-    """
-    calls: list[dict] = []
-    for position, entry in enumerate(collected.values()):
-        call_id = entry["id"] or f"call_{round_index}_{position}"
-        calls.append(
-            {
-                "id": call_id,
-                "name": entry["name"] or "unknown",
-                "args": _safe_args(entry["arguments"]),
-                "raw_arguments": entry["arguments"],
-                "extra_content": entry.get("extra_content"),
-            }
-        )
-    return calls
 
 
 async def _abort_stream(stream: Any) -> None:
@@ -872,27 +877,22 @@ class _Payload:
                 # where they expect a string. Empty string means the same
                 # thing and survives templating.
                 "content": content or "",
-                "tool_calls": [
-                    {
-                        "id": call["id"],
-                        "type": "function",
-                        "function": {
-                            "name": call["name"],
-                            "arguments": call["raw_arguments"] or "{}",
-                        },
-                        # Echoed back exactly as received — see
-                        # _merge_tool_call_deltas — since Gemini rejects a
-                        # replayed function call that dropped its signature.
-                        **(
-                            {"extra_content": call["extra_content"]}
-                            if call.get("extra_content")
-                            else {}
-                        ),
-                    }
-                    for call in calls
-                ],
+                "tool_calls": [self._build_tool_call(call) for call in calls],
             }
         )
+
+    def _build_tool_call(self, call: dict[str, Any]) -> dict[str, Any]:
+        """One entry of a replayed `tool_calls` array. A subclass whose
+        engine decorated the call with extra data (see
+        OpenAIEngine._decorate_tool_call) overrides this to echo it back."""
+        return {
+            "id": call["id"],
+            "type": "function",
+            "function": {
+                "name": call["name"],
+                "arguments": call["raw_arguments"] or "{}",
+            },
+        }
 
     def add_tool_result(self, call_id: str, content: str) -> None:
         self.messages.append(
@@ -925,6 +925,12 @@ class _Payload:
         )
         self.messages.append({"role": "user", "content": parts})
         self.has_images = True
+
+
+# Set here rather than as a class-body default: OpenAIEngine is defined
+# before _Payload exists, and forward-referencing a name that isn't a type
+# annotation doesn't work.
+OpenAIEngine.payload_cls = _Payload
 
 
 def _format_message(message: Any) -> dict[str, Any]:

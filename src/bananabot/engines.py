@@ -838,6 +838,7 @@ _ENGINES: dict[str, tuple[str, str]] = {
     "unsloth": ("bananabot.unsloth_engine", "UnslothEngine"),
     "lms": ("bananabot.lmstudio_engine", "LMStudioEngine"),
     "anthropic": ("bananabot.anthropic_engine", "AnthropicEngine"),
+    "gemini": ("bananabot.gemini_engine", "GeminiEngine"),
 }
 
 _DEFAULT_ENGINE = "openai"

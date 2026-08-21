@@ -93,6 +93,11 @@ _LOCAL_DEFAULTS = ("localhost:1234", "http", "lm-studio")
 _ENGINE_DEFAULTS: dict[str, tuple[str, str, str]] = {
     # engine → (host, scheme, api key)
     "anthropic": ("api.anthropic.com", "https", ""),
+    # Endpoint.base_url appends "/v1" to this; Google's gateway routes the
+    # result the same as the documented "/v1beta/openai" path, extra segment
+    # and all — see the commit that added GeminiEngine for how that was
+    # confirmed against the live endpoint.
+    "gemini": ("generativelanguage.googleapis.com/v1beta/openai", "https", ""),
 }
 
 
