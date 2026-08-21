@@ -112,19 +112,22 @@ class ReactionsCog(commands.Cog):
                     except Exception:
                         pass
 
+            requester_name = payload.member.display_name if payload.member else str(payload.user_id)
             if emoji == BANANA:
                 await self._handle_banana(
                     message=message,
                     user_msg=user_msg,
                     has_images=has_images,
-                    requester_name=(payload.member.display_name if payload.member else str(payload.user_id)),
+                    requester_id=payload.user_id,
+                    requester_name=requester_name,
                 )
             else:
                 await self._handle_notepad(
                     message=message,
                     user_msg=user_msg,
                     has_images=has_images,
-                    requester_name=(payload.member.display_name if payload.member else str(payload.user_id)),
+                    requester_id=payload.user_id,
+                    requester_name=requester_name,
                 )
 
         except Exception as err:
@@ -165,6 +168,7 @@ class ReactionsCog(commands.Cog):
         message: discord.Message,
         user_msg: ChatMessage,
         has_images: bool,
+        requester_id: int,
         requester_name: str,
     ) -> None:
         # No custom callbacks: the default LiveView path handles the live
@@ -176,6 +180,8 @@ class ReactionsCog(commands.Cog):
             system_prompt=BANANA_PROMPT,
             messages=[user_msg],
             extra_info=f"Reacted by {requester_name}",
+            requester_id=requester_id,
+            requester_name=requester_name,
         )
 
     # ── Notepad 📝 ────────────────────────────────────────────────────────────
@@ -185,6 +191,7 @@ class ReactionsCog(commands.Cog):
         message: discord.Message,
         user_msg: ChatMessage,
         has_images: bool,
+        requester_id: int,
         requester_name: str,
     ) -> None:
         # Was an embed capped at 1000 chars; now a plain reply through the
@@ -196,6 +203,8 @@ class ReactionsCog(commands.Cog):
             messages=[user_msg],
             extra_info=f"Requested by {requester_name}",
             header="📝 **Message Summary**",
+            requester_id=requester_id,
+            requester_name=requester_name,
         )
 
 

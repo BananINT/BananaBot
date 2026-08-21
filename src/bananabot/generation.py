@@ -157,6 +157,13 @@ async def run_managed_request(
     # didn't want to read how the answer was reached. /ask show_thinking:true
     # turns it on per request.
     show_thinking: bool = False,
+    # Who actually asked, for the cases where that isn't whoever `target`
+    # belongs to. A reaction's target is the message being reacted to, not
+    # the reactor — deriving "requester" from it the way every other trigger
+    # does would attribute the request to a bystander, which is wrong for
+    # rate limiting, cancellation DMs, and the lockdown admin bypass alike.
+    requester_id: int | None = None,
+    requester_name: str | None = None,
     # Hooks for customization
     on_update_callback: Optional[Callable[[str, str, str, Optional[discord.Message]], Awaitable[Optional[discord.Message]]]] = None,
     on_finalize_callback: Optional[Callable[[str, str, bool, int, float, str, Optional[discord.Message], Optional[list[dict]]], Awaitable[None]]] = None,
@@ -202,12 +209,13 @@ async def run_managed_request(
     # every send is a plain one into the channel.
     is_self = isinstance(target, ChannelTarget)
     channel_id = target.channel_id if is_interaction else target.channel.id
-    if is_interaction:
-        requester_id, requester_name = target.user.id, target.user.display_name
-    elif is_self:
-        requester_id, requester_name = target.requester_id, target.requester_name
-    else:
-        requester_id, requester_name = target.author.id, target.author.display_name
+    if requester_id is None:
+        if is_interaction:
+            requester_id, requester_name = target.user.id, target.user.display_name
+        elif is_self:
+            requester_id, requester_name = target.requester_id, target.requester_name
+        else:
+            requester_id, requester_name = target.author.id, target.author.display_name
     bot_name = bot.user.display_name if bot.user else DEFAULT_ATTRIBUTION
     channel = target.channel
 
