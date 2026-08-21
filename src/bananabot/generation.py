@@ -213,10 +213,14 @@ async def run_managed_request(
 
     # Refused before anything else — the queue, a tool's start_collecting,
     # even resolve_model's own round trip — so a locked-down bot costs a
-    # locked requester nothing but one ephemeral/DM line.
+    # locked requester nothing but one ephemeral/DM line. The admin is the
+    # one person who can still get through: they're the only one who can
+    # lift the lock again, so a lockdown that also shut them out would need
+    # a restart to undo.
     from bananabot.lockdown_state import is_locked
+    from bananabot.permissions import is_admin
 
-    if is_locked():
+    if is_locked() and not is_admin(requester_id):
         lockdown_msg = "🔒 The bot is locked down by an admin. Try again later."
         if is_interaction:
             await target.followup.send(lockdown_msg, ephemeral=True)
