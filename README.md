@@ -105,15 +105,18 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 | `EMBEDDING_HOST` | | (inference host) | Where to fetch embeddings, when the chat backend serves none (Unsloth, Anthropic) |
 | `EMBEDDING_SCHEME` / `EMBEDDING_API_KEY` / `EMBEDDING_ENGINE` | | (inference values) | Overrides for the embeddings endpoint |
 | `RAG_DB_PATH` | | `data/rag/knowledge.db` | Local sqlite-vec knowledge store path |
-| `CONTEXT_LENGTH` | | `32768` | Context length used when a model is loaded, and the budget `context.py` fits each request into. Must match what the backend actually serves — claiming more is how a request goes out oversized and the backend accepts it, generates nothing, and never answers |
 | `IMAGE_HOST` / `IMAGE_SCHEME` / `IMAGE_API_KEY` / `IMAGE_ENGINE` | | (inference values) | Where `generate_image` draws, when it isn't the chat server |
-| `STREAM_IDLE_TIMEOUT_SECONDS` | | `60` | Give up if a generation produces no output for this long (no cap on total time) |
-| `TOOL_TIMEOUT_SECONDS` | | `30` | Per tool call — nothing else bounds tool execution |
-| `MAX_PARALLEL_REQUESTS` | | `1` | Max parallel requests globally before queuing |
-| `RATE_LIMIT_REQUESTS` / `RATE_LIMIT_WINDOW_SECONDS` | | `5` / `60` | Per-user sliding-window rate limit |
-| `SQUEEZE_CODE_CHARS` | | `1500` | Anti-spam for `/ask`/`@mention`/DM replies — a code block over this many chars collapses to a one-line summary while streaming, and becomes a file attachment at finalize. Paragraphs are never squeezed |
-| `SCROLLBACK_BLOB_MESSAGES` | | `0` | How many of the newest history messages get their attachments read in full. `0` names them and reads none, which is what keeps a ping from costing a download and an OCR pass per file in the window |
+| `MAX_PARALLEL_REQUESTS` | | `1` | Max parallel requests globally before queuing. Restart-only: the request queue builds its semaphore from this once at startup |
+| `MAX_ATTACHMENT_BYTES` | | `8388608` | Largest attachment downloaded at all; bigger is refused unfetched |
+| `MUSIC_MANIFEST_URL` | | `http://localhost/audio/manifest.json` | JSON manifest of tracks `play_music` can attach |
 | `LOG_LEVEL` | | `INFO` | `DEBUG`/`INFO`/`WARNING`/`ERROR` |
+
+Everything else — context length, generation/tool timeouts, rate limiting,
+scrollback and code-squeeze sizes, random-pop-in odds, footer/banter/lockdown,
+tool families, MCP servers — starts from a sane default baked into the code
+and is edited live from `/admin panel` (persisted to
+`data/runtime_settings.json` and friends) rather than `.env`. See
+`runtime_settings.py` for the full list, current values and valid ranges.
 
 Chat context, tool calling and the thinking trace are per-request rather than
 configured here — see the `/ask` parameters (`context`, `tools`, `thinking`,
