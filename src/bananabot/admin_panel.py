@@ -39,7 +39,7 @@ def _build_container() -> discord.ui.Container:
     from bananabot.mcp_client import list_mcp_servers
 
     container = discord.ui.Container(accent_colour=ACCENT_COLOUR)
-    container.add_item(discord.ui.TextDisplay("## 🍌 Admin Panel"))
+    container.add_item(discord.ui.TextDisplay("## 🍌 BananaBot — Admin Panel"))
     container.add_item(discord.ui.Separator())
 
     container.add_item(
