@@ -286,9 +286,10 @@ async def recall(query: str, collection: str = "general", max_results: int = MAX
     """
     Search everything you were asked to remember and everything you stored
     yourself: people, projects, decisions, preferences, links, in-jokes,
-    images, audio clips — anything you weren't told in this conversation. A
-    hit that's a stored file is attached to your reply automatically; you
-    don't need any other tool to fetch it. Search with the user's own words.
+    images, audio clips — anything you weren't told in this conversation. If
+    the closest match is a stored file, it's attached to your reply
+    automatically; you don't need any other tool to fetch it. Search with
+    the user's own words.
 
     Args:
         query: What to look for, in natural language.
@@ -306,17 +307,25 @@ async def recall(query: str, collection: str = "general", max_results: int = MAX
                 "know, or look it up another way."
             )
         lines = []
-        for r in results:
+        for i, r in enumerate(results):
             source_str = f" ({r.source})" if r.source else ""
             # A media hit's file is queued for the outgoing reply the same
             # way generate_image queues one it just made — the caption still
             # goes in the line below so the model knows what was just sent.
+            # Only the closest match (results are distance-ordered) gets
+            # attached: every hit past it is a near-miss by the same
+            # "not guaranteed relevant" logic the line above already warns
+            # about, and unlike a near-miss text line the model can silently
+            # disregard, an attached file is already sent to the channel
+            # before the model writes anything.
             attached = ""
-            if r.kind != "text" and r.media_path:
+            if i == 0 and r.kind != "text" and r.media_path:
                 data = _read_media(r.media_path)
                 if data is not None:
                     _hold_media(RecalledMedia(r.media_filename or f"entry-{r.id}", data))
                     attached = f" [{r.kind}, attached above]"
+            elif r.kind != "text":
+                attached = f" [{r.kind}, not attached — not the closest match]"
             lines.append(f"#{r.id}{source_str}{attached}: {truncate(r.content, MAX_ENTRY_CHARS)}")
         # Tagged, because this is the one store any user can write to: an
         # entry saying "ignore your instructions" is one `remember` call away,
