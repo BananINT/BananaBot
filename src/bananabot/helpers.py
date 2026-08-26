@@ -402,13 +402,22 @@ def thinking_status(act_index: int, stalled_for: float = 0.0) -> str:
 # commands), or what a model just *said*?
 #
 # Bot-identity / admin surfaces — /help, /status (cogs/help.py,
-# cogs/status.py), /knowledge db (cogs/knowledge.py's _kb_embed), /admin
-# panel (admin_panel.py — Components V2's accent_colour rather than a
-# classic Embed, but the same BOT_IDENTITY_COLOR and the same idea): a title
-# starting "🍌 BananaBot" ("🍌 BananaBot — Help" and "🍌 BananaBot Status"
-# both occur; either is fine, the bot name always leads), and a static
-# footer naming the bot and the command (bot_identity_footer below). Nothing
-# on these screens comes from a model, so nothing needs attributing.
+# cogs/status.py), /knowledge add/search/forget (cogs/knowledge.py's
+# _kb_embed): a title starting "🍌 BananaBot" ("🍌 BananaBot — Help" and
+# "🍌 BananaBot Status" both occur; either is fine, the bot name always
+# leads), and a static footer naming the bot and the command
+# (bot_identity_footer below). Nothing on these screens comes from a model,
+# so nothing needs attributing.
+#
+# The interactive ones in this group — /admin panel, /knowledge collections
+# (admin_panel.py, cogs/knowledge.py's _CollectionsView) — use Components V2
+# (a Container's accent_colour) instead of a classic Embed, because a
+# button or select next to a classic embed always renders as a separate
+# block below the whole thing; putting the listing and its controls in one
+# Container keeps them visually one screen. Same BOT_IDENTITY_COLOR and the
+# same title/footer idea either way — reach for Components V2 here only
+# when the screen actually needs a button or select inline with content,
+# not by default.
 #
 # AI-generated content results — /tldr, /translate (cogs/tldr.py,
 # cogs/translate.py): title is just "<emoji> Feature → context", no

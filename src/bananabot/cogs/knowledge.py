@@ -76,11 +76,46 @@ class _ConfirmDeleteView(discord.ui.View):
         await interaction.response.defer()
 
 
-class _CollectionsView(discord.ui.View):
-    """The collections panel: a list embed plus a create button and a
-    delete-select, rebuilt fresh after every action so it can't drift from
-    what a second open panel changed underneath it — same idea as
-    /admin panel's AdminPanelView."""
+def _build_collections_container(collections: list[dict], stale_warning: str | None) -> discord.ui.Container:
+    container = discord.ui.Container(accent_colour=discord.Colour(BOT_IDENTITY_COLOR))
+    container.add_item(discord.ui.TextDisplay(f"## {KB_TITLE}"))
+    container.add_item(discord.ui.Separator())
+
+    if not collections:
+        container.add_item(discord.ui.TextDisplay("No collections yet."))
+    else:
+        lines = []
+        for c in collections:
+            line = f"📚 **{c['name']}** — {c['count']} entr{'y' if c['count'] == 1 else 'ies'}"
+            if c["description"]:
+                line += f"\n{c['description']}"
+            lines.append(line)
+        container.add_item(discord.ui.TextDisplay("\n\n".join(lines)))
+
+    if stale_warning:
+        container.add_item(discord.ui.Separator())
+        container.add_item(discord.ui.TextDisplay(stale_warning))
+
+    container.add_item(discord.ui.Separator())
+    container.add_item(discord.ui.ActionRow(_CreateCollectionButton()))
+
+    deletable = [c for c in collections if c["name"] != "general"]
+    if deletable:
+        container.add_item(discord.ui.ActionRow(_DeleteCollectionSelect(deletable)))
+
+    container.add_item(
+        discord.ui.TextDisplay(f"-# {bot_identity_footer('knowledge')} · times out after 5 idle minutes")
+    )
+    return container
+
+
+class _CollectionsView(discord.ui.LayoutView):
+    """The collections panel: listing, create button and delete-select all
+    in one Container (Components V2 — see helpers.py's "Embed conventions"
+    section) rather than an embed with the button/select rendered as a
+    separate block below it. Rebuilt fresh after every action so it can't
+    drift from what a second open panel changed underneath it — same idea
+    as /admin panel's AdminPanelView."""
 
     def __init__(self, admin_id: int):
         super().__init__(timeout=300.0)
@@ -94,40 +129,34 @@ class _CollectionsView(discord.ui.View):
         return True
 
     async def on_timeout(self) -> None:
-        for item in self.children:
-            item.disabled = True
+        for item in self.walk_children():
+            if hasattr(item, "disabled"):
+                item.disabled = True
         if self.message is not None:
             try:
                 await self.message.edit(view=self)
             except discord.HTTPException:
                 pass
 
-    async def build(self) -> discord.Embed:
+    async def build(self) -> None:
         collections = await list_collections()
+        status = embedding_status()
+        stale_warning = None
+        if status.get("exists") and status.get("stale_chunks"):
+            stale_warning = (
+                f"⚠️ **{status['stale_chunks']}** entries were embedded with a different model "
+                f"than the current `{status['current_model']}` and won't match new queries well."
+            )
+
         self.clear_items()
-
-        deletable = [c for c in collections if c["name"] != "general"]
-        if deletable:
-            self.add_item(_DeleteCollectionSelect(deletable))
-        self.add_item(_CreateCollectionButton())
-
-        if not collections:
-            return _kb_embed("No collections yet.")
-
-        embed = _kb_embed()
-        for c in collections:
-            value = f"{c['count']} entr{'y' if c['count'] == 1 else 'ies'}"
-            if c["description"]:
-                value += f"\n{c['description']}"
-            embed.add_field(name=f"📚 {c['name']}", value=value, inline=True)
-        return embed
+        self.add_item(_build_collections_container(collections, stale_warning))
 
     async def refresh(self, interaction: discord.Interaction) -> None:
-        embed = await self.build()
+        await self.build()
         if interaction.response.is_done():
-            await interaction.edit_original_response(embed=embed, view=self)
+            await interaction.edit_original_response(view=self)
         else:
-            await interaction.response.edit_message(embed=embed, view=self)
+            await interaction.response.edit_message(view=self)
 
     async def refresh_message(self) -> None:
         """Redraw the panel from outside any of its own interactions — used
@@ -135,9 +164,9 @@ class _CollectionsView(discord.ui.View):
         different interaction than the one the panel was sent on."""
         if self.message is None:
             return
-        embed = await self.build()
+        await self.build()
         try:
-            await self.message.edit(embed=embed, view=self)
+            await self.message.edit(view=self)
         except discord.HTTPException:
             pass
 
@@ -337,29 +366,6 @@ class KnowledgeCog(commands.Cog):
                 ephemeral=True,
             )
 
-    @knowledge.command(name="stats", description="[Admin] Show knowledge base status")
-    async def stats(self, interaction: discord.Interaction) -> None:
-        if await deny_non_admin(interaction):
-            return
-        await interaction.response.defer(ephemeral=True)
-        status = embedding_status()
-        if not status.get("exists"):
-            await interaction.followup.send("Knowledge base is empty — nothing stored yet.", ephemeral=True)
-            return
-
-        lines = [
-            f"**Total entries:** {status['total_chunks']}",
-            f"**Collections:** {status['total_collections']}",
-            f"**Embedding model:** `{status['stored_model']}`",
-            f"**Endpoint:** `{status['endpoint']}`",
-        ]
-        if status["stale_chunks"]:
-            lines.append(
-                f"⚠️ **{status['stale_chunks']}** entries were embedded with a different model "
-                f"than the current `{status['current_model']}` and won't match new queries well."
-            )
-        await interaction.followup.send("\n".join(lines), ephemeral=True)
-
     # ── Collections ──────────────────────────────────────────────────────
     #
     # One interactive panel instead of three separate create/delete/list
@@ -373,8 +379,8 @@ class KnowledgeCog(commands.Cog):
         if await deny_non_admin(interaction):
             return
         view = _CollectionsView(interaction.user.id)
-        embed = await view.build()
-        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+        await view.build()
+        await interaction.response.send_message(view=view, ephemeral=True)
         view.message = await interaction.original_response()
 
     async def _collection_autocomplete(

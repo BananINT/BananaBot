@@ -12,7 +12,7 @@ pick one via `INFERENCE_ENGINE`.
 | `/ask` | Ask anything. Streams partial responses live, paginating into new messages as a reply grows. Large code blocks collapse to a one-line summary while streaming (and become a file attachment once the reply finishes) to avoid dumping walls of code into the channel — plain text is never touched. Dynamic model choice from loaded models. Tool-calling (built-in tools + MCP) when enabled. |
 | `/tldr` | Summarize last N channel messages into a structured embed (summary / action items / key decisions). |
 | `/translate` | Translate text to any language. Streaming embed. |
-| `/knowledge add/search/forget/stats` | Long-term RAG knowledge base (sqlite-vec), searchable by the bot's tools and by admins directly. The bot can store, recall and delete entries itself (`remember` / `recall` / `forget`); every deletion snapshots what it removed and who asked into an audit log, so nothing is really destroyed. |
+| `/knowledge add/search/forget/collections` | Long-term RAG knowledge base (sqlite-vec), searchable by the bot's tools and by admins directly. The bot can store, recall and delete entries itself (`remember` / `recall` / `forget`); every deletion snapshots what it removed and who asked into an audit log, so nothing is really destroyed. `collections` is an interactive panel for creating/deleting/listing collections, with a delete confirmation. |
 | `/status` | Model availability, loaded/available model lists, vision capability, and every model slot the backend has. |
 | `/admin load/unload` | Admin-only: fill or empty a model slot at runtime. `slot:chat` (default) is the LLM, `slot:image` the text-to-image checkpoint. Nothing is loaded on startup; the first request that needs a slot fills it with whatever the backend lists first. |
 | `/admin panel` | Admin-only: interactive settings panel — footer/banter/lockdown toggles, tool family and MCP server multi-selects, and modals for the numeric knobs (timeouts, rate limits, context length, banter odds, …). Replaces typing exact family/server names into commands. |
@@ -175,7 +175,7 @@ src/bananabot/
     ├── ask.py            # /ask + @mention + DM
     ├── tldr.py           # /tldr
     ├── translate.py      # /translate
-    ├── knowledge.py       # /knowledge add/search/forget/stats
+    ├── knowledge.py       # /knowledge add/search/forget/collections
     ├── reminders.py       # /reminders + the clock that delivers due reminders
     ├── status.py          # /status
     ├── admin.py           # /admin load/unload
