@@ -145,33 +145,6 @@ class AdminCog(commands.Cog):
         name="mcp", description="[Admin] Enable or disable MCP servers", parent=admin
     )
 
-    @mcp.command(name="list", description="[Admin] Show MCP servers and their status")
-    async def mcp_list(self, interaction: discord.Interaction) -> None:
-        if not is_admin(interaction.user.id):
-            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
-            return
-
-        from bananabot.mcp_client import list_mcp_servers
-
-        servers = list_mcp_servers()
-        if not servers:
-            await interaction.response.send_message(
-                "No MCP servers are configured (see `mcp_servers.json`).", ephemeral=True
-            )
-            return
-
-        lines = [
-            f"{'✅' if s.enabled else '🚫'} `{s.name}`{' 🔒' if s.admin_only else ''} — "
-            f"{s.tool_count} tool{'s' if s.tool_count != 1 else ''}"
-            for s in servers
-        ]
-        lines.append("")
-        lines.append(
-            "🔒 = admin-only: users can't change it with `/ask mcp:`. "
-            "The rest are defaults users may override per request."
-        )
-        await interaction.response.send_message("\n".join(lines), ephemeral=True)
-
     @mcp.command(name="set", description="[Admin] Enable or disable an MCP server by default")
     @app_commands.describe(server="Server name, or 'all'", state="on or off")
     async def mcp_set(
@@ -239,22 +212,6 @@ class AdminCog(commands.Cog):
     tools_group = app_commands.Group(
         name="tools", description="[Admin] Enable or disable tool families", parent=admin
     )
-
-    @tools_group.command(name="list", description="[Admin] Show tool families and their status")
-    async def tools_list(self, interaction: discord.Interaction) -> None:
-        if not is_admin(interaction.user.id):
-            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
-            return
-
-        from bananabot.tools import TOOL_FAMILIES
-        from bananabot.tools.families import list_families
-
-        lines = [
-            f"{'✅' if f.enabled else '🚫'} `{f.name}` — "
-            f"{f.tool_count} tool{'s' if f.tool_count != 1 else ''}"
-            for f in list_families(TOOL_FAMILIES)
-        ]
-        await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
     @tools_group.command(name="set", description="[Admin] Enable or disable a tool family")
     @app_commands.describe(family="Family name, or 'all'", state="on or off")
@@ -347,14 +304,21 @@ class AdminCog(commands.Cog):
         ]
 
         servers = list_mcp_servers()
+        lines.append("")
+        lines.append("**MCP servers:**")
         if servers:
-            lines.append("")
-            lines.append("**MCP servers:**")
             lines += [
                 f"{'✅' if s.enabled else '🚫'} `{s.name}`{' 🔒' if s.admin_only else ''} — "
                 f"{s.tool_count} tool{'s' if s.tool_count != 1 else ''}"
                 for s in servers
             ]
+            if any(s.admin_only for s in servers):
+                lines.append(
+                    "🔒 = admin-only: users can't change it with `/ask mcp:`. "
+                    "The rest are defaults users may override per request."
+                )
+        else:
+            lines.append("(none configured — see `mcp_servers.json`)")
 
         await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
