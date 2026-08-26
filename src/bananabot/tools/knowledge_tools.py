@@ -199,8 +199,8 @@ async def remember(
 
     Args:
         content: What to store, or a caption for attachment_name.
-        collection: Which knowledge database to store it in. Defaults to
-            "general" — call list_knowledge_dbs if a more specific one might fit.
+        collection: Which collection to store it in. Defaults to "general" —
+            call list_knowledge_collections if a more specific one might fit.
         attachment_name: Exact filename from an <IMAGE name> or <FILE name>
             tag, to store that file alongside the caption. Omit for text only.
         unprompted: True when storing this was your own idea, False when
@@ -293,8 +293,8 @@ async def recall(query: str, collection: str = "general", max_results: int = MAX
 
     Args:
         query: What to look for, in natural language.
-        collection: Which knowledge database to search. Defaults to
-            "general" — call list_knowledge_dbs if a more specific one might fit.
+        collection: Which collection to search. Defaults to "general" — call
+            list_knowledge_collections if a more specific one might fit.
         max_results: How many entries to return. Defaults to 3; -1 returns
             every entry in the store.
     """
@@ -341,19 +341,19 @@ async def recall(query: str, collection: str = "general", max_results: int = MAX
         return f"Error searching the store: {e}"
 
 
-async def list_knowledge_dbs() -> str:
+async def list_knowledge_collections() -> str:
     """
-    List every knowledge database you can remember to or recall from, with
-    what each one is for and how many entries it holds. Check this before
-    guessing at a collection name.
+    List every collection you can remember to or recall from, with what each
+    one is for and how many entries it holds. Check this before guessing at
+    a collection name.
     """
     try:
         collections = await list_collections()
     except Exception as e:
-        return f"Error listing knowledge databases: {e}"
+        return f"Error listing collections: {e}"
 
     lines = [
         f"'{c['name']}' ({c['count']} entries)" + (f" — {c['description']}" if c["description"] else "")
         for c in collections
     ]
-    return "Available knowledge databases:\n" + "\n".join(lines)
+    return "Available collections:\n" + "\n".join(lines)

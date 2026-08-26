@@ -11,14 +11,14 @@ from .web_tools import web_search, fetch_webpage
 from .funny_tools import FUNNY_TOOLS
 from .image_tools import attach_image, generate_image
 from .music_tools import list_music_tracks, play_music
-from .knowledge_tools import edit, forget, list_knowledge_dbs, recall, remember
+from .knowledge_tools import edit, forget, list_knowledge_collections, recall, remember
 from .history_tools import reload_image
 from .search_tools import find_member, search_messages
 from .families import enabled_tools
 from bananabot.mcp_client import get_mcp_tools
 
-# Every built-in tool, grouped into the families /admin panel toggles
-# toggles by name (families.py). Order matters more than it looks within and
+# Every built-in tool, grouped into the families /admin panel toggles by
+# name (families.py). Order matters more than it looks within and
 # across groups: it's the order the schemas reach the model, and a model
 # that isn't reasoning about the choice tends to take the first one that
 # plausibly fits. Knowledge goes first because it's the family that gets
@@ -26,9 +26,9 @@ from bananabot.mcp_client import get_mcp_tools
 # wrongly.
 TOOL_FAMILIES: dict[str, list[Callable]] = {
     "knowledge": [
-        # Which databases exist comes before searching or storing in one,
+        # Which collections exist comes before searching or storing in one,
         # since both of those now take a collection name to guess at.
-        list_knowledge_dbs,
+        list_knowledge_collections,
         recall,
         remember,
         # After the two they depend on: correcting or forgetting an entry is

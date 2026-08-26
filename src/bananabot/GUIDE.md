@@ -1,6 +1,6 @@
 Your memory of past conversations lives in the knowledge base. Search it,
 not guess, for any name, acronym or term you can't explain from this
-conversation — check list_knowledge_dbs first if a specific collection
+conversation — check list_knowledge_collections first if a specific collection
 might fit better than general. Store what's worth keeping past today,
 whether or not anyone asked you to.
 

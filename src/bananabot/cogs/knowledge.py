@@ -76,6 +76,152 @@ class _ConfirmDeleteView(discord.ui.View):
         await interaction.response.defer()
 
 
+class _CollectionsView(discord.ui.View):
+    """The collections panel: a list embed plus a create button and a
+    delete-select, rebuilt fresh after every action so it can't drift from
+    what a second open panel changed underneath it — same idea as
+    /admin panel's AdminPanelView."""
+
+    def __init__(self, admin_id: int):
+        super().__init__(timeout=300.0)
+        self.admin_id = admin_id
+        self.message: discord.Message | discord.InteractionMessage | None = None
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.admin_id:
+            await interaction.response.send_message("🚫 This panel isn't yours.", ephemeral=True)
+            return False
+        return True
+
+    async def on_timeout(self) -> None:
+        for item in self.children:
+            item.disabled = True
+        if self.message is not None:
+            try:
+                await self.message.edit(view=self)
+            except discord.HTTPException:
+                pass
+
+    async def build(self) -> discord.Embed:
+        collections = await list_collections()
+        self.clear_items()
+
+        deletable = [c for c in collections if c["name"] != "general"]
+        if deletable:
+            self.add_item(_DeleteCollectionSelect(deletable))
+        self.add_item(_CreateCollectionButton())
+
+        if not collections:
+            return _kb_embed("No collections yet.")
+
+        embed = _kb_embed()
+        for c in collections:
+            value = f"{c['count']} entr{'y' if c['count'] == 1 else 'ies'}"
+            if c["description"]:
+                value += f"\n{c['description']}"
+            embed.add_field(name=f"📚 {c['name']}", value=value, inline=True)
+        return embed
+
+    async def refresh(self, interaction: discord.Interaction) -> None:
+        embed = await self.build()
+        if interaction.response.is_done():
+            await interaction.edit_original_response(embed=embed, view=self)
+        else:
+            await interaction.response.edit_message(embed=embed, view=self)
+
+    async def refresh_message(self) -> None:
+        """Redraw the panel from outside any of its own interactions — used
+        after a delete's confirmation followup, which responds on a
+        different interaction than the one the panel was sent on."""
+        if self.message is None:
+            return
+        embed = await self.build()
+        try:
+            await self.message.edit(embed=embed, view=self)
+        except discord.HTTPException:
+            pass
+
+
+class _CreateCollectionButton(discord.ui.Button):
+    def __init__(self):
+        super().__init__(label="Create collection", style=discord.ButtonStyle.success)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(_CreateCollectionModal(self.view))  # type: ignore[arg-type]
+
+
+class _CreateCollectionModal(discord.ui.Modal, title="Create a collection"):
+    name = discord.ui.TextInput(label="Name", max_length=64)
+    description = discord.ui.TextInput(
+        label="Description (optional)", required=False, max_length=200
+    )
+
+    def __init__(self, panel_view: _CollectionsView):
+        super().__init__()
+        self.panel_view = panel_view
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        created = await create_collection(
+            self.name.value.strip(),
+            description=self.description.value.strip() or None,
+            actor=str(interaction.user),
+        )
+        if not created:
+            await interaction.response.send_message(
+                f"⚠️ Collection `{self.name.value}` already exists.", ephemeral=True
+            )
+            return
+        await self.panel_view.refresh(interaction)
+
+
+class _DeleteCollectionSelect(discord.ui.Select):
+    def __init__(self, deletable: list[dict]):
+        super().__init__(
+            placeholder="Delete a collection…",
+            min_values=1,
+            max_values=1,
+            options=[
+                discord.SelectOption(
+                    label=c["name"],
+                    description=f"{c['count']} entr{'y' if c['count'] == 1 else 'ies'}",
+                )
+                for c in deletable
+            ],
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        name = self.values[0]
+        panel_view: _CollectionsView = self.view  # type: ignore[assignment]
+
+        match = next((c for c in await list_collections() if c["name"] == name), None)
+        count = match["count"] if match else 0
+
+        confirm_view = _ConfirmDeleteView(interaction.user.id)
+        await interaction.response.send_message(
+            embed=_kb_embed(
+                f"Delete collection `{name}` and its **{count}** "
+                f"entr{'y' if count == 1 else 'ies'}? Every entry is snapshotted "
+                "to the audit log first, but this can't be undone from here."
+            ),
+            view=confirm_view,
+            ephemeral=True,
+        )
+        await confirm_view.wait()
+
+        if confirm_view.confirmed is None:
+            result = _kb_embed(f"⌛ Confirmation timed out — `{name}` was not deleted.")
+        elif not confirm_view.confirmed:
+            result = _kb_embed(f"❎ Cancelled — `{name}` was not deleted.")
+        else:
+            removed = await delete_collection(name, actor=str(interaction.user))
+            result = _kb_embed(
+                f"🗑️ Deleted collection `{name}` and {removed} entr{'y' if removed == 1 else 'ies'}."
+            )
+
+        await interaction.edit_original_response(embed=result, view=None)
+        await panel_view.refresh_message()
+
+
 class KnowledgeCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
@@ -85,7 +231,7 @@ class KnowledgeCog(commands.Cog):
     @knowledge.command(name="add", description="[Admin] Store an entry in the knowledge base")
     @app_commands.describe(
         content="The text to remember, or a caption when attaching a file",
-        collection="Which knowledge database (default: general)",
+        collection="Which collection (default: general)",
         file="Optional image, audio clip, or other file to store alongside the caption",
     )
     async def add(
@@ -138,7 +284,7 @@ class KnowledgeCog(commands.Cog):
     @app_commands.describe(
         query="What to search for",
         limit="Max results (default 5, -1 for every entry)",
-        collection="Which knowledge database (default: general)",
+        collection="Which collection (default: general)",
     )
     async def search(
         self, interaction: discord.Interaction, query: str, limit: int = 5, collection: str = "general"
@@ -215,94 +361,21 @@ class KnowledgeCog(commands.Cog):
         await interaction.followup.send("\n".join(lines), ephemeral=True)
 
     # ── Collections ──────────────────────────────────────────────────────
+    #
+    # One interactive panel instead of three separate create/delete/list
+    # commands — the same reasoning as /admin panel: remembering exact
+    # collection name strings to type into a command is worse than picking
+    # one off a list, and a create/delete surface that isn't also showing
+    # the current list drifts out of sync with what an admin actually sees.
 
-    db = app_commands.Group(name="db", description="Manage knowledge collections", parent=knowledge)
-
-    @db.command(name="create", description="[Admin] Create a new knowledge collection")
-    @app_commands.describe(name="Collection name", description="What this collection is for")
-    async def db_create(
-        self, interaction: discord.Interaction, name: str, description: str | None = None
-    ) -> None:
+    @knowledge.command(name="collections", description="[Admin] Manage knowledge collections")
+    async def collections_panel(self, interaction: discord.Interaction) -> None:
         if await deny_non_admin(interaction):
             return
-        await interaction.response.defer(ephemeral=True)
-        created = await create_collection(name, description=description, actor=str(interaction.user))
-        if not created:
-            embed = _kb_embed(f"⚠️ Collection `{name}` already exists.")
-        else:
-            embed = _kb_embed(f"✅ Created collection `{name}`.")
-            if description:
-                embed.add_field(name=name, value=description, inline=False)
-        await interaction.followup.send(embed=embed, ephemeral=True)
-
-    @db.command(name="delete", description="[Admin] Delete a knowledge collection and everything in it")
-    @app_commands.describe(name="Collection name")
-    async def db_delete(self, interaction: discord.Interaction, name: str) -> None:
-        if await deny_non_admin(interaction):
-            return
-
-        if name == "general":
-            await interaction.response.send_message(
-                embed=_kb_embed("⚠️ The `general` collection can't be deleted."), ephemeral=True
-            )
-            return
-
-        match = next((c for c in await list_collections() if c["name"] == name), None)
-        if match is None:
-            await interaction.response.send_message(
-                embed=_kb_embed(f"⚠️ No collection `{name}` found."), ephemeral=True
-            )
-            return
-
-        count = match["count"]
-        view = _ConfirmDeleteView(interaction.user.id)
-        await interaction.response.send_message(
-            embed=_kb_embed(
-                f"Delete collection `{name}` and its **{count}** "
-                f"entr{'y' if count == 1 else 'ies'}? Every entry is snapshotted "
-                "to the audit log first, but this can't be undone from here."
-            ),
-            view=view,
-            ephemeral=True,
-        )
-        await view.wait()
-
-        if view.confirmed is None:
-            await interaction.edit_original_response(
-                embed=_kb_embed(f"⌛ Confirmation timed out — `{name}` was not deleted."), view=None
-            )
-            return
-        if not view.confirmed:
-            await interaction.edit_original_response(
-                embed=_kb_embed(f"❎ Cancelled — `{name}` was not deleted."), view=None
-            )
-            return
-
-        removed = await delete_collection(name, actor=str(interaction.user))
-        await interaction.edit_original_response(
-            embed=_kb_embed(
-                f"🗑️ Deleted collection `{name}` and "
-                f"{removed} entr{'y' if removed == 1 else 'ies'}."
-            ),
-            view=None,
-        )
-
-    @db.command(name="list", description="[Admin] List knowledge collections")
-    async def db_list(self, interaction: discord.Interaction) -> None:
-        if await deny_non_admin(interaction):
-            return
-        await interaction.response.defer(ephemeral=True)
-        collections = await list_collections()
-        if not collections:
-            embed = _kb_embed("No collections yet.")
-        else:
-            embed = _kb_embed()
-            for c in collections:
-                value = f"{c['count']} entr{'y' if c['count'] == 1 else 'ies'}"
-                if c["description"]:
-                    value += f"\n{c['description']}"
-                embed.add_field(name=f"📚 {c['name']}", value=value, inline=True)
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        view = _CollectionsView(interaction.user.id)
+        embed = await view.build()
+        await interaction.response.send_message(embed=embed, view=view, ephemeral=True)
+        view.message = await interaction.original_response()
 
     async def _collection_autocomplete(
         self, interaction: discord.Interaction, current: str
@@ -316,7 +389,6 @@ class KnowledgeCog(commands.Cog):
 
     add.autocomplete("collection")(_collection_autocomplete)
     search.autocomplete("collection")(_collection_autocomplete)
-    db_delete.autocomplete("name")(_collection_autocomplete)
 
 
 async def setup(bot: commands.Bot) -> None:
