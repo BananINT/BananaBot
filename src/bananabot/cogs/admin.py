@@ -12,6 +12,8 @@ that can't draw simply doesn't offer one.
 """
 from __future__ import annotations
 
+from typing import Literal
+
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -170,15 +172,12 @@ class AdminCog(commands.Cog):
         )
         await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
-    @mcp.command(name="enable", description="[Admin] Enable an MCP server by default")
-    @app_commands.describe(server="Server name, or 'all'")
-    async def mcp_enable(self, interaction: discord.Interaction, server: str) -> None:
-        await self._set_mcp(interaction, server, True)
-
-    @mcp.command(name="disable", description="[Admin] Disable an MCP server by default")
-    @app_commands.describe(server="Server name, or 'all'")
-    async def mcp_disable(self, interaction: discord.Interaction, server: str) -> None:
-        await self._set_mcp(interaction, server, False)
+    @mcp.command(name="set", description="[Admin] Enable or disable an MCP server by default")
+    @app_commands.describe(server="Server name, or 'all'", state="on or off")
+    async def mcp_set(
+        self, interaction: discord.Interaction, server: str, state: Literal["on", "off"]
+    ) -> None:
+        await self._set_mcp(interaction, server, state == "on")
 
     async def _set_mcp(
         self, interaction: discord.Interaction, server: str, enabled: bool
@@ -213,8 +212,7 @@ class AdminCog(commands.Cog):
             ephemeral=True,
         )
 
-    @mcp_enable.autocomplete("server")
-    @mcp_disable.autocomplete("server")
+    @mcp_set.autocomplete("server")
     async def mcp_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
@@ -258,15 +256,12 @@ class AdminCog(commands.Cog):
         ]
         await interaction.response.send_message("\n".join(lines), ephemeral=True)
 
-    @tools_group.command(name="enable", description="[Admin] Enable a tool family")
-    @app_commands.describe(family="Family name, or 'all'")
-    async def tools_enable(self, interaction: discord.Interaction, family: str) -> None:
-        await self._set_family(interaction, family, True)
-
-    @tools_group.command(name="disable", description="[Admin] Disable a tool family")
-    @app_commands.describe(family="Family name, or 'all'")
-    async def tools_disable(self, interaction: discord.Interaction, family: str) -> None:
-        await self._set_family(interaction, family, False)
+    @tools_group.command(name="set", description="[Admin] Enable or disable a tool family")
+    @app_commands.describe(family="Family name, or 'all'", state="on or off")
+    async def tools_set(
+        self, interaction: discord.Interaction, family: str, state: Literal["on", "off"]
+    ) -> None:
+        await self._set_family(interaction, family, state == "on")
 
     async def _set_family(
         self, interaction: discord.Interaction, family: str, enabled: bool
@@ -301,8 +296,7 @@ class AdminCog(commands.Cog):
             ephemeral=True,
         )
 
-    @tools_enable.autocomplete("family")
-    @tools_disable.autocomplete("family")
+    @tools_set.autocomplete("family")
     async def tools_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
@@ -317,127 +311,102 @@ class AdminCog(commands.Cog):
             if current.lower() in o.lower()
         ][:25]
 
-    # ── Attribution footer ────────────────────────────────────────────────
+    # ── Bot-wide toggles ─────────────────────────────────────────────────
     #
-    # The small "-# 💬 model • tokens • …" line appended under every reply.
-    # Bot-wide and persisted like the toggles above, not per-request: it's
-    # the admin's call whether the deployment shows that line at all.
+    # Footer (the "-# 💬 model • tokens • …" line under every reply), banter
+    # (unprompted pop-ins, cogs/banter.py) and lockdown (the kill switch)
+    # used to each be their own status/enable/disable command triplet — nine
+    # commands doing the same three things to three different flags. One
+    # status overview and one setter instead; lockdown's enable still walks
+    # active_ops for its cancel side effect (the same thing /ftg does to a
+    # single operation), it just does it inside the shared handler now.
 
-    footer_group = app_commands.Group(
-        name="footer", description="[Admin] Enable or disable the attribution footer", parent=admin
-    )
-
-    @footer_group.command(name="status", description="[Admin] Show whether the attribution footer is on")
-    async def footer_status(self, interaction: discord.Interaction) -> None:
+    @admin.command(name="status", description="[Admin] Show footer, banter, lockdown, tools and MCP state")
+    async def status(self, interaction: discord.Interaction) -> None:
         if not is_admin(interaction.user.id):
             await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
             return
 
         from bananabot.footer_state import is_footer_enabled
-
-        state = "✅ enabled" if is_footer_enabled() else "🚫 disabled"
-        await interaction.response.send_message(f"Attribution footer: {state}.", ephemeral=True)
-
-    @footer_group.command(name="enable", description="[Admin] Show the attribution footer on replies")
-    async def footer_enable(self, interaction: discord.Interaction) -> None:
-        await self._set_footer(interaction, True)
-
-    @footer_group.command(name="disable", description="[Admin] Hide the attribution footer on replies")
-    async def footer_disable(self, interaction: discord.Interaction) -> None:
-        await self._set_footer(interaction, False)
-
-    async def _set_footer(self, interaction: discord.Interaction, enabled: bool) -> None:
-        if not is_admin(interaction.user.id):
-            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
-            return
-
-        from bananabot.footer_state import set_footer_enabled
-
-        set_footer_enabled(enabled)
-
-        verb = "Enabled" if enabled else "Disabled"
-        log.info(f"📝 Admin {interaction.user} {verb.lower()} the attribution footer.")
-        await interaction.response.send_message(
-            f"✅ {verb} the attribution footer. Applies from the next reply.",
-            ephemeral=True,
-        )
-
-    # ── Random pop-ins ────────────────────────────────────────────────────
-    #
-    # Whether the bot may chime unprompted into a live channel — cogs/banter.py.
-    # Bot-wide and persisted like the footer toggle above: it's the admin's
-    # call whether this deployment does that at all, not a per-request choice.
-
-    banter_group = app_commands.Group(
-        name="banter", description="[Admin] Enable or disable random pop-ins", parent=admin
-    )
-
-    @banter_group.command(name="status", description="[Admin] Show whether random pop-ins are on")
-    async def banter_status(self, interaction: discord.Interaction) -> None:
-        if not is_admin(interaction.user.id):
-            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
-            return
-
         from bananabot.banter_state import is_banter_enabled
-
-        state = "✅ enabled" if is_banter_enabled() else "🚫 disabled"
-        await interaction.response.send_message(f"Random pop-ins: {state}.", ephemeral=True)
-
-    @banter_group.command(name="enable", description="[Admin] Let the bot pop into channels unprompted")
-    async def banter_enable(self, interaction: discord.Interaction) -> None:
-        await self._set_banter(interaction, True)
-
-    @banter_group.command(name="disable", description="[Admin] Stop the bot popping into channels unprompted")
-    async def banter_disable(self, interaction: discord.Interaction) -> None:
-        await self._set_banter(interaction, False)
-
-    async def _set_banter(self, interaction: discord.Interaction, enabled: bool) -> None:
-        if not is_admin(interaction.user.id):
-            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
-            return
-
-        from bananabot.banter_state import set_banter_enabled
-
-        set_banter_enabled(enabled)
-
-        verb = "Enabled" if enabled else "Disabled"
-        log.info(f"🎭 Admin {interaction.user} {verb.lower()} random pop-ins.")
-        await interaction.response.send_message(
-            f"✅ {verb} random pop-ins.", ephemeral=True
-        )
-
-    # ── Lockdown ──────────────────────────────────────────────────────────
-    #
-    # The kill switch: cancels every request currently running, on every
-    # channel, and refuses new ones until lifted. Unlike the toggles above
-    # (banter, footer, tool families), engaging this one has to act on
-    # in-flight state, not just future requests — so `enable` also walks
-    # active_ops the same way /ftg cancels a single one.
-
-    lockdown_group = app_commands.Group(
-        name="lockdown", description="[Admin] Cancel everything and refuse new requests", parent=admin
-    )
-
-    @lockdown_group.command(name="status", description="[Admin] Show whether lockdown is engaged")
-    async def lockdown_status(self, interaction: discord.Interaction) -> None:
-        if not is_admin(interaction.user.id):
-            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
-            return
-
         from bananabot.lockdown_state import is_locked
+        from bananabot.tools import TOOL_FAMILIES
+        from bananabot.tools.families import list_families
+        from bananabot.mcp_client import list_mcp_servers
 
-        state = "🔒 engaged" if is_locked() else "🔓 lifted"
-        await interaction.response.send_message(f"Lockdown: {state}.", ephemeral=True)
+        lines = [
+            f"{'✅' if is_footer_enabled() else '🚫'} footer",
+            f"{'✅' if is_banter_enabled() else '🚫'} banter",
+            f"{'🔒 engaged' if is_locked() else '🔓 lifted'} lockdown",
+            "",
+            "**Tool families:**",
+        ]
+        lines += [
+            f"{'✅' if f.enabled else '🚫'} `{f.name}` — {f.tool_count} tool{'s' if f.tool_count != 1 else ''}"
+            for f in list_families(TOOL_FAMILIES)
+        ]
 
-    @lockdown_group.command(name="enable", description="[Admin] Cancel all requests and block new ones")
-    async def lockdown_enable(self, interaction: discord.Interaction) -> None:
+        servers = list_mcp_servers()
+        if servers:
+            lines.append("")
+            lines.append("**MCP servers:**")
+            lines += [
+                f"{'✅' if s.enabled else '🚫'} `{s.name}`{' 🔒' if s.admin_only else ''} — "
+                f"{s.tool_count} tool{'s' if s.tool_count != 1 else ''}"
+                for s in servers
+            ]
+
+        await interaction.response.send_message("\n".join(lines), ephemeral=True)
+
+    @admin.command(name="set", description="[Admin] Turn footer, banter or lockdown on or off")
+    @app_commands.describe(setting="Which toggle", state="on or off")
+    async def set_toggle(
+        self,
+        interaction: discord.Interaction,
+        setting: Literal["footer", "banter", "lockdown"],
+        state: Literal["on", "off"],
+    ) -> None:
         if not is_admin(interaction.user.id):
             await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
             return
+
+        enabled = state == "on"
+
+        if setting == "footer":
+            from bananabot.footer_state import set_footer_enabled
+
+            set_footer_enabled(enabled)
+            verb = "Enabled" if enabled else "Disabled"
+            log.info(f"📝 Admin {interaction.user} {verb.lower()} the attribution footer.")
+            await interaction.response.send_message(
+                f"✅ {verb} the attribution footer. Applies from the next reply.", ephemeral=True
+            )
+            return
+
+        if setting == "banter":
+            from bananabot.banter_state import set_banter_enabled
+
+            set_banter_enabled(enabled)
+            verb = "Enabled" if enabled else "Disabled"
+            log.info(f"🎭 Admin {interaction.user} {verb.lower()} random pop-ins.")
+            await interaction.response.send_message(f"✅ {verb} random pop-ins.", ephemeral=True)
+            return
+
+        # lockdown — the one with side effects: engaging it also cancels
+        # every in-flight operation, the same way /ftg cancels a single one.
+        from bananabot.lockdown_state import set_locked
+
+        if not enabled:
+            set_locked(False)
+            log.info(f"🔓 Admin {interaction.user} lifted lockdown.")
+            await interaction.response.send_message(
+                "🔓 Lockdown lifted. Requests are accepted again.", ephemeral=True
+            )
+            return
+
         await interaction.response.defer(ephemeral=True)
 
         from bananabot.generation import active_ops
-        from bananabot.lockdown_state import set_locked
 
         # Set the flag first so a request that slips past the cancel loop
         # below (registers its op a moment later) still hits the early
@@ -460,22 +429,9 @@ class AdminCog(commands.Cog):
         log.info(f"🔒 Admin {interaction.user} engaged lockdown, cancelling {cancelled} operation(s).")
         await interaction.followup.send(
             f"🔒 Lockdown engaged. Cancelled {cancelled} ongoing operation"
-            f"{'s' if cancelled != 1 else ''}; new requests are refused until `/admin lockdown disable`.",
+            f"{'s' if cancelled != 1 else ''}; new requests are refused until `/admin set lockdown off`.",
             ephemeral=True,
         )
-
-    @lockdown_group.command(name="disable", description="[Admin] Allow requests again")
-    async def lockdown_disable(self, interaction: discord.Interaction) -> None:
-        if not is_admin(interaction.user.id):
-            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
-            return
-
-        from bananabot.lockdown_state import set_locked
-
-        set_locked(False)
-
-        log.info(f"🔓 Admin {interaction.user} lifted lockdown.")
-        await interaction.response.send_message("🔓 Lockdown lifted. Requests are accepted again.", ephemeral=True)
 
     @load.autocomplete("model")
     async def model_autocomplete(

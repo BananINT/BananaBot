@@ -130,7 +130,7 @@ one is editing the bot rather than configuring it; for a one-off there is
 MCP servers are configured in `mcp_servers.json` (see
 `mcp_servers.json.example`) and controlled at two levels:
 
-- `/admin mcp enable|disable <server>` sets which servers are live **by
+- `/admin mcp set <server> <on|off>` sets which servers are live **by
   default**, and persists across restarts. @mentions and DMs get exactly this
   set, having no parameters to say otherwise.
 - `/ask mcp:` lets any user pick a different set **for that one request** —
