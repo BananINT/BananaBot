@@ -2,16 +2,15 @@
 admin_panel.py — the interactive replacement for /admin set, /admin mcp set,
 and /admin tools set.
 
-Built on Components V2 (discord.ui.LayoutView/Container/Section) rather than
-an embed + a View: a classic embed is pure text and a View's buttons/selects
+Built on Components V2 (discord.ui.LayoutView/Container) rather than an
+embed + a View: a classic embed is pure text and a View's buttons/selects
 always render as a separate block below the whole embed, so making each half
 self-explanatory on its own meant writing every piece of state twice — once
-in an embed field, once on the control that changes it. A Section puts one
-line of text and its one control (a button) in the same row instead, so the
-text *is* the label for the control beside it and there is only one copy of
-each fact. Selects (which don't fit a Section's single-accessory shape) keep
-a short caption line instead of a parallel status block — their own
-pre-selected options already show what's on.
+in an embed field, once on the control that changes it. Everything here
+carries its own state instead: the three toggles are one row of buttons
+colored by whether they're on, the tool-family/MCP selects show their state
+as pre-checked options, and the settings modals prefill each field with its
+current value — nothing is printed twice.
 
 One view, rebuilt fresh after every interaction — the container is just a
 render of whatever footer_state / banter_state / lockdown_state /
@@ -41,10 +40,13 @@ def _build_container() -> discord.ui.Container:
 
     container = discord.ui.Container(accent_colour=ACCENT_COLOUR)
     container.add_item(discord.ui.TextDisplay("## 🍌 Admin Panel"))
+    container.add_item(discord.ui.Separator())
 
-    container.add_item(_toggle_section("footer"))
-    container.add_item(_toggle_section("banter"))
-    container.add_item(_toggle_section("lockdown"))
+    container.add_item(
+        discord.ui.ActionRow(
+            _ToggleButton("footer"), _ToggleButton("banter"), _ToggleButton("lockdown")
+        )
+    )
 
     container.add_item(discord.ui.Separator())
     container.add_item(discord.ui.TextDisplay("**Tool families**"))
@@ -57,11 +59,7 @@ def _build_container() -> discord.ui.Container:
         container.add_item(discord.ui.ActionRow(_McpSelect(servers)))
 
     container.add_item(discord.ui.Separator())
-    settings_lines = "\n".join(
-        f"{setting.label}: **{runtime_settings.current(name)}**"
-        for name, setting in runtime_settings.SETTINGS.items()
-    )
-    container.add_item(discord.ui.TextDisplay(f"**Settings**\n{settings_lines}"))
+    container.add_item(discord.ui.TextDisplay("**Settings**"))
     container.add_item(
         discord.ui.ActionRow(
             _SettingsButton(
@@ -93,11 +91,6 @@ def _build_container() -> discord.ui.Container:
         )
     )
     return container
-
-
-def _toggle_section(setting: str) -> discord.ui.Section:
-    button = _ToggleButton(setting)
-    return discord.ui.Section(discord.ui.TextDisplay(button.status_line), accessory=button)
 
 
 class AdminPanelView(discord.ui.LayoutView):
@@ -133,37 +126,34 @@ class AdminPanelView(discord.ui.LayoutView):
 
 
 class _ToggleButton(discord.ui.Button):
+    """Label is just the setting's name — its color is the state, the same
+    way for all three: lit (success) when on, secondary when off. Lockdown
+    is the one exception, danger rather than success when engaged, since
+    that state is the one worth a second glance rather than a reassuring
+    green."""
+
     def __init__(self, setting: str):
         self.setting = setting
-        self.status_line, label, style = self._state()
+        label, style = self._state()
         super().__init__(label=label, style=style)
 
-    def _state(self) -> tuple[str, str, discord.ButtonStyle]:
+    def _state(self) -> tuple[str, discord.ButtonStyle]:
         if self.setting == "footer":
             from bananabot.footer_state import is_footer_enabled
 
             on = is_footer_enabled()
-            return (
-                f"{'✅' if on else '🚫'} **Footer**",
-                "Turn off" if on else "Turn on",
-                discord.ButtonStyle.secondary,
-            )
+            return "Footer", discord.ButtonStyle.success if on else discord.ButtonStyle.secondary
         if self.setting == "banter":
             from bananabot.banter_state import is_banter_enabled
 
             on = is_banter_enabled()
-            return (
-                f"{'✅' if on else '🚫'} **Banter**",
-                "Turn off" if on else "Turn on",
-                discord.ButtonStyle.secondary,
-            )
+            return "Banter", discord.ButtonStyle.success if on else discord.ButtonStyle.secondary
         from bananabot.lockdown_state import is_locked
 
         locked = is_locked()
         return (
-            f"{'🔒' if locked else '🔓'} **Lockdown**",
-            "Lift" if locked else "Engage",
-            discord.ButtonStyle.secondary if locked else discord.ButtonStyle.danger,
+            "Lockdown",
+            discord.ButtonStyle.danger if locked else discord.ButtonStyle.secondary,
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
