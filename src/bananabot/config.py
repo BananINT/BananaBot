@@ -137,8 +137,18 @@ class Endpoint:
         return f"{self.root_url}/v1"
 
 
+def _split_scheme(host: str, default_scheme: str) -> tuple[str, str]:
+    """`"https://api.anthropic.com"` -> `("https", "api.anthropic.com")`; a
+    bare `"host[:port]"` keeps `default_scheme`."""
+    scheme, sep, rest = host.partition("://")
+    return (scheme.lower(), rest) if sep else (default_scheme, host)
+
+
 def _endpoint(prefix: str, fallback: "Endpoint | None" = None) -> Endpoint:
-    """Read one `{PREFIX}_ENGINE/HOST/SCHEME/API_KEY` group.
+    """Read one `{PREFIX}_ENGINE/HOST/API_KEY` group — `{PREFIX}_HOST` carries
+    the scheme too (`"https://host:port"`), rather than a separate `_SCHEME`
+    variable, since the two are never independent: nobody points a host at
+    one scheme and means another.
 
     With no `fallback` this is the primary endpoint, and unset values come
     from the engine's own defaults. With one, an unset `{PREFIX}_HOST` means
@@ -148,24 +158,26 @@ def _endpoint(prefix: str, fallback: "Endpoint | None" = None) -> Endpoint:
     """
     if fallback is None:
         engine = _get(f"{prefix}_ENGINE", "openai").lower()
-        host, scheme, key = _ENGINE_DEFAULTS.get(engine, _LOCAL_DEFAULTS)
+        default_host, default_scheme, key = _ENGINE_DEFAULTS.get(engine, _LOCAL_DEFAULTS)
+        scheme, host = _split_scheme(_get(f"{prefix}_HOST") or default_host, default_scheme)
         return Endpoint(
             engine=engine,
-            host=_get(f"{prefix}_HOST") or host,
-            scheme=(_get(f"{prefix}_SCHEME") or scheme).lower(),
+            host=host,
+            scheme=scheme,
             api_key=_get(f"{prefix}_API_KEY") or key,
         )
 
-    host = _get(f"{prefix}_HOST")
-    if not host:
+    raw_host = _get(f"{prefix}_HOST")
+    if not raw_host:
         return fallback
 
     # A separate box, so only the address is really required: scheme and key
     # are usually the same as chat's, and the engine almost always is too.
+    scheme, host = _split_scheme(raw_host, fallback.scheme)
     return Endpoint(
         engine=_get(f"{prefix}_ENGINE", fallback.engine).lower(),
         host=host,
-        scheme=(_get(f"{prefix}_SCHEME") or fallback.scheme).lower(),
+        scheme=scheme,
         api_key=_get(f"{prefix}_API_KEY") or fallback.api_key,
     )
 

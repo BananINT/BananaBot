@@ -98,14 +98,13 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 | `DISCORD_TOKEN` | ✅ | — | Bot token from Discord Developer Portal |
 | `ADMIN_USER_ID` | ✅ | — | Discord user ID allowed to `/admin load`/`unload` |
 | `INFERENCE_ENGINE` | | `openai` | `lms` (native LM Studio SDK), `unsloth` (Unsloth Studio), `anthropic` (Claude Messages API), or `openai` (any other OpenAI-compatible REST endpoint) |
-| `INFERENCE_HOST` | | `localhost:1234` (`api.anthropic.com` for `anthropic`) | `host[:port]` of the inference server |
-| `INFERENCE_SCHEME` | | `http` (`https` for `anthropic`) | `http`/`https` |
+| `INFERENCE_HOST` | | `http://localhost:1234` (`https://api.anthropic.com` for `anthropic`) | Scheme and `host[:port]` of the inference server, e.g. `https://api.example.com` |
 | `INFERENCE_API_KEY` | | `lm-studio` (none for `anthropic`) | Bearer token / API key for the backend |
 | `EMBEDDING_MODEL` | | `nomic-embed-text-v1.5` | Embedding model for `/knowledge` |
 | `EMBEDDING_HOST` | | (inference host) | Where to fetch embeddings, when the chat backend serves none (Unsloth, Anthropic) |
-| `EMBEDDING_SCHEME` / `EMBEDDING_API_KEY` / `EMBEDDING_ENGINE` | | (inference values) | Overrides for the embeddings endpoint |
+| `EMBEDDING_API_KEY` / `EMBEDDING_ENGINE` | | (inference values) | Overrides for the embeddings endpoint |
 | `RAG_DB_PATH` | | `data/rag/knowledge.db` | Local sqlite-vec knowledge store path |
-| `IMAGE_HOST` / `IMAGE_SCHEME` / `IMAGE_API_KEY` / `IMAGE_ENGINE` | | (inference values) | Where `generate_image` draws, when it isn't the chat server |
+| `IMAGE_HOST` / `IMAGE_API_KEY` / `IMAGE_ENGINE` | | (inference values) | Where `generate_image` draws, when it isn't the chat server |
 | `MAX_PARALLEL_REQUESTS` | | `1` | Max parallel requests globally before queuing. Restart-only: the request queue builds its semaphore from this once at startup |
 | `MAX_ATTACHMENT_BYTES` | | `8388608` | Largest attachment downloaded at all; bigger is refused unfetched |
 | `MUSIC_MANIFEST_URL` | | `http://localhost/audio/manifest.json` | JSON manifest of tracks `play_music` can attach |

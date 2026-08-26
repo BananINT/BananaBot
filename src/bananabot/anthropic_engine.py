@@ -22,10 +22,11 @@ ordering the tool trace, the idle-stall detector, retries, token accounting —
 is inherited from `engines.StreamAccumulator` unchanged, which is the point
 of the base class carrying it.
 
-Configured like every other backend, through INFERENCE_HOST / INFERENCE_SCHEME
-/ INFERENCE_API_KEY: those default to `api.anthropic.com` over https when the
-engine is `anthropic`, and pointing them somewhere else reaches any
-Anthropic-shaped endpoint (Unsloth Studio serves one at `/v1/messages`).
+Configured like every other backend, through INFERENCE_HOST / INFERENCE_API_KEY:
+INFERENCE_HOST defaults to `api.anthropic.com` over https when the engine is
+`anthropic`, and pointing it (with an explicit `http://`/`https://` prefix)
+somewhere else reaches any Anthropic-shaped endpoint (Unsloth Studio serves
+one at `/v1/messages`).
 """
 from __future__ import annotations
 

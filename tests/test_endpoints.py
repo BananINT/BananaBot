@@ -19,14 +19,14 @@ import pytest
 os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")
 
-from bananabot.config import Endpoint, _endpoint, load_config  # noqa: E402
+from bananabot.config import Endpoint, _endpoint, _split_scheme, load_config  # noqa: E402
 
 
 @pytest.fixture
 def env(monkeypatch):
     """A clean slate for every endpoint variable this module touches."""
     for prefix in ("INFERENCE", "EMBEDDING", "IMAGE"):
-        for suffix in ("ENGINE", "HOST", "SCHEME", "API_KEY"):
+        for suffix in ("ENGINE", "HOST", "API_KEY"):
             monkeypatch.delenv(f"{prefix}_{suffix}", raising=False)
     return monkeypatch
 
@@ -60,8 +60,9 @@ def test_unset_secondary_is_the_chat_endpoint_itself(env) -> None:
 
 def test_a_host_alone_is_enough_to_split_a_backend(env) -> None:
     """The point of the fallback: a second box usually differs only in
-    address, so scheme, key and engine carry over."""
-    env.setenv("INFERENCE_SCHEME", "https")
+    address, so scheme, key and engine carry over — an unscheme'd HOST keeps
+    the fallback's scheme rather than reverting to a default."""
+    env.setenv("INFERENCE_HOST", "https://chat-box:1234")
     env.setenv("INFERENCE_API_KEY", "shared-key")
     env.setenv("INFERENCE_ENGINE", "unsloth")
     env.setenv("IMAGE_HOST", "192.168.1.50:1234")
@@ -78,8 +79,7 @@ def test_a_host_alone_is_enough_to_split_a_backend(env) -> None:
 
 def test_a_split_backend_can_override_everything(env) -> None:
     env.setenv("INFERENCE_ENGINE", "anthropic")
-    env.setenv("IMAGE_HOST", "gpu-box:7000")
-    env.setenv("IMAGE_SCHEME", "http")
+    env.setenv("IMAGE_HOST", "http://gpu-box:7000")
     env.setenv("IMAGE_API_KEY", "sk-unsloth-abc")
     env.setenv("IMAGE_ENGINE", "unsloth")
 
@@ -88,6 +88,11 @@ def test_a_split_backend_can_override_everything(env) -> None:
     assert images == Endpoint(
         engine="unsloth", host="gpu-box:7000", scheme="http", api_key="sk-unsloth-abc"
     )
+
+
+def test_split_scheme() -> None:
+    assert _split_scheme("https://api.anthropic.com", "http") == ("https", "api.anthropic.com")
+    assert _split_scheme("localhost:1234", "http") == ("http", "localhost:1234")
 
 
 def test_the_three_endpoints_resolve_independently(env) -> None:
