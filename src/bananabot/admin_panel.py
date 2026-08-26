@@ -8,9 +8,9 @@ always render as a separate block below the whole embed, so making each half
 self-explanatory on its own meant writing every piece of state twice — once
 in an embed field, once on the control that changes it. Everything here
 carries its own state instead: the three toggles are one row of buttons
-colored by whether they're on, the tool-family/MCP selects show their state
-as pre-checked options, and the settings modals prefill each field with its
-current value — nothing is printed twice.
+whose own label and color say what they're set to, the tool-family/MCP
+selects show their state as pre-checked options, and the settings modals
+prefill each field with its current value — nothing is printed twice.
 
 One view, rebuilt fresh after every interaction — the container is just a
 render of whatever footer_state / banter_state / lockdown_state /
@@ -42,6 +42,7 @@ def _build_container() -> discord.ui.Container:
     container.add_item(discord.ui.TextDisplay("## 🍌 BananaBot — Admin Panel"))
     container.add_item(discord.ui.Separator())
 
+    container.add_item(discord.ui.TextDisplay("**Toggles**"))
     container.add_item(
         discord.ui.ActionRow(
             _ToggleButton("footer"), _ToggleButton("banter"), _ToggleButton("lockdown")
@@ -126,11 +127,11 @@ class AdminPanelView(discord.ui.LayoutView):
 
 
 class _ToggleButton(discord.ui.Button):
-    """Label is just the setting's name — its color is the state, the same
-    way for all three: lit (success) when on, secondary when off. Lockdown
-    is the one exception, danger rather than success when engaged, since
-    that state is the one worth a second glance rather than a reassuring
-    green."""
+    """Label spells out the state (color alone isn't reliably readable — not
+    every client renders button colors distinctly), the same way for all
+    three: lit (success) when on, secondary when off. Lockdown is the one
+    exception, danger rather than success when engaged, since that state is
+    the one worth a second glance rather than a reassuring green."""
 
     def __init__(self, setting: str):
         self.setting = setting
@@ -142,17 +143,23 @@ class _ToggleButton(discord.ui.Button):
             from bananabot.footer_state import is_footer_enabled
 
             on = is_footer_enabled()
-            return "Footer", discord.ButtonStyle.success if on else discord.ButtonStyle.secondary
+            return (
+                f"Footer: {'On' if on else 'Off'}",
+                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
+            )
         if self.setting == "banter":
             from bananabot.banter_state import is_banter_enabled
 
             on = is_banter_enabled()
-            return "Banter", discord.ButtonStyle.success if on else discord.ButtonStyle.secondary
+            return (
+                f"Banter: {'On' if on else 'Off'}",
+                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
+            )
         from bananabot.lockdown_state import is_locked
 
         locked = is_locked()
         return (
-            "Lockdown",
+            f"Lockdown: {'Engaged' if locked else 'Lifted'}",
             discord.ButtonStyle.danger if locked else discord.ButtonStyle.secondary,
         )
 
