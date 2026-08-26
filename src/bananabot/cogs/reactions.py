@@ -9,7 +9,14 @@ import discord
 from discord.ext import commands
 
 from bananabot.attachments import download_image_as_base64
-from bananabot.helpers import lms_error_msg
+from bananabot.config import config
+from bananabot.helpers import (
+    ensure_closed_markdown,
+    get_footer_text,
+    lms_error_msg,
+    pick_thinking_act,
+    thinking_status,
+)
 from bananabot.context import ChatMessage
 from bananabot.generation import run_managed_request
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
@@ -20,6 +27,11 @@ log = get_logger(__name__)
 BANANA = "🍌"
 NOTEPAD = "📝"
 DELETE = "🗑️"
+
+# Content-result color (see helpers.py's "Embed conventions" section) — its
+# own color rather than the bot-identity gold, distinct from tldr's blue and
+# translate's green since all three are separate features.
+NOTEPAD_COLOR = 0x9C27B0
 
 # One reaction, one operation on one message, so each prompt is the whole
 # instruction — neither of these paths carries a persona, a history or a tool.
@@ -194,17 +206,70 @@ class ReactionsCog(commands.Cog):
         requester_id: int,
         requester_name: str,
     ) -> None:
-        # Was an embed capped at 1000 chars; now a plain reply through the
-        # shared flow, with the title kept as a header line.
+        # Own embed callbacks rather than the default LiveView path — same
+        # pattern as tldr/translate, content-result convention (see
+        # helpers.py). One rough edge those two don't hit: /ftg's
+        # cancellation notice (generation.py's _notify_cancelled) appends
+        # plain text to `sent_message.content` for a custom callback's
+        # tracked message, which does nothing useful on an embed-only
+        # message — tldr/translate never surface it because they're
+        # interaction-based and get the ephemeral-notice branch instead.
+        # A stale embed on a cancelled summary is the extent of it, not a
+        # crash, so left as-is rather than widening _notify_cancelled for
+        # one caller.
+        thinking_act = pick_thinking_act()
+
+        def _embed(desc: str) -> discord.Embed:
+            return discord.Embed(
+                color=NOTEPAD_COLOR, title="📝 Message Summary", description=desc
+            )
+
+        async def on_update(
+            partial: str, model: str, state: str, sent: discord.Message | None
+        ) -> discord.Message | None:
+            desc = (
+                thinking_status(thinking_act)
+                if state == "animation"
+                else ensure_closed_markdown(partial[: config.max_discord_embed_length])
+            )
+            embed = _embed(desc)
+            if sent is None:
+                return await message.reply(embed=embed, mention_author=False)
+            await sent.edit(embed=embed)
+            return sent
+
+        async def on_finalize(
+            reply: str,
+            model: str,
+            used_vision: bool,
+            tokens: int,
+            tps: float,
+            reasoning: str,
+            sent: discord.Message | None,
+            used_tools: list[dict] | None,
+        ) -> None:
+            from bananabot.helpers import format_tool_events
+
+            prefix = format_tool_events(used_tools)
+            embed = _embed(prefix + ensure_closed_markdown(reply[: config.max_discord_embed_length]))
+            embed.set_footer(
+                text=get_footer_text(model, used_vision, "", tokens, tps, reasoning, used_tools) or None
+            )
+            if sent is not None:
+                await sent.edit(embed=embed)
+            else:
+                await message.reply(embed=embed, mention_author=False)
+
         await run_managed_request(
             bot=self.bot,
             target=message,
             system_prompt=NOTEPAD_PROMPT,
             messages=[user_msg],
             extra_info=f"Requested by {requester_name}",
-            header="📝 **Message Summary**",
             requester_id=requester_id,
             requester_name=requester_name,
+            on_update_callback=on_update,
+            on_finalize_callback=on_finalize,
         )
 
 
