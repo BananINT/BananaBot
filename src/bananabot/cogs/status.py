@@ -10,6 +10,7 @@ from discord.ext import commands
 
 from bananabot.engines import engine
 from bananabot.generation import list_available_models, list_loaded_models
+from bananabot.helpers import BOT_IDENTITY_COLOR, bot_identity_footer
 from bananabot.log import get_logger
 from bananabot.model_state import get_vision_capable_models
 
@@ -41,7 +42,7 @@ class StatusCog(commands.Cog):
         # Build embed
         embed = discord.Embed(
             title="🍌 BananaBot Status",
-            color=discord.Color.gold() if lms_ok else discord.Color.red(),
+            color=BOT_IDENTITY_COLOR if lms_ok else discord.Color.red(),
             timestamp=discord.utils.utcnow()
         )
         
@@ -120,7 +121,7 @@ class StatusCog(commands.Cog):
                 inline=False,
             )
 
-        embed.set_footer(text="BananaBot · /help")
+        embed.set_footer(text=bot_identity_footer("status"))
         await interaction.followup.send(embed=embed, ephemeral=True)
 
 

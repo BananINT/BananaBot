@@ -19,7 +19,7 @@ from bananabot.rag import (
     list_collections,
 )
 from bananabot.permissions import deny_non_admin
-from bananabot.helpers import split_message
+from bananabot.helpers import BOT_IDENTITY_COLOR, bot_identity_footer, split_message
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -30,19 +30,18 @@ log = get_logger(__name__)
 PREVIEW_CHARS = 200
 
 # Same title/color/footer shape as every other bot-identity embed (/help,
-# /status, /admin panel) — one gold "🍌 BananaBot — X" screen per surface,
-# so a collection listing reads as part of the same bot rather than a
-# one-off text dump.
-KB_COLOR = 0xFFE135
+# /status, /admin panel — see helpers.py's "Embed conventions" section) —
+# one gold "🍌 BananaBot — X" screen per surface, so a collection listing
+# reads as part of the same bot rather than a one-off text dump.
 KB_TITLE = "🍌 BananaBot — Knowledge Base"
-KB_FOOTER = "BananaBot · /knowledge"
 
 
 def _kb_embed(description: str | None = None) -> discord.Embed:
     embed = discord.Embed(
-        title=KB_TITLE, color=KB_COLOR, description=description, timestamp=discord.utils.utcnow()
+        title=KB_TITLE, color=BOT_IDENTITY_COLOR, description=description,
+        timestamp=discord.utils.utcnow(),
     )
-    embed.set_footer(text=KB_FOOTER)
+    embed.set_footer(text=bot_identity_footer("knowledge"))
     return embed
 
 

@@ -26,12 +26,16 @@ from __future__ import annotations
 import discord
 
 from bananabot import runtime_settings
+from bananabot.helpers import BOT_IDENTITY_COLOR
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
 PANEL_TIMEOUT = 600.0  # 10 idle minutes — long enough for one admin session
-ACCENT_COLOUR = discord.Colour(0xFFE135)
+# Same value as every other bot-identity embed (see helpers.py's "Embed
+# conventions" section) — Components V2's accent_colour instead of a classic
+# Embed's color=, but the same idea.
+ACCENT_COLOUR = discord.Colour(BOT_IDENTITY_COLOR)
 
 
 def _build_container() -> discord.ui.Container:

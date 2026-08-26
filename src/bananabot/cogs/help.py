@@ -10,6 +10,7 @@ from discord.ext import commands
 from bananabot.config import config
 from bananabot.engines import engine
 from bananabot.generation import list_available_models, list_loaded_models
+from bananabot.helpers import BOT_IDENTITY_COLOR, bot_identity_footer
 from bananabot.permissions import is_admin
 
 
@@ -31,7 +32,7 @@ def _build_help_embed(show_admin: bool = False) -> discord.Embed:
 
     return (
         discord.Embed(
-            color=0xFFE135,
+            color=BOT_IDENTITY_COLOR,
             title="🍌 BananaBot — Help",
             description="Your AI assistant powered by local LLMs.",
         )
@@ -53,7 +54,7 @@ def _build_help_embed(show_admin: bool = False) -> discord.Embed:
             ),
             inline=False,
         )
-        .set_footer(text="BananaBot")
+        .set_footer(text=bot_identity_footer("help"))
     )
 
 
@@ -105,7 +106,7 @@ class HelpCog(commands.Cog):
 
         embed = (
             discord.Embed(
-                color=0xFFE135,
+                color=BOT_IDENTITY_COLOR,
                 title="🤖 Available Models",
                 description="\n".join(lines),
             )

@@ -393,6 +393,38 @@ def thinking_status(act_index: int, stalled_for: float = 0.0) -> str:
     return f"{line}  {frame}"
 
 
+# ── Embed conventions ─────────────────────────────────────────────────────────
+#
+# Two distinct embed styles live in this codebase. Reaching for the wrong one
+# out of habit is how one screen ends up looking like it belongs to a
+# different bot. The question that picks between them: is this screen
+# showing what the bot *is* (its own state, its own config, its own
+# commands), or what a model just *said*?
+#
+# Bot-identity / admin surfaces — /help, /status (cogs/help.py,
+# cogs/status.py), /knowledge db (cogs/knowledge.py's _kb_embed), /admin
+# panel (admin_panel.py — Components V2's accent_colour rather than a
+# classic Embed, but the same BOT_IDENTITY_COLOR and the same idea): a title
+# starting "🍌 BananaBot" ("🍌 BananaBot — Help" and "🍌 BananaBot Status"
+# both occur; either is fine, the bot name always leads), and a static
+# footer naming the bot and the command (bot_identity_footer below). Nothing
+# on these screens comes from a model, so nothing needs attributing.
+#
+# AI-generated content results — /tldr, /translate (cogs/tldr.py,
+# cogs/translate.py): title is just "<emoji> Feature → context", no
+# "BananaBot" prefix, one color per feature rather than a shared one (tldr
+# is blue, translate is green), and the footer is always get_footer_text()
+# below — because unlike the surfaces above, these embeds *are* a model's
+# output and have to say which model, how many tokens, and whether it
+# reasoned to produce it.
+BOT_IDENTITY_COLOR = 0xFFE135
+
+
+def bot_identity_footer(command: str) -> str:
+    """The static footer for a bot-identity embed, e.g. `"BananaBot · /help"`."""
+    return f"BananaBot · /{command}"
+
+
 # ── Footer helpers ────────────────────────────────────────────────────────────
 
 def capability_badges(
