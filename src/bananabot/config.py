@@ -66,15 +66,6 @@ def _get_float(key: str, default: float) -> float:
         return default
 
 
-def _get_bool(key: str, default: bool = True) -> bool:
-    raw = os.getenv(key, "").strip().lower()
-    if raw in ("false", "0", "no"):
-        return False
-    if raw in ("true", "1", "yes"):
-        return True
-    return default
-
-
 def _require_int(key: str) -> int:
     raw = _require(key)
     try:
@@ -86,19 +77,12 @@ def _require_int(key: str) -> int:
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 #
-# All that differs between engines is what to assume when a value is left
-# unset: a local server lives on localhost, over http, behind a placeholder
-# key nothing checks — a hosted API has a real address, TLS, and a real key.
-_LOCAL_DEFAULTS = ("localhost:1234", "http", "lm-studio")
-_ENGINE_DEFAULTS: dict[str, tuple[str, str, str]] = {
-    # engine → (host, scheme, api key)
-    "anthropic": ("api.anthropic.com", "https", ""),
-    # Endpoint.base_url appends "/v1" to this; Google's gateway routes the
-    # result the same as the documented "/v1beta/openai" path, extra segment
-    # and all — see the commit that added GeminiEngine for how that was
-    # confirmed against the live endpoint.
-    "gemini": ("generativelanguage.googleapis.com/v1beta/openai", "https", ""),
-}
+# One default for every engine — a local server on localhost, over http,
+# behind a placeholder key nothing checks. A hosted engine (anthropic,
+# gemini) has no special-cased default host: picking one means setting
+# {PREFIX}_HOST (and usually {PREFIX}_API_KEY) yourself, the same as
+# pointing "openai" at a remote server.
+_DEFAULTS = ("localhost:1234", "http", "lm-studio")
 
 
 @dataclass(frozen=True)
@@ -116,7 +100,7 @@ class Endpoint:
     hand-written `embeddings_are_separate`.
     """
 
-    engine: str  # "lms" | "unsloth" | "openai" | "anthropic"
+    engine: str  # "lms" | "unsloth" | "openai" | "anthropic" | "gemini"
     host: str  # host[:port], e.g. "localhost:1234", "api.anthropic.com"
     scheme: str  # "http" | "https"
     api_key: str  # bearer token / API key
@@ -151,14 +135,15 @@ def _endpoint(prefix: str, fallback: "Endpoint | None" = None) -> Endpoint:
     one scheme and means another.
 
     With no `fallback` this is the primary endpoint, and unset values come
-    from the engine's own defaults. With one, an unset `{PREFIX}_HOST` means
-    "same server as chat" and the fallback is returned unchanged — so the
-    common case of one server doing everything needs no configuration, and
-    `endpoint == config.chat` stays true rather than merely equivalent.
+    from `_DEFAULTS` — the same for every engine, see the comment above it.
+    With one, an unset `{PREFIX}_HOST` means "same server as chat" and the
+    fallback is returned unchanged — so the common case of one server doing
+    everything needs no configuration, and `endpoint == config.chat` stays
+    true rather than merely equivalent.
     """
     if fallback is None:
         engine = _get(f"{prefix}_ENGINE", "openai").lower()
-        default_host, default_scheme, key = _ENGINE_DEFAULTS.get(engine, _LOCAL_DEFAULTS)
+        default_host, default_scheme, key = _DEFAULTS
         scheme, host = _split_scheme(_get(f"{prefix}_HOST") or default_host, default_scheme)
         return Endpoint(
             engine=engine,
@@ -203,10 +188,6 @@ class Config:
     # Text-to-image. A diffusion checkpoint is a second model in VRAM, so it
     # is often on whichever box has room rather than beside the LLM.
     images: Endpoint
-    # Reuse HTTP connections between requests, on the chat client. Off by
-    # default: see the comment in openai_engine.py:OpenAIEngine.create_client
-    # for why a pooled connection is a liability against a streaming backend.
-    inference_http_keepalive: bool
 
     # ── RAG / Knowledge base ──────────────────────────────────────────────
     embedding_model: str
@@ -335,7 +316,6 @@ def load_config() -> Config:
         chat=chat,
         embeddings=_endpoint("EMBEDDING", chat),
         images=_endpoint("IMAGE", chat),
-        inference_http_keepalive=_get_bool("INFERENCE_HTTP_KEEPALIVE", False),
         embedding_model=_get("EMBEDDING_MODEL", "nomic-embed-text-v1.5"),
         rag_db_path=_get("RAG_DB_PATH", "data/rag/knowledge.db"),
         reminder_db_path=_get("REMINDER_DB_PATH", "data/reminders/reminders.db"),

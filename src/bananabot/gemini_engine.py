@@ -35,7 +35,14 @@ class _GeminiPayload(_Payload):
 
 
 class GeminiEngine(OpenAIEngine):
-    """Gemini via `https://generativelanguage.googleapis.com/v1beta/openai`."""
+    """Gemini via its OpenAI-compat endpoint.
+
+    No default host — set `INFERENCE_HOST=https://generativelanguage.googleapis.com/v1beta/openai`
+    yourself. `Endpoint.base_url` appends `/v1` to whatever `INFERENCE_HOST` is;
+    Google's gateway routes the result (`…/v1beta/openai/v1`) the same as the
+    documented `/v1beta/openai` path, extra segment and all — confirmed
+    against the live endpoint when this engine was added.
+    """
 
     payload_cls = _GeminiPayload
 

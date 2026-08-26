@@ -3,11 +3,11 @@ runtime_settings.py — admin-tunable numeric knobs, editable without a restart.
 
 Everything listed in SETTINGS started as an env var read once at startup by
 config.py. config.py is still what produces the value on a fresh install (or
-after data/runtime_settings.json is deleted) — this module only overlays a
-persisted override on top of it, then keeps `config`'s attribute and the
-override file in sync on every write from here on. Every existing
-`config.foo` read site sees a change immediately; nothing about how they read
-config changed.
+after its key is removed from data/config.json — see persisted_state.py) —
+this module only overlays a persisted override on top of it, then keeps
+`config`'s attribute and the override in sync on every write from here on.
+Every existing `config.foo` read site sees a change immediately; nothing
+about how they read config changed.
 
 Deliberately a fixed table, not reflection over the Config dataclass: a field
 becomes editable here because it's listed, never by accident just because it
@@ -24,17 +24,16 @@ exists on Config. Two categories are excluded on purpose:
 """
 from __future__ import annotations
 
-import json
-import os
 from dataclasses import dataclass
 from typing import Union
 
 from bananabot.config import config
 from bananabot.log import get_logger
+from bananabot.persisted_state import load_dict, save_dict
 
 log = get_logger(__name__)
 
-_STATE_PATH = "data/runtime_settings.json"
+_KEY = "runtime_settings"
 
 
 @dataclass(frozen=True)
@@ -84,31 +83,11 @@ SETTINGS: dict[str, Setting] = {
 }
 
 
-def _load_overrides() -> dict:
-    try:
-        with open(_STATE_PATH, "r") as f:
-            return json.load(f)
-    except FileNotFoundError:
-        return {}
-    except Exception as exc:
-        log.warning(f"Could not read runtime settings from {_STATE_PATH}: {exc}")
-        return {}
-
-
-def _save_overrides(overrides: dict) -> None:
-    try:
-        os.makedirs(os.path.dirname(_STATE_PATH) or ".", exist_ok=True)
-        with open(_STATE_PATH, "w") as f:
-            json.dump(overrides, f, indent=2)
-    except Exception as exc:
-        log.warning(f"Could not persist runtime settings to {_STATE_PATH}: {exc}")
-
-
 def _apply_persisted() -> None:
-    """Overlay data/runtime_settings.json onto the config singleton. Runs once
-    at import time below — anything not in the file keeps whatever config.py's
+    """Overlay the persisted overrides onto the config singleton. Runs once
+    at import time below — anything not persisted keeps whatever config.py's
     own env/default logic already produced."""
-    overrides = _load_overrides()
+    overrides = load_dict(_KEY)
     for name, value in overrides.items():
         setting = SETTINGS.get(name)
         if setting is None:
@@ -144,9 +123,9 @@ def set_setting(name: str, raw_value: str) -> str:
 
     setattr(config, setting.attr, value)
 
-    overrides = _load_overrides()
+    overrides = load_dict(_KEY)
     overrides[name] = value
-    _save_overrides(overrides)
+    save_dict(_KEY, overrides)
 
     log.info(f"Runtime setting '{name}' set to {value} by admin.")
     return ""

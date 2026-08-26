@@ -37,11 +37,14 @@ def test_urls(env) -> None:
     assert endpoint.base_url == "http://localhost:1234/v1"
 
 
-def test_primary_takes_engine_defaults(env) -> None:
+def test_engine_choice_does_not_change_the_default_host(env) -> None:
+    """One default for every engine — picking "anthropic" or "gemini" with no
+    HOST set still resolves to the local placeholder, not a special-cased
+    real API host. Reaching the real API requires setting INFERENCE_HOST."""
     env.setenv("INFERENCE_ENGINE", "anthropic")
     endpoint = _endpoint("INFERENCE")
-    assert endpoint.host == "api.anthropic.com"
-    assert endpoint.scheme == "https"
+    assert endpoint.host == "localhost:1234"
+    assert endpoint.scheme == "http"
 
 
 def test_primary_defaults_to_a_local_server(env) -> None:

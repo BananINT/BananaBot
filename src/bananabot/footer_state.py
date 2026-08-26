@@ -13,9 +13,9 @@ from bananabot.persisted_state import load_flag, save_flag
 
 log = get_logger(__name__)
 
-_STATE_PATH = "data/footer_state.json"
+_KEY = "footer_enabled"
 
-_footer_enabled: bool = load_flag(_STATE_PATH)
+_footer_enabled: bool = load_flag(_KEY)
 
 
 def is_footer_enabled() -> bool:
@@ -25,5 +25,5 @@ def is_footer_enabled() -> bool:
 def set_footer_enabled(enabled: bool) -> None:
     global _footer_enabled
     _footer_enabled = enabled
-    save_flag(_STATE_PATH, enabled)
+    save_flag(_KEY, enabled)
     log.info(f"Attribution footer {'enabled' if enabled else 'disabled'} by admin.")

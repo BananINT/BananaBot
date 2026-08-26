@@ -22,11 +22,11 @@ ordering the tool trace, the idle-stall detector, retries, token accounting —
 is inherited from `engines.StreamAccumulator` unchanged, which is the point
 of the base class carrying it.
 
-Configured like every other backend, through INFERENCE_HOST / INFERENCE_API_KEY:
-INFERENCE_HOST defaults to `api.anthropic.com` over https when the engine is
-`anthropic`, and pointing it (with an explicit `http://`/`https://` prefix)
-somewhere else reaches any Anthropic-shaped endpoint (Unsloth Studio serves
-one at `/v1/messages`).
+Configured like every other backend, through INFERENCE_HOST / INFERENCE_API_KEY
+— there's no engine-specific default host, so both have to be set explicitly:
+`INFERENCE_HOST=https://api.anthropic.com` and the real `sk-ant-…` key for the
+real API, or any other Anthropic-shaped endpoint (Unsloth Studio serves one at
+`/v1/messages`).
 """
 from __future__ import annotations
 
@@ -80,12 +80,12 @@ def _rejected_thinking(exc: anthropic.BadRequestError) -> bool:
 def _new_client() -> AsyncAnthropic:
     """An SDK client aimed at the configured backend.
 
-    `base_url` is always passed: for the default host that just restates the
-    SDK's own default, and it's what makes INFERENCE_HOST reach a
-    self-hosted Anthropic-shaped endpoint. The key is only passed when set,
-    so an unset INFERENCE_API_KEY leaves the SDK to its own resolution (it
-    reads ANTHROPIC_API_KEY from the environment) instead of authenticating
-    with an empty string.
+    `base_url` is always passed — config.py has no engine-specific default
+    host, so INFERENCE_HOST has to be set to reach the real API at all, and
+    this is what makes it (or a self-hosted Anthropic-shaped endpoint) take
+    effect. The key is only passed when set, so an unset INFERENCE_API_KEY
+    leaves the SDK to its own resolution (it reads ANTHROPIC_API_KEY from the
+    environment) instead of authenticating with an empty string.
     """
     kwargs: dict[str, Any] = {
         # The SDK's own timeout is the outer bound; the accumulator's idle

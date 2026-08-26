@@ -229,7 +229,8 @@ data/rag/
 data/reminders/
 
 # Runtime admin state (footer/banter/lockdown/tool-family/mcp toggles,
-# /admin panel's numeric settings) — generated on first write, not source
+# /admin panel's numeric settings) — data/config.json, generated on first
+# write, not source
 data/*.json
 
 # MCP server configuration (local, may contain secrets)

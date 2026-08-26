@@ -15,9 +15,9 @@ from bananabot.persisted_state import load_flag, save_flag
 
 log = get_logger(__name__)
 
-_STATE_PATH = "data/lockdown_state.json"
+_KEY = "lockdown_engaged"
 
-_locked: bool = load_flag(_STATE_PATH, default=False)
+_locked: bool = load_flag(_KEY, default=False)
 
 
 def is_locked() -> bool:
@@ -27,5 +27,5 @@ def is_locked() -> bool:
 def set_locked(locked: bool) -> None:
     global _locked
     _locked = locked
-    save_flag(_STATE_PATH, locked)
+    save_flag(_KEY, locked)
     log.info(f"Lockdown {'engaged' if locked else 'lifted'} by admin.")

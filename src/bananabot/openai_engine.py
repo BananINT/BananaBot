@@ -290,19 +290,15 @@ class OpenAIEngine(InferenceEngine):
             config.stream_idle_timeout_seconds + 30.0, connect=10.0
         )
 
-        # Connection reuse is off by default. Every request shares one client,
-        # so with keep-alive the connection that just carried an SSE stream is
+        # Connection reuse is always off. Every request shares one client, so
+        # with keep-alive the connection that just carried an SSE stream is
         # the one the next request gets — including round 2 of a tool call,
         # issued immediately after round 1's stream closed. A backend that
         # doesn't cleanly serve a second request on such a connection accepts
         # the socket and never answers, which is indistinguishable from a hung
         # model. Against a local endpoint a fresh TCP handshake per request
         # costs nothing worth measuring.
-        limits = (
-            httpx.Limits(max_connections=100, max_keepalive_connections=20)
-            if config.inference_http_keepalive
-            else httpx.Limits(max_connections=100, max_keepalive_connections=0)
-        )
+        limits = httpx.Limits(max_connections=100, max_keepalive_connections=0)
 
         return AsyncOpenAI(
             api_key=config.chat.api_key,

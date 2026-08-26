@@ -23,9 +23,9 @@ from bananabot.persisted_state import load_disabled_set, save_disabled_set
 
 log = get_logger(__name__)
 
-_STATE_PATH = "data/tool_family_state.json"
+_KEY = "disabled_tool_families"
 
-_disabled_families: set[str] = load_disabled_set(_STATE_PATH)
+_disabled_families: set[str] = load_disabled_set(_KEY)
 
 
 class FamilyInfo(NamedTuple):
@@ -51,7 +51,7 @@ def set_family_enabled(name: str, enabled: bool) -> None:
         _disabled_families.discard(name)
     else:
         _disabled_families.add(name)
-    save_disabled_set(_STATE_PATH, _disabled_families)
+    save_disabled_set(_KEY, _disabled_families)
     log.info(f"Tool family '{name}' {'enabled' if enabled else 'disabled'} by admin.")
 
 

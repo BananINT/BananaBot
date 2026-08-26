@@ -12,9 +12,9 @@ from bananabot.persisted_state import load_flag, save_flag
 
 log = get_logger(__name__)
 
-_STATE_PATH = "data/banter_state.json"
+_KEY = "banter_enabled"
 
-_banter_enabled: bool = load_flag(_STATE_PATH)
+_banter_enabled: bool = load_flag(_KEY)
 
 
 def is_banter_enabled() -> bool:
@@ -24,5 +24,5 @@ def is_banter_enabled() -> bool:
 def set_banter_enabled(enabled: bool) -> None:
     global _banter_enabled
     _banter_enabled = enabled
-    save_flag(_STATE_PATH, enabled)
+    save_flag(_KEY, enabled)
     log.info(f"Random pop-ins {'enabled' if enabled else 'disabled'} by admin.")

@@ -348,9 +348,9 @@ async def init_mcp(config_path: str = "mcp_servers.json"):
 # added server is live by default — the alternative silently ignores a server
 # the admin just configured until they remember to switch it on.
 
-_MCP_STATE_PATH = "data/mcp_state.json"
+_MCP_STATE_KEY = "disabled_mcp_servers"
 
-_disabled_servers: set[str] = load_disabled_set(_MCP_STATE_PATH)
+_disabled_servers: set[str] = load_disabled_set(_MCP_STATE_KEY)
 
 
 class McpServerInfo(NamedTuple):
@@ -400,7 +400,7 @@ def set_mcp_server_enabled(name: str, enabled: bool) -> None:
         _disabled_servers.discard(name)
     else:
         _disabled_servers.add(name)
-    save_disabled_set(_MCP_STATE_PATH, _disabled_servers)
+    save_disabled_set(_MCP_STATE_KEY, _disabled_servers)
     log.info(f"MCP server '{name}' {'enabled' if enabled else 'disabled'} by admin.")
 
 
