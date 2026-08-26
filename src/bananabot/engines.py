@@ -62,6 +62,41 @@ WRITING_UPDATE_INTERVAL = 1.5
 MAX_ATTEMPTS = 3
 INITIAL_BACKOFF_SECONDS = 1.0
 
+# What to wait on a 429 with no Retry-After header to go by — comfortably
+# longer than INITIAL_BACKOFF_SECONDS's 1s/2s, which is sized for "the
+# backend is still coming up", not "come back later". A rate limit that
+# clears in under this was never going to clear on a 1s retry anyway.
+RATE_LIMIT_BACKOFF_SECONDS = 15.0
+
+
+def _retry_after_seconds(exc: Exception) -> float | None:
+    """How long a 429 says to wait before trying again — the backend's own
+    Retry-After header if it sent a usable one, RATE_LIMIT_BACKOFF_SECONDS
+    otherwise. None if `exc` isn't a 429 at all, so the caller can tell "no
+    opinion" from "wait zero seconds".
+
+    Works across SDKs without importing any of them: openai/anthropic's
+    APIStatusError and a bare httpx.HTTPStatusError all expose the status
+    code and the response either directly or nested one level, so reading
+    both spots covers every shape rather than needing an isinstance check
+    against a backend-specific exception type.
+    """
+    status = getattr(exc, "status_code", None)
+    response = getattr(exc, "response", None)
+    if status is None and response is not None:
+        status = getattr(response, "status_code", None)
+    if status != 429:
+        return None
+
+    headers = getattr(response, "headers", None) if response is not None else None
+    raw = headers.get("retry-after") if headers else None
+    if raw is None:
+        return RATE_LIMIT_BACKOFF_SECONDS
+    try:
+        return max(float(raw), 1.0)
+    except (TypeError, ValueError):
+        return RATE_LIMIT_BACKOFF_SECONDS
+
 
 class ImageModelNotLoaded(RuntimeError):
     """The backend can generate images but has nothing in its image slot.
@@ -701,6 +736,14 @@ class InferenceEngine(abc.ABC):
         before the first token) are worth another go. Once anything has been
         streamed, a retry would rewind text the user is already looking at —
         so from that point the failure is surfaced instead.
+
+        A 429 gets its own wait instead of the general backoff below: the
+        backend is saying "come back later", not "try again immediately",
+        and 1s/2s of exponential backoff is sized for the latter. Waiting
+        whatever the backend's own Retry-After header says (or
+        RATE_LIMIT_BACKOFF_SECONDS if it didn't send one) is the difference
+        between the retry actually landing after the limit clears and
+        hammering the same 429 three times in three seconds.
         """
         backoff = INITIAL_BACKOFF_SECONDS
         for attempt in range(1, MAX_ATTEMPTS + 1):
@@ -714,9 +757,13 @@ class InferenceEngine(abc.ABC):
                 if attempt == MAX_ATTEMPTS or acc.has_output:
                     log.error(f"Generation failed after {attempt} attempt(s): {exc}")
                     raise
-                log.warning(f"Attempt {attempt} failed: {exc}. Retrying…")
+                rate_limit_wait = _retry_after_seconds(exc)
+                wait = rate_limit_wait if rate_limit_wait is not None else backoff
+                log.warning(
+                    f"Attempt {attempt} failed: {exc}. Retrying in {wait:.0f}s…"
+                )
                 acc.reset()
-                await asyncio.sleep(backoff)
+                await asyncio.sleep(wait)
                 backoff *= 2.0
 
     def _finalize(
