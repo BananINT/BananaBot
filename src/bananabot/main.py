@@ -13,6 +13,7 @@ import discord
 from discord.ext import commands
 
 from bananabot.config import config
+from bananabot import runtime_settings  # noqa: F401 — overlays persisted overrides onto `config`
 from bananabot.log import get_logger
 from bananabot.engines import engine
 

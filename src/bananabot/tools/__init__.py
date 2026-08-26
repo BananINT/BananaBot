@@ -17,7 +17,7 @@ from .search_tools import find_member, search_messages
 from .families import enabled_tools
 from bananabot.mcp_client import get_mcp_tools
 
-# Every built-in tool, grouped into the families /admin tools set
+# Every built-in tool, grouped into the families /admin panel toggles
 # toggles by name (families.py). Order matters more than it looks within and
 # across groups: it's the order the schemas reach the model, and a model
 # that isn't reasoning about the choice tends to take the first one that
@@ -68,7 +68,7 @@ def get_all_tools(
     """Return every tool function active for a request.
 
     Built-ins come from whichever families the admin hasn't disabled
-    (`/admin tools`, families.py) — there's no per-request override for
+    (`/admin panel`, families.py) — there's no per-request override for
     those, unlike MCP servers, since these ship with the bot rather than
     being plugged in.
 

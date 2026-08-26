@@ -15,6 +15,7 @@ pick one via `INFERENCE_ENGINE`.
 | `/knowledge add/search/forget/stats` | Long-term RAG knowledge base (sqlite-vec), searchable by the bot's tools and by admins directly. The bot can store, recall and delete entries itself (`remember` / `recall` / `forget`); every deletion snapshots what it removed and who asked into an audit log, so nothing is really destroyed. |
 | `/status` | Model availability, loaded/available model lists, vision capability, and every model slot the backend has. |
 | `/admin load/unload` | Admin-only: fill or empty a model slot at runtime. `slot:chat` (default) is the LLM, `slot:image` the text-to-image checkpoint. Nothing is loaded on startup; the first request that needs a slot fills it with whatever the backend lists first. |
+| `/admin panel` | Admin-only: interactive settings panel — footer/banter/lockdown toggles, tool family and MCP server multi-selects, and modals for the numeric knobs (timeouts, rate limits, context length, banter odds, …). Replaces typing exact family/server names into commands. |
 | `/models` | List all available models on the inference server. |
 | `/reminders list/cancel` | See or drop the reminders you asked for. Setting one is the bot's job — ask it in plain words ("remind me in an hour to…", "every morning at 9…") and its `set_reminder` tool schedules it; when it comes due the bot prompts itself in the same channel and pings you with the reminder. A recurring one keeps its id for as long as it runs, and a cycle missed while the bot was down fires once rather than catching up. Survives a restart. |
 | `/ftg` | Forget This Garbage — cancel an in-progress generation for the channel. |
@@ -130,7 +131,7 @@ one is editing the bot rather than configuring it; for a one-off there is
 MCP servers are configured in `mcp_servers.json` (see
 `mcp_servers.json.example`) and controlled at two levels:
 
-- `/admin mcp set <server> <on|off>` sets which servers are live **by
+- `/admin panel`'s MCP servers multi-select sets which servers are live **by
   default**, and persists across restarts. @mentions and DMs get exactly this
   set, having no parameters to say otherwise.
 - `/ask mcp:` lets any user pick a different set **for that one request** —
