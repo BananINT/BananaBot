@@ -328,7 +328,7 @@ def load_config() -> Config:
         rag_db_path=_get("RAG_DB_PATH", "data/rag/knowledge.db"),
         reminder_db_path=_get("REMINDER_DB_PATH", "data/reminders/reminders.db"),
         context_length=_get_int("CONTEXT_LENGTH", 32 * 1024),
-        stream_idle_timeout_seconds=_get_int("STREAM_IDLE_TIMEOUT_SECONDS", 60),
+        stream_idle_timeout_seconds=_get_int("STREAM_IDLE_TIMEOUT_SECONDS", 180),
         tool_timeout_seconds=_get_int("TOOL_TIMEOUT_SECONDS", 30),
         max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),
         max_attachment_bytes=_get_int("MAX_ATTACHMENT_BYTES", 8 * 1024 * 1024),
