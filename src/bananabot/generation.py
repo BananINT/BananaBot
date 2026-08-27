@@ -539,6 +539,13 @@ async def run_managed_request(
             # decorating it — so the stream never waits on one. Each PNG is
             # placed beside the summary line standing where its source was.
             if live:
+                # Closed first, because a reply that ended mid-block — the
+                # model stopped before its closing fence, or ran out of room —
+                # only hands its diagram over when the fence is closed for it.
+                # Taking them before that got the source attached and the
+                # picture silently skipped. close() is idempotent; finalize()
+                # calls it again below.
+                await live.close()
                 for diagram in live.take_diagrams():
                     image = await render_mermaid(diagram.source)
                     if image:
