@@ -188,7 +188,8 @@ async def run_managed_request(
     )
     from bananabot.engines import WRITING_UPDATE_INTERVAL
     from bananabot.diagrams import image_name, render_mermaid
-    from bananabot.live_view import CHUNK_LIMIT, LiveView
+    from bananabot.latex import render_latex
+    from bananabot.live_view import CHUNK_LIMIT, MATH, LiveView
     from bananabot.tools.image_tools import start_collecting, take_pending
     from bananabot.tools.music_tools import (
         start_collecting as start_collecting_tracks,
@@ -533,11 +534,12 @@ async def run_managed_request(
 
             footer = get_message_footer(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
 
-            # Every ```mermaid block the reply wrote, as a picture. Rendered
-            # here rather than as the block closed: a render is a round trip
-            # to a server, and the reply is worth more than the diagram
-            # decorating it — so the stream never waits on one. Each PNG is
-            # placed beside the summary line standing where its source was.
+            # Every ```mermaid block and `$$…$$` formula the reply wrote, as a
+            # picture. Rendered here rather than as the block closed: a render
+            # is a round trip to a server, and the reply is worth more than the
+            # diagram decorating it — so the stream never waits on one. Each
+            # PNG is placed beside the summary line standing where its source
+            # was, on a page that ended there so it can't slide down the reply.
             if live:
                 # Closed first, because a reply that ended mid-block — the
                 # model stopped before its closing fence, or ran out of room —
@@ -546,13 +548,16 @@ async def run_managed_request(
                 # picture silently skipped. close() is idempotent; finalize()
                 # calls it again below.
                 await live.close()
-                for diagram in live.take_diagrams():
-                    image = await render_mermaid(diagram.source)
+                for block in live.take_renders():
+                    if block.kind == MATH:
+                        image = await render_latex(block.source)
+                    else:
+                        image = await render_mermaid(block.source)
                     if image:
                         live.attach(
-                            image_name(diagram.source_name, image),
+                            image_name(block.source_name, image),
                             image,
-                            near=diagram.source_name,
+                            near=block.source_name,
                         )
 
             # Anything generate_image produced during the tool rounds. Queued

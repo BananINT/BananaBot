@@ -530,6 +530,11 @@ _ARTIFACTS = [
     # `snippet-1.py`" is worse than the whole summary was: it reads as prose the
     # model wrote, so the model writes it too — instead of the code.
     re.compile(r"^💻 `[^`\n]*` — [^\n]*\*\(\d+ chars, \d+ lines\)\*[^\n]*\n?", re.MULTILINE),
+    # Squeezed `$$…$$` block (helpers.render_math_squeeze), same reasoning —
+    # and stripped whole for the same reason, since live_view appends the
+    # " — attached as `formula-N.tex`" to this line too. The source itself
+    # comes back from that attachment, as a `<CODE lang=math>` blob.
+    re.compile(r"^🧮 `[^\n]*\n?", re.MULTILINE),
     re.compile(r"^⚠️ \*\(Response cut short[^\n]*\)\*[ \t]*\n?", re.MULTILINE),
     re.compile(r"^🗑️ \*Cancelled\.\*[ \t]*\n?", re.MULTILINE),
 ]
@@ -657,8 +662,9 @@ def _entry(message: discord.Message, bot_id: int, bot_name: str) -> Entry:
     )
 
 
-# Our own `snippet-N.ext` / `diagram-N.mmd`: the file a squeezed code block,
-# or the source of a rendered mermaid diagram, was attached as.
+# Our own `snippet-N.ext` / `diagram-N.mmd` / `formula-N.tex`: the file a
+# squeezed code block, or the source of a rendered diagram or formula, was
+# attached as.
 #
 # The rendered picture sitting beside a `diagram-N.mmd` is deliberately
 # excluded. It matches the name shape, and recovering it would build a
@@ -666,7 +672,7 @@ def _entry(message: discord.Message, bot_id: int, bot_name: str) -> Entry:
 # putting a hole in the turn exactly where the diagram's source used to be.
 # Both extensions a render can come back as (diagrams.image_name).
 _SNIPPET = re.compile(
-    r"^(?:snippet|diagram)-\d+\.(?!(?:png|jpg)$)(\w+)$", re.IGNORECASE
+    r"^(?:snippet|diagram|formula)-\d+\.(?!(?:png|jpg)$)(\w+)$", re.IGNORECASE
 )
 
 # How many of our own recent messages get their snippet read back. A channel

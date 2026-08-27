@@ -93,9 +93,10 @@ LANG_TO_EXT = {
     "sql": "sql", "rust": "rs", "go": "go", "c": "c", "cpp": "cpp", "c++": "cpp",
     "java": "java", "ruby": "rb", "php": "php", "markdown": "md", "md": "md",
     "xml": "xml", "diff": "diff", "toml": "toml",
-    # Also what tells a rendered diagram's source apart from a code snippet
-    # when it is read back out of a message (context._SNIPPET).
+    # Also what tells a rendered diagram's or formula's source apart from a
+    # code snippet when it is read back out of a message (context._SNIPPET).
     "mermaid": "mmd",
+    "math": "tex",
 }
 
 
@@ -114,6 +115,25 @@ def render_code_squeeze(lang: str, content: str) -> str:
         snippet += "…"
     lang_tag = lang or "code"
     return f"💻 `{lang_tag}` — {snippet}… *({chars} chars, {lines} lines)*"
+
+
+def render_math_squeeze(content: str) -> str:
+    """One-line summary for a `$$…$$` block on its way to becoming a picture.
+
+    No char or line count, unlike render_code_squeeze: nothing here was
+    withheld for being too long to read — a formula is short by nature, and it
+    is the picture that stands in for it. The source itself stays visible
+    because it is all a reader gets if the render fails.
+
+    Same constraint as render_code_squeeze on the markers it may use: this line
+    is regex-stripped when the bot reads its own message back as history
+    (context._ARTIFACTS), so its shape is load-bearing.
+    """
+    formula = " ".join(content.split())
+    if len(formula) > 120:
+        formula = formula[:120] + "…"
+    # Backticks neutralized so they can't break out of the inline code span.
+    return f"🧮 `{formula.replace('`', chr(39))}`"
 
 
 def format_tool_events(events: list[dict] | None) -> str:

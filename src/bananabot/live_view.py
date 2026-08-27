@@ -23,6 +23,11 @@ The units are:
     goes at the end of the page that was open when the block started if it
     fits there, otherwise it starts a new page. A code block is never split
     across a page boundary.
+  - **a block that becomes a picture** — a ```mermaid fence or a `$$…$$`
+    formula. Squeezed like any other block, whatever its size, but it also
+    ends its page: an attachment hangs under the whole message, so anything
+    written after it in the same one would push the picture below itself.
+    See _take_split.
 
 Engine-agnostic: it only ever sees the model's own text plus the `animation`
 signal. Nothing else is ever placed into a page — see the note on
@@ -37,7 +42,7 @@ from typing import Awaitable, Callable, NamedTuple
 
 import discord
 
-from bananabot.helpers import LANG_TO_EXT, render_code_squeeze
+from bananabot.helpers import LANG_TO_EXT, render_code_squeeze, render_math_squeeze
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -61,22 +66,29 @@ _SUMMARY_GROWTH_MARGIN = 48
 Sender = Callable[..., Awaitable[discord.Message]]
 
 
-def is_mermaid(lang: str) -> bool:
-    """Whether a fence's language tag says this block is a diagram.
+MERMAID = "mermaid"
+MATH = "math"
+
+
+def render_kind(lang: str) -> str:
+    """Which renderer turns this block into a picture, or "" for none.
 
     The tag and nothing else. A block that opens with `graph TD` under no tag
     at all is very likely mermaid too, and guessing at it was rejected on
     purpose: the cost of a false positive is a code block silently replaced by
     a broken-render summary line, which is worse than a diagram that stayed
-    text.
+    text. `$$…$$` is the exception, and only because its delimiters say so as
+    plainly as a tag would — _ingest opens it as a `math` fence.
     """
-    return lang.strip().lower() == "mermaid"
+    tag = lang.strip().lower()
+    return tag if tag in (MERMAID, MATH) else ""
 
 
-class Diagram(NamedTuple):
-    """One mermaid block, waiting to be rendered once the reply is written."""
+class Render(NamedTuple):
+    """One block waiting to be drawn once the reply is written."""
 
-    source_name: str  # diagram-N.mmd, as the message's summary line names it
+    kind: str  # render_kind's answer: which renderer draws it
+    source_name: str  # diagram-N.mmd / formula-N.tex, as the summary line names it
     source: str
 
 
@@ -130,6 +142,7 @@ class LiveView:
         self._buf = ""  # held-back trailing backticks (possible partial fence)
         self._tail = ""  # plain text not yet committed to a page
         self._in_code = False
+        self._closer = "```"  # what ends the open block: ``` or $$
         self._code_body = ""  # everything after the opening fence
         self._squeezed = False
         self._code_file: io.StringIO | None = None
@@ -137,18 +150,22 @@ class LiveView:
         self._file_written = 0
         self._file_count = 0
         self._diagram_count = 0
+        self._formula_count = 0
+        # A picture is owed to the current page, so the next thing written
+        # starts a new one — see _take_split.
+        self._pending_split = False
 
         # In order. Bytes rather than text because these are no longer only
         # code snippets — a generated image arrives here too, and it has no
         # encoding to speak of.
         self._files: list[_Attachment] = []
 
-        # Mermaid sources found while streaming, for the caller to render once
-        # the reply is finished. Not rendered here: this class knows about
-        # Discord messages and nothing else, and a render is a round trip to
-        # a server that has no business being reached from the middle of a
-        # stream.
-        self._diagrams: list[Diagram] = []
+        # Diagram and formula sources found while streaming, for the caller to
+        # render once the reply is finished. Not rendered here: this class
+        # knows about Discord messages and nothing else, and a render is a
+        # round trip to a server that has no business being reached from the
+        # middle of a stream.
+        self._renders: list[Render] = []
 
     # ── Public API ────────────────────────────────────────────────────────
 
@@ -177,14 +194,14 @@ class LiveView:
         """
         self._files.append(_Attachment(filename, data, near))
 
-    def take_diagrams(self) -> list[Diagram]:
-        """Hand over the mermaid blocks this reply wrote, and reset.
+    def take_renders(self) -> list[Render]:
+        """Hand over the blocks this reply wrote that want drawing, and reset.
 
         Taken rather than read, so that a caller which renders them and calls
-        `attach` can't be handed the same diagram twice.
+        `attach` can't be handed the same block twice.
         """
-        diagrams, self._diagrams = self._diagrams, []
-        return diagrams
+        renders, self._renders = self._renders, []
+        return renders
 
     async def feed(self, full_reply: str) -> None:
         """Ingest the accumulated reply so far and refresh the live view."""
@@ -222,6 +239,11 @@ class LiveView:
     async def close(self) -> None:
         """Commit whatever is still in flight (an unterminated code block, or
         text that never overflowed) so every page holds its final content."""
+        if self._buf:
+            # A held-back partial delimiter that turned out to be the last
+            # thing written: nothing follows it, so it was text after all.
+            buf, self._buf = self._buf, ""
+            await self._absorb(buf)
         if self._in_code:
             await self._close_fence()
         self._commit_tail()
@@ -260,28 +282,44 @@ class LiveView:
 
     async def _ingest(self, data: str) -> None:
         self._buf += data
-        # A fence may be split across two streamed chunks — hold back a
-        # trailing run of one or two backticks until we know what it is.
+        # A delimiter may be split across two streamed chunks — hold back a
+        # trailing run of backticks, or a lone `$`, until we know what it is.
         hold = 0
-        if self._buf.endswith("```"):
+        if self._buf.endswith("```") or self._buf.endswith("$$"):
             hold = 0
         elif self._buf.endswith("``"):
             hold = 2
-        elif self._buf.endswith("`"):
+        elif self._buf.endswith("`") or self._buf.endswith("$"):
             hold = 1
         work = self._buf[: len(self._buf) - hold] if hold else self._buf
         self._buf = self._buf[len(work):]
 
         while work:
-            idx = work.find("```")
-            if idx == -1:
+            if self._in_code:
+                # Only the delimiter that opened this block closes it, so a
+                # `$` inside a code snippet — a shell prompt, a jQuery call —
+                # is just text, and so are the backticks inside a formula.
+                idx = work.find(self._closer)
+                if idx == -1:
+                    await self._absorb(work)
+                    break
+                await self._absorb(work[:idx])
+                work = work[idx + len(self._closer):]
+                await self._close_fence()
+                continue
+
+            fence = work.find("```")
+            math = work.find("$$")
+            if fence == -1 and math == -1:
                 await self._absorb(work)
                 break
-            await self._absorb(work[:idx])
-            work = work[idx + 3:]
-            if self._in_code:
-                await self._close_fence()
+            if math != -1 and (fence == -1 or math < fence):
+                await self._absorb(work[:math])
+                work = work[math + 2:]
+                self._open_fence(closer="$$", lang=MATH)
             else:
+                await self._absorb(work[:fence])
+                work = work[fence + 3:]
                 self._open_fence()
 
     async def _absorb(self, text: str) -> None:
@@ -291,6 +329,14 @@ class LiveView:
             self._code_body += text
             await self._on_code_grew()
         else:
+            if self._pending_split:
+                # The blank line that followed the block belongs to neither
+                # page: dropping it keeps the next one from opening on
+                # whitespace, and keeps whitespace alone from splitting.
+                text = text.lstrip()
+                if not text:
+                    return
+                await self._take_split()
             self._tail += text
             await self._paginate_text()
 
@@ -316,12 +362,16 @@ class LiveView:
 
     # ── Code blocks ───────────────────────────────────────────────────────
 
-    def _open_fence(self) -> None:
+    def _open_fence(self, *, closer: str = "```", lang: str = "") -> None:
         # Nothing can be placed between here and the block's resolution, so
         # the text before the fence is final for this page.
         self._commit_tail()
         self._in_code = True
-        self._code_body = ""
+        self._closer = closer
+        # `$$` carries no language line of its own, so one is written for it:
+        # everything downstream reads the tag off the body's first line
+        # (_code_parts) and needs no idea which delimiter it came from.
+        self._code_body = f"{lang}\n" if lang else ""
         self._squeezed = False
         self._code_file = None
         self._code_filename = ""
@@ -330,12 +380,13 @@ class LiveView:
     async def _on_code_grew(self) -> None:
         lang, content = self._code_parts()
         if not self._squeezed:
-            # A diagram squeezes at any size. The threshold asks "is this too
-            # much text to put in a message?", which is the wrong question for
-            # a block whose content is about to be replaced by a picture of
-            # itself: four lines of mermaid are no more use to a reader than
-            # forty.
-            if not is_mermaid(lang) and len(content) <= self._threshold:
+            # Anything that becomes a picture squeezes at any size. The
+            # threshold asks "is this too much text to put in a message?",
+            # which is the wrong question for a block whose content is about
+            # to be replaced by a picture of itself: four lines of mermaid are
+            # no more use to a reader than forty, and one line of LaTeX is
+            # no use at all.
+            if not render_kind(lang) and len(content) <= self._threshold:
                 return
             await self._begin_squeeze(lang, content)
         elif self._code_file is not None and len(content) > self._file_written:
@@ -348,12 +399,18 @@ class LiveView:
         """The block just crossed the threshold: name its file, place its
         summary line for good, and start streaming the block into the file."""
         self._squeezed = True
-        if is_mermaid(lang):
+        await self._take_split()
+        kind = render_kind(lang)
+        if kind:
             # Named apart from the snippets so a channel full of both can be
             # told apart at a glance, and so the rendered picture has an
-            # obvious name of its own (Diagram.image_name).
-            self._diagram_count += 1
-            self._code_filename = f"diagram-{self._diagram_count}.mmd"
+            # obvious name of its own (diagrams.image_name).
+            if kind == MATH:
+                self._formula_count += 1
+                self._code_filename = f"formula-{self._formula_count}.tex"
+            else:
+                self._diagram_count += 1
+                self._code_filename = f"diagram-{self._diagram_count}.mmd"
         else:
             self._file_count += 1
             ext = LANG_TO_EXT.get(lang.lower(), "txt")
@@ -372,6 +429,9 @@ class LiveView:
 
     async def _close_fence(self) -> None:
         lang, content = self._code_parts()
+        # Already taken at squeeze time for a block that squeezed; this is for
+        # a small raw block written straight after a picture.
+        await self._take_split()
         page = self._last()
 
         if self._squeezed and self._code_file is not None:
@@ -381,11 +441,21 @@ class LiveView:
             self._files.append(
                 _Attachment(self._code_filename, source.encode("utf-8"))
             )
-            if is_mermaid(lang):
-                self._diagrams.append(Diagram(self._code_filename, source))
+            kind = render_kind(lang)
+            if kind:
+                self._renders.append(Render(kind, self._code_filename, source))
+                # Discord hangs an attachment under the whole message, so this
+                # picture only lands where it was written if nothing follows
+                # it here. Whatever comes next starts a new page.
+                self._pending_split = True
             # Placement was decided at squeeze time; the summary belongs to
             # whichever page was current then, which is still the last one.
             page.text += self._squeeze_line()
+        elif render_kind(lang):
+            # An empty `$$$$` — the only way a block that always squeezes can
+            # arrive unsqueezed. There is nothing to draw and nothing worth
+            # showing, so it leaves no trace.
+            pass
         else:
             block = f"```{lang}\n{content}```"
             if page.text and len(page.text) + len(block) > CHUNK_LIMIT:
@@ -411,7 +481,10 @@ class LiveView:
 
     def _squeeze_line(self) -> str:
         lang, content = self._code_parts()
-        line = render_code_squeeze(lang, content)
+        if render_kind(lang) == MATH:
+            line = render_math_squeeze(content)
+        else:
+            line = render_code_squeeze(lang, content)
         if self._code_filename:
             line += f" — attached as `{self._code_filename}`"
         return line
@@ -496,6 +569,26 @@ class LiveView:
         page = _Page()
         self._pages.append(page)
         return page
+
+    async def _take_split(self) -> None:
+        """Close the page a picture is owed to, if one is.
+
+        An attachment hangs under the whole message it is on, never at the
+        point in the text that talks about it — so a diagram written halfway
+        down a reply would otherwise appear below the paragraphs that came
+        after it. Ending the message at the summary line puts the picture
+        where it was written, and the rest of the reply in the next one.
+
+        Taken lazily — here, when something actually needs placing after the
+        block — rather than at the moment the block closes, so a reply that
+        ends on its diagram doesn't trail an empty extra message carrying
+        nothing but the footer.
+        """
+        if not self._pending_split:
+            return
+        self._pending_split = False
+        await self._flush(self._last())
+        self._new_page()
 
     def _commit_tail(self) -> _Page:
         page = self._last()

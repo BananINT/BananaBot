@@ -42,7 +42,8 @@ async def render_mermaid(source: str) -> bytes | None:
 
 
 def image_name(source_name: str, data: bytes) -> str:
-    """`diagram-1.mmd` plus its rendered bytes → `diagram-1.png`.
+    """A source's name plus its rendered bytes → the picture's name:
+    `diagram-1.mmd` → `diagram-1.png`, `formula-1.tex` → `formula-1.png`.
 
     The extension comes from the bytes because mermaid.ink answers with a JPEG
     unless asked otherwise, and Discord decides whether to show an attachment
@@ -50,4 +51,5 @@ def image_name(source_name: str, data: bytes) -> str:
     picture nobody sees.
     """
     extension = "png" if data.startswith(b"\x89PNG") else "jpg"
-    return f"{source_name.removesuffix('.mmd')}.{extension}"
+    stem = source_name.rsplit(".", 1)[0] if "." in source_name else source_name
+    return f"{stem}.{extension}"

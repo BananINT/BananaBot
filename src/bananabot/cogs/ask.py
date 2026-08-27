@@ -103,6 +103,19 @@ DIAGRAM_RULE = (
     "already there, and never say you can't draw one."
 )
 
+# Same reasoning as DIAGRAM_RULE, and the same shape: what the model writes is
+# not what lands in the channel. Discord renders no math whatsoever, so the
+# inline half of this is a plain prohibition — there is no picture to promise
+# there, an attachment can only hang under a message and never mid-sentence.
+MATH_RULE = (
+    "MATHS: A $$...$$ block is rendered to an image and attached to your reply "
+    "for you, so use one for any equation worth looking at, and talk about it "
+    "as a picture that is already there. Never write $...$ inline — Discord "
+    "renders no maths at all and it reaches the channel as literal dollar "
+    "signs. Inline, write it in plain Unicode instead: x², H₂O, √2, π, ≈, ≤, "
+    "∑, ∫, θ, α, →, ·, ½."
+)
+
 
 def system_block(persona: str, bot_name: str) -> str:
     """The persona and the harness guide, as one `<SYSTEM>` block.
@@ -118,7 +131,8 @@ def system_block(persona: str, bot_name: str) -> str:
     diagram into a picture — travels with it, for the same reason.
     """
     return tag(
-        "SYSTEM", f"{persona}\n\n{DIAGRAM_RULE}\n\n{transcript_guide(bot_name)}"
+        "SYSTEM",
+        f"{persona}\n\n{DIAGRAM_RULE}\n\n{MATH_RULE}\n\n{transcript_guide(bot_name)}",
     )
 
 
