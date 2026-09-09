@@ -46,6 +46,32 @@ def _build_container() -> discord.ui.Container:
     container.add_item(discord.ui.TextDisplay("## 🍌 BananaBot — Admin Panel"))
     container.add_item(discord.ui.Separator())
 
+    # ── Router / Inference Gateway ──
+    from bananabot.engines import engine
+
+    container.add_item(discord.ui.TextDisplay("**Router / Inference Engine**"))
+    active_desc = engine.describe()
+    active_model = engine.slots["chat"].active or "(none loaded)"
+    dashboard_note = ""
+    if hasattr(engine, "dashboard_url"):
+        dashboard_note = f" · [9Router Dashboard]({getattr(engine, 'dashboard_url')})"
+    container.add_item(
+        discord.ui.TextDisplay(
+            f"• **Active:** `{active_desc}`{dashboard_note}\n"
+            f"• **Model / Route:** `{active_model}`"
+        )
+    )
+    container.add_item(discord.ui.ActionRow(_RouterEngineSelect()))
+    container.add_item(
+        discord.ui.ActionRow(
+            _RouterEndpointButton(),
+            _RouterTestButton(),
+            _RouterResetButton(),
+        )
+    )
+
+    container.add_item(discord.ui.Separator())
+
     container.add_item(discord.ui.TextDisplay("**Toggles**"))
     container.add_item(
         discord.ui.ActionRow(
@@ -319,6 +345,165 @@ class _SettingsModal(discord.ui.Modal):
             return
 
         await self.panel_view.refresh(interaction)
+
+
+class _RouterEngineSelect(discord.ui.Select):
+    def __init__(self) -> None:
+        from bananabot.config import config
+
+        current_engine = config.chat.engine.lower()
+        options = [
+            discord.SelectOption(
+                label="9Router Gateway (:20128)",
+                value="9router",
+                description="AI gateway with RTK, auto-fallback, and combos",
+                default=(current_engine in ("9router", "ninerouter")),
+            ),
+            discord.SelectOption(
+                label="OpenAI-compatible REST",
+                value="openai",
+                description="Ollama, vLLM, llama.cpp, OpenRouter, etc.",
+                default=(current_engine == "openai"),
+            ),
+            discord.SelectOption(
+                label="LM Studio",
+                value="lms",
+                description="Native LM Studio SDK",
+                default=(current_engine == "lms"),
+            ),
+            discord.SelectOption(
+                label="Unsloth Studio",
+                value="unsloth",
+                description="Unsloth Studio local inference",
+                default=(current_engine == "unsloth"),
+            ),
+            discord.SelectOption(
+                label="Anthropic Claude",
+                value="anthropic",
+                description="Anthropic Messages API",
+                default=(current_engine == "anthropic"),
+            ),
+            discord.SelectOption(
+                label="Google Gemini",
+                value="gemini",
+                description="Gemini OpenAI-compatible endpoint",
+                default=(current_engine == "gemini"),
+            ),
+        ]
+        super().__init__(
+            placeholder="Switch inference engine / router",
+            min_values=1,
+            max_values=1,
+            options=options,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from bananabot.config import config
+        from bananabot.router_state import switch_router
+
+        selected = self.values[0]
+        if selected == config.chat.engine.lower():
+            await interaction.response.defer()
+            return
+
+        await interaction.response.defer()
+        success, msg = await switch_router(interaction.client, engine_name=selected)
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await view.refresh(interaction)
+        await interaction.followup.send(f"🔀 {msg}", ephemeral=True)
+
+
+class _RouterEndpointButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="Edit Endpoint", style=discord.ButtonStyle.primary)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(_RouterEndpointModal(self.view))  # type: ignore[arg-type]
+
+
+class _RouterEndpointModal(discord.ui.Modal):
+    def __init__(self, panel_view: AdminPanelView) -> None:
+        super().__init__(title="Edit Router Endpoint")
+        from bananabot.config import config
+
+        self.panel_view = panel_view
+        self.host_input = discord.ui.TextInput(
+            label="Host or Base URL",
+            default=config.chat.root_url,
+            placeholder="e.g. http://localhost:20128 or localhost:1234",
+            required=True,
+            max_length=120,
+        )
+        self.key_input = discord.ui.TextInput(
+            label="API Key / Token",
+            default=config.chat.api_key,
+            placeholder="Bearer token or placeholder key (e.g. 9router)",
+            required=False,
+            max_length=150,
+        )
+        self.add_item(self.host_input)
+        self.add_item(self.key_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        from bananabot.router_state import switch_router
+
+        await interaction.response.defer()
+        host_val = self.host_input.value.strip()
+        key_val = self.key_input.value.strip() if self.key_input.value else None
+        success, msg = await switch_router(
+            interaction.client,
+            host=host_val,
+            api_key=key_val,
+        )
+        await self.panel_view.refresh(interaction)
+        await interaction.followup.send(f"🔀 {msg}", ephemeral=True)
+
+
+class _RouterTestButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="Test Connection", style=discord.ButtonStyle.secondary)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from bananabot.engines import engine
+
+        await interaction.response.defer(ephemeral=True)
+        client = getattr(interaction.client, "client", None)
+        try:
+            ok = await engine.is_reachable(client)
+            if ok:
+                available = await engine.list_available_models(client)
+                loaded = await engine.list_loaded_models(client)
+                await interaction.followup.send(
+                    f"🟢 **Connection OK**: `{engine.describe()}` is reachable.\n"
+                    f"• Available models in catalog: **{len(available)}**\n"
+                    f"• Active/loaded: `{loaded[0] if loaded else 'None'}`",
+                    ephemeral=True,
+                )
+            else:
+                await interaction.followup.send(
+                    f"🔴 **Connection Failed**: Could not reach `{engine.describe()}`.\n"
+                    f"{engine.connection_error_hint()}",
+                    ephemeral=True,
+                )
+        except Exception as exc:
+            await interaction.followup.send(
+                f"🔴 **Error probing connection**: {exc}\n{engine.connection_error_hint()}",
+                ephemeral=True,
+            )
+
+
+class _RouterResetButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="Reset to .env", style=discord.ButtonStyle.secondary)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from bananabot.router_state import reset_router
+
+        await interaction.response.defer()
+        success, msg = await reset_router(interaction.client)
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await view.refresh(interaction)
+        await interaction.followup.send(f"🔄 {msg}", ephemeral=True)
 
 
 async def send_panel(interaction: discord.Interaction) -> None:

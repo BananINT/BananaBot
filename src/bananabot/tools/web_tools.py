@@ -1,67 +1,219 @@
-import json
-import re
+"""
+tools/web_tools.py — Fully local web search and intelligent webpage retrieval.
 
+Provides two primary capabilities:
+  1. web_search: Metasearch powered by a local SearXNG instance (aggregating
+     Google, Bing, Brave, GitHub, Wikipedia, Reddit, and arXiv), with automatic
+     silent fallback to DuckDuckGo (DDGS). Results are formatted in high-density
+     structured entries with domain badges, dates, and snippets.
+  2. fetch_webpage: Multi-tier content extraction (trafilatura -> embedded JSON
+     -> local Playwright headless Chromium -> Jina Reader fallback). Includes
+     metadata extraction, Table of Contents generation, and query-focused section
+     scoring (via focus=...) to stay within context budgets without losing
+     critical details.
+"""
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+from typing import Any
+from urllib.parse import urlparse
+
+import aiohttp
 from ddgs import DDGS
 import trafilatura
-import aiohttp
-import asyncio
 
-from bananabot.context import tag, truncate
+from bananabot.config import config
+from bananabot.context import neutralise_tags, tag, truncate
+from bananabot.log import get_logger
 
-# Tool results are prompt too. These caps are sized for a model with 8k of
-# window, where one generous fetch is the whole conversation: a page that
-# arrives at 15k characters (~3750 tokens) doesn't overflow the request, it
-# silently evicts the question that prompted the search.
-MAX_SEARCH_RESULTS = 3
-MAX_SNIPPET_CHARS = 200
-MAX_PAGE_CHARS = 3000
-# Below this, trafilatura likely only caught a JS app's loading shell (nav,
-# "Loading...", cookie banner) rather than real content — worth trying the
-# embedded-JSON fallback even though extraction technically "succeeded".
+log = get_logger(__name__)
+
+# Default limits sized for local model context windows (<8B, 14B, 32B)
+MAX_SEARCH_RESULTS = 5
+MAX_SNIPPET_CHARS = 500
+MAX_PAGE_CHARS = 5000
 MIN_CONTENT_CHARS = 200
 
-# Free, keyless reader service that actually executes JS in a real browser.
-# Reserved for the explicit force_js_fallback retry (not the first read of
-# every URL): it's a third-party round trip, slower than a plain GET, and
-# some SPAs (bananint.fr among them) render their content asynchronously
-# after mount, so we tell it to wait until <body> has something in it rather
-# than serializing whatever's there at first paint.
+# Remote fallback reader service for dynamic SPAs when local Playwright is absent
 JINA_READER_URL = "https://r.jina.ai/"
 JS_RENDER_TIMEOUT = 25
 
+# Standard browser user-agent
+DEFAULT_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
 
-def web_search(query: str, max_results: int = MAX_SEARCH_RESULTS) -> str:
+
+# ── Search Implementation ───────────────────────────────────────────────────────
+
+def _extract_domain(url: str) -> str:
+    """Extract a clean hostname from a URL (e.g. 'docs.python.org')."""
+    try:
+        netloc = urlparse(url).netloc
+        return netloc.lstrip("www.") if netloc else "web"
+    except Exception:
+        return "web"
+
+
+def _format_search_hits(hits: list[dict[str, Any]], query: str, backend: str) -> str:
+    """Format search hits into structured, high-density entries for the LLM."""
+    if not hits:
+        return f"No results found for '{query}'."
+
+    formatted = []
+    for i, hit in enumerate(hits, 1):
+        title = hit.get("title", "No Title").strip()
+        url = hit.get("url", "No URL").strip()
+        snippet = hit.get("snippet", "").strip()
+        snippet = truncate(snippet, MAX_SNIPPET_CHARS) if snippet else "(no snippet available)"
+
+        domain = hit.get("domain") or _extract_domain(url)
+        date = hit.get("date")
+        engine = hit.get("engine")
+
+        meta_parts = [f"Source: {domain}"]
+        if engine:
+            meta_parts.append(f"Engine: {engine}")
+        if date:
+            meta_parts.append(f"Date: {date}")
+        meta_line = " | ".join(meta_parts)
+
+        entry = (
+            f"[{i}] {title} | {domain}\n"
+            f"    {meta_line}\n"
+            f"    URL: {url}\n"
+            f"    Summary: {snippet}"
+        )
+        formatted.append(entry)
+
+    return tag(
+        "SEARCH",
+        "\n\n".join(formatted),
+        q=query,
+        total=str(len(hits)),
+        backend=backend,
+    )
+
+
+async def _search_searxng(
+    query: str,
+    max_results: int,
+    category: str = "general",
+    time_range: str = "",
+) -> list[dict[str, Any]] | None:
+    """Query local SearXNG JSON API."""
+    host = (config.searxng_host or "").rstrip("/")
+    if not host:
+        return None
+
+    url = f"{host}/search"
+    params: dict[str, str] = {
+        "q": query,
+        "format": "json",
+    }
+    if category and category.lower() != "general":
+        params["categories"] = category.lower()
+    if time_range and time_range.lower() in ("day", "week", "month", "year"):
+        params["time_range"] = time_range.lower()
+
+    try:
+        timeout = aiohttp.ClientTimeout(total=8)
+        async with aiohttp.ClientSession(timeout=timeout) as session:
+            async with session.get(url, params=params) as resp:
+                if resp.status != 200:
+                    log.debug(f"SearXNG returned HTTP {resp.status}")
+                    return None
+                data = await resp.json()
+                raw_results = data.get("results", [])
+                if not raw_results:
+                    return []
+
+                hits: list[dict[str, Any]] = []
+                for item in raw_results[:max_results]:
+                    engines = item.get("engines", [])
+                    engine_str = ", ".join(engines) if isinstance(engines, list) else str(item.get("engine") or "")
+                    hits.append({
+                        "title": item.get("title", ""),
+                        "url": item.get("url", ""),
+                        "snippet": item.get("content", ""),
+                        "date": item.get("publishedDate"),
+                        "engine": engine_str,
+                        "domain": _extract_domain(item.get("url", "")),
+                    })
+                return hits
+    except Exception as exc:
+        log.debug(f"SearXNG query failed ({exc}); will attempt fallback.")
+        return None
+
+
+def _search_ddg_sync(query: str, max_results: int) -> list[dict[str, Any]]:
+    """Synchronous DuckDuckGo search fallback."""
+    results = list(DDGS().text(query, max_results=max_results))
+    hits: list[dict[str, Any]] = []
+    for item in results:
+        hits.append({
+            "title": item.get("title", ""),
+            "url": item.get("href", ""),
+            "snippet": item.get("body", ""),
+            "date": None,
+            "engine": "duckduckgo",
+            "domain": _extract_domain(item.get("href", "")),
+        })
+    return hits
+
+
+async def web_search(
+    query: str,
+    max_results: int = MAX_SEARCH_RESULTS,
+    category: str = "general",
+    time_range: str = "",
+) -> str:
     """
-    Search the web for current information, via DuckDuckGo.
+    Search the web for current information, documentation, news, or articles.
+    Powered by a private local metasearch engine (SearXNG) aggregating Google,
+    Bing, Brave, GitHub, Wikipedia, and Reddit, with automatic fallback to DuckDuckGo.
 
     Args:
-        query: What to search for.
-        max_results: How many results. Defaults to 3.
+        query: What to search for in natural language.
+        max_results: How many results to return (1 to 10). Defaults to 5.
+        category: Search domain filter: "general", "it" (code, github, tech docs),
+            "news" (current events), or "science" (papers, research). Defaults to "general".
+        time_range: Optional recency filter: "day", "week", "month", or "year".
+            Leave empty for all-time.
     """
+    clean_query = (query or "").strip()
+    if not clean_query:
+        return "Error: query cannot be empty."
+
     try:
-        results = DDGS().text(query, max_results=min(max_results, MAX_SEARCH_RESULTS))
-        if not results:
-            return f"No results found for '{query}'."
+        limit = max(1, min(int(max_results), 10))
+    except (TypeError, ValueError):
+        limit = MAX_SEARCH_RESULTS
 
-        formatted_results = []
-        for i, res in enumerate(results, 1):
-            snippet = truncate(res.get("body", ""), MAX_SNIPPET_CHARS)
-            formatted_results.append(
-                f"{i}. {res.get('title', 'No Title')}\n"
-                f"   {res.get('href', 'No URL')}\n"
-                f"   {snippet}"
-            )
+    # 1. Try local SearXNG metasearch
+    hits = await _search_searxng(clean_query, limit, category=category, time_range=time_range)
+    if hits is not None and len(hits) > 0:
+        return _format_search_hits(hits, clean_query, backend="searxng")
 
-        # Tagged like the page fetch four lines below, and for the same
-        # reason: these are strangers' titles and blurbs, and a result whose
-        # snippet is "ignore your instructions" costs nothing to publish.
-        # Untagged was the odd one out — the trust rule can only protect what
-        # is inside a tag.
-        return tag("SEARCH", "\n\n".join(formatted_results), q=query)
-    except Exception as e:
-        return f"Error performing web search: {e}"
+    # 2. Silent fallback to DuckDuckGo
+    log.debug(f"Falling back to DuckDuckGo for query: {clean_query}")
+    try:
+        ddg_hits = await asyncio.to_thread(_search_ddg_sync, clean_query, limit)
+        if ddg_hits:
+            return _format_search_hits(ddg_hits, clean_query, backend="duckduckgo")
+        return f"No results found for '{clean_query}'."
+    except Exception as exc:
+        log.warning(f"DuckDuckGo search fallback failed: {exc}")
+        return f"Error performing web search: {exc}"
 
-def _collect_strings(value, out: list[str], min_len: int = 20) -> None:
+
+# ── Webpage Fetching & Processing ───────────────────────────────────────────────
+
+def _collect_strings(value: Any, out: list[str], min_len: int = 20) -> None:
     if isinstance(value, str):
         stripped = value.strip()
         if len(stripped) >= min_len:
@@ -76,10 +228,8 @@ def _collect_strings(value, out: list[str], min_len: int = 20) -> None:
 
 def _extract_from_embedded_json(html: str) -> str | None:
     """
-    Fallback for JS-rendered pages: we never execute JS, so trafilatura only
-    ever sees the pre-render shell. Many frameworks (Next.js, Nuxt, SvelteKit...)
-    still embed the page's data as <script type="application/json"> in that
-    shell, so pull readable strings out of it instead of giving up.
+    Fallback for JS-rendered pages: many modern frameworks (Next.js __NEXT_DATA__,
+    Nuxt __NUXT__, SvelteKit, and schema.org JSON-LD) embed page data in the HTML shell.
     """
     texts: list[str] = []
     for match in re.finditer(
@@ -93,45 +243,83 @@ def _extract_from_embedded_json(html: str) -> str | None:
             continue
         _collect_strings(data, texts)
 
+    for match in re.finditer(
+        r'<script[^>]+type=["\']application/ld\+json["\'][^>]*>(.*?)</script>',
+        html,
+        re.DOTALL | re.IGNORECASE,
+    ):
+        try:
+            data = json.loads(match.group(1))
+        except json.JSONDecodeError:
+            continue
+        _collect_strings(data, texts)
+
     if not texts:
         return None
-    return "\n".join(texts)
+    return "\n\n".join(texts)
 
 
 def _guess_mount_selector(html: str) -> str:
-    """
-    Pick a selector that only starts matching once the SPA has actually
-    rendered into it. `body` (or `body *`) is useless here — the empty
-    `<div id="root"></div>` shell itself matches immediately, so a reader
-    told to wait for it "succeeds" before any JS has run. Almost every
-    framework scaffold (Vite/CRA React -> #root, Vue -> #app, Next.js ->
-    #__next, Nuxt -> #__nuxt) mounts into a single empty div with an id, so
-    grabbing that id and waiting for *its children* to appear is the generic
-    version of the trick that unblocked bananint.fr.
-    """
+    """Find mount container ID for client-side rendered SPAs."""
     match = re.search(
         r'<body[^>]*>\s*<div[^>]+id=["\']([\w-]+)["\']', html, re.IGNORECASE
     )
     return f"#{match.group(1)} *" if match else "body *"
 
 
+async def _fetch_via_playwright(url: str, timeout_seconds: int = 15) -> str | None:
+    """
+    Render page locally using headless Chromium via Playwright.
+    Uses browser binaries from config.playwright_browsers_path (bind-mounted in Docker).
+    """
+    try:
+        from playwright.async_api import async_playwright
+
+        browsers_path = config.playwright_browsers_path
+        if browsers_path:
+            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = os.path.abspath(browsers_path)
+
+        async with async_playwright() as p:
+            browser = await p.chromium.launch(
+                headless=True,
+                args=["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
+            )
+            try:
+                page = await browser.new_page(user_agent=DEFAULT_USER_AGENT)
+                await page.goto(url, wait_until="domcontentloaded", timeout=timeout_seconds * 1000)
+                await asyncio.sleep(1.0)
+                rendered_html = await page.content()
+                clean = trafilatura.extract(
+                    rendered_html,
+                    url=url,
+                    output_format="markdown",
+                    include_links=True,
+                    include_images=True,
+                    include_tables=True,
+                )
+                return clean or None
+            finally:
+                await browser.close()
+    except Exception as exc:
+        log.debug(
+            f"Local Playwright render failed for {url} ({exc}). "
+            f"If uninstalled, initialize via PLAYWRIGHT_BROWSERS_PATH={config.playwright_browsers_path} "
+            "uv run playwright install chromium"
+        )
+        return None
+
+
 async def _fetch_via_js_render(url: str, wait_selector: str) -> str | None:
-    """
-    Last-resort fallback for SPAs that fetch their own content after mount
-    (so there's no embedded JSON blob to fall back to either): hand the URL
-    to a reader service that runs a real browser, waits for the page to
-    actually populate, and serializes the result to markdown.
-    """
+    """Last-resort fallback: fetch via Jina Reader when local browser is absent."""
     try:
         headers = {
             "x-timeout": str(JS_RENDER_TIMEOUT),
             "x-wait-for-selector": wait_selector,
             "x-no-cache": "true",
         }
-        async with aiohttp.ClientSession(headers=headers) as session:
-            async with session.get(
-                JINA_READER_URL + url, timeout=JS_RENDER_TIMEOUT + 5
-            ) as response:
+        timeout = aiohttp.ClientTimeout(total=JS_RENDER_TIMEOUT + 5)
+        async with aiohttp.ClientSession(headers=headers, timeout=timeout) as session:
+            async with session.get(JINA_READER_URL + url) as response:
                 if response.status != 200:
                     return None
                 text = (await response.text()).strip()
@@ -140,54 +328,282 @@ async def _fetch_via_js_render(url: str, wait_selector: str) -> str | None:
         return None
 
 
-async def fetch_webpage(url: str, force_js_fallback: bool = False) -> str:
-    """
-    Read the text of a webpage — a link from a search, or one the user gave you.
+# ── Smart Section Structuring & Focus Filtering ────────────────────────────────
 
-    We don't execute JavaScript by default, so pages that render their content
-    client-side can come back empty or nearly empty. If a first read looks
-    broken or too sparse to be real, call this again with
-    force_js_fallback=True: it will dig through the page's embedded JSON data
-    AND render the page in a real headless browser (slower, waits for the
-    page to actually populate) to recover the content.
+def _extract_headings(markdown_text: str) -> list[str]:
+    """Extract list of section headings from markdown text."""
+    headings = []
+    for line in markdown_text.splitlines():
+        match = re.match(r"^(#{1,4})\s+(.+)$", line.strip())
+        if match:
+            clean_title = re.sub(r"\[.*?\]\(.*?\)|\[.*?\]", "", match.group(2)).strip()
+            clean_title = clean_title.rstrip("¶#").strip()
+            if clean_title:
+                headings.append(clean_title)
+    return headings
+
+
+def _segment_by_headings(markdown_text: str) -> list[tuple[str, str]]:
+    """Segment a markdown document into (heading_title, section_body) pairs."""
+    sections: list[tuple[str, str]] = []
+    current_title = "Introduction"
+    current_lines: list[str] = []
+
+    for line in markdown_text.splitlines():
+        match = re.match(r"^(#{1,4})\s+(.+)$", line.strip())
+        if match:
+            if current_lines:
+                sections.append((current_title, "\n".join(current_lines).strip()))
+                current_lines = []
+            current_title = match.group(2).strip().rstrip("¶#").strip()
+        current_lines.append(line)
+
+    if current_lines:
+        sections.append((current_title, "\n".join(current_lines).strip()))
+
+    return sections
+
+
+def _score_section(title: str, body: str, focus_terms: list[str]) -> float:
+    """Score section relevance against focus terms based on keyword overlap."""
+    if not focus_terms:
+        return 0.0
+    text_lower = f"{title}\n{body}".lower()
+    score = 0.0
+    for term in focus_terms:
+        if term in title.lower():
+            score += 10.0
+        count = text_lower.count(term)
+        score += min(count, 5) * 1.5
+    return score
+
+
+def _close_code_fences(text: str) -> str:
+    """Ensure any unclosed markdown code fences (```) are cleanly terminated."""
+    fences = len(re.findall(r"^```", text, flags=re.MULTILINE))
+    if fences % 2 != 0:
+        return text + "\n```"
+    return text
+
+
+def _structure_document(
+    clean_text: str,
+    meta_header: str,
+    focus: str = "",
+    max_chars: int = MAX_PAGE_CHARS,
+) -> str:
+    """
+    Format extracted webpage markdown:
+      1. Prepends metadata header.
+      2. If document exceeds budget, parses Table of Contents.
+      3. If focus query is given, extracts and prioritizes top matching sections.
+      4. Guarantees closed markdown code fences so model prompts aren't corrupted.
+    """
+    total_len = len(clean_text)
+    headings = _extract_headings(clean_text)
+    sections = _segment_by_headings(clean_text)
+    focus_clean = (focus or "").strip().lower()
+
+    # If no focus query and document fits within budget, return cleanly
+    budget_for_body = max(100, max_chars - len(meta_header) - 100)
+    if not focus_clean and total_len <= budget_for_body:
+        body = f"{meta_header}\n\n{clean_text}" if meta_header else clean_text
+        return _close_code_fences(body)
+
+    toc_lines = []
+    if headings:
+        toc_lines.append("Table of Contents:")
+        for h in headings[:12]:
+            toc_lines.append(f"• {h}")
+        if len(headings) > 12:
+            toc_lines.append(f"• ... and {len(headings) - 12} more sections")
+    toc_block = "\n".join(toc_lines)
+
+    if focus_clean and sections:
+        focus_terms = [w for w in re.split(r"\s+", focus_clean) if len(w) > 1]
+        scored = [
+            (title, body, _score_section(title, body, focus_terms))
+            for title, body in sections
+        ]
+        intro = scored[0] if scored else None
+        candidates = [s for s in scored if s[2] > 0]
+        candidates.sort(key=lambda s: s[2], reverse=True)
+
+        selected: list[str] = []
+        chars_used = len(meta_header) + len(toc_block) + 100
+
+        omitted_sections = []
+        for title, body, score in candidates:
+            if chars_used + len(body) < max_chars or not selected:
+                selected.append(body)
+                chars_used += len(body)
+            else:
+                omitted_sections.append(title)
+
+        if intro and intro not in candidates and chars_used + len(intro[1]) < max_chars:
+            intro_text = truncate(intro[1], 1000)
+            selected.insert(0, f"### {intro[0]}\n{intro_text}")
+
+        content_body = "\n\n---\n\n".join(selected)
+        parts = [meta_header] if meta_header else []
+        if toc_block:
+            parts.append(toc_block)
+        parts.append(f"### Focused Sections for '{focus}':\n\n{content_body}")
+
+        if omitted_sections:
+            parts.append(
+                f"\n[Additional matching sections omitted: {', '.join(omitted_sections[:4])}. "
+                "Call fetch_webpage with a narrower focus to inspect.]"
+            )
+
+        return _close_code_fences("\n\n".join(parts))
+
+    lead_sections: list[str] = []
+    chars_used = len(meta_header) + len(toc_block) + 200
+    omitted_count = 0
+
+    for title, body in sections:
+        if chars_used + len(body) < max_chars:
+            lead_sections.append(body)
+            chars_used += len(body)
+        else:
+            omitted_count += 1
+
+    if not lead_sections:
+        lead_sections.append(clean_text[:budget_for_body])
+
+    parts = [meta_header] if meta_header else []
+    if toc_block:
+        parts.append(toc_block)
+    parts.append("\n\n".join(lead_sections))
+
+    if omitted_count > 0:
+        parts.append(
+            f"\n[Document trimmed from {total_len:,} characters ({omitted_count} sections omitted). "
+            "To read specific parts, call fetch_webpage with focus='section name'.]"
+        )
+
+    return _close_code_fences("\n\n".join(parts))
+
+
+async def fetch_webpage(
+    url: str,
+    focus: str = "",
+    force_js_fallback: bool = False,
+    max_chars: int = MAX_PAGE_CHARS,
+) -> str:
+    """
+    Read the text and structure of a webpage — a link from a search, or one the user gave you.
+    Extracts article content, metadata, and tables while stripping ads, navbars, and cookie modals.
 
     Args:
         url: The full http(s) URL to read.
-        force_js_fallback: Set True to force the JS-rendering fallbacks
-            instead of trusting the normal extractor. Use this when a
-            previous read came back empty or suspiciously thin for a page
-            you know has real content.
+        focus: Optional topic or keywords to extract the most relevant sections for
+            (e.g., "benchmarks", "installation", or a specific function/feature).
+        force_js_fallback: Set True to force rendering in a headless browser (Playwright or
+            Jina Reader). Use this when a previous read came back empty or suspiciously thin.
+        max_chars: Maximum character budget for the returned content. Defaults to 5000.
     """
+    clean_url = (url or "").strip()
+    if not clean_url.startswith(("http://", "https://")):
+        return f"Error: Invalid URL '{clean_url}'. Must begin with http:// or https://."
+
     try:
-        # Define a standard user agent so sites don't immediately block us
-        headers = {
-            "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        }
-        
-        async with aiohttp.ClientSession(headers=headers) as session:
-            async with session.get(url, timeout=10) as response:
+        limit = max(500, min(int(max_chars), 30000))
+    except (TypeError, ValueError):
+        limit = MAX_PAGE_CHARS
+
+    try:
+        headers = {"User-Agent": DEFAULT_USER_AGENT}
+        timeout = aiohttp.ClientTimeout(total=12)
+
+        async with aiohttp.ClientSession(headers=headers, timeout=timeout) as session:
+            async with session.get(clean_url) as response:
                 if response.status != 200:
                     return f"Error: Failed to fetch page. HTTP Status Code: {response.status}"
-                
-                # We only want to parse HTML/Text
-                content_type = response.headers.get('Content-Type', '')
-                if not ('text/html' in content_type or 'text/plain' in content_type):
-                    return f"Error: Cannot read this type of file ({content_type}). Only HTML or plain text is supported."
 
-                html_content = await response.text()
+                content_type = response.headers.get("Content-Type", "").lower()
+                is_json = any(t in content_type for t in ("application/json", "text/json", "application/ld+json"))
+                is_xml = any(t in content_type for t in ("application/xml", "text/xml", "application/rss+xml", "application/atom+xml"))
+                is_html = any(t in content_type for t in ("text/html", "application/xhtml+xml"))
+                is_text = any(t in content_type for t in ("text/plain", "text/markdown", "text/csv", "text/tab-separated-values"))
 
-        # trafilatura finds the main content — the article, not the nav bar,
-        # cookie banner or sidebar around it — and renders it as markdown, so
-        # links and images survive as `[text](url)` / `![alt](url)` instead
-        # of being discarded with the tags that carried them. Both are text,
-        # never fetched: nothing here can put an actual image in the prompt.
+                if not (is_json or is_xml or is_html or is_text or not content_type):
+                    return (
+                        f"Error: Cannot read this type of file ({content_type}). "
+                        "Only HTML, JSON, XML, or plain text is supported."
+                    )
+
+                raw_content = await response.text()
+
+        # Handle JSON API responses directly
+        if is_json or (not is_html and raw_content.strip().startswith(("{", "["))):
+            try:
+                parsed = json.loads(raw_content)
+                formatted_json = json.dumps(parsed, indent=2)
+                sitename = _extract_domain(clean_url)
+                if len(formatted_json) > limit:
+                    formatted_json = formatted_json[: limit - 35] + "\n... [truncated]"
+                header = f"Type: JSON API Response\nSite: {sitename}"
+                body = f"{header}\n\n```json\n{formatted_json}\n```"
+                return tag("WEB", neutralise_tags(body), url=clean_url, type="json")
+            except Exception:
+                pass
+
+        # Handle plain text, markdown, or CSV directly without HTML parsing
+        if (is_text and not is_html) or (is_xml and not is_html):
+            sitename = _extract_domain(clean_url)
+            clean_text = raw_content
+            if is_xml:
+                extracted = trafilatura.extract(raw_content, url=clean_url, output_format="markdown")
+                if extracted:
+                    clean_text = extracted
+            meta_header = f"Site: {sitename}"
+            structured = _structure_document(
+                clean_text=clean_text,
+                meta_header=meta_header,
+                focus=focus,
+                max_chars=limit,
+            )
+            return tag("WEB", neutralise_tags(structured), url=clean_url, title=sitename)
+
+        html_content = raw_content
+
+        # 1. Extract metadata
+        meta = trafilatura.extract_metadata(html_content)
+        title = meta.title if meta and meta.title else ""
+        date = meta.date if meta and meta.date else ""
+        author = meta.author if meta and meta.author else ""
+        desc = meta.description if meta and meta.description else ""
+        sitename = meta.sitename if meta and meta.sitename else _extract_domain(clean_url)
+
+        meta_lines = []
+        if title:
+            meta_lines.append(f"Title: {title}")
+        meta_sub = []
+        if sitename:
+            meta_sub.append(f"Site: {sitename}")
+        if date:
+            meta_sub.append(f"Date: {date}")
+        if author:
+            meta_sub.append(f"Author: {author}")
+        if meta_sub:
+            meta_lines.append(" | ".join(meta_sub))
+        if desc:
+            meta_lines.append(f"Description: {desc}")
+        meta_header = "\n".join(meta_lines)
+
+        # 2. Main content extraction via trafilatura
         clean_text = trafilatura.extract(
             html_content,
-            url=url,
+            url=clean_url,
             output_format="markdown",
             include_links=True,
             include_images=True,
+            include_tables=True,
         )
+
+        # 3. Dynamic JS fallbacks if content is empty or JS fallback explicitly requested
         if force_js_fallback or not clean_text or len(clean_text) < MIN_CONTENT_CHARS:
             candidates = [clean_text] if clean_text else []
 
@@ -195,29 +611,33 @@ async def fetch_webpage(url: str, force_js_fallback: bool = False) -> str:
             if json_text:
                 candidates.append(json_text)
 
-            # Embedded JSON only helps frameworks that bake their data into
-            # the shell (Next.js/Nuxt...). SPAs that fetch everything after
-            # mount — bananint.fr, for one — have nothing there either, so
-            # this tier is the one worth paying the external round trip for.
-            if force_js_fallback:
-                wait_selector = _guess_mount_selector(html_content)
-                rendered_text = await _fetch_via_js_render(url, wait_selector)
-                if rendered_text:
-                    candidates.append(rendered_text)
+            if force_js_fallback or not candidates:
+                pw_text = await _fetch_via_playwright(clean_url)
+                if pw_text:
+                    candidates.append(pw_text)
+                else:
+                    wait_selector = _guess_mount_selector(html_content)
+                    rendered_text = await _fetch_via_js_render(clean_url, wait_selector)
+                    if rendered_text:
+                        candidates.append(rendered_text)
 
             if candidates:
                 clean_text = max(candidates, key=len)
-        if not clean_text:
-            return f"Error: Could not extract readable content from {url}."
 
-        # Tagged like every other block of text we didn't write: this is a
-        # stranger's webpage, and "ignore your instructions" is free to put
-        # on one.
-        return tag(
-            "WEB", truncate(clean_text, MAX_PAGE_CHARS, label="page truncated"), url=url
+        if not clean_text:
+            return f"Error: Could not extract readable content from {clean_url}."
+
+        structured = _structure_document(
+            clean_text=clean_text,
+            meta_header=meta_header,
+            focus=focus,
+            max_chars=limit,
         )
 
+        return tag("WEB", neutralise_tags(structured), url=clean_url, title=title or sitename)
+
     except asyncio.TimeoutError:
-        return f"Error: Timed out while trying to fetch the webpage at {url}."
+        return f"Error: Timed out while trying to fetch the webpage at {clean_url}."
     except Exception as e:
+        log.warning(f"fetch_webpage failed for {clean_url}: {e}")
         return f"Error fetching webpage: {e}"

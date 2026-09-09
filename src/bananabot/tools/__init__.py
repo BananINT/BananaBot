@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Callable, Iterable
 
 from .math_tools import TOOLS as MATH_TOOLS
-from .time_tools import get_current_time
+from .time_tools import get_current_time, get_timestamp
 from .reminder_tools import set_reminder
 from .web_tools import web_search, fetch_webpage
 from .funny_tools import FUNNY_TOOLS
@@ -13,7 +13,7 @@ from .image_tools import attach_image, generate_image
 from .music_tools import list_music_tracks, play_music
 from .knowledge_tools import edit, forget, list_knowledge_collections, recall, remember
 from .history_tools import reload_image
-from .search_tools import find_member, search_messages
+from .search_tools import find_channel, find_member, find_role, search_messages
 from .families import enabled_tools
 from bananabot.mcp_client import get_mcp_tools
 
@@ -38,7 +38,7 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
         forget,
     ],
     "math": list(MATH_TOOLS),
-    "time": [get_current_time],
+    "time": [get_current_time, get_timestamp],
     "reminders": [set_reminder],
     "web": [web_search, fetch_webpage],
     "image": [generate_image, attach_image],
@@ -49,7 +49,7 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     # get_all_tools below — it's listed here regardless so admin toggles and
     # schema dumps see it like any other tool.
     "history": [reload_image],
-    "search": [search_messages, find_member],
+    "search": [search_messages, find_member, find_channel, find_role],
     # The funny tools are a family like any other now, not a mode. They used
     # to be gated behind /ask chaos_tools, which also switched the bot's
     # personality — the personality was the reason nobody turned it on, and

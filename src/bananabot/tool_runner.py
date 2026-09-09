@@ -4,12 +4,10 @@ tool_runner.py — the one place a model's tool call actually gets executed.
 Tools reach us in three shapes and every one of them has to behave the same
 way from the caller's point of view:
 
-  - **async functions** (`fetch_webpage`, the knowledge tools) — awaited.
-  - **sync functions** (`web_search`, `calculate`, the funny tools) — run in
-    a worker thread. `web_search` in particular does blocking network I/O;
-    calling it inline would freeze the entire bot for its duration — the
-    Discord heartbeat, every other channel's generation, and all live
-    message edits — because there is only one event loop.
+  - **async functions** (`web_search`, `fetch_webpage`, the knowledge tools) — awaited.
+  - **sync functions** (`calculate`, the funny tools) — run in
+    a worker thread. Sync tools doing blocking work run off the event loop
+    so they never freeze Discord heartbeats or live message streaming.
   - **MCP tools** (`mcp_client.wrap_mcp_tool`) — async wrappers over a
     session, so they take the async path.
 

@@ -121,6 +121,7 @@ from typing import Callable, Sequence
 import discord
 
 from bananabot.engine_payloads import describe_tool
+from bananabot.helpers import FOOTER_DELIMITER
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -375,10 +376,8 @@ MAX_AMBIENT_MESSAGES = 50
 # as a few hundred tokens regardless of file size.
 IMAGE_TOKENS = 800
 
-# Ceiling on what's held back for the answer. The system prompt caps replies
-# at ~1500 characters (~375 tokens), so reserving more than this buys nothing
-# and costs context; on a small window the fraction matters more than the
-# ceiling, hence the //8.
+# Ceiling on what's held back for the answer and multi-round tool execution.
+# On a small window the fraction matters more than the ceiling, hence the //8.
 MAX_RESERVE_TOKENS = 1024
 
 
@@ -464,9 +463,10 @@ def transcript_guide(bot_name: str) -> str:
         "carry what was attached to it: <CODE>, <FILE>, an image — and an "
         "empty pair, like <FILE notes.pdf></FILE>, means that content exists "
         "and you were not given it. The message to answer is the last <M>.\n\n"
-        "OUTPUT: Write the text of your reply and nothing else — no <M>, no "
-        "<IMAGE>, no ![](url), no tag of any kind, no number, no name, and "
-        "never a line for another speaker."
+        "OUTPUT: Write the text of your reply and nothing else — no harness tags "
+        "(no <M>, no <IMAGE>), no ![](url), no message number or name prefix, "
+        "and never a line for another speaker. Discord markdown and Discord tags "
+        "(<@id> or <@name> to ping, <#channel>, <@&role>, <t:unix:style>) are supported."
     )
 
 
@@ -492,7 +492,9 @@ def environment_tag(
         channel = target
         guild = getattr(target, "guild", None)
 
-    where = f"#{channel.name}" if getattr(channel, "name", None) else "a DM"
+    cid = getattr(channel, "id", None)
+    channel_tag = f" (<#{cid}>)" if cid else ""
+    where = f"#{channel.name}{channel_tag}" if getattr(channel, "name", None) else "a DM"
     if guild:
         where += f" in {guild.name}"
     return "\n\n" + tag("ENV", where)
@@ -514,9 +516,10 @@ def environment_tag(
 # result before the bare-fence case can be considered.
 
 _ARTIFACTS = [
-    # Footer, and everything after it. Greedy from the first `-# ` line, so a
-    # trailing thread link or attachment note goes with it.
-    re.compile(r"\n-# [\s\S]*$"),
+    # Footer, and everything after it. Strips harness footers carrying FOOTER_DELIMITER
+    # or legacy telemetry signatures (💬, ⚙️, tok) so AI-generated `-# ` subtext is preserved.
+    re.compile(rf"\n-#\s*{re.escape(FOOTER_DELIMITER)}[\s\S]*$"),
+    re.compile(r"\n-#\s*(?:💬|⚙️|[a-zA-Z0-9_-]+ •|\d+ tok)[\s\S]*$"),
     # Inline tool-event block: the call line plus the fenced result under it.
     re.compile(r"^🔧 \*\*[^\n]*\n(?:```[^\n]*\n[\s\S]*?\n```[ \t]*\n?)?", re.MULTILINE),
     # Live tool-call summary. No longer emitted, but it is still sitting in

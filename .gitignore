@@ -228,6 +228,13 @@ data/rag/
 # Local reminder queue
 data/reminders/
 
+# Local Playwright browser binaries
+data/playwright/
+
+# Local SearXNG data
+data/searxng/*
+!data/searxng/settings.yml
+
 # Runtime admin state (footer/banter/lockdown/tool-family/mcp toggles,
 # /admin panel's numeric settings) — data/config.json, generated on first
 # write, not source

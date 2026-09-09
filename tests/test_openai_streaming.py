@@ -1,0 +1,160 @@
+"""
+tests/test_openai_streaming.py — Unit tests for OpenAIEngine stream processing and thought isolation.
+"""
+from __future__ import annotations
+
+import os
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+os.environ.setdefault("DISCORD_TOKEN", "test-token")
+os.environ.setdefault("ADMIN_USER_ID", "123456789")
+
+from bananabot.engines import GenerationRequest, StreamAccumulator
+from bananabot.openai_engine import OpenAIEngine, _Payload
+
+
+class _FakeFunction:
+    def __init__(self, name: str, arguments: str) -> None:
+        self.name = name
+        self.arguments = arguments
+
+
+class _FakeToolCall:
+    def __init__(self, id: str, name: str, arguments: str, index: int = 0) -> None:
+        self.id = id
+        self.index = index
+        self.function = _FakeFunction(name, arguments)
+
+
+class _FakeDelta:
+    def __init__(
+        self,
+        content: str | None = None,
+        tool_calls: list[_FakeToolCall] | None = None,
+        reasoning_content: str | None = None,
+    ) -> None:
+        self.content = content
+        self.tool_calls = tool_calls
+        self.reasoning_content = reasoning_content
+
+
+class _FakeChoice:
+    def __init__(self, delta: _FakeDelta, finish_reason: str | None = None) -> None:
+        self.delta = delta
+        self.finish_reason = finish_reason
+
+
+class _FakeChunk:
+    def __init__(self, choices: list[_FakeChoice] | None = None, usage: Any | None = None) -> None:
+        self.choices = choices or []
+        self.usage = usage
+
+
+class _FakeAsyncStream:
+    def __init__(self, chunks: list[_FakeChunk]) -> None:
+        self._chunks = list(chunks)
+
+    def __aiter__(self):
+        return self
+
+    async def __anext__(self):
+        if not self._chunks:
+            raise StopAsyncIteration
+        return self._chunks.pop(0)
+
+
+def dummy_tool(url: str) -> str:
+    """A dummy tool for testing."""
+    return "ok"
+
+
+@pytest.mark.asyncio
+async def test_tool_round_isolates_pre_tool_monologue():
+    """When a model outputs text before calling a tool, that text must route to reasoning,
+    never leaking into acc.reply."""
+    engine = OpenAIEngine()
+    request = GenerationRequest(
+        client=None,
+        system_prompt="System",
+        messages=[],
+        username="tester",
+        model_id="test-model",
+        tools=[dummy_tool],
+    )
+    payload = _Payload(request)
+    acc = StreamAccumulator("test-model", None)
+
+    chunks = [
+        _FakeChunk([_FakeChoice(_FakeDelta(content="The dog.ceo API returns JSON... let me fetch another way."))]),
+        _FakeChunk([_FakeChoice(_FakeDelta(tool_calls=[_FakeToolCall("call_1", "dummy_tool", '{"url": "test"}')]))]),
+        _FakeChunk([_FakeChoice(_FakeDelta(), finish_reason="tool_calls")]),
+    ]
+
+    with patch.object(engine, "_open_stream", new_callable=AsyncMock, return_value=_FakeAsyncStream(chunks)):
+        calls = await engine._run_round(acc, payload, round_index=1)
+
+    assert len(calls) == 1
+    assert calls[0]["name"] == "dummy_tool"
+    # Pre-tool thought must NOT be in reply!
+    assert acc.reply == ""
+    # Pre-tool thought MUST be captured in reasoning
+    assert "The dog.ceo API returns JSON" in acc.reasoning
+
+
+@pytest.mark.asyncio
+async def test_final_answer_round_streams_to_reply():
+    """When a model does not call any tools, its text deltas must stream into acc.reply."""
+    engine = OpenAIEngine()
+    request = GenerationRequest(
+        client=None,
+        system_prompt="System",
+        messages=[],
+        username="tester",
+        model_id="test-model",
+        tools=[dummy_tool],
+    )
+    payload = _Payload(request)
+    acc = StreamAccumulator("test-model", None)
+
+    chunks = [
+        _FakeChunk([_FakeChoice(_FakeDelta(content="Here is the picture of the dog!"))]),
+        _FakeChunk([_FakeChoice(_FakeDelta(content=" Enjoy!"))]),
+        _FakeChunk([_FakeChoice(_FakeDelta(), finish_reason="stop")]),
+    ]
+
+    with patch.object(engine, "_open_stream", new_callable=AsyncMock, return_value=_FakeAsyncStream(chunks)):
+        calls = await engine._run_round(acc, payload, round_index=2)
+
+    assert calls == []
+    assert acc.reply == "Here is the picture of the dog! Enjoy!"
+    assert acc.reasoning == ""
+
+
+@pytest.mark.asyncio
+async def test_no_tools_offered_streams_directly_to_reply():
+    """When no tools are offered in the request, text deltas stream directly to acc.reply with 0 delay."""
+    engine = OpenAIEngine()
+    request = GenerationRequest(
+        client=None,
+        system_prompt="System",
+        messages=[],
+        username="tester",
+        model_id="test-model",
+        tools=[],
+    )
+    payload = _Payload(request)
+    acc = StreamAccumulator("test-model", None)
+
+    chunks = [
+        _FakeChunk([_FakeChoice(_FakeDelta(content="Direct reply."))]),
+        _FakeChunk([_FakeChoice(_FakeDelta(), finish_reason="stop")]),
+    ]
+
+    with patch.object(engine, "_open_stream", new_callable=AsyncMock, return_value=_FakeAsyncStream(chunks)):
+        calls = await engine._run_round(acc, payload, round_index=1)
+
+    assert calls == []
+    assert acc.reply == "Direct reply."

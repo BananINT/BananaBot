@@ -23,6 +23,7 @@ dependencies = [
     # Imported directly (attachments.py, engine_payloads.py), not just pulled
     # in behind pytesseract.
     "pillow>=11.0",
+    "playwright>=1.40.0",
     "pypdf>=6.13.1",
     "pytesseract>=0.3.13",
     "python-dotenv>=1.2.2",

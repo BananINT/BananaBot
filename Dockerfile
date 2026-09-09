@@ -1,0 +1,49 @@
+# syntax=docker/dockerfile:1
+FROM ghcr.io/astral-sh/uv:python3.11-bookworm-slim AS builder
+
+WORKDIR /app
+
+# Enable bytecode compilation and file copying
+ENV UV_COMPILE_BYTECODE=1
+ENV UV_LINK_MODE=copy
+
+# Install project dependencies with uv caching
+COPY pyproject.toml uv.lock ./
+RUN uv sync --frozen --no-install-project --no-dev
+
+# Copy source code and install the bananabot package
+COPY src ./src
+COPY README.md ./
+RUN uv sync --frozen --no-dev
+
+# ── Final Runtime Stage ───────────────────────────────────────────────────────
+FROM python:3.11-slim-bookworm
+
+WORKDIR /app
+
+# Copy virtualenv and application code
+COPY --from=builder /app/.venv /app/.venv
+COPY --from=builder /app/src /app/src
+COPY README.md /app/
+
+ENV PATH="/app/.venv/bin:$PATH"
+ENV PYTHONUNBUFFERED=1
+
+# Install optional system dependencies (tesseract for OCR, playwright OS dependencies for headless chromium)
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    tesseract-ocr \
+    tesseract-ocr-eng \
+    ca-certificates \
+    && python -m playwright install-deps chromium \
+    && rm -rf /var/lib/apt/lists/*
+
+# Setup unprivileged user and data persistence directory
+RUN useradd -m -u 1000 bananabot && \
+    mkdir -p /data/rag /data/reminders /app/data/playwright && \
+    chown -R bananabot:bananabot /app /data
+
+USER bananabot
+
+VOLUME ["/data"]
+
+CMD ["bananabot"]

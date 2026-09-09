@@ -42,7 +42,13 @@ from typing import Awaitable, Callable, NamedTuple
 
 import discord
 
-from bananabot.helpers import LANG_TO_EXT, render_code_squeeze, render_math_squeeze
+from bananabot.helpers import (
+    LANG_TO_EXT,
+    render_code_squeeze,
+    render_math_squeeze,
+    resolve_discord_mentions,
+    unescape_ansi_blocks,
+)
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -122,11 +128,13 @@ class LiveView:
         squeeze_threshold: int,
         header: str = "",
         opening_notice: str = "",
+        guild: discord.Guild | None = None,
     ) -> None:
         self._send_first = send_first
         self._send_next = send_next
         self._status_line = status_line
         self._threshold = squeeze_threshold
+        self._guild = guild
         # What the very first message says at the moment it is *created* —
         # see _render. Empty means "no different from any other draw", which
         # is the old behaviour and what a caller with nothing to announce
@@ -539,24 +547,42 @@ class LiveView:
         await self._show(page, page.text or "...")
 
     async def _show(self, page: _Page, content: str, files: list[discord.File] | None = None) -> None:
-        if content == page.displayed and not files:
+        guild = self._guild
+        if guild is None:
+            try:
+                from bananabot.tools.discord_context import current as current_discord_context
+                guild = current_discord_context().guild
+            except Exception:
+                guild = None
+
+        prepared = unescape_ansi_blocks(content)
+        prepared = resolve_discord_mentions(prepared, guild)
+        prepared = prepared[:HARD_LIMIT]
+
+        if prepared == page.displayed and not files:
             return
-        content = content[:HARD_LIMIT]
+
         if page.message is None:
             # The first message of a reply has to go out through the
             # interaction's original response; everything after it is a
             # followup. An empty leading page (nothing was ever committed to
             # it) never gets sent, so "first" means "first one actually sent".
             sender = self._send_next if self.started else self._send_first
-            page.message = await sender(content, files)
+            page.message = await sender(prepared, files)
         else:
-            kwargs: dict = {"content": content}
+            kwargs: dict = {"content": prepared}
             if files:
                 # `attachments` defaults to a sentinel meaning "leave alone";
                 # passing None/[] would clear whatever is already there.
                 kwargs["attachments"] = files
-            await page.message.edit(**kwargs)
-        page.displayed = content
+            if not isinstance(page.message, discord.InteractionMessage):
+                kwargs["suppress"] = True
+            try:
+                await page.message.edit(**kwargs)
+            except TypeError:
+                kwargs.pop("suppress", None)
+                await page.message.edit(**kwargs)
+        page.displayed = prepared
 
     # ── Pages ─────────────────────────────────────────────────────────────
 

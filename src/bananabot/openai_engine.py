@@ -63,9 +63,19 @@ def _error_detail(response: Any) -> str:
         error = body.get("error")
         if isinstance(error, dict) and isinstance(error.get("message"), str):
             return error["message"]
-        if isinstance(error, str):
-            return error
     return str(body)[:300]
+
+
+def strip_continuation_overlap(tail: str, new_text: str) -> str:
+    """If new_text begins with words that already ended tail, trim them so text flows seamlessly."""
+    if not tail or not new_text:
+        return new_text
+    clean_tail = tail.rstrip()
+    max_check = min(len(clean_tail), len(new_text), 120)
+    for length in range(max_check, 2, -1):
+        if clean_tail.endswith(new_text[:length]):
+            return new_text[length:]
+    return new_text
 
 
 # ── Tool schema conversion ────────────────────────────────────────────────────
@@ -345,6 +355,7 @@ class OpenAIEngine(InferenceEngine):
     async def refresh_model_capabilities(self, client: Any) -> None:
         await super().refresh_model_capabilities(client)
         await self._suggest_unsloth_engine()
+        await self._suggest_9router_engine()
 
     # ── Image generation ──────────────────────────────────────────────────
 
@@ -368,10 +379,28 @@ class OpenAIEngine(InferenceEngine):
         often lives on whichever box has room for it.
         """
         import base64
+        from bananabot.engines import classify_provider_error
 
-        payload = await self._image_request(
-            client, {"prompt": prompt, "size": size, "n": 1, "response_format": "b64_json"}
-        )
+        backoff = 2.0
+        payload = None
+        for attempt in range(1, 4):
+            try:
+                payload = await self._image_request(
+                    client, {"prompt": prompt, "size": size, "n": 1, "response_format": "b64_json"}
+                )
+                break
+            except Exception as exc:
+                classification = classify_provider_error(exc)
+                if classification.is_rate_limit and attempt < 3:
+                    wait = classification.retry_after or backoff
+                    log.warning(
+                        f"Image generation rate-limited (attempt {attempt}/3). Retrying in {wait:.1f}s…"
+                    )
+                    await asyncio.sleep(wait)
+                    backoff *= 2.0
+                    continue
+                raise
+
         data = (payload or {}).get("data") or []
         b64 = data[0].get("b64_json") if data and isinstance(data[0], dict) else None
         if not b64:
@@ -397,6 +426,12 @@ class OpenAIEngine(InferenceEngine):
 
         if response.status_code == 503:
             raise ImageModelNotLoaded(_error_detail(response) or "No image model loaded.")
+        if response.status_code == 429:
+            raise httpx.HTTPStatusError(
+                f"Rate limit exceeded (429): {_error_detail(response)}",
+                request=response.request,
+                response=response,
+            )
         if response.status_code >= 400:
             raise RuntimeError(
                 _error_detail(response) or f"Image generation failed ({response.status_code})."
@@ -434,6 +469,43 @@ class OpenAIEngine(InferenceEngine):
             "INFERENCE_ENGINE=unsloth enables real model load/unload and "
             "server-side cancellation instead of the generic fallbacks."
         )
+
+    async def _suggest_9router_engine(self) -> None:
+        """Notice a backend that is really 9Router.
+
+        If the port is 20128 or the server reports 9Router headers, inform
+        the user that setting INFERENCE_ENGINE=9router enables dashboard links
+        and optimized gateway routing.
+        """
+        if type(self) is not OpenAIEngine:
+            return
+
+        if ":20128" in config.chat.host:
+            log.info(
+                f"{config.chat.base_url} appears to be 9Router (port 20128). Setting "
+                "INFERENCE_ENGINE=9router enables 9Router dashboard links in /status and "
+                "optimized gateway route management."
+            )
+            return
+
+        import httpx
+
+        try:
+            async with httpx.AsyncClient(timeout=3.0) as probe:
+                response = await probe.get(
+                    config.chat.root_url,
+                    headers={"Authorization": f"Bearer {config.chat.api_key}"},
+                )
+            server_header = response.headers.get("server", "").lower()
+            text = (response.text or "").lower()
+            if "9router" in server_header or "9router" in text:
+                log.info(
+                    f"{config.chat.base_url} looks like 9Router. Setting "
+                    "INFERENCE_ENGINE=9router enables dashboard links in /status and "
+                    "optimized gateway route management."
+                )
+        except Exception:
+            return
 
     async def load_model(self, client: Any, model: str) -> None:
         """Nothing to call: this class doesn't know of a load endpoint.
@@ -548,6 +620,11 @@ class OpenAIEngine(InferenceEngine):
 
         collected: dict[Any, dict[str, Any]] = {}
         assistant_content = ""
+        continuation_tail = getattr(payload, "continuation_tail", "")
+        is_first_continuation_delta = bool(continuation_tail)
+        has_tools = bool(getattr(payload, "want_tools", False) and getattr(payload, "tools", None))
+        pending_reply_buf = ""
+        flushed_to_reply = False
         stream_iter = stream.__aiter__()
 
         try:
@@ -578,7 +655,11 @@ class OpenAIEngine(InferenceEngine):
 
                 if not chunk.choices:
                     continue
-                delta = chunk.choices[0].delta
+                choice = chunk.choices[0]
+                if getattr(choice, "finish_reason", None):
+                    acc.finish_reason = choice.finish_reason
+
+                delta = choice.delta
                 if delta is None:
                     continue
 
@@ -590,15 +671,43 @@ class OpenAIEngine(InferenceEngine):
                 if reasoning_delta:
                     acc.add_reasoning(reasoning_delta)
 
-                if delta.content:
-                    assistant_content += delta.content
-                    acc.add_reply(delta.content)
-
                 if delta.tool_calls:
                     self._merge_tool_call_deltas(collected, delta.tool_calls)
+                    if pending_reply_buf:
+                        acc.add_reasoning(pending_reply_buf)
+                        pending_reply_buf = ""
+
+                if delta.content:
+                    text_delta = delta.content
+                    if is_first_continuation_delta:
+                        text_delta = strip_continuation_overlap(continuation_tail, text_delta)
+                        is_first_continuation_delta = False
+                    if text_delta:
+                        assistant_content += text_delta
+                        if not has_tools:
+                            acc.add_reply(text_delta)
+                        elif collected:
+                            # Tool call already detected: route intermediate text to reasoning
+                            acc.add_reasoning(text_delta)
+                        elif flushed_to_reply:
+                            acc.add_reply(text_delta)
+                        else:
+                            pending_reply_buf += text_delta
+                            # Once buffer exceeds typical pre-tool scratchpad length, flush to reply
+                            if len(pending_reply_buf) > 500:
+                                flushed_to_reply = True
+                                acc.add_reply(pending_reply_buf)
+                                pending_reply_buf = ""
 
                 await acc.push()
         finally:
+            if pending_reply_buf:
+                if collected:
+                    acc.add_reasoning(pending_reply_buf)
+                else:
+                    acc.add_reply(pending_reply_buf)
+                pending_reply_buf = ""
+
             # Hang up regardless of how the read loop ended (clean finish,
             # timeout, or a cancelled task from /ftg). OpenAI-compatible chat
             # completions have no cancel endpoint, so closing the HTTP
@@ -766,6 +875,37 @@ class _Payload:
         self.want_thinking = bool(self._thinking)
         self.has_images = any(
             isinstance(m.get("content"), list) for m in self.messages
+        )
+        self.continuation_tail: str = ""
+        if request.continuation_from:
+            self._apply_continuation(request.continuation_from)
+
+    def _apply_continuation(self, continuation_text: str) -> None:
+        if not continuation_text.strip():
+            return
+        # Keep sliding-window tail if continuation_text is very long (>4000 chars)
+        max_tail_chars = 4000
+        if len(continuation_text) > max_tail_chars:
+            tail = continuation_text[-max_tail_chars:]
+            nl = tail.find("\n")
+            if nl != -1 and nl < 200:
+                tail = tail[nl + 1 :]
+            snippet = f"[...earlier text omitted for context...]\n\n{tail}"
+        else:
+            snippet = continuation_text
+
+        self.continuation_tail = snippet
+        self.messages.append({"role": "assistant", "content": snippet})
+        self.messages.append(
+            {
+                "role": "user",
+                "content": (
+                    "Your previous response was cut short mid-generation. "
+                    "Continue generating seamlessly from the exact character where it stopped above. "
+                    "Do NOT repeat any of the text above, and do NOT include any introductory or transitional words. "
+                    "Output ONLY the continuation."
+                ),
+            }
         )
 
     def build(self, model_id: str) -> dict[str, Any]:

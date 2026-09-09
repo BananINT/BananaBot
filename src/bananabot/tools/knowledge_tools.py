@@ -60,7 +60,7 @@ log = get_logger(__name__)
 # near-misses and push out the conversation that prompted the search. The
 # model can still ask for ALL_RESULTS when it genuinely wants the store.
 MAX_RECALL_RESULTS = 3
-MAX_ENTRY_CHARS = 400
+MAX_ENTRY_CHARS = 1000
 
 # How far back to look for a named attachment `remember` is asked to store —
 # same bound and same reasoning as history_tools.reload_image.

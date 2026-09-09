@@ -1,5 +1,5 @@
 """
-cogs/reactions.py — 🍌 (banana), 📝 (notepad), and 🗑️ (delete) reaction handlers.
+cogs/reactions.py — 🍌 (banana), 📝 (notepad), 🗑️ (delete), 🔄 (quota retry), and ▶️ (continue) reaction handlers.
 """
 from __future__ import annotations
 
@@ -18,7 +18,13 @@ from bananabot.helpers import (
     thinking_status,
 )
 from bananabot.context import ChatMessage
-from bananabot.generation import run_managed_request
+from bananabot.generation import (
+    ChannelTarget,
+    get_pending_continuation,
+    remove_pending_continuation,
+    run_managed_request,
+)
+from bananabot.permissions import is_admin
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
 
@@ -27,6 +33,8 @@ log = get_logger(__name__)
 BANANA = "🍌"
 NOTEPAD = "📝"
 DELETE = "🗑️"
+RETRY_QUOTA = "🔄"
+CONTINUE_TOKEN = "▶️"
 
 # Content-result color (see helpers.py's "Embed conventions" section) — its
 # own color rather than the bot-identity gold, distinct from tldr's blue and
@@ -54,7 +62,10 @@ class ReactionsCog(commands.Cog):
     @commands.Cog.listener()
     async def on_raw_reaction_add(self, payload: discord.RawReactionActionEvent) -> None:
         emoji = str(payload.emoji)
-        if emoji not in (BANANA, NOTEPAD, DELETE):
+        is_token_continue = emoji in (CONTINUE_TOKEN, "▶")
+        is_quota_retry = emoji == RETRY_QUOTA
+
+        if emoji not in (BANANA, NOTEPAD, DELETE) and not is_token_continue and not is_quota_retry:
             return
 
         # Ignore bot reactions
@@ -67,6 +78,16 @@ class ReactionsCog(commands.Cog):
                 channel = await self.bot.fetch_channel(payload.channel_id)
             except Exception:
                 return
+
+        if is_token_continue or is_quota_retry:
+            await self._handle_continuation(
+                channel=channel,
+                message_id=payload.message_id,
+                user_id=payload.user_id,
+                emoji=emoji,
+                is_quota_retry=is_quota_retry,
+            )
+            return
 
         # Fetch the message that was reacted to
         try:
@@ -271,6 +292,117 @@ class ReactionsCog(commands.Cog):
             on_update_callback=on_update,
             on_finalize_callback=on_finalize,
         )
+
+    # ── Continuations 🔄 / ▶️ ──────────────────────────────────────────────────
+
+    async def _handle_continuation(
+        self,
+        channel: discord.abc.Messageable,
+        message_id: int,
+        user_id: int,
+        emoji: str,
+        is_quota_retry: bool,
+    ) -> None:
+        """Handle 🔄 (provider quota retry) or ▶️ (token limit continuation)."""
+        pending = get_pending_continuation(message_id)
+        if pending is None:
+            return
+
+        # Permissions: only the original requester or an admin can trigger continuation
+        if user_id != pending.requester_id and not is_admin(user_id):
+            try:
+                message = await channel.fetch_message(message_id)
+                user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
+                if user:
+                    await message.remove_reaction(emoji, user)
+            except Exception:
+                pass
+            return
+
+        # User rate limit check
+        allowed, retry_after = await check_rate_limit(user_id)
+        if not allowed:
+            try:
+                user = self.bot.get_user(user_id) or await self.bot.fetch_user(user_id)
+                await user.send(rate_limit_message(retry_after))
+            except Exception:
+                pass
+            return
+
+        # Remove from pending continuations to prevent duplicate invocation
+        remove_pending_continuation(message_id)
+
+        try:
+            message = await channel.fetch_message(message_id)
+        except Exception:
+            message = None
+
+        try:
+            target = ChannelTarget(
+                channel=channel,
+                requester_id=pending.requester_id,
+                requester_name=pending.requester_name,
+            )
+
+            if is_quota_retry:
+                if message:
+                    try:
+                        await message.clear_reactions()
+                    except Exception:
+                        pass
+                    try:
+                        await message.edit(
+                            content="🔄 *Retrying request with the currently loaded model…*"
+                        )
+                    except Exception:
+                        pass
+
+                await run_managed_request(
+                    bot=self.bot,
+                    target=target,
+                    system_prompt=pending.system_prompt,
+                    messages=pending.messages,
+                    response_format=pending.response_format,
+                    tools=pending.tools,
+                    enable_thinking=pending.enable_thinking,
+                    show_thinking=pending.show_thinking,
+                    show_tools=pending.show_tools,
+                    continuation_from=pending.continuation_from,
+                    requester_id=pending.requester_id,
+                    requester_name=pending.requester_name,
+                )
+            else:
+                # Token limit continuation: clean up the reaction
+                if message:
+                    try:
+                        await message.remove_reaction(emoji, self.bot.user)
+                    except Exception:
+                        try:
+                            await message.clear_reactions()
+                        except Exception:
+                            pass
+
+                await run_managed_request(
+                    bot=self.bot,
+                    target=target,
+                    system_prompt=pending.system_prompt,
+                    messages=pending.messages,
+                    response_format=pending.response_format,
+                    tools=pending.tools,
+                    enable_thinking=pending.enable_thinking,
+                    show_thinking=pending.show_thinking,
+                    show_tools=pending.show_tools,
+                    continuation_from=pending.continuation_from,
+                    header="*Continued:*\n",
+                    requester_id=pending.requester_id,
+                    requester_name=pending.requester_name,
+                )
+        except Exception as err:
+            log.error(f"Error executing continuation request: {err}")
+            try:
+                await channel.send(lms_error_msg(err))
+            except Exception:
+                pass
 
 
 async def setup(bot: commands.Bot) -> None:

@@ -61,7 +61,7 @@ def split_message(text: str, max_length: int = 1950) -> list[str]:
 
 
 def ensure_closed_markdown(text: str) -> str:
-    """Close any unclosed ``` or ** markdown tags."""
+    """Close any unclosed ```, **, *, ||, __, ~~ markdown tags."""
     code_blocks = len(re.findall(r"```", text))
     if code_blocks % 2 != 0:
         text += "\n```"
@@ -70,10 +70,97 @@ def ensure_closed_markdown(text: str) -> str:
     if bold_tags % 2 != 0:
         text += "**"
 
-    italic_tags = len(re.findall(r"\*", text))
+    italic_tags = len(re.findall(r"(?<!\*)\*(?!\*)", text))
     if italic_tags % 2 != 0:
         text += "*"
 
+    spoiler_tags = len(re.findall(r"\|\|", text))
+    if spoiler_tags % 2 != 0:
+        text += "||"
+
+    underline_tags = len(re.findall(r"__", text))
+    if underline_tags % 2 != 0:
+        text += "__"
+
+    strike_tags = len(re.findall(r"~~", text))
+    if strike_tags % 2 != 0:
+        text += "~~"
+
+    return text
+
+
+_ANSI_BLOCK_RE = re.compile(r"```ansi\n([\s\S]*?)(?:```|$)", re.IGNORECASE)
+
+
+def unescape_ansi_blocks(text: str) -> str:
+    """
+    In Discord, ```ansi code blocks require raw ESC bytes (\\x1b) to render colors.
+    LLMs almost always output literal string escapes like \\u001b, \\033, or \\e.
+    This replaces those escape representations with actual byte \\x1b inside ```ansi blocks.
+    """
+    def _repl(match: re.Match) -> str:
+        content = match.group(1)
+        is_closed = match.group(0).endswith("```")
+        content = re.sub(r"\\(?:u001b|033|e|x1b)", "\x1b", content)
+        closer = "```" if is_closed else ""
+        return f"```ansi\n{content}{closer}"
+
+    return _ANSI_BLOCK_RE.sub(_repl, text)
+
+
+_USER_MENTION_RE = re.compile(r"<@([^>\n]+)>")
+_CHANNEL_MENTION_RE = re.compile(r"<#([^>\n]+)>")
+_ROLE_MENTION_RE = re.compile(r"<@&([^>\n]+)>")
+
+
+def resolve_discord_mentions(text: str, guild: discord.Guild | None) -> str:
+    """
+    Resolve non-numeric user, channel, and role mentions into Discord snowflake IDs.
+    For example:
+      <@Alice> -> <@1234567890>
+      <#general> -> <#9876543210>
+      <@&Developer> -> <@&1122334455>
+    If the name is not found or is already a numeric ID, it is left untouched.
+    """
+    if not guild or not text:
+        return text
+
+    if "<@" not in text and "<#" not in text:
+        return text
+
+    def _resolve_user(match: re.Match) -> str:
+        val = match.group(1).strip()
+        if val.isdigit():
+            return match.group(0)
+        needle = val.lower().lstrip("@")
+        for member in getattr(guild, "members", []):
+            if member.display_name.lower() == needle or member.name.lower() == needle:
+                return f"<@{member.id}>"
+        return match.group(0)
+
+    def _resolve_channel(match: re.Match) -> str:
+        val = match.group(1).strip()
+        if val.isdigit():
+            return match.group(0)
+        needle = val.lower().lstrip("#")
+        for channel in getattr(guild, "channels", []):
+            if getattr(channel, "name", "").lower() == needle:
+                return f"<#{channel.id}>"
+        return match.group(0)
+
+    def _resolve_role(match: re.Match) -> str:
+        val = match.group(1).strip()
+        if val.isdigit():
+            return match.group(0)
+        needle = val.lower().lstrip("&@")
+        for role in getattr(guild, "roles", []):
+            if role.name.lower() == needle:
+                return f"<@&{role.id}>"
+        return match.group(0)
+
+    text = _USER_MENTION_RE.sub(_resolve_user, text)
+    text = _ROLE_MENTION_RE.sub(_resolve_role, text)
+    text = _CHANNEL_MENTION_RE.sub(_resolve_channel, text)
     return text
 
 
@@ -497,6 +584,9 @@ def get_footer_text(
     return " • ".join(parts)
 
 
+FOOTER_DELIMITER = "\u200b\u2060\u200d\u200b"
+
+
 def get_message_footer(
     model: str,
     used_vision: bool = False,
@@ -507,7 +597,7 @@ def get_message_footer(
     tool_events: list | None = None,
 ) -> str:
     text = get_footer_text(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
-    return f"\n-# {text}" if text else ""
+    return f"\n-# {FOOTER_DELIMITER}{text}" if text else ""
 
 
 # ── Error messages ────────────────────────────────────────────────────────────

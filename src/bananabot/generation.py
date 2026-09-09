@@ -164,6 +164,7 @@ async def run_managed_request(
     # rate limiting, cancellation DMs, and the lockdown admin bypass alike.
     requester_id: int | None = None,
     requester_name: str | None = None,
+    continuation_from: str = "",
     # Hooks for customization
     on_update_callback: Optional[Callable[[str, str, str, Optional[discord.Message]], Awaitable[Optional[discord.Message]]]] = None,
     on_finalize_callback: Optional[Callable[[str, str, bool, int, float, str, Optional[discord.Message], Optional[list[dict]]], Awaitable[None]]] = None,
@@ -321,16 +322,18 @@ async def run_managed_request(
             await target.edit_original_response(**kwargs)
             return await target.original_response()
         if is_self:
-            return await channel.send(content, files=files or None)
-        return await target.reply(content, files=files or None)
+            return await channel.send(content, files=files or None, suppress_embeds=True)
+        return await target.reply(content, files=files or None, suppress_embeds=True)
 
     async def _send_next(content: str, files: list[discord.File] | None = None) -> discord.Message:
         if is_interaction:
-            kwargs: dict = {"content": content, "wait": True}
+            kwargs: dict = {"content": content, "wait": True, "suppress_embeds": True}
             if files:
                 kwargs["files"] = files
             return await target.followup.send(**kwargs)
-        return await target.channel.send(content, files=files or None)
+        return await target.channel.send(content, files=files or None, suppress_embeds=True)
+
+    op: ActiveOp | None = None
 
     # The plain-text default reply path renders through a LiveView; cogs that
     # pass their own on_update_callback (embed-based: tldr/translate/reactions)
@@ -340,8 +343,12 @@ async def run_managed_request(
         live = LiveView(
             send_first=_send_first,
             send_next=_send_next,
-            status_line=lambda: thinking_status(
-                thinking_act, time.monotonic() - last_content_at
+            status_line=lambda: (
+                op.pause_status
+                if (op and op.pause_status)
+                else thinking_status(
+                    thinking_act, time.monotonic() - last_content_at
+                )
             ),
             squeeze_threshold=config.squeeze_code_chars,
             header=header,
@@ -350,6 +357,7 @@ async def run_managed_request(
             # The bot's own name rather than a fixed one: it is whatever the
             # guild renamed it to, which is the name the person is expecting.
             opening_notice=OPENING_NOTICE.format(bot=bot_name),
+            guild=getattr(channel, "guild", None) or getattr(target, "guild", None),
         )
 
     async def _notify_cancelled() -> None:
@@ -481,7 +489,7 @@ async def run_managed_request(
                 reminder_origin(channel_id, requester_id, requester_name),
                 discord_context.bind(bot, channel),
             ):
-                reply, model, used_vision, tokens, tps, reasoning, tool_events = await generate_response(
+                result = await generate_response(
                     client=bot.client,
                     system_prompt=active_sys_prompt,
                     messages=messages,
@@ -492,7 +500,9 @@ async def run_managed_request(
                     response_format=response_format,
                     tools=tools,
                     enable_thinking=enable_thinking,
+                    continuation_from=continuation_from,
                 )
+                reply, model, used_vision, tokens, tps, reasoning, tool_events = result[:7]
 
         _stop_animating()
 
@@ -533,6 +543,9 @@ async def run_managed_request(
                     extra_blocks = split_message(formatted_tools.strip(), CHUNK_LIMIT)
 
             footer = get_message_footer(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
+            finish_reason = getattr(result, "finish_reason", None)
+            if finish_reason in ("length", "max_tokens"):
+                footer += "\n-# ✂️ *Response reached token limit. React with ▶️ to continue.*"
 
             # Every ```mermaid block and `$$…$$` formula the reply wrote, as a
             # picture. Rendered here rather than as the block closed: a render
@@ -597,6 +610,31 @@ async def run_managed_request(
                 sent_messages = await live.finalize(footer=footer, extra_blocks=extra_blocks) if live else []
 
             main_sent = sent_messages[0] if sent_messages else None
+            last_sent = sent_messages[-1] if sent_messages else None
+
+            if finish_reason in ("length", "max_tokens") and last_sent:
+                try:
+                    await last_sent.add_reaction("▶️")
+                    store_pending_continuation(
+                        last_sent.id,
+                        PendingContinuation(
+                            kind="token_limit",
+                            channel_id=channel_id,
+                            requester_id=requester_id,
+                            requester_name=requester_name,
+                            target=target,
+                            system_prompt=active_sys_prompt,
+                            messages=messages,
+                            response_format=response_format,
+                            tools=tools,
+                            enable_thinking=enable_thinking,
+                            show_thinking=show_thinking,
+                            show_tools=show_tools,
+                            continuation_from=result.reply,
+                        ),
+                    )
+                except Exception as react_err:
+                    log.warning(f"Failed to add token continuation reaction: {react_err}")
 
             # Create a thread with the reasoning + tool-call trace, in order
             if should_thread and main_sent:
@@ -626,9 +664,58 @@ async def run_managed_request(
             await send_cancellation_dms(bot, op, channel)
         raise
     except Exception as err:
+        from bananabot.engines import ProviderQuotaExceededError, classify_provider_error
+
         if is_abort_error(err) and op and op.aborted_by_id:
             await _notify_cancelled()
             await send_cancellation_dms(bot, op, channel)
+        elif isinstance(err, ProviderQuotaExceededError) or classify_provider_error(err).is_quota_exceeded:
+            log.warning(f"Provider quota exhausted: {err}")
+            _stop_animating()
+            if live is not None:
+                try:
+                    async with send_lock:
+                        await live.close()
+                except Exception:
+                    pass
+            model_name = getattr(err, "model", "") or "current model"
+            partial_reply = getattr(err, "partial_reply", "") or continuation_from
+            quota_text = (
+                f"⚠️ **Provider Quota Reached** for model `{model_name}`.\n"
+                f"Please ask an admin to load another model (e.g. `/admin load`) or switch router.\n"
+                f"Once ready, react with 🔄 to this message to continue your request."
+            )
+            try:
+                quota_msg = None
+                if is_interaction:
+                    quota_msg = await target.followup.send(quota_text)
+                elif is_self:
+                    quota_msg = await channel.send(quota_text)
+                else:
+                    quota_msg = await target.reply(quota_text)
+
+                if quota_msg:
+                    await quota_msg.add_reaction("🔄")
+                    store_pending_continuation(
+                        quota_msg.id,
+                        PendingContinuation(
+                            kind="quota",
+                            channel_id=channel_id,
+                            requester_id=requester_id,
+                            requester_name=requester_name,
+                            target=target,
+                            system_prompt=active_sys_prompt,
+                            messages=messages,
+                            response_format=response_format,
+                            tools=tools,
+                            enable_thinking=enable_thinking,
+                            show_thinking=show_thinking,
+                            show_tools=show_tools,
+                            continuation_from=partial_reply,
+                        ),
+                    )
+            except Exception as quota_post_err:
+                log.warning(f"Failed to post quota notice: {quota_post_err}")
         else:
             log.error(f"Error in managed request: {err}")
             _stop_animating()
@@ -718,10 +805,50 @@ class ActiveOp:
     aborted_by_id: int | None = None
     aborted_by_name: str = ""
     start_time: float = field(default_factory=time.time)
+    pause_status: str | None = None
 
 
 # Global registry (module-level, single-process)
 active_ops: dict[int, ActiveOp] = {}
+
+
+# ── Pending Continuation Registry ─────────────────────────────────────────────
+
+@dataclass
+class PendingContinuation:
+    kind: str  # "quota" | "token_limit"
+    channel_id: int
+    requester_id: int
+    requester_name: str
+    target: Any
+    system_prompt: str
+    messages: list[ChatMessage]
+    response_format: dict | None = None
+    tools: list[Callable] | None = None
+    enable_thinking: bool | None = None
+    show_thinking: bool = False
+    show_tools: bool = False
+    continuation_from: str = ""
+    created_at: float = field(default_factory=time.monotonic)
+
+
+_pending_continuations: dict[int, PendingContinuation] = {}
+
+
+def get_pending_continuation(message_id: int) -> PendingContinuation | None:
+    now = time.monotonic()
+    expired = [k for k, v in _pending_continuations.items() if now - v.created_at > 7200]
+    for k in expired:
+        _pending_continuations.pop(k, None)
+    return _pending_continuations.get(message_id)
+
+
+def store_pending_continuation(message_id: int, pending: PendingContinuation) -> None:
+    _pending_continuations[message_id] = pending
+
+
+def remove_pending_continuation(message_id: int) -> PendingContinuation | None:
+    return _pending_continuations.pop(message_id, None)
 
 
 # ── Model listing / capabilities / generation — delegated to the active engine ─
@@ -756,11 +883,13 @@ async def generate_response(
     response_format: dict | None = None,
     tools: list[Callable] | None = None,
     enable_thinking: bool | None = None,
-) -> tuple[str, str, bool, int, float, str, list[dict]]:
+    continuation_from: str = "",
+) -> Any:
     """
     Stream a chat completion from the active inference engine.
 
-    Returns (reply_text, model_used, used_vision, token_count, tokens_per_second, reasoning, tool_events).
+    Returns a GenerationResult with:
+    (reply_text, model_used, used_vision, token_count, tokens_per_second, reasoning, tool_events, finish_reason).
     `on_update(accumulated_text, model, state)` is called with state being
     'animation' or 'writing'.
     """
@@ -777,4 +906,5 @@ async def generate_response(
         response_format=response_format,
         tools=tools,
         enable_thinking=enable_thinking,
+        continuation_from=continuation_from,
     )

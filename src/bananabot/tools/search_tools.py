@@ -42,7 +42,7 @@ MESSAGE_SCAN_LIMIT = 300
 # cost more of the window than the question was worth.
 MAX_RESULTS = 20
 
-MAX_SNIPPET_CHARS = 200
+MAX_SNIPPET_CHARS = 500
 
 
 async def search_messages(
@@ -130,7 +130,7 @@ async def search_messages(
 
 def _describe_member(member: discord.abc.User) -> str:
     nick = getattr(member, "display_name", member.name)
-    return f"{nick} (@{member.name}, id {member.id})"
+    return f"{nick} (@{member.name}, id {member.id}, ping tag: <@{member.id}>)"
 
 
 async def find_member(query: str) -> str:
@@ -174,3 +174,75 @@ async def find_member(query: str) -> str:
         return f"No member matching '{query}' in {guild.name}."
 
     return tag("MEMBERS", "\n".join(_describe_member(m) for m in matches))
+
+
+async def find_channel(query: str) -> str:
+    """
+    Resolve a channel in this server by name or numeric id — to get its clickable
+    Discord link tag (<#CHANNEL_ID>).
+
+    Args:
+        query: Channel name (with or without leading #) or numeric channel id.
+    """
+    from bananabot.tools.discord_context import current
+
+    guild = current().guild
+    if guild is None:
+        return "Error: this isn't happening in a server, so there are no channels to search."
+
+    query = (query or "").strip().lstrip("#")
+    if not query:
+        return "Error: no channel name or id given."
+
+    if query.isdigit():
+        channel = guild.get_channel(int(query))
+        if channel is not None:
+            return tag("CHANNEL", f"#{channel.name} (<#{channel.id}>)")
+
+    query_lower = query.lower()
+    matches = [
+        c
+        for c in guild.channels
+        if query_lower in getattr(c, "name", "").lower()
+        and not isinstance(c, getattr(discord, "CategoryChannel", ()))
+    ]
+    if not matches:
+        return f"No channel matching '{query}' in {guild.name}."
+
+    results = [f"#{c.name} (<#{c.id}>)" for c in matches[:MAX_RESULTS]]
+    return tag("CHANNELS", "\n".join(results))
+
+
+async def find_role(query: str) -> str:
+    """
+    Resolve a role in this server by name or numeric id — to get its Discord mention tag (<@&ROLE_ID>).
+
+    Args:
+        query: Role name (with or without leading @) or numeric role id.
+    """
+    from bananabot.tools.discord_context import current
+
+    guild = current().guild
+    if guild is None:
+        return "Error: this isn't happening in a server, so there are no roles to search."
+
+    query = (query or "").strip().lstrip("@")
+    if not query:
+        return "Error: no role name or id given."
+
+    if query.isdigit():
+        role = guild.get_role(int(query))
+        if role is not None:
+            return tag("ROLE", f"@{role.name} (<@&{role.id}>)")
+
+    query_lower = query.lower()
+    matches = [
+        r
+        for r in guild.roles
+        if query_lower in r.name.lower() and not r.is_default()
+    ]
+    if not matches:
+        return f"No role matching '{query}' in {guild.name}."
+
+    results = [f"@{r.name} (<@&{r.id}>)" for r in matches[:MAX_RESULTS]]
+    return tag("ROLES", "\n".join(results))

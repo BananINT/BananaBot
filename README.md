@@ -1,7 +1,8 @@
 # 🍌 BananaBot
 
 Discord AI bot backed by a local (or self-hosted) LLM. Talks to the native
-**LM Studio** SDK, to **Unsloth Studio**, or to any **OpenAI-compatible** REST
+**LM Studio** SDK, to **Unsloth Studio**, to **9Router** (local AI gateway with RTK
+and auto-fallback), or to any **OpenAI-compatible** REST
 endpoint (Ollama, vLLM, llama.cpp, OpenRouter, DeepSeek, real OpenAI, …) —
 pick one via `INFERENCE_ENGINE`.
 
@@ -79,6 +80,23 @@ uv sync
 uv run bananabot
 ```
 
+Or spin up BananaBot together with the **9Router AI Gateway** and **SearXNG Metasearch** in Docker:
+
+```bash
+docker compose up -d
+```
+*(Check `.env` / `.env.example` for the simple setup steps to copy your pre-generated gateway key from `http://localhost:20128/dashboard`).*
+
+### Optional: Local Headless Browser (Playwright)
+
+For 100% local rendering of client-side JavaScript apps (SPAs) without remote reader fallbacks, initialize the shared browser cache:
+
+```bash
+PLAYWRIGHT_BROWSERS_PATH=./data/playwright uv run playwright install chromium
+```
+Because `./data/playwright` is bind-mounted into `/app/data/playwright` in `compose.yaml`, this single host command makes headless Chromium immediately available to both host Python and the Docker container without downloading anything inside Docker.
+
+
 Nothing is loaded on startup, and the bot never picks between models. Requests
 go to whatever the backend has loaded; an admin (`ADMIN_USER_ID`) decides what
 that is with `/admin load` and `/admin unload`, and `/status` shows what's
@@ -97,9 +115,9 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 |---|---|---|---|
 | `DISCORD_TOKEN` | ✅ | — | Bot token from Discord Developer Portal |
 | `ADMIN_USER_ID` | ✅ | — | Discord user ID allowed to `/admin load`/`unload` |
-| `INFERENCE_ENGINE` | | `openai` | `lms` (native LM Studio SDK), `unsloth` (Unsloth Studio), `anthropic` (Claude Messages API), `gemini` (Gemini's OpenAI-compat endpoint), or `openai` (any other OpenAI-compatible REST endpoint) |
-| `INFERENCE_HOST` | | `http://localhost:1234` | Scheme and `host[:port]` of the inference server, e.g. `https://api.anthropic.com`. Same default for every engine — anthropic/gemini need this set to reach the real API |
-| `INFERENCE_API_KEY` | | `lm-studio` | Bearer token / API key for the backend |
+| `INFERENCE_ENGINE` | | `openai` | `lms` (native LM Studio SDK), `unsloth` (Unsloth Studio), `9router` (9Router AI gateway with RTK and auto-fallback, see `docs/9router-guide.md`), `anthropic` (Claude Messages API), `gemini` (Gemini's OpenAI-compat endpoint), or `openai` (any other OpenAI-compatible REST endpoint). Can also be changed on the fly in `/admin panel` |
+| `INFERENCE_HOST` | | `http://localhost:1234` | Scheme and `host[:port]` of the inference server, e.g. `https://api.anthropic.com`. Same default for every engine — anthropic/gemini need this set to reach the real API. Editable on the fly in `/admin panel` |
+| `INFERENCE_API_KEY` | | `lm-studio` | Bearer token / API key for the backend. Editable on the fly in `/admin panel` |
 | `EMBEDDING_MODEL` | | `nomic-embed-text-v1.5` | Embedding model for `/knowledge` |
 | `EMBEDDING_HOST` / `EMBEDDING_API_KEY` / `EMBEDDING_ENGINE` | | (inference values) | Overrides for the embeddings endpoint, when the chat backend serves no embedding models (Unsloth, Anthropic) |
 | `IMAGE_HOST` / `IMAGE_API_KEY` / `IMAGE_ENGINE` | | (inference values) | Where `generate_image` draws, when it isn't the chat server |
@@ -110,12 +128,16 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 | `MUSIC_MANIFEST_URL` | | `http://localhost/audio/manifest.json` | JSON manifest of tracks `play_music` can attach |
 | `LOG_LEVEL` | | `INFO` | `DEBUG`/`INFO`/`WARNING`/`ERROR` |
 
+The router / inference engine can also be changed on the fly directly in Discord
+using `/admin panel` without editing `.env` or restarting (persisted to
+`data/config.json`).
+
 Everything else — context length, generation/tool timeouts, rate limiting,
 scrollback and code-squeeze sizes, random-pop-in odds, footer/banter/lockdown,
 tool families, MCP servers — starts from a sane default baked into the code
-and is edited live from `/admin panel` (persisted to
-`data/runtime_settings.json` and friends) rather than `.env`. See
-`runtime_settings.py` for the full list, current values and valid ranges.
+and is edited live from `/admin panel` (persisted to `data/config.json`) rather
+than `.env`. See `runtime_settings.py` for the full list, current values and valid
+ranges.
 
 Chat context, tool calling and the thinking trace are per-request rather than
 configured here — see the `/ask` parameters (`context`, `tools`, `thinking`,

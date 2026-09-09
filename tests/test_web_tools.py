@@ -1,0 +1,331 @@
+"""
+tests/test_web_tools.py — Automated tests for web_search and fetch_webpage.
+"""
+from __future__ import annotations
+
+import os
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+
+# Ensure required environment variables exist before config import
+os.environ.setdefault("DISCORD_TOKEN", "test-token")
+os.environ.setdefault("ADMIN_USER_ID", "123456789")
+
+from bananabot.engine_payloads import describe_tool
+from bananabot.tools.web_tools import (
+    _close_code_fences,
+    _extract_domain,
+    _extract_headings,
+    _format_search_hits,
+    _score_section,
+    _segment_by_headings,
+    _structure_document,
+    fetch_webpage,
+    web_search,
+)
+
+
+# ── Domain & Search Hit Formatting ────────────────────────────────────────────
+
+def test_extract_domain():
+    assert _extract_domain("https://docs.python.org/3/whatsnew/3.12.html") == "docs.python.org"
+    assert _extract_domain("https://www.github.com/BananINT/BananaBot") == "github.com"
+    assert _extract_domain("not-a-valid-url") == "web"
+
+
+def test_format_search_hits_searxng():
+    hits = [
+        {
+            "title": "Python 3.12 Release",
+            "url": "https://www.python.org/downloads/release/python-3120/",
+            "snippet": "Python 3.12 is now available.",
+            "date": "2023-10-02",
+            "engine": "google, brave",
+            "domain": "python.org",
+        }
+    ]
+    res = _format_search_hits(hits, "python 3.12", backend="searxng")
+    assert '<SEARCH q="python 3.12" total="1" backend="searxng">' in res
+    assert "[1] Python 3.12 Release | python.org" in res
+    assert "Source: python.org | Engine: google, brave | Date: 2023-10-02" in res
+    assert "URL: https://www.python.org/downloads/release/python-3120/" in res
+    assert "Summary: Python 3.12 is now available." in res
+    assert "</SEARCH>" in res
+
+
+def test_format_search_hits_empty():
+    res = _format_search_hits([], "missing query", backend="searxng")
+    assert "No results found for 'missing query'." in res
+
+
+# ── Web Search: SearXNG & Fallback ────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_web_search_empty_query():
+    res = await web_search("")
+    assert "Error: query cannot be empty." in res
+
+
+@pytest.mark.asyncio
+async def test_web_search_searxng_success():
+    fake_searx_response = {
+        "results": [
+            {
+                "title": "Python 3.12 Release Highlights",
+                "url": "https://docs.python.org/3/whatsnew/3.12.html",
+                "content": "New features include PEP 695 and PEP 701.",
+                "publishedDate": "2023-10-02",
+                "engines": ["google", "duckduckgo"],
+            }
+        ]
+    }
+
+    mock_resp = AsyncMock()
+    mock_resp.status = 200
+    mock_resp.json = AsyncMock(return_value=fake_searx_response)
+
+    mock_get = MagicMock()
+    mock_get.__aenter__ = AsyncMock(return_value=mock_resp)
+    mock_get.__aexit__ = AsyncMock(return_value=None)
+
+    mock_session = MagicMock()
+    mock_session.get.return_value = mock_get
+    mock_session_cls = MagicMock()
+    mock_session_cls.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("aiohttp.ClientSession", mock_session_cls):
+        result = await web_search("python 3.12", category="it", time_range="month")
+
+    assert 'backend="searxng"' in result
+    assert "Python 3.12 Release Highlights" in result
+    assert "docs.python.org" in result
+    assert "Engine: google, duckduckgo" in result
+    assert "Date: 2023-10-02" in result
+
+
+@pytest.mark.asyncio
+async def test_web_search_fallback_to_ddg():
+    # Make SearXNG fail with connection error
+    with patch("bananabot.tools.web_tools._search_searxng", AsyncMock(return_value=None)):
+        mock_ddg_hits = [
+            {
+                "title": "DuckDuckGo Python Result",
+                "url": "https://python.org",
+                "snippet": "Python programming language homepage.",
+                "date": None,
+                "engine": "duckduckgo",
+                "domain": "python.org",
+            }
+        ]
+        with patch("bananabot.tools.web_tools._search_ddg_sync", MagicMock(return_value=mock_ddg_hits)):
+            result = await web_search("python tutorial")
+
+    assert 'backend="duckduckgo"' in result
+    assert "DuckDuckGo Python Result" in result
+
+
+# ── Webpage Structure & Focus Filtering ───────────────────────────────────────
+
+def test_extract_headings():
+    md = "# Title\nSome text\n## Section 1[¶]\nMore text\n### Subsection A\n"
+    headings = _extract_headings(md)
+    assert headings == ["Title", "Section 1", "Subsection A"]
+
+
+def test_segment_by_headings():
+    md = "# Section 1\nLine 1\nLine 2\n# Section 2\nLine 3"
+    sections = _segment_by_headings(md)
+    assert len(sections) == 2
+    assert sections[0][0] == "Section 1"
+    assert "Line 1\nLine 2" in sections[0][1]
+    assert sections[1][0] == "Section 2"
+    assert "Line 3" in sections[1][1]
+
+
+def test_score_section():
+    score_match = _score_section("Performance Benchmarks", "Here are the benchmark results.", ["benchmark"])
+    score_miss = _score_section("Installation Guide", "Run pip install.", ["benchmark"])
+    assert score_match > 10.0
+    assert score_miss == 0.0
+
+
+def test_close_code_fences():
+    unclosed = "Some code:\n```python\ndef foo(): pass\n"
+    closed = _close_code_fences(unclosed)
+    assert closed.endswith("```")
+
+    already_closed = "Some code:\n```python\ndef foo(): pass\n```"
+    assert _close_code_fences(already_closed) == already_closed
+
+
+def test_structure_document_with_focus():
+    long_doc = (
+        "# Overview\nWelcome to the tool.\n\n"
+        "# Performance and Benchmarks\nBenchmark tests show 10x throughput improvement.\n\n"
+        "# License\nMIT License.\n"
+    )
+    structured = _structure_document(
+        clean_text=long_doc,
+        meta_header="Title: Test Doc",
+        focus="benchmarks",
+        max_chars=200,
+    )
+    assert "Title: Test Doc" in structured
+    assert "### Focused Sections for 'benchmarks':" in structured
+    assert "Benchmark tests show 10x throughput improvement" in structured
+
+
+# ── Fetch Webpage Tests ───────────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_fetch_webpage_invalid_url():
+    res = await fetch_webpage("ftp://invalid.url")
+    assert "Error: Invalid URL" in res
+
+
+@pytest.mark.asyncio
+async def test_fetch_webpage_mocked_html():
+    sample_html = """
+    <!DOCTYPE html>
+    <html>
+    <head>
+        <title>Asyncio Guide</title>
+        <meta name="description" content="A guide to asynchronous programming in Python.">
+    </head>
+    <body>
+        <article>
+            <h1>Asyncio in Depth</h1>
+            <p>Asyncio is a library to write concurrent code using the async/await syntax.</p>
+            <h2>Event Loop</h2>
+            <p>The event loop is the core of every asyncio application.</p>
+        </article>
+    </body>
+    </html>
+    """
+
+    mock_resp = AsyncMock()
+    mock_resp.status = 200
+    mock_resp.headers = {"Content-Type": "text/html"}
+    mock_resp.text = AsyncMock(return_value=sample_html)
+
+    mock_get = MagicMock()
+    mock_get.__aenter__ = AsyncMock(return_value=mock_resp)
+    mock_get.__aexit__ = AsyncMock(return_value=None)
+
+    mock_session = MagicMock()
+    mock_session.get.return_value = mock_get
+    mock_session_cls = MagicMock()
+    mock_session_cls.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("aiohttp.ClientSession", mock_session_cls):
+        result = await fetch_webpage("https://example.com/asyncio-guide")
+
+    assert '<WEB url="https://example.com/asyncio-guide"' in result
+    assert "Title: Asyncio Guide" in result or "Title: Asyncio in Depth" in result
+    assert "Asyncio is a library to write concurrent code" in result
+    assert "</WEB>" in result
+
+
+# ── Tool Schema Derivation (describe_tool) ────────────────────────────────────
+
+def test_web_search_schema():
+    schema = describe_tool(web_search)
+    assert schema.name == "web_search"
+    assert "Args:" not in schema.description
+    assert "Search the web" in schema.description
+    assert schema.parameters["required"] == ["query"]
+    assert "query" in schema.parameters["properties"]
+    assert "category" in schema.parameters["properties"]
+    assert "time_range" in schema.parameters["properties"]
+
+
+def test_fetch_webpage_schema():
+    schema = describe_tool(fetch_webpage)
+    assert schema.name == "fetch_webpage"
+    assert "Args:" not in schema.description
+    assert schema.parameters["required"] == ["url"]
+    assert "url" in schema.parameters["properties"]
+    assert "focus" in schema.parameters["properties"]
+    assert "force_js_fallback" in schema.parameters["properties"]
+
+
+@pytest.mark.asyncio
+async def test_fetch_webpage_json_api():
+    dog_ceo_json = '{"message": "https://images.dog.ceo/breeds/hound-english/n02089973_1132.jpg", "status": "success"}'
+
+    mock_resp = AsyncMock()
+    mock_resp.status = 200
+    mock_resp.headers = {"Content-Type": "application/json; charset=utf-8"}
+    mock_resp.text = AsyncMock(return_value=dog_ceo_json)
+
+    mock_get = MagicMock()
+    mock_get.__aenter__ = AsyncMock(return_value=mock_resp)
+    mock_get.__aexit__ = AsyncMock(return_value=None)
+
+    mock_session = MagicMock()
+    mock_session.get.return_value = mock_get
+    mock_session_cls = MagicMock()
+    mock_session_cls.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("aiohttp.ClientSession", mock_session_cls):
+        result = await fetch_webpage("https://dog.ceo/api/breeds/image/random")
+
+    assert '<WEB url="https://dog.ceo/api/breeds/image/random" type="json">' in result
+    assert "Type: JSON API Response" in result
+    assert "Site: dog.ceo" in result
+    assert "https://images.dog.ceo/breeds/hound-english/n02089973_1132.jpg" in result
+    assert "```json" in result
+    assert "</WEB>" in result
+
+
+@pytest.mark.asyncio
+async def test_fetch_webpage_plain_text():
+    sample_text = "This is a raw text file from an endpoint.\nLine 2 contains details."
+
+    mock_resp = AsyncMock()
+    mock_resp.status = 200
+    mock_resp.headers = {"Content-Type": "text/plain; charset=utf-8"}
+    mock_resp.text = AsyncMock(return_value=sample_text)
+
+    mock_get = MagicMock()
+    mock_get.__aenter__ = AsyncMock(return_value=mock_resp)
+    mock_get.__aexit__ = AsyncMock(return_value=None)
+
+    mock_session = MagicMock()
+    mock_session.get.return_value = mock_get
+    mock_session_cls = MagicMock()
+    mock_session_cls.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("aiohttp.ClientSession", mock_session_cls):
+        result = await fetch_webpage("https://example.com/data.txt")
+
+    assert '<WEB url="https://example.com/data.txt"' in result
+    assert "This is a raw text file from an endpoint." in result
+    assert "</WEB>" in result
+
+
+@pytest.mark.asyncio
+async def test_fetch_webpage_unsupported_type():
+    mock_resp = AsyncMock()
+    mock_resp.status = 200
+    mock_resp.headers = {"Content-Type": "application/pdf"}
+
+    mock_get = MagicMock()
+    mock_get.__aenter__ = AsyncMock(return_value=mock_resp)
+    mock_get.__aexit__ = AsyncMock(return_value=None)
+
+    mock_session = MagicMock()
+    mock_session.get.return_value = mock_get
+    mock_session_cls = MagicMock()
+    mock_session_cls.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("aiohttp.ClientSession", mock_session_cls):
+        result = await fetch_webpage("https://example.com/document.pdf")
+
+    assert "Error: Cannot read this type of file (application/pdf)" in result

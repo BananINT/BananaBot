@@ -25,29 +25,32 @@ from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
-_CONFIG_PATH = "data/config.json"
+def _config_path() -> str:
+    return os.getenv("CONFIG_PATH", "data/config.json")
 
 
 def _load_all() -> dict:
+    path = _config_path()
     try:
-        with open(_CONFIG_PATH, "r") as f:
+        with open(path, "r") as f:
             return json.load(f)
     except FileNotFoundError:
         return {}
     except Exception as exc:
-        log.warning(f"Could not read {_CONFIG_PATH}: {exc}")
+        log.warning(f"Could not read {path}: {exc}")
         return {}
 
 
 def _save_key(key: str, value) -> None:
+    path = _config_path()
     try:
         data = _load_all()
         data[key] = value
-        os.makedirs(os.path.dirname(_CONFIG_PATH) or ".", exist_ok=True)
-        with open(_CONFIG_PATH, "w") as f:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w") as f:
             json.dump(data, f, indent=2, sort_keys=True)
     except Exception as exc:
-        log.warning(f"Could not persist '{key}' to {_CONFIG_PATH}: {exc}")
+        log.warning(f"Could not persist '{key}' to {path}: {exc}")
 
 
 def load_disabled_set(key: str) -> set[str]:

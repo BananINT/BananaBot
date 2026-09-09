@@ -396,6 +396,22 @@ class LMStudioEngine(InferenceEngine):
             else:
                 chat.add_user_message(content)
 
+        if request.continuation_from:
+            snippet = request.continuation_from
+            if len(snippet) > 4000:
+                tail = snippet[-4000:]
+                nl = tail.find("\n")
+                if nl != -1 and nl < 200:
+                    tail = tail[nl + 1 :]
+                snippet = f"[...earlier text omitted for context...]\n\n{tail}"
+            chat.add_assistant_response(snippet)
+            chat.add_user_message(
+                "Your previous response was cut short mid-generation. "
+                "Continue generating seamlessly from the exact character where it stopped above. "
+                "Do NOT repeat any of the text above, and do NOT include any introductory or transitional words. "
+                "Output ONLY the continuation."
+            )
+
         return chat
 
     async def _generate(

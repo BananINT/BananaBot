@@ -47,18 +47,27 @@ class StatusCog(commands.Cog):
         )
         
         active_model = engine.slots["chat"].active
+        is_gateway = hasattr(engine, "dashboard_url")
 
         # Configured models status
         def get_model_status(model_id: str | None) -> str:
             if not model_id:
-                return "Not loaded — admin: `/admin load`"
+                return "Not set — admin: `/admin load`" if is_gateway else "Not loaded — admin: `/admin load`"
 
             is_loaded = model_id in loaded_models
-            status = "✅ Loaded" if is_loaded else "❌ Not Found"
+            status_text = "✅ Active Route" if is_gateway else "✅ Loaded"
+            status = status_text if is_loaded else "❌ Not Found"
             vision_icon = " 👁️" if model_id in vision_capable_models else ""
             return f"`{model_id}`\nStatus: {status}{vision_icon}"
 
         embed.add_field(name="🤖 Model", value=get_model_status(active_model), inline=True)
+
+        if is_gateway:
+            embed.add_field(
+                name="🔀 9Router Dashboard",
+                value=f"[Open Dashboard]({getattr(engine, 'dashboard_url')})",
+                inline=True,
+            )
 
         # All available models list (summary)
         if available_models:

@@ -60,6 +60,7 @@ WRITING_UPDATE_INTERVAL = 1.5
 # A generation is only retried while nothing has been shown to the user yet —
 # see `generate_response`.
 MAX_ATTEMPTS = 3
+MAX_RATE_LIMIT_RETRIES = 5
 INITIAL_BACKOFF_SECONDS = 1.0
 
 # What to wait on a 429 with no Retry-After header to go by — comfortably
@@ -69,33 +70,143 @@ INITIAL_BACKOFF_SECONDS = 1.0
 RATE_LIMIT_BACKOFF_SECONDS = 15.0
 
 
-def _retry_after_seconds(exc: Exception) -> float | None:
-    """How long a 429 says to wait before trying again — the backend's own
-    Retry-After header if it sent a usable one, RATE_LIMIT_BACKOFF_SECONDS
-    otherwise. None if `exc` isn't a 429 at all, so the caller can tell "no
-    opinion" from "wait zero seconds".
+class ProviderQuotaExceededError(RuntimeError):
+    """Raised when a provider's billing balance or daily/monthly quota is exhausted."""
 
-    Works across SDKs without importing any of them: openai/anthropic's
-    APIStatusError and a bare httpx.HTTPStatusError all expose the status
-    code and the response either directly or nested one level, so reading
-    both spots covers every shape rather than needing an isinstance check
-    against a backend-specific exception type.
+    def __init__(
+        self,
+        message: str,
+        model: str = "",
+        engine_name: str = "",
+        partial_reply: str = "",
+    ) -> None:
+        super().__init__(message)
+        self.model = model
+        self.engine_name = engine_name
+        self.partial_reply = partial_reply
+
+
+class ErrorClassification(NamedTuple):
+    is_rate_limit: bool
+    is_quota_exceeded: bool
+    retry_after: float | None
+    error_message: str
+
+
+def classify_provider_error(exc: Exception) -> ErrorClassification:
+    """Classifies provider exceptions into transient rate limits vs permanent quota exhaustion.
+
+    Inspects status codes, response headers, error codes, and message bodies
+    across OpenAI, Anthropic, Gemini, httpx, and generic gateways.
     """
     status = getattr(exc, "status_code", None)
     response = getattr(exc, "response", None)
     if status is None and response is not None:
         status = getattr(response, "status_code", None)
-    if status != 429:
-        return None
 
+    msg = str(exc).lower()
+    if response is not None:
+        try:
+            resp_text = getattr(response, "text", "")
+            if resp_text:
+                msg += " " + resp_text.lower()
+        except Exception:
+            pass
+
+    # Extract body / error object if available (e.g. OpenAI / Anthropic / httpx)
+    body = getattr(exc, "body", None)
+    code = getattr(exc, "code", None)
+    if isinstance(body, dict):
+        err_obj = body.get("error") if isinstance(body.get("error"), dict) else body
+        code = err_obj.get("code") or code
+        msg += " " + str(err_obj.get("message", "")).lower()
+        msg += " " + str(err_obj.get("type", "")).lower()
+
+    # Permanent quota exhaustion checks
+    is_quota = (
+        code == "insufficient_quota"
+        or "insufficient_quota" in msg
+        or "credit_balance_too_low" in msg
+        or "credit balance" in msg
+        or "requests per day" in msg
+        or "check your plan and billing details" in msg
+        or "exceeded your current quota" in msg
+        or "usage_limit_reached" in msg
+        or status == 402
+    )
+
+    if is_quota:
+        return ErrorClassification(
+            is_rate_limit=False,
+            is_quota_exceeded=True,
+            retry_after=None,
+            error_message=str(exc),
+        )
+
+    # Rate limit checks (HTTP 429, RateLimitError, RESOURCE_EXHAUSTED rate limits)
+    is_rate_limit = (
+        status == 429
+        or "rate_limit" in msg
+        or "rate limit" in msg
+        or "too many requests" in msg
+        or "resource_exhausted" in msg
+        or "throttled" in msg
+        or type(exc).__name__ in ("RateLimitError",)
+    )
+
+    if not is_rate_limit:
+        return ErrorClassification(
+            is_rate_limit=False,
+            is_quota_exceeded=False,
+            retry_after=None,
+            error_message=str(exc),
+        )
+
+    # Determine retry_after from headers or error message
     headers = getattr(response, "headers", None) if response is not None else None
-    raw = headers.get("retry-after") if headers else None
-    if raw is None:
-        return RATE_LIMIT_BACKOFF_SECONDS
-    try:
-        return max(float(raw), 1.0)
-    except (TypeError, ValueError):
-        return RATE_LIMIT_BACKOFF_SECONDS
+    retry_after: float | None = None
+    if headers:
+        # OpenAI sometimes sends retry-after-ms
+        ms_val = headers.get("retry-after-ms")
+        if ms_val:
+            try:
+                retry_after = max(float(ms_val) / 1000.0, 1.0)
+            except (TypeError, ValueError):
+                pass
+
+        if retry_after is None:
+            raw = headers.get("retry-after")
+            if raw:
+                try:
+                    retry_after = max(float(raw), 1.0)
+                except (TypeError, ValueError):
+                    pass
+
+    if retry_after is None:
+        match = re.search(r"(?:retry|try again) in (\d+(?:\.\d+)?)\s*s", msg)
+        if match:
+            try:
+                retry_after = max(float(match.group(1)), 1.0)
+            except (TypeError, ValueError):
+                pass
+
+    if retry_after is None:
+        retry_after = RATE_LIMIT_BACKOFF_SECONDS
+
+    return ErrorClassification(
+        is_rate_limit=True,
+        is_quota_exceeded=False,
+        retry_after=retry_after,
+        error_message=str(exc),
+    )
+
+
+def _retry_after_seconds(exc: Exception) -> float | None:
+    """How long a 429 says to wait before trying again — delegating to classify_provider_error."""
+    classification = classify_provider_error(exc)
+    if classification.is_rate_limit:
+        return classification.retry_after or RATE_LIMIT_BACKOFF_SECONDS
+    return None
 
 
 class ImageModelNotLoaded(RuntimeError):
@@ -265,6 +376,7 @@ class GenerationResult(NamedTuple):
     tokens_per_second: float
     reasoning: str
     tool_events: list[dict]
+    finish_reason: Optional[str] = None
 
 
 @dataclass
@@ -299,6 +411,7 @@ class GenerationRequest:
     # through every layer — and unlike engine state, this is per-request, so
     # concurrent generations against the one engine singleton can't collide.
     extra_body: dict[str, Any] = field(default_factory=dict)
+    continuation_from: str = ""
 
     @property
     def has_images(self) -> bool:
@@ -327,6 +440,9 @@ class StreamAccumulator:
         # a stream still producing tokens is making progress however long it
         # takes, while a quiet one holds its channel's lock for nothing.
         self.idle_timeout = float(config.stream_idle_timeout_seconds)
+        self.finish_reason: Optional[str] = None
+        self.paused_until: Optional[float] = None
+        self.pause_message: Optional[str] = None
         self.reset()
 
     def reset(self) -> None:
@@ -339,6 +455,9 @@ class StreamAccumulator:
         self.tool_events: list[dict] = []
         self.used_vision = False
         self.timed_out = False
+        self.finish_reason = None
+        self.paused_until = None
+        self.pause_message = None
         # Authoritative counts/rates, where the backend supplies them —
         # LM Studio's per-fragment `tokensCount` and prediction stats, or an
         # OpenAI-compatible server's `usage` chunk. These win at finalize.
@@ -348,6 +467,32 @@ class StreamAccumulator:
         self._flushed_reasoning = 0
         self._last_update = time.monotonic()
         self._started = time.monotonic()
+
+    async def notify_paused(
+        self, wait_seconds: float, attempt: int, max_attempts: int
+    ) -> None:
+        """Inform live status that the generation is paused for a rate limit."""
+        self.paused_until = time.monotonic() + wait_seconds
+        self.pause_message = (
+            f"Rate limit reached — pausing for {wait_seconds:.0f}s before resuming… "
+            f"[attempt {attempt}/{max_attempts}]"
+        )
+        from bananabot.generation import active_ops
+
+        for op in active_ops.values():
+            if op.task == asyncio.current_task():
+                op.pause_status = f"⏳ *{self.pause_message}*"
+                break
+
+    def clear_pause(self) -> None:
+        self.paused_until = None
+        self.pause_message = None
+        from bananabot.generation import active_ops
+
+        for op in active_ops.values():
+            if op.task == asyncio.current_task():
+                op.pause_status = None
+                break
 
     # ── What the user has already seen ────────────────────────────────────
 
@@ -675,11 +820,12 @@ class InferenceEngine(abc.ABC):
         response_format: dict | None = None,
         tools: list[Callable] | None = None,
         enable_thinking: bool | None = None,
+        continuation_from: str = "",
     ) -> GenerationResult:
         """Stream a chat completion from this engine.
 
         Returns (reply, model_used, used_vision, token_count,
-        tokens_per_second, reasoning, tool_events).
+        tokens_per_second, reasoning, tool_events, finish_reason).
         """
         from bananabot.generation import resolve_model, warn_if_blind
 
@@ -706,6 +852,7 @@ class InferenceEngine(abc.ABC):
             response_format=response_format,
             tools=tools,
             enable_thinking=enable_thinking,
+            continuation_from=continuation_from,
         )
         acc = StreamAccumulator(model_id, on_update)
 
@@ -730,38 +877,95 @@ class InferenceEngine(abc.ABC):
     async def _run_with_retries(
         self, request: GenerationRequest, acc: StreamAccumulator
     ) -> None:
-        """Retry a failed generation, but only while it is still invisible.
+        """Run generation with retries for transient errors and rate limits.
 
-        Transient failures (a backend still coming up, a connection reset
-        before the first token) are worth another go. Once anything has been
-        streamed, a retry would rewind text the user is already looking at —
-        so from that point the failure is surfaced instead.
-
-        A 429 gets its own wait instead of the general backoff below: the
-        backend is saying "come back later", not "try again immediately",
-        and 1s/2s of exponential backoff is sized for the latter. Waiting
-        whatever the backend's own Retry-After header says (or
-        RATE_LIMIT_BACKOFF_SECONDS if it didn't send one) is the difference
-        between the retry actually landing after the limit clears and
-        hammering the same 429 three times in three seconds.
+        Distinguishes between:
+        1. Permanent quota exhaustion (e.g. insufficient_quota / daily limits):
+           raises ProviderQuotaExceededError immediately so higher layers can offer
+           continuation with a different model or router.
+        2. Transient rate limits (429 / RPM / TPM): retried up to MAX_RATE_LIMIT_RETRIES
+           times, respecting Retry-After headers and exponential backoff. If output was
+           already streamed mid-generation, generation is paused cleanly and
+           resumed seamlessly from the last accumulated text rather than aborted.
+        3. Other transient errors (e.g. connection resets before first token):
+           retried up to MAX_ATTEMPTS times, only if nothing has been output yet.
         """
+        import random
+
         backoff = INITIAL_BACKOFF_SECONDS
-        for attempt in range(1, MAX_ATTEMPTS + 1):
+        rate_limit_attempts = 0
+        general_attempts = 0
+
+        while True:
             try:
                 await self._generate(request, acc)
+                acc.clear_pause()
                 return
             except asyncio.CancelledError:
+                acc.clear_pause()
                 log.debug("Generation cancelled.")
                 raise
             except Exception as exc:
-                if attempt == MAX_ATTEMPTS or acc.has_output:
-                    log.error(f"Generation failed after {attempt} attempt(s): {exc}")
+                classification = classify_provider_error(exc)
+
+                if classification.is_quota_exceeded:
+                    acc.clear_pause()
+                    log.warning(f"Provider quota exhausted on {request.model_id}: {exc}")
+                    raise ProviderQuotaExceededError(
+                        str(exc),
+                        model=request.model_id,
+                        engine_name=self.describe(),
+                        partial_reply=acc.reply,
+                    )
+
+                if classification.is_rate_limit:
+                    rate_limit_attempts += 1
+                    if rate_limit_attempts > MAX_RATE_LIMIT_RETRIES:
+                        acc.clear_pause()
+                        log.error(
+                            f"Rate limit exceeded maximum retries ({MAX_RATE_LIMIT_RETRIES}) on {request.model_id}: {exc}"
+                        )
+                        raise
+
+                    wait = (
+                        classification.retry_after
+                        if classification.retry_after is not None
+                        else backoff + random.uniform(0.5, 2.0)
+                    )
+                    log.warning(
+                        f"Rate limit encountered on {request.model_id} (attempt {rate_limit_attempts}/{MAX_RATE_LIMIT_RETRIES}). "
+                        f"Waiting {wait:.1f}s before resuming… Error: {exc}"
+                    )
+
+                    if acc.has_output:
+                        # Mid-stream rate limit: pause, notify Discord LiveView, wait, and resume
+                        await acc.notify_paused(wait, rate_limit_attempts, MAX_RATE_LIMIT_RETRIES)
+                        start_sleep = time.monotonic()
+                        while time.monotonic() - start_sleep < wait:
+                            remaining = max(1.0, wait - (time.monotonic() - start_sleep))
+                            await acc.notify_paused(remaining, rate_limit_attempts, MAX_RATE_LIMIT_RETRIES)
+                            await asyncio.sleep(min(1.0, remaining))
+                        acc.clear_pause()
+
+                        # Pass current accumulated reply as continuation base for the next attempt
+                        request.continuation_from = acc.reply
+                        acc.flush_reasoning()
+                    else:
+                        acc.reset()
+                        await asyncio.sleep(wait)
+
+                    backoff *= 2.0
+                    continue
+
+                # General transient failure
+                general_attempts += 1
+                if general_attempts >= MAX_ATTEMPTS or acc.has_output:
+                    acc.clear_pause()
+                    log.error(f"Generation failed after {general_attempts} attempt(s): {exc}")
                     raise
-                rate_limit_wait = _retry_after_seconds(exc)
-                wait = rate_limit_wait if rate_limit_wait is not None else backoff
-                log.warning(
-                    f"Attempt {attempt} failed: {exc}. Retrying in {wait:.0f}s…"
-                )
+
+                wait = backoff + random.uniform(0.1, 0.5)
+                log.warning(f"Attempt {general_attempts} failed: {exc}. Retrying in {wait:.1f}s…")
                 acc.reset()
                 await asyncio.sleep(wait)
                 backoff *= 2.0
@@ -794,18 +998,6 @@ class InferenceEngine(abc.ABC):
         # behind <thought>/<|channel>thought/[THOUGHT] style delimiters.
         # Recover it before the trace is flushed so it lands in the thinking
         # thread rather than being shown to the user as part of the answer.
-        #
-        # Every block is collected, not just the first: one reply accumulates
-        # across all the tool rounds, so a model that thinks before each round
-        # leaves several. The substitution strips them all either way, and
-        # keeping only the first would drop the rest on the floor. Which
-        # capture group holds the text depends on which delimiter matched, so
-        # take whichever one is set.
-        #
-        # An empty block still counts as a match worth removing: Gemma 4 emits
-        # `<|channel>thought<channel|>` with nothing in it when thinking is
-        # disabled, and that has to come off the reply even though there is no
-        # reasoning to file under it.
         if not acc.reasoning:
             matches = list(re.finditer(config.reasoning_regex, acc.reply))
             if matches:
@@ -835,6 +1027,7 @@ class InferenceEngine(abc.ABC):
             tokens_per_second=tps,
             reasoning=acc.reasoning,
             tool_events=acc.tool_events,
+            finish_reason=acc.finish_reason,
         )
 
     # ── Cancellation plumbing ─────────────────────────────────────────────
@@ -886,6 +1079,8 @@ _ENGINES: dict[str, tuple[str, str]] = {
     "lms": ("bananabot.lmstudio_engine", "LMStudioEngine"),
     "anthropic": ("bananabot.anthropic_engine", "AnthropicEngine"),
     "gemini": ("bananabot.gemini_engine", "GeminiEngine"),
+    "9router": ("bananabot.ninerouter_engine", "NineRouterEngine"),
+    "ninerouter": ("bananabot.ninerouter_engine", "NineRouterEngine"),
 }
 
 _DEFAULT_ENGINE = "openai"
@@ -910,25 +1105,42 @@ def get_engine(name: str | None = None) -> InferenceEngine:
 _engine: InferenceEngine | None = None
 
 
-def __getattr__(name: str) -> Any:
-    """Resolve the `engine` singleton on first use.
+def get_active_engine() -> InferenceEngine:
+    """Return the active engine instance, initializing it lazily on first access."""
+    global _engine
+    if _engine is None:
+        _engine = get_engine()
+    return _engine
 
-    `from bananabot.engines import engine` is how the whole codebase reaches
-    the backend, but building it at module scope would import the concrete
-    engine module from inside this one — and those import *this* module for
-    the base class. Anything that imported `bananabot.openai_engine` first
-    would then find `bananabot.engines` still mid-initialization and blow up
-    with a circular-import AttributeError. Deferring the lookup to first
-    attribute access (PEP 562) breaks the cycle: this module finishes
-    importing before any engine module is touched.
+
+def set_active_engine(new_engine: InferenceEngine) -> None:
+    """Update the active engine instance during runtime router switching."""
+    global _engine
+    _engine = new_engine
+
+
+class _EngineProxy:
+    """Dynamic proxy delegating all attribute lookups to the currently active engine.
+
+    This ensures that modules that did `from bananabot.engines import engine` at
+    startup transparently route calls to the newly active engine whenever
+    the router is switched on the fly.
     """
-    if name == "engine":
-        global _engine
-        if _engine is None:
-            _engine = get_engine()
-        return _engine
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+    @property
+    def __class__(self):
+        return get_active_engine().__class__
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(get_active_engine(), name)
+
+    def __repr__(self) -> str:
+        return repr(get_active_engine())
+
+
+engine: Any = _EngineProxy()
 
 
 if TYPE_CHECKING:  # the singleton above, for type checkers and IDEs
     engine: InferenceEngine
+

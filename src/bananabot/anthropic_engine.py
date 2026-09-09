@@ -199,6 +199,16 @@ class AnthropicEngine(InferenceEngine):
         acc.used_vision = request.has_images
 
         messages = [_format_message(m) for m in request.messages]
+        if request.continuation_from:
+            snippet = request.continuation_from
+            if len(snippet) > 4000:
+                tail = snippet[-4000:]
+                nl = tail.find("\n")
+                if nl != -1 and nl < 200:
+                    tail = tail[nl + 1 :]
+                snippet = f"[...earlier text omitted for context...]\n\n{tail}"
+            messages.append({"role": "assistant", "content": snippet})
+
         tools = [func_to_anthropic_tool(t) for t in (request.tools or [])]
         tool_map = {
             getattr(t, "__name__", "tool"): t for t in (request.tools or [])
@@ -507,6 +517,11 @@ async def _consume_event(event: Any, acc: StreamAccumulator, blocks: "_BlockTrac
         if usage is not None:
             acc.report_tokens(getattr(usage, "output_tokens", 0) or 0)
         stop_reason = getattr(getattr(event, "delta", None), "stop_reason", None)
+        if stop_reason == "max_tokens":
+            acc.finish_reason = "length"
+        elif stop_reason:
+            acc.finish_reason = stop_reason
+
         if stop_reason == "refusal":
             log.warning(f"{acc.model_id} declined the request (stop_reason=refusal).")
             acc.add_reply(

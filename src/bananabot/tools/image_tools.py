@@ -223,7 +223,7 @@ async def attach_image(url: str, caption: str = "") -> str:
     _hold(GeneratedImage(filename, bytes(data), caption or url))
     log.info(f"Attached an external image ({len(data) // 1024}KB) from: {url[:80]}")
     return (
-        f"Done — the image is attached to your reply. Comment on it "
+        "Done — the image is attached to your reply. Comment on it "
         "naturally; don't link it or write ![]() for it."
     )
 

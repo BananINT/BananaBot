@@ -309,7 +309,7 @@ class _FakeChannel:
     def __init__(self) -> None:
         self.sent: list[_FakeMessage] = []
 
-    async def send(self, content: str, files=None) -> _FakeMessage:
+    async def send(self, content: str, files=None, **kwargs) -> _FakeMessage:
         message = _FakeMessage(content)
         self.sent.append(message)
         return message

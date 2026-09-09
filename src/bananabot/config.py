@@ -276,8 +276,11 @@ class Config:
     # The library the bot can pick tracks from and attach, as a JSON manifest
     # `{tracks: [{title, filename, url, bytes, mimeType}, ...]}`. `url` is
     # resolved against this same host, so a manifest generated for one
-    # deployment works unchanged on another that serves the same files.
     music_manifest_url: str
+
+    # ── Web Search & Browser ──────────────────────────────────────────────
+    searxng_host: str
+    playwright_browsers_path: str
 
     # ── Constants ─────────────────────────────────────────────────────────
     max_discord_embed_length: int = 1000
@@ -332,6 +335,8 @@ def load_config() -> Config:
         banter_chance=_get_float("BANTER_CHANCE", 0.015),
         banter_min_messages=_get_int("BANTER_MIN_MESSAGES", 8),
         banter_cooldown_seconds=_get_int("BANTER_COOLDOWN_SECONDS", 1800),
+        searxng_host=_get("SEARXNG_HOST", "http://localhost:8080"),
+        playwright_browsers_path=_get("PLAYWRIGHT_BROWSERS_PATH", "./data/playwright"),
     )
 
 
