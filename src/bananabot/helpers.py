@@ -734,7 +734,8 @@ async def send_private_error(
     user_id: int,
     error_text: str,
     fallback: discord.Message | discord.abc.Messageable | None = None,
-) -> None:
+    view: discord.ui.View | None = None,
+) -> discord.Message | None:
     """DM the calling user with an error instead of posting it publicly in the
     channel. Falls back to a channel reply only if the DM itself fails (e.g.
     the user has DMs disabled), so the error isn't silently dropped.
@@ -745,16 +746,23 @@ async def send_private_error(
     same silence this function exists to avoid."""
     try:
         user = bot.get_user(user_id) or await bot.fetch_user(user_id)
-        await user.send(error_text)
+        kwargs: dict[str, Any] = {"content": error_text}
+        if view is not None:
+            kwargs["view"] = view
+        return await user.send(**kwargs)
     except Exception:
         if fallback is not None:
             send = getattr(fallback, "reply", None) or getattr(fallback, "send", None)
             if send is None:
-                return
+                return None
             try:
-                await send(error_text)
+                kwargs = {"content": error_text}
+                if view is not None:
+                    kwargs["view"] = view
+                return await send(**kwargs)
             except Exception:
                 pass
+    return None
 
 
 async def send_cancellation_dms(

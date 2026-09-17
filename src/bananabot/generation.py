@@ -16,6 +16,7 @@ model is *shown* — assembly, markup, budget — lives in context.py.
 from __future__ import annotations
 
 import asyncio
+import random
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -696,37 +697,56 @@ async def run_managed_request(
             quota_text = (
                 f"⚠️ **Provider Quota Reached** for model `{model_name}`.\n"
                 f"Please ask an admin to load another model (e.g. `/admin load`) or switch router.\n"
-                f"Once ready, react with 🔄 to this message to continue your request."
+                f"Once ready, click **Retry Request** below (or react with 🔄) to continue your request."
             )
             try:
+                continuation_id = random.randint(1_000_000_000, 9_999_999_999)
+                retry_view = QuotaRetryView(
+                    continuation_id=continuation_id,
+                    requester_id=requester_id,
+                    bot=bot,
+                )
+                continuation = PendingContinuation(
+                    kind="quota",
+                    channel_id=channel_id,
+                    requester_id=requester_id,
+                    requester_name=requester_name,
+                    target=target,
+                    system_prompt=active_sys_prompt,
+                    messages=messages,
+                    response_format=response_format,
+                    tools=tools,
+                    enable_thinking=enable_thinking,
+                    show_thinking=show_thinking,
+                    show_tools=show_tools,
+                    continuation_from=partial_reply,
+                )
+                store_pending_continuation(continuation_id, continuation)
+
                 quota_msg = None
                 if is_interaction:
-                    quota_msg = await target.followup.send(quota_text)
-                elif is_self:
-                    quota_msg = await channel.send(quota_text)
-                else:
-                    quota_msg = await target.reply(quota_text)
-
-                if quota_msg:
-                    await quota_msg.add_reaction("🔄")
-                    store_pending_continuation(
-                        quota_msg.id,
-                        PendingContinuation(
-                            kind="quota",
-                            channel_id=channel_id,
-                            requester_id=requester_id,
-                            requester_name=requester_name,
-                            target=target,
-                            system_prompt=active_sys_prompt,
-                            messages=messages,
-                            response_format=response_format,
-                            tools=tools,
-                            enable_thinking=enable_thinking,
-                            show_thinking=show_thinking,
-                            show_tools=show_tools,
-                            continuation_from=partial_reply,
-                        ),
+                    quota_msg = await target.followup.send(
+                        quota_text,
+                        ephemeral=True,
+                        view=retry_view,
+                        wait=True,
                     )
+                else:
+                    quota_msg = await send_private_error(
+                        bot,
+                        requester_id,
+                        quota_text,
+                        fallback=channel if is_self else target,
+                        view=retry_view,
+                    )
+
+                if quota_msg and hasattr(quota_msg, "id"):
+                    store_pending_continuation(quota_msg.id, continuation)
+                    if not is_interaction:
+                        try:
+                            await quota_msg.add_reaction("🔄")
+                        except Exception:
+                            pass
             except Exception as quota_post_err:
                 log.warning(f"Failed to post quota notice: {quota_post_err}")
         else:
@@ -843,6 +863,7 @@ class PendingContinuation:
     show_tools: bool = False
     continuation_from: str = ""
     created_at: float = field(default_factory=time.monotonic)
+    registered_ids: list[int] = field(default_factory=list)
 
 
 _pending_continuations: dict[int, PendingContinuation] = {}
@@ -857,11 +878,93 @@ def get_pending_continuation(message_id: int) -> PendingContinuation | None:
 
 
 def store_pending_continuation(message_id: int, pending: PendingContinuation) -> None:
+    if message_id not in pending.registered_ids:
+        pending.registered_ids.append(message_id)
     _pending_continuations[message_id] = pending
 
 
 def remove_pending_continuation(message_id: int) -> PendingContinuation | None:
-    return _pending_continuations.pop(message_id, None)
+    pending = _pending_continuations.pop(message_id, None)
+    if pending is not None:
+        for other_id in pending.registered_ids:
+            _pending_continuations.pop(other_id, None)
+    return pending
+
+
+class QuotaRetryView(discord.ui.View):
+    def __init__(self, continuation_id: int, requester_id: int, bot: discord.Client) -> None:
+        super().__init__(timeout=7200)
+        self.continuation_id = continuation_id
+        self.requester_id = requester_id
+        self.bot = bot
+
+    @discord.ui.button(label="Retry Request", emoji="🔄", style=discord.ButtonStyle.primary)
+    async def retry_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        from bananabot.permissions import is_admin
+        from bananabot.rate_limiter import check_rate_limit, rate_limit_message
+
+        if interaction.user.id != self.requester_id and not is_admin(interaction.user.id):
+            await interaction.response.send_message(
+                "Only the original requester or an admin can retry this request.",
+                ephemeral=True,
+            )
+            return
+
+        allowed, retry_after = await check_rate_limit(interaction.user.id)
+        if not allowed:
+            await interaction.response.send_message(rate_limit_message(retry_after), ephemeral=True)
+            return
+
+        pending = remove_pending_continuation(self.continuation_id)
+        if pending is None:
+            await interaction.response.send_message(
+                "This retry request has expired or was already continued.",
+                ephemeral=True,
+            )
+            return
+
+        button.disabled = True
+        button.label = "Retrying…"
+        try:
+            await interaction.response.edit_message(
+                content="🔄 *Retrying request with the currently loaded model…*",
+                view=self,
+            )
+        except Exception:
+            pass
+
+        channel = (
+            interaction.channel
+            or self.bot.get_channel(pending.channel_id)
+        )
+        if channel is None:
+            try:
+                channel = await self.bot.fetch_channel(pending.channel_id)
+            except Exception:
+                pass
+        if channel is None:
+            channel = interaction.user
+
+        target = ChannelTarget(
+            channel=channel,
+            requester_id=pending.requester_id,
+            requester_name=pending.requester_name,
+        )
+
+        await run_managed_request(
+            bot=self.bot,
+            target=target,
+            system_prompt=pending.system_prompt,
+            messages=pending.messages,
+            response_format=pending.response_format,
+            tools=pending.tools,
+            enable_thinking=pending.enable_thinking,
+            show_thinking=pending.show_thinking,
+            show_tools=pending.show_tools,
+            continuation_from=pending.continuation_from,
+            requester_id=pending.requester_id,
+            requester_name=pending.requester_name,
+        )
 
 
 # ── Model listing / capabilities / generation — delegated to the active engine ─

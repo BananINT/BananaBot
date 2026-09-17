@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import time
+from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
@@ -17,11 +18,13 @@ from bananabot.engines import (
 from bananabot.openai_engine import strip_continuation_overlap
 from bananabot.generation import (
     PendingContinuation,
+    QuotaRetryView,
     store_pending_continuation,
     get_pending_continuation,
     remove_pending_continuation,
     _pending_continuations,
 )
+from bananabot.helpers import send_private_error
 
 
 def test_classify_standard_rate_limit():
@@ -152,3 +155,120 @@ def test_pending_continuation_ttl_expiration():
     # get_pending_continuation prunes expired items
     assert get_pending_continuation(888) is None
     assert 888 not in _pending_continuations
+
+
+def test_pending_continuation_multiple_registered_ids():
+    _pending_continuations.clear()
+
+    pending = PendingContinuation(
+        kind="quota",
+        channel_id=123,
+        requester_id=456,
+        requester_name="test_user",
+        target=None,
+        system_prompt="sys",
+        messages=[],
+    )
+    store_pending_continuation(1001, pending)
+    store_pending_continuation(2002, pending)
+
+    assert 1001 in pending.registered_ids
+    assert 2002 in pending.registered_ids
+    assert get_pending_continuation(1001) == pending
+    assert get_pending_continuation(2002) == pending
+
+    removed = remove_pending_continuation(1001)
+    assert removed == pending
+    assert get_pending_continuation(1001) is None
+    assert get_pending_continuation(2002) is None
+
+
+async def test_quota_retry_view_authorized():
+    _pending_continuations.clear()
+    bot = MagicMock()
+    bot.get_channel.return_value = MagicMock()
+
+    pending = PendingContinuation(
+        kind="quota",
+        channel_id=123,
+        requester_id=456,
+        requester_name="test_user",
+        target=None,
+        system_prompt="sys",
+        messages=[],
+    )
+    store_pending_continuation(777, pending)
+
+    view = QuotaRetryView(continuation_id=777, requester_id=456, bot=bot)
+    interaction = MagicMock()
+    interaction.user.id = 456
+    interaction.channel = MagicMock()
+    interaction.response.send_message = AsyncMock()
+    interaction.response.edit_message = AsyncMock()
+
+    button = view.children[0]
+    with patch("bananabot.generation.run_managed_request", new_callable=AsyncMock) as mock_run:
+        await button.callback(interaction)
+        assert get_pending_continuation(777) is None
+        interaction.response.edit_message.assert_called_once()
+        mock_run.assert_called_once()
+        assert button.disabled is True
+
+
+async def test_quota_retry_view_unauthorized():
+    _pending_continuations.clear()
+    bot = MagicMock()
+
+    pending = PendingContinuation(
+        kind="quota",
+        channel_id=123,
+        requester_id=456,
+        requester_name="test_user",
+        target=None,
+        system_prompt="sys",
+        messages=[],
+    )
+    store_pending_continuation(777, pending)
+
+    view = QuotaRetryView(continuation_id=777, requester_id=456, bot=bot)
+    interaction = MagicMock()
+    interaction.user.id = 999  # Unauthorized
+    interaction.response.send_message = AsyncMock()
+
+    button = view.children[0]
+    with patch("bananabot.permissions.is_admin", return_value=False):
+        await button.callback(interaction)
+        interaction.response.send_message.assert_called_once()
+        assert "Only the original requester or an admin" in interaction.response.send_message.call_args[0][0]
+        assert interaction.response.send_message.call_args[1].get("ephemeral") is True
+        assert get_pending_continuation(777) is not None
+
+
+async def test_quota_retry_view_expired():
+    _pending_continuations.clear()
+    bot = MagicMock()
+
+    view = QuotaRetryView(continuation_id=777, requester_id=456, bot=bot)
+    interaction = MagicMock()
+    interaction.user.id = 456
+    interaction.response.send_message = AsyncMock()
+
+    button = view.children[0]
+    await button.callback(interaction)
+    interaction.response.send_message.assert_called_once()
+    assert "expired or was already continued" in interaction.response.send_message.call_args[0][0]
+    assert interaction.response.send_message.call_args[1].get("ephemeral") is True
+
+
+async def test_send_private_error_view_support():
+    bot = MagicMock()
+    mock_user = MagicMock()
+    mock_user.send = AsyncMock(return_value=MagicMock(id=12345))
+    bot.get_user.return_value = mock_user
+
+    dummy_view = MagicMock()
+    msg = await send_private_error(bot, 456, "Quota exceeded", view=dummy_view)
+    mock_user.send.assert_called_once_with(content="Quota exceeded", view=dummy_view)
+    assert msg is not None
+    assert msg.id == 12345
+

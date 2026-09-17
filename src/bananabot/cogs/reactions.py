@@ -352,7 +352,8 @@ class ReactionsCog(commands.Cog):
                         pass
                     try:
                         await message.edit(
-                            content="🔄 *Retrying request with the currently loaded model…*"
+                            content="🔄 *Retrying request with the currently loaded model…*",
+                            view=None,
                         )
                     except Exception:
                         pass
