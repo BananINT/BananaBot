@@ -67,11 +67,15 @@ services:
     ports:
       - "20129:20128"
       - "20128:20128"
+    env_file:
+      - path: .env
+        required: false
     environment:
       DATA_DIR: /app/data
       PORT: 20128
       API_HOST: 0.0.0.0
       HOSTNAME: 0.0.0.0
+      OMNIROUTE_API_KEY: ${INFERENCE_API_KEY:-omniroute}
       INITIAL_PASSWORD: ${ROUTER_ADMIN_PASSWORD:-bananabot}
       JWT_SECRET: ${ROUTER_JWT_SECRET:-}
       API_KEY_SECRET: ${ROUTER_API_KEY_SECRET:-}
