@@ -63,8 +63,9 @@ class StatusCog(commands.Cog):
         embed.add_field(name="🤖 Model", value=get_model_status(active_model), inline=True)
 
         if is_gateway:
+            gateway_name = getattr(engine, "gateway_name", "Gateway")
             embed.add_field(
-                name="🔀 9Router Dashboard",
+                name=f"🔀 {gateway_name} Dashboard",
                 value=f"[Open Dashboard]({getattr(engine, 'dashboard_url')})",
                 inline=True,
             )

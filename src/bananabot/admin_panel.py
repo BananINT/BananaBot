@@ -462,9 +462,15 @@ class _TargetEngineSelect(discord.ui.Select):
             current_engine = config.chat.engine.lower()
             options = [
                 discord.SelectOption(
+                    label="OmniRoute Gateway (:20128)",
+                    value="omniroute",
+                    description="AI gateway with RTK, auto-fallback, and combos",
+                    default=(current_engine == "omniroute"),
+                ),
+                discord.SelectOption(
                     label="9Router Gateway (:20128)",
                     value="9router",
-                    description="AI gateway with RTK, auto-fallback, and combos",
+                    description="Legacy 9Router AI gateway",
                     default=(current_engine in ("9router", "ninerouter")),
                 ),
                 discord.SelectOption(

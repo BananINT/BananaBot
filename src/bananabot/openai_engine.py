@@ -482,8 +482,8 @@ class OpenAIEngine(InferenceEngine):
 
         if ":20128" in config.chat.host:
             log.info(
-                f"{config.chat.base_url} appears to be 9Router (port 20128). Setting "
-                "INFERENCE_ENGINE=9router enables 9Router dashboard links in /status and "
+                f"{config.chat.base_url} appears to be an OmniRoute / 9Router gateway (port 20128). Setting "
+                "INFERENCE_ENGINE=omniroute or INFERENCE_ENGINE=9router enables dashboard links in /status and "
                 "optimized gateway route management."
             )
             return
@@ -498,7 +498,13 @@ class OpenAIEngine(InferenceEngine):
                 )
             server_header = response.headers.get("server", "").lower()
             text = (response.text or "").lower()
-            if "9router" in server_header or "9router" in text:
+            if "omniroute" in server_header or "omniroute" in text:
+                log.info(
+                    f"{config.chat.base_url} looks like OmniRoute. Setting "
+                    "INFERENCE_ENGINE=omniroute enables dashboard links in /status and "
+                    "optimized gateway route management."
+                )
+            elif "9router" in server_header or "9router" in text:
                 log.info(
                     f"{config.chat.base_url} looks like 9Router. Setting "
                     "INFERENCE_ENGINE=9router enables dashboard links in /status and "

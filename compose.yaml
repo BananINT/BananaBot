@@ -28,9 +28,9 @@ services:
       DISCORD_TOKEN: ${DISCORD_TOKEN}
       ADMIN_USER_ID: ${ADMIN_USER_ID}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
-      INFERENCE_ENGINE: ${INFERENCE_ENGINE:-9router}
-      INFERENCE_HOST: ${INFERENCE_HOST:-http://9router:20128}
-      INFERENCE_API_KEY: ${INFERENCE_API_KEY:-}
+      INFERENCE_ENGINE: ${INFERENCE_ENGINE:-omniroute}
+      INFERENCE_HOST: ${INFERENCE_HOST:-http://omniroute:20128}
+      INFERENCE_API_KEY: ${INFERENCE_API_KEY:-omniroute}
       CONFIG_PATH: /app/config/config.json
       RAG_DB_PATH: /app/data/rag/knowledge.db
       REMINDER_DB_PATH: /app/data/reminders/reminders.db
@@ -53,14 +53,37 @@ services:
     networks:
       - bananabot_net
     depends_on:
-      9router:
+      omniroute:
         condition: service_started
       searxng:
         condition: service_started
       sandbox:
         condition: service_started
 
+  omniroute:
+    image: diegosouzapw/omniroute:latest
+    container_name: omniroute
+    restart: unless-stopped
+    ports:
+      - "20129:20129"
+    environment:
+      DATA_DIR: /app/data
+      PORT: 20128
+      DASHBOARD_PORT: 20129
+      INITIAL_PASSWORD: ${ROUTER_ADMIN_PASSWORD:-bananabot}
+      JWT_SECRET: ${ROUTER_JWT_SECRET:-}
+      API_KEY_SECRET: ${ROUTER_API_KEY_SECRET:-}
+    volumes:
+      - type: volume
+        source: omniroute_data
+        target: /app/data
+    networks:
+      - bananabot_net
+
   9router:
+    profiles:
+      - 9router
+      - legacy-9router
     image: decolua/9router:latest
     container_name: 9router
     restart: unless-stopped
@@ -70,7 +93,7 @@ services:
       DATA_DIR: /app/data
       PORT: 20128
       UI_PORT: 20129
-      INITIAL_PASSWORD: ${ROUTER_ADMIN_PASSWORD}
+      INITIAL_PASSWORD: ${ROUTER_ADMIN_PASSWORD:-bananabot}
       JWT_SECRET: ${ROUTER_JWT_SECRET:-}
     volumes:
       - type: volume
@@ -129,5 +152,6 @@ networks:
     name: bananabot_network
 
 volumes:
+  omniroute_data:
   9router_data:
   bananabot_config:

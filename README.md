@@ -1,7 +1,7 @@
 # 🍌 BananaBot
 
 Discord AI bot backed by a local (or self-hosted) LLM. Talks to the native
-**LM Studio** SDK, to **Unsloth Studio**, to **9Router** (local AI gateway with RTK
+**LM Studio** SDK, to **Unsloth Studio**, to **OmniRoute** / **9Router** (local AI gateways with RTK
 and auto-fallback), or to any **OpenAI-compatible** REST
 endpoint (Ollama, vLLM, llama.cpp, OpenRouter, DeepSeek, real OpenAI, …) —
 pick one via `INFERENCE_ENGINE`.
@@ -80,12 +80,12 @@ uv sync
 uv run bananabot
 ```
 
-Or spin up BananaBot together with the **9Router AI Gateway** and **SearXNG Metasearch** in Docker:
+Or spin up BananaBot together with the **OmniRoute AI Gateway** and **SearXNG Metasearch** in Docker:
 
 ```bash
 docker compose up -d
 ```
-*(Check `.env` / `.env.example` for the simple setup steps to access your dashboard at `http://localhost:20129/dashboard`).*
+*(Check `.env` / `.env.example` for setup steps; access your dashboard at `http://localhost:20129`).*
 
 ### Optional: Local Headless Browser (Playwright)
 
@@ -115,7 +115,7 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 |---|---|---|---|
 | `DISCORD_TOKEN` | ✅ | — | Bot token from Discord Developer Portal |
 | `ADMIN_USER_ID` | ✅ | — | Discord user ID allowed to `/admin load`/`unload` |
-| `INFERENCE_ENGINE` | | `openai` | `lms` (native LM Studio SDK), `unsloth` (Unsloth Studio), `9router` (9Router AI gateway with RTK and auto-fallback, see `docs/9router-guide.md`), `anthropic` (Claude Messages API), `gemini` (Gemini's OpenAI-compat endpoint), or `openai` (any other OpenAI-compatible REST endpoint). Can also be changed on the fly in `/admin panel` |
+| `INFERENCE_ENGINE` | | `omniroute` | `omniroute` (OmniRoute AI gateway with RTK and auto-fallback, see `docs/omniroute-guide.md`), `9router` (legacy 9Router gateway, see `docs/9router-guide.md`), `lms` (native LM Studio SDK), `unsloth` (Unsloth Studio), `anthropic` (Claude Messages API), `gemini` (Gemini's OpenAI-compat endpoint), or `openai` (any other OpenAI-compatible REST endpoint). Can also be changed on the fly in `/admin panel` |
 | `INFERENCE_HOST` | | `http://localhost:1234` | Scheme and `host[:port]` of the inference server, e.g. `https://api.anthropic.com`. Same default for every engine — anthropic/gemini need this set to reach the real API. Editable on the fly in `/admin panel` |
 | `INFERENCE_API_KEY` | | `lm-studio` | Bearer token / API key for the backend. Editable on the fly in `/admin panel` |
 | `EMBEDDING_MODEL` | | `nomic-embed-text-v1.5` | Embedding model for `/knowledge` |

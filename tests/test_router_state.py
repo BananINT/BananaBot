@@ -14,6 +14,7 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 from bananabot.config import Endpoint, config
 from bananabot.engines import _EngineProxy, engine, get_engine, set_active_engine
 from bananabot.ninerouter_engine import NineRouterEngine
+from bananabot.omniroute_engine import OmniRouteEngine
 from bananabot.openai_engine import OpenAIEngine
 from bananabot.router_state import (
     _KEY,
@@ -129,6 +130,47 @@ async def test_switch_router_updates_config_and_persists() -> None:
             "host": "localhost:20128",
             "scheme": "http",
             "api_key": "9router",
+        })
+
+
+@pytest.mark.asyncio
+async def test_switch_router_to_omniroute() -> None:
+    """switch_router cleanly handles switching to OmniRoute."""
+    mock_bot = MagicMock()
+    mock_bot.client = AsyncMock()
+    mock_bot.loop.create_task = MagicMock()
+
+    with patch("bananabot.router_state.save_dict") as mock_save, \
+         patch.object(OmniRouteEngine, "create_client", new_callable=AsyncMock) as mock_create_client, \
+         patch.object(OmniRouteEngine, "is_reachable", new_callable=AsyncMock) as mock_reachable, \
+         patch.object(OmniRouteEngine, "refresh_model_capabilities", new_callable=AsyncMock):
+
+        mock_client = AsyncMock()
+        mock_create_client.return_value = mock_client
+        mock_reachable.return_value = True
+
+        success, msg = await switch_router(
+            mock_bot,
+            engine_name="omniroute",
+            host="http://localhost:20128",
+            api_key="omniroute",
+        )
+
+        assert success is True
+        assert "OmniRoute Gateway" in msg
+        assert config.chat.engine == "omniroute"
+        assert config.chat.host == "localhost:20128"
+        assert config.chat.scheme == "http"
+        assert config.chat.api_key == "omniroute"
+
+        assert isinstance(engine, OmniRouteEngine)
+        assert mock_bot.client is mock_client
+
+        mock_save.assert_called_once_with(_KEY, {
+            "engine": "omniroute",
+            "host": "localhost:20128",
+            "scheme": "http",
+            "api_key": "omniroute",
         })
 
 

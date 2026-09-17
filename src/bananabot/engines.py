@@ -1086,6 +1086,7 @@ _ENGINES: dict[str, tuple[str, str]] = {
     "lms": ("bananabot.lmstudio_engine", "LMStudioEngine"),
     "anthropic": ("bananabot.anthropic_engine", "AnthropicEngine"),
     "gemini": ("bananabot.gemini_engine", "GeminiEngine"),
+    "omniroute": ("bananabot.omniroute_engine", "OmniRouteEngine"),
     "9router": ("bananabot.ninerouter_engine", "NineRouterEngine"),
     "ninerouter": ("bananabot.ninerouter_engine", "NineRouterEngine"),
 }

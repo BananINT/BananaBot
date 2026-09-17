@@ -38,6 +38,7 @@ _PROVIDERS_KEY = "providers"
 
 # Sensible out-of-the-box defaults for each engine family
 ENGINE_DEFAULTS: dict[str, tuple[str, str, str]] = {
+    "omniroute": ("localhost:20128", "http", "omniroute"),
     "9router": ("localhost:20128", "http", "9router"),
     "ninerouter": ("localhost:20128", "http", "9router"),
     "openai": ("localhost:1234", "http", "lm-studio"),
@@ -272,8 +273,8 @@ async def switch_provider(
         else:
             key = config.chat.api_key
 
-        if target_engine in ("9router", "ninerouter") and not key:
-            key = "9router"
+        if target_engine in ("omniroute", "9router", "ninerouter") and not key:
+            key = "omniroute" if target_engine == "omniroute" else "9router"
 
         # Determine Model
         if model is not None:

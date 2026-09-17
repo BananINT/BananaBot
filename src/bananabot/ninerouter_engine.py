@@ -35,6 +35,8 @@ DEFAULT_9ROUTER_UI_PORT = 20129
 class NineRouterEngine(OpenAIEngine):
     """9Router AI gateway backend."""
 
+    gateway_name: str = "9Router"
+
     @property
     def dashboard_url(self) -> str:
         """Direct URL to the 9Router web dashboard."""
