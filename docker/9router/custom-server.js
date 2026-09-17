@@ -104,6 +104,28 @@ function ensureSettings() {
   }
 }
 
+function validateApiKeyFromDb(key) {
+  if (!key || typeof key !== "string") return false;
+  try {
+    const dataDir = process.env.DATA_DIR || "/app/data";
+    const dbPath = path.join(dataDir, "db", "data.sqlite");
+    if (!fs.existsSync(dbPath)) return false;
+    const Database = require("better-sqlite3");
+    const db = new Database(dbPath, { readonly: true });
+    const row = db.prepare("SELECT isActive FROM apiKeys WHERE key = ?").get(key.trim());
+    db.close();
+    return !!row && (row.isActive === 1 || row.isActive === true || row.isActive === "1");
+  } catch {
+    return false;
+  }
+}
+
+function hasAdminSessionCookie(req) {
+  const cookie = req.headers && req.headers["cookie"];
+  if (!cookie || typeof cookie !== "string") return false;
+  return /token=|auth=|jwt=|session=/i.test(cookie);
+}
+
 // Wrap Next standalone HTTP server: derive client IP from the TCP socket
 // (unspoofable) and strip client-supplied forwarding headers so downstream
 // rate-limiting keys on the real peer address instead of attacker-controlled XFF.
@@ -138,12 +160,67 @@ http.createServer = (...args) => {
     return handler(req, res);
   };
   const server = origCreate(...rest, wrapped);
+  let uiServer = null;
+
   server.once("listening", () => {
     startBackgroundTokenRefreshFromCustomServer();
     const timer = setInterval(() => {
       ensureSettings();
       if (initAttempted) clearInterval(timer);
     }, 2000);
+
+    const uiPort = Number(process.env.UI_PORT || 20129);
+    const mainAddress = server.address();
+    const mainPort = typeof mainAddress === "object" && mainAddress ? mainAddress.port : Number(process.env.PORT || 20128);
+
+    if (uiPort && uiPort !== mainPort) {
+      uiServer = origCreate((req, res) => {
+        const pathname = (req.url || "").split("?")[0];
+        // On the host UI port, protect token-consuming inference endpoints (/v1/*) from unauthorized access
+        if (pathname.startsWith("/v1/")) {
+          const authHeader = req.headers["authorization"] || "";
+          const hasBearer = authHeader.startsWith("Bearer ") && authHeader.slice(7).trim().length > 0 && authHeader.slice(7).trim() !== "9router";
+          const hasCookie = hasAdminSessionCookie(req);
+
+          let isKeyValid = false;
+          if (hasBearer) {
+            const token = authHeader.slice(7).trim();
+            isKeyValid = validateApiKeyFromDb(token);
+          }
+
+          if (!hasCookie && !isKeyValid) {
+            res.writeHead(403, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({
+              error: {
+                message: "Access denied: The /v1 inference API is only accessible directly within the internal Docker network. The host port only exposes the 9Router management UI.",
+                type: "access_denied",
+                code: 403
+              }
+            }));
+            return;
+          }
+        }
+        return wrapped(req, res);
+      });
+
+      uiServer.on("upgrade", (req, socket, head) => {
+        server.emit("upgrade", req, socket, head);
+      });
+
+      uiServer.on("error", (err) => {
+        console.error(`[9Router] Host UI server error on port ${uiPort}:`, err && err.message ? err.message : err);
+      });
+
+      uiServer.listen(uiPort, "0.0.0.0", () => {
+        console.log(`[9Router] Host UI server active on port ${uiPort} (UI enabled, /v1 inference protected)`);
+      });
+    }
+  });
+
+  server.on("close", () => {
+    if (uiServer && uiServer.listening) {
+      uiServer.close();
+    }
   });
   const origEmit = server.emit;
   server.emit = function (event, ...eventArgs) {

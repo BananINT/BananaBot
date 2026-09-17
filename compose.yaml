@@ -29,7 +29,7 @@ services:
       ADMIN_USER_ID: ${ADMIN_USER_ID}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
       INFERENCE_ENGINE: ${INFERENCE_ENGINE:-9router}
-      INFERENCE_HOST: ${INFERENCE_HOST:-http://127.0.0.1:20128}
+      INFERENCE_HOST: ${INFERENCE_HOST:-http://9router:20128}
       INFERENCE_API_KEY: ${INFERENCE_API_KEY:-}
       CONFIG_PATH: /app/config/config.json
       RAG_DB_PATH: /app/data/rag/knowledge.db
@@ -50,7 +50,8 @@ services:
       - type: bind
         source: ./data/playwright
         target: /app/data/playwright
-    network_mode: "service:9router"
+    networks:
+      - bananabot_net
     depends_on:
       9router:
         condition: service_started
@@ -64,10 +65,11 @@ services:
     container_name: 9router
     restart: unless-stopped
     ports:
-      - "127.0.0.1:20128:20128"
+      - "127.0.0.1:20128:20129"
     environment:
       DATA_DIR: /app/data
       PORT: 20128
+      UI_PORT: 20129
       INITIAL_PASSWORD: ${ROUTER_ADMIN_PASSWORD}
       JWT_SECRET: ${ROUTER_JWT_SECRET:-}
     volumes:

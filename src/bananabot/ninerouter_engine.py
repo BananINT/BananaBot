@@ -39,6 +39,8 @@ class NineRouterEngine(OpenAIEngine):
         """Direct URL to the 9Router web dashboard."""
         parsed = urlparse(config.chat.root_url)
         host = parsed.hostname or "localhost"
+        if host in ("9router", "127.0.0.1"):
+            host = "localhost"
         port = parsed.port or DEFAULT_9ROUTER_PORT
         scheme = parsed.scheme or "http"
         return f"{scheme}://{host}:{port}/dashboard"

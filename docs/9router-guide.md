@@ -118,7 +118,10 @@ BananaBot will now send all requests to `hybrid-coder`, and 9Router handles the 
 
 ---
 
-## 🔒 Security Best Practices
+## 🔒 Security Architecture & Token Protection
 
-1. **Keep 9Router Updated**: Ensure you run the latest release (`v0.5.35`+) to include all security patches.
-2. **Local Binding**: If deploying on a remote VPS, do not expose port `20128` directly to the public internet without firewall rules or an authenticating reverse proxy. In `compose.yaml`, 9Router communicates with BananaBot over an internal Docker network.
+1. **Internal Docker Network Isolation**:
+   In `compose.yaml`, BananaBot communicates with 9Router over the private internal bridge network (`http://9router:20128`). This connection is apikey-less, letting the bot communicate with 9Router without storing sensitive API keys in the bot environment.
+2. **Protected Host UI Port**:
+   Port `20128` on the host maps to an isolated internal UI port (`UI_PORT: 20129`). The web dashboard (`/dashboard`), login, and settings are fully accessible from your browser, but direct `/v1/*` inference endpoints are rejected with `403 Forbidden` unless authenticated by a valid session or authorized API key, preventing token theft from untrusted host processes or LAN requests.
+3. **Keep 9Router Updated**: Ensure you run the latest release (`v0.5.35`+) to include all security patches.
