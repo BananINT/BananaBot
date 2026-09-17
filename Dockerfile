@@ -29,21 +29,24 @@ COPY README.md /app/
 ENV PATH="/app/.venv/bin:$PATH"
 ENV PYTHONUNBUFFERED=1
 
-# Install optional system dependencies (tesseract for OCR, playwright OS dependencies for headless chromium)
+# Install optional system dependencies (tesseract for OCR, playwright OS dependencies for headless chromium, gosu for privileges)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr \
     tesseract-ocr-eng \
     ca-certificates \
+    gosu \
     && python -m playwright install-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 
 # Setup unprivileged user and data persistence directory
 RUN useradd -m -u 1000 bananabot && \
-    mkdir -p /data/rag /data/reminders /app/data/playwright && \
+    mkdir -p /data/rag /data/reminders /app/data/rag /app/data/reminders /app/data/playwright /app/config && \
     chown -R bananabot:bananabot /app /data
 
-USER bananabot
+COPY docker/bananabot/entrypoint.sh /usr/local/bin/entrypoint.sh
+RUN chmod +x /usr/local/bin/entrypoint.sh
 
 VOLUME ["/data"]
 
+ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["bananabot"]

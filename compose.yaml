@@ -65,11 +65,13 @@ services:
     container_name: omniroute
     restart: unless-stopped
     ports:
-      - "20129:20129"
+      - "20129:20128"
+      - "20128:20128"
     environment:
       DATA_DIR: /app/data
       PORT: 20128
-      DASHBOARD_PORT: 20129
+      API_HOST: 0.0.0.0
+      HOSTNAME: 0.0.0.0
       INITIAL_PASSWORD: ${ROUTER_ADMIN_PASSWORD:-bananabot}
       JWT_SECRET: ${ROUTER_JWT_SECRET:-}
       API_KEY_SECRET: ${ROUTER_API_KEY_SECRET:-}
