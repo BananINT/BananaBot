@@ -11,9 +11,10 @@ wrote always reaches the channel.
 """
 from __future__ import annotations
 
-import asyncio
+import base64
+import os
 
-from mermaid import Mermaid
+import httpx
 
 from bananabot.log import get_logger
 
@@ -23,22 +24,43 @@ log = get_logger(__name__)
 # answering doesn't hold the reply open — and with it the channel's lock.
 TIMEOUT_SECONDS = 20
 
+# Discord dark mode styling: #313338 background, dark theme palette, light text and lines.
+_DARK_DIRECTIVE = (
+    "%%{init: {'theme': 'dark', 'themeVariables': {"
+    "'darkMode': true, 'background': '#313338', "
+    "'primaryColor': '#2b2d31', 'primaryTextColor': '#dbdee1', "
+    "'lineColor': '#949ba4'}}}%%\n"
+)
+
 
 async def render_mermaid(source: str) -> bytes | None:
     """A mermaid diagram as image bytes, or None if it wouldn't render."""
-    if not source.strip():
+    source = source.strip()
+    if not source:
         return None
 
+    if not source.lstrip().startswith("%%{init"):
+        source = _DARK_DIRECTIVE + source
+
+    encoded = base64.urlsafe_b64encode(source.encode("utf-8")).decode("ascii")
+    server = os.getenv("MERMAID_INK_SERVER", "https://mermaid.ink")
+    url = f"{server}/img/{encoded}?type=png&bgColor=313338"
+
     try:
-        return await asyncio.wait_for(
-            asyncio.to_thread(lambda: Mermaid(source).img_response.content),
-            timeout=TIMEOUT_SECONDS,
-        )
+        async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
+            response = await client.get(url)
+        response.raise_for_status()
+        data = response.content
     except Exception as exc:
         # `except Exception` lets asyncio.CancelledError through — it is a
         # BaseException — so /ftg still stops a request waiting on a render.
         log.info(f"Mermaid wouldn't render a diagram: {str(exc).splitlines()[0]}")
         return None
+
+    if not data.startswith(b"\x89PNG") and not data.startswith(b"\xff\xd8\xff"):
+        log.info(f"Mermaid answered a diagram with {len(data)} bytes that aren't an image.")
+        return None
+    return data
 
 
 def image_name(source_name: str, data: bytes) -> str:

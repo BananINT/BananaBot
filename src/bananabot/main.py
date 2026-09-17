@@ -32,12 +32,14 @@ COGS = [
     "bananabot.cogs.reminders",
     "bananabot.cogs.banter",
     "bananabot.cogs.admin",
+    "bananabot.cogs.workspace",
 ]
 
 
 class BananaBot(commands.Bot):
     def __init__(self) -> None:
         intents = discord.Intents.default()
+        intents.members = True
         intents.message_content = True
         intents.guild_messages = True
         intents.dm_messages = True

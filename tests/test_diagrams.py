@@ -107,41 +107,39 @@ async def test_the_source_is_replaced_by_its_picture():
     await live.finalize()
 
     text = channel.messages[0].content
-    # The block is gone from the message, and what stands in its place names
-    # the file the source went out as. (Its first line survives as the
-    # summary's preview — that is render_code_squeeze's shape, and keeping it
-    # is what lets context._ARTIFACTS strip this line back off when the bot
-    # reads its own message as history.)
-    assert "```mermaid" not in text
-    assert "A[User] --> B[Bot]" not in text
-    assert "`diagram-1.mmd`" in text
+    # The code block is kept in the message before the picture; no .mmd file attached.
+    assert "```mermaid" in text
+    assert "A[User] --> B[Bot]" in text
     # The prose before it is untouched; what follows moved to the next message
     # so the picture isn't pushed below it — see _take_split.
     assert "Here's the flow:" in text
     assert "That's it." in channel.messages[1].content
-    # Both files ride along: the picture to look at, the source to edit.
-    assert channel.filenames() == {"diagram-1.mmd", "diagram-1.png"}
+    # Only the picture rides along — no text attachment (.mmd).
+    assert channel.filenames() == {"diagram-1.png"}
 
 
 async def test_a_short_diagram_is_squeezed_too():
-    """Unlike a code block, which is only collapsed once it's too long to
-    read comfortably. Four lines of mermaid are no more use to a reader than
-    forty — the picture is the point either way."""
-    channel = _Channel()
-    live = _live(channel)
+    """When text is disabled, the code block is omitted so it just shows the image."""
+    from bananabot.render_state import set_mermaid_text_enabled
 
-    await _render_into(live, DIAGRAM)
-    await live.finalize()
+    set_mermaid_text_enabled(False)
+    try:
+        channel = _Channel()
+        live = _live(channel)
 
-    assert len(DIAGRAM) < 1500  # well under the squeeze threshold
-    assert "```mermaid" not in channel.messages[0].content
-    assert "A[User] --> B[Bot]" not in channel.messages[0].content
+        await _render_into(live, DIAGRAM)
+        await live.finalize()
+
+        assert "```mermaid" not in channel.messages[0].content
+        assert "A[User] --> B[Bot]" not in channel.messages[0].content
+        assert channel.filenames() == {"diagram-1.png"}
+    finally:
+        set_mermaid_text_enabled(True)
 
 
 async def test_the_source_survives_a_render_that_fails():
-    """Nothing renders it, so nothing calls attach. The summary line still
-    promises `diagram-1.mmd` and that file is still there — a diagram that
-    won't draw must not also lose its source."""
+    """Nothing renders it, so nothing calls attach. The code block remains
+    in the message text, with no file attached."""
     channel = _Channel()
     live = _live(channel)
 
@@ -149,14 +147,14 @@ async def test_the_source_survives_a_render_that_fails():
     live.take_renders()  # rendered nowhere, attached nothing
     await live.finalize()
 
-    assert "`diagram-1.mmd`" in channel.messages[0].content
-    assert channel.filenames() == {"diagram-1.mmd"}
+    assert "```mermaid" in channel.messages[0].content
+    assert "A[User] --> B[Bot]" in channel.messages[0].content
+    assert channel.filenames() == set()
 
 
 async def test_the_picture_lands_beside_its_summary_line():
-    """`near`, the whole reason it exists: nothing in the text mentions the
-    picture, so without a hint it would default to the last page — which on a
-    reply this long is not the page the diagram is on."""
+    """The picture belongs on the page that holds its code block, not on whichever
+    page the reply happened to end on."""
     channel = _Channel()
     live = _live(channel)
 
@@ -165,7 +163,7 @@ async def test_the_picture_lands_beside_its_summary_line():
     await live.finalize()
 
     assert len(channel.messages) > 1, "expected the reply to paginate"
-    assert channel.filenames(0) == {"diagram-1.mmd", "diagram-1.png"}
+    assert channel.filenames(0) == {"diagram-1.png"}
     assert channel.filenames(-1) == set()
 
 
@@ -180,7 +178,7 @@ async def test_diagrams_are_numbered_apart_from_code_snippets():
     await live.finalize()
 
     assert channel.filenames(0) >= {"snippet-1.py"}
-    assert "diagram-1.mmd" in _all_filenames(channel)
+    assert "diagram-1.png" in _all_filenames(channel)
 
 
 # ── Where the picture ends up ─────────────────────────────────────────────────
@@ -197,7 +195,7 @@ async def test_a_block_ends_its_message_so_the_picture_stays_put():
 
     assert len(channel.messages) == 2
     assert channel.messages[0].content.startswith("Before.")
-    assert channel.filenames(0) == {"diagram-1.mmd", "diagram-1.png"}
+    assert channel.filenames(0) == {"diagram-1.png"}
     # Nothing after the diagram is left sitting above its picture.
     assert "After." not in channel.messages[0].content
     assert channel.messages[1].content.strip() == "After."
@@ -214,7 +212,7 @@ async def test_a_reply_ending_on_its_diagram_gains_no_extra_message():
     await live.finalize(footer="\n-# footer")
 
     assert len(channel.messages) == 1
-    assert channel.filenames(0) == {"diagram-1.mmd", "diagram-1.png"}
+    assert channel.filenames(0) == {"diagram-1.png"}
 
 
 async def test_two_diagrams_get_a_message_each():
@@ -224,15 +222,15 @@ async def test_two_diagrams_get_a_message_each():
     await _render_into(live, f"{DIAGRAM}\n\n{DIAGRAM}")
     await live.finalize()
 
-    assert channel.filenames(0) == {"diagram-1.mmd", "diagram-1.png"}
-    assert channel.filenames(1) == {"diagram-2.mmd", "diagram-2.png"}
+    assert channel.filenames(0) == {"diagram-1.png"}
+    assert channel.filenames(1) == {"diagram-2.png"}
 
 
 # ── $$…$$ ─────────────────────────────────────────────────────────────────────
 
 async def test_a_formula_becomes_a_picture():
-    """Discord renders no maths at all, so the dollar signs must not survive
-    into the message — they'd reach the channel as literal text."""
+    """The formula becomes a code block before the picture, and the rendered
+    PNG attaches without a .tex file."""
     channel = _Channel()
     live = _live(channel)
 
@@ -240,12 +238,9 @@ async def test_a_formula_becomes_a_picture():
     await live.finalize()
 
     text = channel.messages[0].content
-    # The delimiters are gone — Discord would have shown them literally. The
-    # formula itself stays as the summary's preview, which is all a reader
-    # gets if the render fails.
-    assert "$$" not in text
-    assert "`formula-1.tex`" in text
-    assert channel.filenames(0) == {"formula-1.tex", "formula-1.png"}
+    assert "```latex" in text
+    assert "E = mc^2" in text
+    assert channel.filenames(0) == {"formula-1.png"}
 
 
 async def test_a_formula_is_handed_over_as_latex():
@@ -368,3 +363,99 @@ async def test_an_empty_diagram_renders_nothing():
 
 async def test_an_empty_formula_renders_nothing():
     assert await render_latex("   \n  ") is None
+
+
+async def test_mermaid_rendering_disabled_keeps_raw_block():
+    from bananabot.render_state import set_mermaid_rendering_enabled
+
+    set_mermaid_rendering_enabled(False)
+    try:
+        channel = _Channel()
+        live = _live(channel)
+        await _render_into(live, f"Here is the diagram:\n\n{DIAGRAM}\n\nDone.")
+        await live.finalize()
+
+        text = _all_text(channel)
+        assert "```mermaid" in text
+        assert "A[User] --> B[Bot]" in text
+        assert not any(n.startswith("diagram") for n in _all_filenames(channel))
+    finally:
+        set_mermaid_rendering_enabled(True)
+
+
+async def test_math_rendering_disabled_keeps_raw_block():
+    from bananabot.render_state import set_math_rendering_enabled
+
+    set_math_rendering_enabled(False)
+    try:
+        channel = _Channel()
+        live = _live(channel)
+        await _render_into(live, f"Here is math:\n\n{FORMULA}\n\nDone.")
+        await live.finalize()
+
+        text = _all_text(channel)
+        assert "E = mc^2" in text
+        assert not any(n.startswith("formula") for n in _all_filenames(channel))
+    finally:
+        set_math_rendering_enabled(True)
+
+
+async def test_formula_text_disabled_omits_code_block():
+    from bananabot.render_state import set_math_text_enabled
+
+    set_math_text_enabled(False)
+    try:
+        channel = _Channel()
+        live = _live(channel)
+
+        await _render_into(live, f"Here is math:\n\n{FORMULA}\n\nDone.")
+        await live.finalize()
+
+        text = channel.messages[0].content
+        assert "```latex" not in text
+        assert "E = mc^2" not in text
+        assert channel.filenames(0) == {"formula-1.png"}
+    finally:
+        set_math_text_enabled(True)
+
+
+def test_latex_dark_mode_preamble():
+    from bananabot.latex import _PREAMBLE
+
+    assert r"\bg{313338}" in _PREAMBLE
+    assert r"\fg{white}" in _PREAMBLE
+
+
+def test_mermaid_dark_mode_directive():
+    from bananabot.diagrams import _DARK_DIRECTIVE
+
+    assert "#313338" in _DARK_DIRECTIVE
+    assert "'darkMode': true" in _DARK_DIRECTIVE
+
+
+def test_admin_panel_mermaid_and_math_text_toggles():
+    from bananabot.admin_panel import _ToggleButton
+    from bananabot.render_state import (
+        is_math_text_enabled,
+        is_mermaid_text_enabled,
+        set_math_text_enabled,
+        set_mermaid_text_enabled,
+    )
+
+    btn_m = _ToggleButton("mermaid")
+    btn_l = _ToggleButton("math")
+    assert btn_m.label == "Mermaid text: On"
+    assert btn_l.label == "Math text: On"
+
+    set_mermaid_text_enabled(False)
+    set_math_text_enabled(False)
+    try:
+        btn_m_off = _ToggleButton("mermaid")
+        btn_l_off = _ToggleButton("math")
+        assert btn_m_off.label == "Mermaid text: Off"
+        assert btn_l_off.label == "Math text: Off"
+    finally:
+        set_mermaid_text_enabled(True)
+        set_math_text_enabled(True)
+
+

@@ -12,6 +12,9 @@ that can't draw simply doesn't offer one.
 """
 from __future__ import annotations
 
+import asyncio
+import time
+
 import discord
 from discord import app_commands
 from discord.ext import commands
@@ -23,6 +26,8 @@ from bananabot.log import get_logger
 log = get_logger(__name__)
 
 DEFAULT_SLOT = "chat"
+_AUTOCOMPLETE_CACHE: dict[str, tuple[float, list[str]]] = {}
+_AUTOCOMPLETE_TTL = 30.0
 
 
 async def _slot_choices(interaction: discord.Interaction, current: str):
@@ -73,6 +78,9 @@ class AdminCog(commands.Cog):
         try:
             await target.load(model, self.bot.client)
             target.set_active(model)
+            from bananabot.router_state import set_persisted_model
+            set_persisted_model(target.kind, model)
+
             log.info(f"🤖 Admin {interaction.user} loaded {target.kind} model: {model}")
             await interaction.followup.send(
                 f"✅ Loaded `{model}` into the {target.kind} slot.", ephemeral=True
@@ -115,6 +123,9 @@ class AdminCog(commands.Cog):
                 return
 
             warning = await target.unload(self.bot.client)
+            from bananabot.router_state import set_persisted_model
+            set_persisted_model(target.kind, None)
+
             if warning:
                 log.info(f"🤖 Admin {interaction.user} cleared {target.kind}: {active}")
                 await interaction.followup.send(f"⚠️ {warning}", ephemeral=True)
@@ -148,7 +159,17 @@ class AdminCog(commands.Cog):
 
         from bananabot.admin_panel import send_panel
 
-        await send_panel(interaction)
+        await send_panel(interaction, initial_tab="overview")
+
+    @admin.command(name="providers", description="[Admin] Open the providers & generation configuration panel")
+    async def providers(self, interaction: discord.Interaction) -> None:
+        if not is_admin(interaction.user.id):
+            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
+            return
+
+        from bananabot.admin_panel import send_panel
+
+        await send_panel(interaction, initial_tab="providers")
 
     @load.autocomplete("model")
     async def model_autocomplete(
@@ -165,11 +186,19 @@ class AdminCog(commands.Cog):
         target = _resolve_slot(interaction.namespace.slot)
         if target is None:
             return []
-        try:
-            candidates = await target.list_available(None)
-        except Exception as exc:
-            log.debug(f"Could not list {target.kind} models: {exc}")
-            return []
+
+        now = time.monotonic()
+        cached = _AUTOCOMPLETE_CACHE.get(target.kind)
+        if cached and (now - cached[0] < _AUTOCOMPLETE_TTL):
+            candidates = cached[1]
+        else:
+            try:
+                candidates = await asyncio.wait_for(target.list_available(None), timeout=2.0)
+                _AUTOCOMPLETE_CACHE[target.kind] = (now, candidates)
+            except Exception as exc:
+                log.debug(f"Could not list {target.kind} models: {exc}")
+                candidates = cached[1] if cached else []
+
         return [
             app_commands.Choice(name=m, value=m)
             for m in candidates if current.lower() in m.lower()

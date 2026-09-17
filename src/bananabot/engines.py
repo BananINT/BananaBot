@@ -282,7 +282,7 @@ class ModelSlot(abc.ABC):
 
         loaded = await self.list_loaded(client)
         if loaded:
-            self._active = loaded[0]
+            self.set_active(loaded[0])
             log.info(f"No {self.kind} model tracked; the backend has '{loaded[0]}' loaded.")
             return loaded[0]
 
@@ -297,7 +297,7 @@ class ModelSlot(abc.ABC):
             # Report the id anyway: on a backend with no real load step the
             # call is a formality and generating against it works regardless.
             log.warning(f"Could not load {self.kind} model '{model}': {exc}")
-        self._active = model
+        self.set_active(model)
         log.info(f"Nothing in the {self.kind} slot; loaded '{model}'.")
         return model
 
@@ -313,6 +313,13 @@ class ChatSlot(ModelSlot):
     def endpoint(self) -> Any:
         return config.chat
 
+    def set_active(self, model: Optional[str]) -> None:
+        super().set_active(model)
+        config.model = model
+        if hasattr(config, "chat") and config.chat and config.chat.model != model:
+            from dataclasses import replace
+            config.chat = replace(config.chat, model=model)
+
     async def list_available(self, client: Any = None) -> list[str]:
         return await self._engine.list_available_models(client)
 
@@ -327,7 +334,7 @@ class ChatSlot(ModelSlot):
         if not target:
             return None
         warning = await self._engine.unload_model(client, target)
-        self._active = None
+        self.set_active(None)
         return warning
 
 
@@ -357,7 +364,7 @@ class ImageSlot(ModelSlot):
 
     async def unload(self, client: Any = None) -> Optional[str]:
         await self._engine.unload_image_model(client)
-        self._active = None
+        self.set_active(None)
         return None
 
 

@@ -1,0 +1,142 @@
+"""
+tests/test_sandbox.py — Tests for BananaBot sandbox tools, client, and server logic.
+"""
+from __future__ import annotations
+
+import os
+import tempfile
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+import pytest
+
+os.environ.setdefault("DISCORD_TOKEN", "mock_token")
+os.environ.setdefault("ADMIN_USER_ID", "123456789")
+
+from bananabot.engine_payloads import describe_tool
+from bananabot.sandbox_client import SandboxClient
+from bananabot.tools import TOOL_FAMILIES
+from bananabot.tools.sandbox_tools import (
+    SANDBOX_TOOLS,
+    sandbox_create_project,
+    sandbox_list_files,
+    sandbox_list_workspaces,
+    sandbox_read_file,
+    sandbox_run_bash,
+    sandbox_write_file,
+)
+import importlib.util
+
+_server_path = Path(__file__).parent.parent / "docker" / "sandbox" / "server.py"
+_spec = importlib.util.spec_from_file_location("sandbox_server", _server_path)
+server_module = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(server_module)
+
+
+def test_sandbox_tool_family_registered() -> None:
+    assert "sandbox" in TOOL_FAMILIES
+    assert set(SANDBOX_TOOLS).issubset(set(TOOL_FAMILIES["sandbox"]))
+    assert len(SANDBOX_TOOLS) >= 6
+
+
+def test_describe_tool_schemas_for_sandbox_tools() -> None:
+    """Verify describe_tool can parse all sandbox tools into valid ToolSchema objects."""
+    for tool in SANDBOX_TOOLS:
+        schema = describe_tool(tool)
+        assert schema.name == tool.__name__
+        assert schema.description
+        assert "type" in schema.parameters
+        assert schema.parameters["type"] == "object"
+
+
+def test_sanitize_workspace_name() -> None:
+    assert server_module._sanitize_workspace_name("my-project") == "my-project"
+    assert server_module._sanitize_workspace_name("hello_world_1") == "hello_world_1"
+    assert server_module._sanitize_workspace_name("../escape") == "escape"
+    assert server_module._sanitize_workspace_name("..") == "default"
+    assert server_module._sanitize_workspace_name("   ") == "default"
+    assert server_module._sanitize_workspace_name("project/sub") == "project_sub"
+
+
+def test_resolve_safe_file_path() -> None:
+    with tempfile.TemporaryDirectory() as tmpdir:
+        ws_dir = Path(tmpdir).resolve()
+        safe_path = server_module._resolve_safe_file_path(ws_dir, "test.txt")
+        assert safe_path == ws_dir / "test.txt"
+
+        nested = server_module._resolve_safe_file_path(ws_dir, "sub/dir/test.txt")
+        assert nested == ws_dir / "sub" / "dir" / "test.txt"
+
+        # Traversal attempt should raise HTTPForbidden
+        with pytest.raises(Exception):  # aiohttp.web.HTTPForbidden
+            server_module._resolve_safe_file_path(ws_dir, "../../etc/passwd")
+
+
+@pytest.mark.asyncio
+async def test_sandbox_run_bash_formatting() -> None:
+    mock_client = SandboxClient(base_url="http://mock:8000")
+    with patch("bananabot.tools.sandbox_tools.sandbox_client", mock_client):
+        with patch.object(mock_client, "execute", new_callable=AsyncMock) as mock_exec:
+            mock_exec.return_value = {
+                "exit_code": 0,
+                "stdout": "Hello from sandbox!",
+                "stderr": "",
+                "duration": 0.05,
+                "timed_out": False,
+            }
+            output = await sandbox_run_bash(command="echo 'Hello from sandbox!'", workspace="test-ws")
+            assert "[Workspace: 'test-ws' | Exit Code: 0 | Duration: 0.05s]" in output
+            assert "Hello from sandbox!" in output
+            mock_exec.assert_awaited_once_with(command="echo 'Hello from sandbox!'", workspace="test-ws", timeout=30)
+
+
+@pytest.mark.asyncio
+async def test_sandbox_run_bash_timeout() -> None:
+    mock_client = SandboxClient(base_url="http://mock:8000")
+    with patch("bananabot.tools.sandbox_tools.sandbox_client", mock_client):
+        with patch.object(mock_client, "execute", new_callable=AsyncMock) as mock_exec:
+            mock_exec.return_value = {
+                "exit_code": -1,
+                "stdout": "",
+                "stderr": "Execution timed out after 5.0 seconds.",
+                "duration": 5.0,
+                "timed_out": True,
+            }
+            output = await sandbox_run_bash(command="sleep 100", timeout=5)
+            assert "[TIMED OUT]" in output
+            assert "Execution timed out after 5.0 seconds." in output
+
+
+@pytest.mark.asyncio
+async def test_sandbox_read_write_file() -> None:
+    mock_client = SandboxClient(base_url="http://mock:8000")
+    with patch("bananabot.tools.sandbox_tools.sandbox_client", mock_client):
+        with patch.object(mock_client, "write_file", new_callable=AsyncMock) as mock_write:
+            mock_write.return_value = {"status": "ok", "bytes_written": 14}
+            res_write = await sandbox_write_file(path="hello.py", content="print('hello')")
+            assert "Successfully written 14 bytes to 'hello.py'" in res_write
+
+        with patch.object(mock_client, "read_file", new_callable=AsyncMock) as mock_read:
+            mock_read.return_value = {
+                "path": "hello.py",
+                "workspace": "default",
+                "size": 14,
+                "content": "print('hello')",
+            }
+            res_read = await sandbox_read_file(path="hello.py")
+            assert "print('hello')" in res_read
+            assert "[File: 'hello.py' in workspace 'default' | Size: 14 bytes]" in res_read
+
+
+@pytest.mark.asyncio
+async def test_sandbox_list_workspaces() -> None:
+    mock_client = SandboxClient(base_url="http://mock:8000")
+    with patch("bananabot.tools.sandbox_tools.sandbox_client", mock_client):
+        with patch.object(mock_client, "list_workspaces", new_callable=AsyncMock) as mock_list:
+            mock_list.return_value = [
+                {"name": "default", "description": "Default workspace", "file_count": 2},
+                {"name": "scraper", "description": "Web scraper", "file_count": 5},
+            ]
+            res = await sandbox_list_workspaces()
+            assert "Found 2 persistent workspace(s):" in res
+            assert "• default (2 files) - Default workspace" in res
+            assert "• scraper (5 files) - Web scraper" in res

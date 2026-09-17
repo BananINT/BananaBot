@@ -221,6 +221,35 @@ def _get_embedding_client() -> AsyncOpenAI:
     return _embedding_client
 
 
+def reset_embedding_client() -> None:
+    """Clear the cached AsyncOpenAI embedding client so changes to config.embeddings take effect."""
+    global _embedding_client
+    _embedding_client = None
+
+
+async def test_embedding_probe() -> tuple[bool, str]:
+    """Test reachability and function of config.embeddings by calculating a single embedding."""
+    import time
+    start = time.perf_counter()
+    try:
+        vec = await embed_text("BananaBot embedding reachability probe")
+        latency_ms = (time.perf_counter() - start) * 1000.0
+        dim = len(vec)
+        return (
+            True,
+            f"🟢 **Embeddings OK**: Generated test vector in {latency_ms:.0f}ms.\n"
+            f"• Model: `{config.embedding_model}`\n"
+            f"• Dimension: **{dim}**\n"
+            f"• Endpoint: `{config.embeddings.base_url}`",
+        )
+    except Exception as exc:
+        return (
+            False,
+            f"🔴 **Embeddings Probe Failed**: Could not embed with `{config.embedding_model}` at `{config.embeddings.base_url}`.\n"
+            f"• Error: {exc}",
+        )
+
+
 class EmbeddingUnavailable(RuntimeError):
     """The embeddings endpoint isn't serving the configured model.
 

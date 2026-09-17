@@ -340,6 +340,13 @@ async def run_managed_request(
     # do their own rendering and never build one.
     live: LiveView | None = None
     if on_update_callback is None:
+        known_users: list[discord.abc.User] = []
+        requester = target.user if is_interaction else getattr(target, "author", None)
+        if requester:
+            known_users.append(requester)
+        if getattr(target, "mentions", None):
+            known_users.extend(getattr(target, "mentions"))
+
         live = LiveView(
             send_first=_send_first,
             send_next=_send_next,
@@ -358,6 +365,7 @@ async def run_managed_request(
             # guild renamed it to, which is the name the person is expecting.
             opening_notice=OPENING_NOTICE.format(bot=bot_name),
             guild=getattr(channel, "guild", None) or getattr(target, "guild", None),
+            extra_users=known_users,
         )
 
     async def _notify_cancelled() -> None:
@@ -563,14 +571,19 @@ async def run_managed_request(
                 await live.close()
                 for block in live.take_renders():
                     if block.kind == MATH:
-                        image = await render_latex(block.source)
+                        from bananabot.render_state import is_math_rendering_enabled
+
+                        image = await render_latex(block.source) if is_math_rendering_enabled() else None
                     else:
-                        image = await render_mermaid(block.source)
+                        from bananabot.render_state import is_mermaid_rendering_enabled
+
+                        image = await render_mermaid(block.source) if is_mermaid_rendering_enabled() else None
                     if image:
                         live.attach(
                             image_name(block.source_name, image),
                             image,
                             near=block.source_name,
+                            page_index=block.page_index,
                         )
 
             # Anything generate_image produced during the tool rounds. Queued

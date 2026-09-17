@@ -1,29 +1,15 @@
 """
-tools/history_tools.py — pulling a picture back out of scroll-back.
+tools/history_tools.py — pulling attachments back out of scroll-back.
 
-context.py deliberately never sends the model a scroll-back image's pixels
-(the "named, never fetched" rule) — a picture costs ~800 tokens of the
-window whether or not anyone ends up asking about it, so build_conversation
-renders it as an empty `<IMAGE name></IMAGE>` pair: something existed, you
-weren't given it. This tool is the on-demand escape hatch: the model asks
-for one by the name in its tag, and — on the engines where the tool round is
-ours to extend — the picture is spliced into the conversation as a fresh
-turn before the model continues, exactly where a live human would just look
-up at the channel again.
-
-The splicing itself isn't here. Like image_tools.generate_image, this
-answers the model with a sentence and drops the bytes in a per-request
-holding area (a ContextVar, safe for the same reason: one per asyncio task,
-so two channels reloading an image at once can't collect each other's). The
-difference is direction — generate_image's holding area feeds the *outgoing*
-Discord reply, this one feeds *back into* the conversation the engine is
-mid-way through building, which is why it's drained by openai_engine.py and
-anthropic_engine.py, not by generation.py's finalize step.
-
-Not offered on the LM Studio engine at all (tools/__init__.get_all_tools
-filters it out): that engine hands its whole tool-calling loop to the SDK's
-act(), which lets a tool return a string and nothing else — there is no hook
-to splice a message into a round already in flight.
+context.py deliberately never sends the model a scroll-back attachment's
+content or pixels (the "named, never fetched" rule) — attachments cost
+latency and window budget whether or not anyone ends up asking about them,
+so build_conversation renders them as empty `<IMAGE name></IMAGE>` or
+`<FILE name></FILE>` tag pairs: something existed, you weren't given it.
+This module provides the on-demand escape hatch: `recall_attachment` asks
+for one by name, and this tool retrieves it — text and PDF documents have
+their content returned directly as text, while images have their pixels
+spliced back into the conversation turn and OCR text extracted.
 """
 from __future__ import annotations
 
@@ -70,62 +56,200 @@ def take_pending() -> list[ReloadedImage]:
     return images
 
 
-async def reload_image(filename: str) -> str:
+_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
+
+
+def _is_image(attachment: discord.Attachment) -> bool:
+    ctype = (attachment.content_type or "").lower()
+    fname = attachment.filename.lower()
+    return ctype.startswith("image/") or fname.endswith(_IMAGE_EXTS)
+
+
+def _is_pdf(attachment: discord.Attachment) -> bool:
+    ctype = (attachment.content_type or "").lower()
+    fname = attachment.filename.lower()
+    return ctype == "application/pdf" or fname.endswith(".pdf")
+
+
+def _normalize_name(name: str) -> str:
+    cleaned = (name or "").strip().strip("\"'").strip("<>")
+    if cleaned.startswith("FILE ") or cleaned.startswith("IMAGE "):
+        cleaned = cleaned.split(None, 1)[1].strip()
+    if cleaned.startswith("name="):
+        cleaned = cleaned[5:].strip("\"'")
+    return cleaned
+
+
+async def recall_attachment(
+    filename: str, offset: int = 0, max_chars: int = 8000
+) -> str:
     """
-    Bring an image's actual pixels back into view when you've only seen it
-    named — an <IMAGE name></IMAGE> pair with nothing between the tags means
-    the picture exists in this channel but wasn't shown to you. Call this
-    with that exact name before answering anything that requires looking at
-    it; never guess at an image's contents from its filename alone.
+    Retrieve any file, document, code, or image attached to a recent message in
+    this channel when you've only seen it named.
+
+    An empty tag pair like <FILE name></FILE> or <IMAGE name></IMAGE> in history
+    means the attachment exists in this channel but was omitted from your prompt.
+    Call this with that exact filename to inspect it:
+      - For text files, code, and PDFs: returns the document's text content.
+      - For images: brings the picture back into view and extracts OCR text.
 
     Args:
-        filename: The image's name, exactly as it appears in its <IMAGE
-            name> tag.
+        filename: The attachment's filename, exactly as it appears in the tag.
+        offset: Character offset to start reading from for text files (defaults to 0).
+        max_chars: Maximum characters to return for text files (defaults to 8000).
     """
-    from bananabot.attachments import download_image_as_base64
+    import asyncio
+    import os
+    from bananabot.attachments import (
+        _ocr_text,
+        _pdf_text,
+        download_attachment_bytes,
+        download_image_as_base64,
+    )
+    from bananabot.context import tag
     from bananabot.tools.discord_context import current
 
     ctx = current()
     if ctx.channel is None:
-        log.warning("reload_image called outside a bound request; refusing it.")
+        log.warning("recall_attachment called outside a bound request; refusing it.")
         return "Error: no channel to search from here."
 
-    filename = (filename or "").strip()
-    if not filename:
-        return "Error: no filename given — use the name from the <IMAGE> tag."
+    clean_name = _normalize_name(filename)
+    if not clean_name:
+        return "Error: no filename given — use the name from the attachment's tag."
 
     try:
+        offset_val = max(0, int(offset))
+    except (TypeError, ValueError):
+        offset_val = 0
+
+    try:
+        max_chars_val = max(100, int(max_chars))
+    except (TypeError, ValueError):
+        max_chars_val = 8000
+
+    target_attachment: discord.Attachment | None = None
+    recent_names: list[str] = []
+    clean_lower = clean_name.lower()
+    clean_stem = os.path.splitext(clean_lower)[0]
+
+    try:
+        candidates: list[tuple[int, discord.Attachment]] = []
         async for message in ctx.channel.history(limit=HISTORY_SEARCH_LIMIT):
-            for attachment in message.attachments:
-                if attachment.filename != filename:
-                    continue
-                if not (attachment.content_type or "").startswith("image/"):
-                    return f"Error: '{filename}' isn't an image."
+            for att in message.attachments:
+                att_name = att.filename
+                if att_name not in recent_names and len(recent_names) < 10:
+                    recent_names.append(att_name)
 
-                data = await download_image_as_base64(attachment)
-                if data is None:
-                    return f"Error: '{filename}' could not be downloaded."
+                att_lower = att_name.lower()
+                att_stem = os.path.splitext(att_lower)[0]
 
-                images = _pending.get()
-                if images is None:
-                    log.warning(
-                        "reload_image found nothing collecting it; discarding."
-                    )
-                    return (
-                        "Error: this request can't have images spliced back "
-                        "in — say you can't look it up right now."
-                    )
-                images.append(ReloadedImage(filename, data))
-                log.info(f"Reloaded '{filename}' from channel history.")
-                return (
-                    f"Done — '{filename}' is back in view, in a fresh message "
-                    "just above. Look at it before answering."
-                )
+                if att_name == clean_name:
+                    candidates.append((4, att))
+                elif att_lower == clean_lower:
+                    candidates.append((3, att))
+                elif clean_stem and (att_stem == clean_stem or att_lower.startswith(clean_lower)):
+                    candidates.append((2, att))
+                elif clean_lower in att_lower:
+                    candidates.append((1, att))
+
+            if candidates and any(score >= 3 for score, _ in candidates):
+                break
+
+        if candidates:
+            candidates.sort(key=lambda x: x[0], reverse=True)
+            target_attachment = candidates[0][1]
+
     except Exception as exc:
-        log.warning(f"reload_image failed searching history: {exc}")
-        return f"Error searching the channel for '{filename}': {exc}"
+        log.warning(f"recall_attachment failed searching history: {exc}")
+        return f"Error searching the channel for '{clean_name}': {exc}"
 
-    return (
-        f"Error: no image named '{filename}' found in the last "
-        f"{HISTORY_SEARCH_LIMIT} messages of this channel."
-    )
+    if target_attachment is None:
+        if recent_names:
+            formatted_recent = ", ".join(f"'{name}'" for name in recent_names)
+            return (
+                f"Error: no attachment matching '{clean_name}' found in recent messages. "
+                f"Recent attachments in this channel: {formatted_recent}."
+            )
+        return (
+            f"Error: no attachment named '{clean_name}' found in the last "
+            f"{HISTORY_SEARCH_LIMIT} messages of this channel."
+        )
+
+    # 1. Handle image attachments
+    if _is_image(target_attachment):
+        data = await download_image_as_base64(target_attachment)
+        if data is None:
+            return f"Error: image '{target_attachment.filename}' could not be downloaded."
+
+        images = _pending.get()
+        if images is not None:
+            images.append(ReloadedImage(target_attachment.filename, data))
+            log.info(f"Reloaded image '{target_attachment.filename}' from channel history.")
+
+        raw_bytes = await download_attachment_bytes(target_attachment)
+        ocr_result = ""
+        if raw_bytes:
+            ocr_result = await asyncio.to_thread(_ocr_text, raw_bytes)
+
+        msg = (
+            f"Done — '{target_attachment.filename}' is back in view, in a fresh message "
+            "just above. Look at it before answering."
+        )
+        if ocr_result:
+            msg += f"\n\n{tag('IMAGE_TEXT', ocr_result, name=target_attachment.filename)}"
+        return msg
+
+    # 2. Handle PDF attachments
+    if _is_pdf(target_attachment):
+        raw_bytes = await download_attachment_bytes(target_attachment)
+        if raw_bytes is None:
+            return f"Error: PDF '{target_attachment.filename}' could not be downloaded."
+
+        text = await asyncio.to_thread(_pdf_text, raw_bytes)
+        if not text:
+            return (
+                f"Error: '{target_attachment.filename}' contains no extractable text "
+                "— it is most likely scanned pages rather than a text document."
+            )
+        total_len = len(text)
+        slice_end = offset_val + max_chars_val
+        body = text[offset_val:slice_end]
+        if slice_end < total_len:
+            body += (
+                f"\n\n[... File truncated: showing characters {offset_val} to {slice_end} of {total_len}. "
+                f"Call recall_attachment('{target_attachment.filename}', offset={slice_end}) to read further ...]"
+            )
+        return tag("FILE", body, name=target_attachment.filename)
+
+    # 3. Handle Text / Code / Data attachments
+    raw_bytes = await download_attachment_bytes(target_attachment)
+    if raw_bytes is None:
+        return f"Error: file '{target_attachment.filename}' could not be downloaded."
+
+    if b"\x00" in raw_bytes[:1024]:
+        return (
+            f"Error: '{target_attachment.filename}' appears to be a binary file "
+            f"({len(raw_bytes)} bytes) and cannot be read as text."
+        )
+
+    text = raw_bytes.decode("utf-8", errors="replace").strip()
+    if not text:
+        return f"(File '{target_attachment.filename}' is empty)"
+
+    total_len = len(text)
+    slice_end = offset_val + max_chars_val
+    body = text[offset_val:slice_end]
+    if slice_end < total_len:
+        body += (
+            f"\n\n[... File truncated: showing characters {offset_val} to {slice_end} of {total_len}. "
+            f"Call recall_attachment('{target_attachment.filename}', offset={slice_end}) to read further ...]"
+        )
+    return tag("FILE", body, name=target_attachment.filename)
+
+
+# Aliases for compatibility and alternate tool invocation shapes
+reload_image = recall_attachment
+read_file = recall_attachment
+reload_file = recall_attachment
+read_attachment = recall_attachment

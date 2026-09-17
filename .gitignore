@@ -235,6 +235,9 @@ data/playwright/
 data/searxng/*
 !data/searxng/settings.yml
 
+# Persistent sandbox workspaces
+data/workspaces/
+
 # Runtime admin state (footer/banter/lockdown/tool-family/mcp toggles,
 # /admin panel's numeric settings) — data/config.json, generated on first
 # write, not source

@@ -80,3 +80,88 @@ def load_dict(key: str) -> dict:
 
 def save_dict(key: str, value: dict) -> None:
     _save_key(key, value)
+
+
+def load_persisted_model(slot: str = "chat") -> str | None:
+    """The loaded model persisted across restarts, or None for the given slot."""
+    data = _load_all()
+    if slot == "chat":
+        m = data.get("model")
+        if isinstance(m, str) and m.strip():
+            return m.strip()
+        if isinstance(m, dict) and m.get("model"):
+            return str(m["model"]).strip()
+        router = data.get("router")
+        if isinstance(router, dict) and router.get("model"):
+            return str(router["model"]).strip()
+        providers = data.get("providers")
+        if isinstance(providers, dict) and isinstance(providers.get("chat"), dict) and providers["chat"].get("model"):
+            return str(providers["chat"]["model"]).strip()
+        return None
+    if slot == "image":
+        providers = data.get("providers")
+        if isinstance(providers, dict) and isinstance(providers.get("image"), dict) and providers["image"].get("model"):
+            return str(providers["image"]["model"]).strip()
+        img = data.get("image_model")
+        if isinstance(img, str) and img.strip():
+            return img.strip()
+        return None
+    if slot == "embedding":
+        providers = data.get("providers")
+        if isinstance(providers, dict) and isinstance(providers.get("embedding"), dict) and providers["embedding"].get("model"):
+            return str(providers["embedding"]["model"]).strip()
+        emb = data.get("embedding_model")
+        if isinstance(emb, str) and emb.strip():
+            return emb.strip()
+        return None
+    return None
+
+
+def save_persisted_model(slot_or_model: str | None = "chat", model: str | None = None) -> None:
+    """Persist the loaded model to data/config.json for a slot or default chat."""
+    if slot_or_model in ("chat", "image", "embedding"):
+        slot = slot_or_model
+        target_model = model
+    else:
+        slot = "chat"
+        target_model = slot_or_model
+
+    data = _load_all()
+    providers = data.setdefault("providers", {})
+    if not isinstance(providers, dict):
+        providers = {}
+        data["providers"] = providers
+
+    slot_data = providers.setdefault(slot, {})
+    if not isinstance(slot_data, dict):
+        slot_data = {}
+        providers[slot] = slot_data
+
+    if target_model is None:
+        slot_data.pop("model", None)
+        if slot == "chat":
+            data.pop("model", None)
+            if "router" in data and isinstance(data["router"], dict):
+                data["router"].pop("model", None)
+        elif slot == "image":
+            data.pop("image_model", None)
+        elif slot == "embedding":
+            data.pop("embedding_model", None)
+    else:
+        slot_data["model"] = target_model
+        if slot == "chat":
+            data["model"] = target_model
+            if "router" in data and isinstance(data["router"], dict):
+                data["router"]["model"] = target_model
+        elif slot == "image":
+            data["image_model"] = target_model
+        elif slot == "embedding":
+            data["embedding_model"] = target_model
+
+    path = _config_path()
+    try:
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        with open(path, "w") as f:
+            json.dump(data, f, indent=2, sort_keys=True)
+    except Exception as exc:
+        log.warning(f"Could not persist {slot} model to {path}: {exc}")

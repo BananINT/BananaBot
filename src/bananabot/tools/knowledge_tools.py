@@ -302,9 +302,18 @@ async def recall(query: str, collection: str = "general", max_results: int = MAX
         k = ALL_RESULTS if max_results < 0 else max(1, min(max_results, MAX_RECALL_RESULTS))
         results = await search_knowledge(query, k=k, collection=collection)
         if not results:
+            tip = ""
+            from bananabot.tools.discord_context import current
+            ctx = current()
+            if ctx.channel:
+                clean_q = query.strip().strip("\"'").strip("<>")
+                if clean_q.startswith("FILE ") or clean_q.startswith("IMAGE "):
+                    clean_q = clean_q.split(None, 1)[1].strip()
+                if "." in clean_q:
+                    tip = f" If you are trying to read or inspect a Discord attachment, use recall_attachment('{clean_q}')."
             return (
                 f"Nothing stored on this topic in '{collection}'. Say you don't "
-                "know, or look it up another way."
+                f"know, or look it up another way.{tip}"
             )
         lines = []
         for i, r in enumerate(results):

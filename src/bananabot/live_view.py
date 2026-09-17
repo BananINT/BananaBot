@@ -38,15 +38,14 @@ from __future__ import annotations
 
 import io
 from dataclasses import dataclass
-from typing import Awaitable, Callable, NamedTuple
+from typing import Awaitable, Callable, Iterable, NamedTuple
 
 import discord
 
 from bananabot.helpers import (
     LANG_TO_EXT,
-    render_code_squeeze,
-    render_math_squeeze,
     resolve_discord_mentions,
+    strip_horizontal_rules,
     unescape_ansi_blocks,
 )
 from bananabot.log import get_logger
@@ -63,11 +62,6 @@ HARD_LIMIT = 2000
 # request is rejected — not just the extras — so _attach_files batches
 # rather than trusting a page never accumulates more than this.
 MAX_ATTACHMENTS_PER_MESSAGE = 10
-
-# A squeezed block's summary keeps growing while the block does (its char
-# and line counts climb), so its placement is decided with a little room to
-# spare rather than against its length at the exact moment it squeezed.
-_SUMMARY_GROWTH_MARGIN = 48
 
 Sender = Callable[..., Awaitable[discord.Message]]
 
@@ -87,15 +81,24 @@ def render_kind(lang: str) -> str:
     plainly as a tag would — _ingest opens it as a `math` fence.
     """
     tag = lang.strip().lower()
-    return tag if tag in (MERMAID, MATH) else ""
+    if tag == MERMAID:
+        from bananabot.render_state import is_mermaid_rendering_enabled
+
+        return MERMAID if is_mermaid_rendering_enabled() else ""
+    if tag == MATH:
+        from bananabot.render_state import is_math_rendering_enabled
+
+        return MATH if is_math_rendering_enabled() else ""
+    return ""
 
 
 class Render(NamedTuple):
     """One block waiting to be drawn once the reply is written."""
 
     kind: str  # render_kind's answer: which renderer draws it
-    source_name: str  # diagram-N.mmd / formula-N.tex, as the summary line names it
+    source_name: str  # diagram-N.mmd / formula-N.tex
     source: str
+    page_index: int = -1
 
 
 class _Attachment(NamedTuple):
@@ -105,6 +108,7 @@ class _Attachment(NamedTuple):
     # a rendered PNG rides to the page that names its `.mmd` source, since
     # nothing in the text mentions the picture.
     near: str = ""
+    page_index: int = -1
 
 
 @dataclass
@@ -129,12 +133,14 @@ class LiveView:
         header: str = "",
         opening_notice: str = "",
         guild: discord.Guild | None = None,
+        extra_users: Iterable[discord.abc.User] | None = None,
     ) -> None:
         self._send_first = send_first
         self._send_next = send_next
         self._status_line = status_line
         self._threshold = squeeze_threshold
         self._guild = guild
+        self._extra_users = list(extra_users) if extra_users else []
         # What the very first message says at the moment it is *created* —
         # see _render. Empty means "no different from any other draw", which
         # is the old behaviour and what a caller with nothing to announce
@@ -162,6 +168,7 @@ class LiveView:
         # A picture is owed to the current page, so the next thing written
         # starts a new one — see _take_split.
         self._pending_split = False
+        self._render_page_indices: dict[str, int] = {}
 
         # In order. Bytes rather than text because these are no longer only
         # code snippets — a generated image arrives here too, and it has no
@@ -185,7 +192,9 @@ class LiveView:
     def started(self) -> bool:
         return any(p.message is not None for p in self._pages)
 
-    def attach(self, filename: str, data: bytes, *, near: str = "") -> None:
+    def attach(
+        self, filename: str, data: bytes, *, near: str = "", page_index: int = -1
+    ) -> None:
         """Queue a file to go out with the finished reply.
 
         For content the harness produced rather than the model — a generated
@@ -200,7 +209,15 @@ class LiveView:
         line refers to anything, the file lands on the last page — which is
         where the reply ends up talking about it.
         """
-        self._files.append(_Attachment(filename, data, near))
+        if page_index < 0 and near:
+            if near in self._render_page_indices:
+                page_index = self._render_page_indices[near]
+            else:
+                page_index = next(
+                    (a.page_index for a in self._files if a.filename == near and a.page_index >= 0),
+                    -1,
+                )
+        self._files.append(_Attachment(filename, data, near, page_index=page_index))
 
     def take_renders(self) -> list[Render]:
         """Hand over the blocks this reply wrote that want drawing, and reset.
@@ -387,14 +404,12 @@ class LiveView:
 
     async def _on_code_grew(self) -> None:
         lang, content = self._code_parts()
+        if render_kind(lang):
+            # Diagrams and math blocks are not squeezed into snippet files.
+            # Their content is kept in _code_body until the fence closes.
+            return
         if not self._squeezed:
-            # Anything that becomes a picture squeezes at any size. The
-            # threshold asks "is this too much text to put in a message?",
-            # which is the wrong question for a block whose content is about
-            # to be replaced by a picture of itself: four lines of mermaid are
-            # no more use to a reader than forty, and one line of LaTeX is
-            # no use at all.
-            if not render_kind(lang) and len(content) <= self._threshold:
+            if len(content) <= self._threshold:
                 return
             await self._begin_squeeze(lang, content)
         elif self._code_file is not None and len(content) > self._file_written:
@@ -408,32 +423,12 @@ class LiveView:
         summary line for good, and start streaming the block into the file."""
         self._squeezed = True
         await self._take_split()
-        kind = render_kind(lang)
-        if kind:
-            # Named apart from the snippets so a channel full of both can be
-            # told apart at a glance, and so the rendered picture has an
-            # obvious name of its own (diagrams.image_name).
-            if kind == MATH:
-                self._formula_count += 1
-                self._code_filename = f"formula-{self._formula_count}.tex"
-            else:
-                self._diagram_count += 1
-                self._code_filename = f"diagram-{self._diagram_count}.mmd"
-        else:
-            self._file_count += 1
-            ext = LANG_TO_EXT.get(lang.lower(), "txt")
-            self._code_filename = f"snippet-{self._file_count}.{ext}"
+        self._file_count += 1
+        ext = LANG_TO_EXT.get(lang.lower(), "txt")
+        self._code_filename = f"snippet-{self._file_count}.{ext}"
         self._code_file = io.StringIO()
         self._code_file.write(content)
         self._file_written = len(content)
-
-        page = self._last()
-        line = self._squeeze_line()
-        if page.text and len(page.text) + len(line) + _SUMMARY_GROWTH_MARGIN > CHUNK_LIMIT:
-            # Doesn't fit where the block started — drop the provisional raw
-            # rendering from that page and start the summary on a new one.
-            await self._flush(page)
-            self._new_page()
 
     async def _close_fence(self) -> None:
         lang, content = self._code_parts()
@@ -441,31 +436,69 @@ class LiveView:
         # a small raw block written straight after a picture.
         await self._take_split()
         page = self._last()
+        kind = render_kind(lang)
 
-        if self._squeezed and self._code_file is not None:
+        if kind:
+            stripped = content.strip()
+            if stripped:
+                if kind == MATH:
+                    self._formula_count += 1
+                    source_name = f"formula-{self._formula_count}.tex"
+                    from bananabot.render_state import is_math_text_enabled
+
+                    show_text = is_math_text_enabled()
+                else:
+                    self._diagram_count += 1
+                    source_name = f"diagram-{self._diagram_count}.mmd"
+                    from bananabot.render_state import is_mermaid_text_enabled
+
+                    show_text = is_mermaid_text_enabled()
+
+                current_page = len(self._pages) - 1
+                self._renders.append(
+                    Render(kind, source_name, content, page_index=current_page)
+                )
+                self._render_page_indices[source_name] = current_page
+
+                if show_text:
+                    fence_lang = "latex" if kind == MATH else lang
+                    body_content = content if content.endswith("\n") else f"{content}\n"
+                    block = f"```{fence_lang}\n{body_content}```"
+                    if page.text and not page.text.endswith("\n"):
+                        page.text += "\n"
+                    if page.text and len(page.text) + len(block) > CHUNK_LIMIT:
+                        await self._flush(page)
+                        page = self._new_page()
+                        page.text = block
+                        current_page = len(self._pages) - 1
+                        self._renders[-1] = self._renders[-1]._replace(
+                            page_index=current_page
+                        )
+                        self._render_page_indices[source_name] = current_page
+                    else:
+                        page.text += block
+
+                # Discord hangs an attachment under the whole message, so this
+                # attachment only lands where it was written if nothing follows
+                # it here. Whatever comes next starts a new page.
+                self._pending_split = True
+        elif self._squeezed and self._code_file is not None:
             if len(content) > self._file_written:
                 self._code_file.write(content[self._file_written:])
             source = self._code_file.getvalue()
+            current_page = len(self._pages) - 1
             self._files.append(
-                _Attachment(self._code_filename, source.encode("utf-8"))
+                _Attachment(
+                    self._code_filename,
+                    source.encode("utf-8"),
+                    page_index=current_page,
+                )
             )
-            kind = render_kind(lang)
-            if kind:
-                self._renders.append(Render(kind, self._code_filename, source))
-                # Discord hangs an attachment under the whole message, so this
-                # picture only lands where it was written if nothing follows
-                # it here. Whatever comes next starts a new page.
-                self._pending_split = True
-            # Placement was decided at squeeze time; the summary belongs to
-            # whichever page was current then, which is still the last one.
-            page.text += self._squeeze_line()
-        elif render_kind(lang):
-            # An empty `$$$$` — the only way a block that always squeezes can
-            # arrive unsqueezed. There is nothing to draw and nothing worth
-            # showing, so it leaves no trace.
-            pass
+            self._pending_split = True
         else:
             block = f"```{lang}\n{content}```"
+            if page.text and not page.text.endswith("\n"):
+                page.text += "\n"
             if page.text and len(page.text) + len(block) > CHUNK_LIMIT:
                 await self._flush(page)
                 page = self._new_page()
@@ -487,16 +520,6 @@ class LiveView:
             return body.strip(), ""
         return body[:nl].strip(), body[nl + 1:]
 
-    def _squeeze_line(self) -> str:
-        lang, content = self._code_parts()
-        if render_kind(lang) == MATH:
-            line = render_math_squeeze(content)
-        else:
-            line = render_code_squeeze(lang, content)
-        if self._code_filename:
-            line += f" — attached as `{self._code_filename}`"
-        return line
-
     # ── Rendering ─────────────────────────────────────────────────────────
 
     def _tail_render(self) -> str:
@@ -504,9 +527,22 @@ class LiveView:
         if not self._in_code:
             return self._tail
         if self._squeezed:
-            return self._squeeze_line()
+            return ""
         lang, content = self._code_parts()
-        block = f"```{lang}\n{content}\n```"
+        kind = render_kind(lang)
+        if kind == MERMAID:
+            from bananabot.render_state import is_mermaid_text_enabled
+
+            if not is_mermaid_text_enabled():
+                return ""
+        elif kind == MATH:
+            from bananabot.render_state import is_math_text_enabled
+
+            if not is_math_text_enabled():
+                return ""
+
+        fence_lang = "latex" if kind == MATH else lang
+        block = f"```{fence_lang}\n{content}\n```"
         if len(self._last().text) + len(block) > CHUNK_LIMIT:
             # Too big for the page it started in; it'll get its own message
             # once it closes — showing a truncated half of it until then
@@ -556,7 +592,8 @@ class LiveView:
                 guild = None
 
         prepared = unescape_ansi_blocks(content)
-        prepared = resolve_discord_mentions(prepared, guild)
+        prepared = strip_horizontal_rules(prepared)
+        prepared = resolve_discord_mentions(prepared, guild, self._extra_users)
         prepared = prepared[:HARD_LIMIT]
 
         if prepared == page.displayed and not files:
@@ -652,13 +689,23 @@ class LiveView:
 
         by_page: dict[int, list[_Attachment]] = {}
         for attachment in self._files:
-            # `near` for a file the text can't name — a rendered diagram is
-            # placed by the mention of the source it came from.
-            marker = f"`{attachment.near or attachment.filename}`"
-            target = next(
-                (i for i, p in enumerate(self._pages) if marker in p.text),
-                len(self._pages) - 1,
-            )
+            if 0 <= attachment.page_index < len(self._pages):
+                target = attachment.page_index
+            elif attachment.near:
+                target = next(
+                    (
+                        a.page_index
+                        for a in self._files
+                        if a.filename == attachment.near and 0 <= a.page_index < len(self._pages)
+                    ),
+                    len(self._pages) - 1,
+                )
+            else:
+                marker = f"`{attachment.near or attachment.filename}`"
+                target = next(
+                    (i for i, p in enumerate(self._pages) if marker in p.text),
+                    len(self._pages) - 1,
+                )
             by_page.setdefault(target, []).append(attachment)
 
         def _build(pairs: list[_Attachment]) -> list[discord.File]:
@@ -674,7 +721,7 @@ class LiveView:
             batch = pairs[:MAX_ATTACHMENTS_PER_MESSAGE]
             overflow += pairs[MAX_ATTACHMENTS_PER_MESSAGE:]
             try:
-                await self._show(page, page.text or "...", files=_build(batch))
+                await self._show(page, page.text or ("..." if not batch else ""), files=_build(batch))
                 continue
             except Exception as exc:
                 log.warning(
@@ -684,7 +731,7 @@ class LiveView:
 
             last = self._last()
             try:
-                await self._show(last, last.text or "...", files=_build(batch))
+                await self._show(last, last.text or ("..." if not batch else ""), files=_build(batch))
             except Exception as exc:
                 log.warning(f"Could not attach snippet files to the last message either: {exc}")
 

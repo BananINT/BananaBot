@@ -22,11 +22,10 @@ BananaBot includes a `compose.yaml` that starts both BananaBot and 9Router toget
    cp .env.example .env
    # Set your DISCORD_TOKEN and ADMIN_USER_ID
    ```
-   Set the engine to 9Router:
    ```env
-   INFERENCE_ENGINE=9router
-   INFERENCE_HOST=http://9router:20128
-   INFERENCE_API_KEY=9router
+   # No extra INFERENCE_ variables needed in Docker Compose —
+   # BananaBot connects to 9Router locally without an API key by default.
+   ROUTER_ADMIN_PASSWORD=your-dashboard-password
    ```
 
 2. **Start the stack**:

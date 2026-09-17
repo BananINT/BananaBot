@@ -11,6 +11,7 @@ from bananabot.helpers import (
     ensure_closed_markdown,
     get_message_footer,
     resolve_discord_mentions,
+    strip_horizontal_rules,
     unescape_ansi_blocks,
 )
 from bananabot.tools.search_tools import find_channel, find_member, find_role
@@ -18,10 +19,17 @@ from bananabot.tools.time_tools import get_current_time, get_timestamp
 
 
 class FakeMember:
-    def __init__(self, user_id: int, name: str, display_name: str | None = None) -> None:
+    def __init__(
+        self,
+        user_id: int,
+        name: str,
+        display_name: str | None = None,
+        global_name: str | None = None,
+    ) -> None:
         self.id = user_id
         self.name = name
         self.display_name = display_name or name
+        self.global_name = global_name
 
 
 class FakeRole:
@@ -79,10 +87,12 @@ class FakeGuild:
 
 def test_resolve_mentions_users():
     guild = FakeGuild()
-    text = "Hello <@Alice Wonder> and <@bob>, please meet <@unknown_person> and <@9999>!"
+    guild.members.append(FakeMember(1003, "charlie_handle", "Charlie Nick", global_name="Charlie Global"))
+    text = "Hello <@Alice Wonder>, <@bob>, and <@Charlie Global>, please meet <@unknown_person> and <@9999>!"
     resolved = resolve_discord_mentions(text, guild)
     assert "<@1001>" in resolved
     assert "<@1002>" in resolved
+    assert "<@1003>" in resolved
     assert "<@unknown_person>" in resolved
     assert "<@9999>" in resolved
 
@@ -97,9 +107,126 @@ def test_resolve_mentions_channels_and_roles():
     assert "<@&8888>" in resolved
 
 
-def test_resolve_mentions_no_guild():
-    text = "Hello <@Alice> in <#general>"
-    assert resolve_discord_mentions(text, None) == text
+def test_resolve_mentions_bare_channels():
+    guild = FakeGuild()
+    text = "Please discuss in #general or check #announcements. Do not touch #unknown or Issue #42."
+    resolved = resolve_discord_mentions(text, guild)
+    assert "<#2001>" in resolved
+    assert "<#2002>" in resolved
+    assert "#unknown" in resolved
+    assert "#42" in resolved
+
+
+def test_resolve_mentions_preserves_urls_and_markdown_headings():
+    guild = FakeGuild()
+    text = (
+        "# Main Heading\n\n"
+        "## Sub Heading\n\n"
+        "See docs at https://example.com/#general and [guide](https://example.org/page#announcements).\n"
+        "Also join #general."
+    )
+    resolved = resolve_discord_mentions(text, guild)
+    assert "# Main Heading" in resolved
+    assert "## Sub Heading" in resolved
+    assert "https://example.com/#general" in resolved
+    assert "https://example.org/page#announcements" in resolved
+    assert "Also join <#2001>." in resolved
+
+
+def test_resolve_mentions_unified_roles_and_chevrons():
+    guild = FakeGuild()
+    guild.roles.append(FakeRole(3004, "Admin Team"))
+    text = (
+        "Chevron role without amp: <@Developer>\n"
+        "Chevron role with amp: <@&Developer>\n"
+        "Bare role with amp: @&Developer\n"
+        "Bare role without amp: @Developer\n"
+        "Multi-word bare role: @Admin Team\n"
+        "Multi-word chevron role: <@Admin Team>\n"
+    )
+    resolved = resolve_discord_mentions(text, guild)
+    assert "Chevron role without amp: <@&3003>" in resolved
+    assert "Chevron role with amp: <@&3003>" in resolved
+    assert "Bare role with amp: <@&3003>" in resolved
+    assert "Bare role without amp: <@&3003>" in resolved
+    assert "Multi-word bare role: <@&3004>" in resolved
+    assert "Multi-word chevron role: <@&3004>" in resolved
+
+
+def test_resolve_mentions_no_guild_with_extra_users():
+    extra = [FakeMember(1001, "alice", "Alice Wonder")]
+    text = "Hello <@Alice Wonder> in DM with <@unknown>"
+    resolved = resolve_discord_mentions(text, None, extra_users=extra)
+    assert "<@1001>" in resolved
+    assert "<@unknown>" in resolved
+
+
+def test_resolve_mentions_bare_users_and_roles():
+    guild = FakeGuild()
+    guild.members.append(FakeMember(1003, "charlie_handle", "Charlie Nick", global_name="Charlie Global"))
+    text = "Yo @bob, @Alice Wonder, and @Charlie Global, please check with @Admin or @Developer!"
+    resolved = resolve_discord_mentions(text, guild)
+    assert "<@1002>" in resolved
+    assert "<@1001>" in resolved
+    assert "<@1003>" in resolved
+    assert "<@&3002>" in resolved
+    assert "<@&3003>" in resolved
+
+
+def test_resolve_mentions_preserves_code_and_emails():
+    guild = FakeGuild()
+    text = (
+        "Email support@example.com.\n"
+        "Check `@bob` decorator.\n"
+        "```python\n@Admin\ndef foo(): pass\n```\n"
+        "Hello @everyone and @here!\n"
+        "Real mention @bob."
+    )
+    resolved = resolve_discord_mentions(text, guild)
+    assert "support@example.com" in resolved
+    assert "`@bob`" in resolved
+    assert "@Admin\ndef foo(): pass" in resolved
+    assert "@everyone" in resolved
+    assert "@here" in resolved
+    assert "Real mention <@1002>." in resolved
+
+
+def test_strip_horizontal_rules():
+    raw = (
+        "Section 1\n\n"
+        "---\n\n"
+        "Section 2\n"
+        "***\n"
+        "Section 3\n"
+        "___\n"
+        "Section 4"
+    )
+    cleaned = strip_horizontal_rules(raw)
+    assert "---" not in cleaned
+    assert "***" not in cleaned
+    assert "___" not in cleaned
+    assert "Section 1" in cleaned
+    assert "Section 2" in cleaned
+    assert "Section 3" in cleaned
+    assert "Section 4" in cleaned
+
+
+def test_strip_horizontal_rules_preserves_code_blocks():
+    raw = (
+        "Heading\n"
+        "---\n"
+        "```yaml\n"
+        "---\n"
+        "title: test\n"
+        "---\n"
+        "```\n"
+        "---\n"
+        "Footer"
+    )
+    cleaned = strip_horizontal_rules(raw)
+    assert "```yaml\n---\ntitle: test\n---\n```" in cleaned
+    assert cleaned.startswith("Heading\n")
+    assert cleaned.endswith("Footer")
 
 
 # ── 2. unescape_ansi_blocks ───────────────────────────────────────────────────

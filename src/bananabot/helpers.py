@@ -10,7 +10,7 @@ import random
 import re
 import time
 import discord
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Iterable
 
 from bananabot.footer_state import is_footer_enabled
 from bananabot.log import get_logger
@@ -108,60 +108,178 @@ def unescape_ansi_blocks(text: str) -> str:
     return _ANSI_BLOCK_RE.sub(_repl, text)
 
 
-_USER_MENTION_RE = re.compile(r"<@([^>\n]+)>")
-_CHANNEL_MENTION_RE = re.compile(r"<#([^>\n]+)>")
-_ROLE_MENTION_RE = re.compile(r"<@&([^>\n]+)>")
+_HR_LINE_RE = re.compile(r"^[ \t]*[-*_]{3,}[ \t]*$", re.MULTILINE)
+_CODE_BLOCK_RE = re.compile(r"(```[\s\S]*?(?:```|$))")
 
 
-def resolve_discord_mentions(text: str, guild: discord.Guild | None) -> str:
+def strip_horizontal_rules(text: str) -> str:
     """
-    Resolve non-numeric user, channel, and role mentions into Discord snowflake IDs.
-    For example:
-      <@Alice> -> <@1234567890>
-      <#general> -> <#9876543210>
-      <@&Developer> -> <@&1122334455>
-    If the name is not found or is already a numeric ID, it is left untouched.
+    Remove horizontal markdown rules (---, ***, ___) outside of code blocks.
+    Discord does not render thematic breaks and displays them as literal dashes.
     """
-    if not guild or not text:
+    if not text or ("---" not in text and "***" not in text and "___" not in text):
         return text
 
-    if "<@" not in text and "<#" not in text:
+    parts = _CODE_BLOCK_RE.split(text)
+    for i in range(0, len(parts), 2):
+        if not parts[i]:
+            continue
+        parts[i] = _HR_LINE_RE.sub("", parts[i])
+        parts[i] = re.sub(r"\n{3,}", "\n\n", parts[i])
+
+    return "".join(parts)
+
+
+_CHEVRON_MENTION_RE = re.compile(r"<@([^>\n]+)>")
+_CHEVRON_CHANNEL_RE = re.compile(r"<#([^>\n]+)>")
+_BARE_CHANNEL_RE = re.compile(r"(?<![\w<#/&?=:;])#([a-zA-Z0-9_\-]+)\b")
+_BARE_MENTION_RE = re.compile(r"(?<![\w<])@(&?[a-zA-Z0-9_\-]+(?:\.[a-zA-Z0-9_\-]+)*)\b")
+_PROTECTED_SPLIT_RE = re.compile(r"(```[\s\S]*?(?:```|$)|`[^`\n]+`|https?://[^\s>]+)")
+
+
+def resolve_discord_mentions(
+    text: str,
+    guild: discord.Guild | None,
+    extra_users: Iterable[discord.abc.User] | None = None,
+) -> str:
+    """
+    Resolve user, channel, and role mentions into Discord snowflake IDs.
+    Handles both tag-style (<@name>, <@&role>, <#channel>) and bare mentions (@username, @role, #channel).
+    Never modifies code blocks, inline code spans, or URLs.
+    """
+    if not text:
         return text
 
-    def _resolve_user(match: re.Match) -> str:
-        val = match.group(1).strip()
-        if val.isdigit():
-            return match.group(0)
-        needle = val.lower().lstrip("@")
-        for member in getattr(guild, "members", []):
-            if member.display_name.lower() == needle or member.name.lower() == needle:
+    if "<@" not in text and "<#" not in text and "@" not in text and "#" not in text:
+        return text
+
+    candidates: list[discord.abc.User] = []
+    if guild is not None:
+        candidates.extend(getattr(guild, "members", []))
+    if extra_users:
+        candidates.extend(u for u in extra_users if u is not None)
+
+    guild_roles = list(getattr(guild, "roles", [])) if guild else []
+
+    def _resolve_mention_target(val: str) -> str | None:
+        raw = val.strip()
+        is_role_hint = raw.startswith("&")
+        clean = raw.lstrip("@&!").strip()
+        if not clean:
+            return None
+
+        if clean.isdigit():
+            if is_role_hint:
+                return f"<@&{clean}>"
+            if guild and guild.get_role(int(clean)):
+                return f"<@&{clean}>"
+            return f"<@{clean}>"
+
+        needle = clean.lower()
+        if needle in ("everyone", "here"):
+            return None
+
+        if is_role_hint:
+            for role in guild_roles:
+                if role.name.lower() == needle:
+                    return f"<@&{role.id}>"
+            for member in candidates:
+                names = [member.name.lower(), member.display_name.lower()]
+                global_name = getattr(member, "global_name", None)
+                if global_name:
+                    names.append(global_name.lower())
+                if needle in names:
+                    return f"<@{member.id}>"
+            return None
+
+        for member in candidates:
+            names = [member.name.lower(), member.display_name.lower()]
+            global_name = getattr(member, "global_name", None)
+            if global_name:
+                names.append(global_name.lower())
+            if needle in names:
                 return f"<@{member.id}>"
-        return match.group(0)
 
-    def _resolve_channel(match: re.Match) -> str:
-        val = match.group(1).strip()
-        if val.isdigit():
-            return match.group(0)
-        needle = val.lower().lstrip("#")
+        for role in guild_roles:
+            if role.name.lower() == needle:
+                return f"<@&{role.id}>"
+
+        return None
+
+    def _resolve_channel_val(val: str, *, from_tag: bool = False) -> str | None:
+        clean = val.strip().lstrip("#")
+        if not clean:
+            return None
+
+        if clean.isdigit():
+            if from_tag:
+                return f"<#{clean}>"
+            if guild and guild.get_channel(int(clean)):
+                return f"<#{clean}>"
+            return None
+
+        if not guild:
+            return None
+
+        needle = clean.lower()
         for channel in getattr(guild, "channels", []):
             if getattr(channel, "name", "").lower() == needle:
                 return f"<#{channel.id}>"
-        return match.group(0)
+        return None
 
-    def _resolve_role(match: re.Match) -> str:
-        val = match.group(1).strip()
-        if val.isdigit():
-            return match.group(0)
-        needle = val.lower().lstrip("&@")
-        for role in getattr(guild, "roles", []):
-            if role.name.lower() == needle:
-                return f"<@&{role.id}>"
-        return match.group(0)
+    def _resolve_prose(chunk: str) -> str:
+        # 1. Structured tags: <@...>, <#...>
+        def _resolve_tag_mention(match: re.Match) -> str:
+            res = _resolve_mention_target(match.group(1))
+            return res if res else match.group(0)
 
-    text = _USER_MENTION_RE.sub(_resolve_user, text)
-    text = _ROLE_MENTION_RE.sub(_resolve_role, text)
-    text = _CHANNEL_MENTION_RE.sub(_resolve_channel, text)
-    return text
+        def _resolve_tag_channel(match: re.Match) -> str:
+            res = _resolve_channel_val(match.group(1), from_tag=True)
+            return res if res else match.group(0)
+
+        chunk = _CHEVRON_MENTION_RE.sub(_resolve_tag_mention, chunk)
+        chunk = _CHEVRON_CHANNEL_RE.sub(_resolve_tag_channel, chunk)
+
+        # 2. Multi-word candidate display names, global names, and role names
+        multi_word: list[tuple[str, str]] = []
+        for m in candidates:
+            disp = getattr(m, "display_name", "")
+            if " " in disp:
+                multi_word.append((disp, f"<@{m.id}>"))
+            gname = getattr(m, "global_name", None)
+            if gname and " " in gname and gname != disp:
+                multi_word.append((gname, f"<@{m.id}>"))
+        for r in guild_roles:
+            rname = getattr(r, "name", "")
+            if " " in rname and rname.lower() not in ("@everyone", "@here"):
+                multi_word.append((rname, f"<@&{r.id}>"))
+
+        multi_word.sort(key=lambda x: len(x[0]), reverse=True)
+        for name, replacement in multi_word:
+            pattern = rf"(?<![\w<])@&?{re.escape(name)}\b"
+            chunk = re.sub(pattern, replacement, chunk, flags=re.IGNORECASE)
+
+        # 3. Bare mentions: @username or @role
+        def _resolve_bare_mention(match: re.Match) -> str:
+            res = _resolve_mention_target(match.group(1))
+            return res if res else match.group(0)
+
+        chunk = _BARE_MENTION_RE.sub(_resolve_bare_mention, chunk)
+
+        # 4. Bare channels: #channel-name
+        def _resolve_bare_channel(match: re.Match) -> str:
+            res = _resolve_channel_val(match.group(1), from_tag=False)
+            return res if res else match.group(0)
+
+        chunk = _BARE_CHANNEL_RE.sub(_resolve_bare_channel, chunk)
+        return chunk
+
+    parts = _PROTECTED_SPLIT_RE.split(text)
+    for i in range(0, len(parts), 2):
+        if parts[i]:
+            parts[i] = _resolve_prose(parts[i])
+
+    return "".join(parts)
 
 
 # ── Squeeze preview (long code-block anti-spam) ─────────────────────────────

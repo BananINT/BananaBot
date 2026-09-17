@@ -446,13 +446,30 @@ Handler = Callable[[discord.Attachment, bytes], Awaitable[list[Blob]]]
 # often arrive as application/octet-stream, and matching on content type alone
 # drops them on the floor.
 TEXT_EXTENSIONS = (
-    ".py", ".js", ".ts", ".md", ".json", ".yaml", ".yml",
-    ".txt", ".c", ".cpp", ".h", ".rs", ".go", ".mmd",
+    ".py", ".js", ".ts", ".jsx", ".tsx", ".md", ".json", ".yaml", ".yml",
+    ".toml", ".ini", ".cfg", ".conf", ".csv", ".tsv",
+    ".txt", ".c", ".cpp", ".h", ".hpp", ".rs", ".go", ".mmd",
+    ".sh", ".bash", ".zsh", ".fish", ".sql", ".html", ".htm", ".css", ".xml",
+    ".log", ".env", ".tex", ".latex", ".r", ".rb", ".php",
+    ".java", ".kt", ".kts", ".swift", ".scala", ".lua",
+    ".dockerfile", ".diff", ".patch",
 )
 
 # Same fallback for video, which Discord labels reliably for its own player
 # but not always for a re-upload.
 VIDEO_EXTENSIONS = (".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v")
+
+TEXT_CONTENT_TYPES = {
+    "application/json",
+    "application/xml",
+    "application/javascript",
+    "application/x-javascript",
+    "application/x-yaml",
+    "application/x-sh",
+    "application/sql",
+    "application/x-sql",
+    "application/toml",
+}
 
 
 def _handler_for(attachment: discord.Attachment) -> Handler | None:
@@ -466,7 +483,11 @@ def _handler_for(attachment: discord.Attachment) -> Handler | None:
         return _handle_video
     if content_type == "application/pdf" or filename.endswith(".pdf"):
         return _handle_pdf
-    if content_type.startswith("text/") or filename.endswith(TEXT_EXTENSIONS):
+    if (
+        content_type.startswith("text/")
+        or content_type in TEXT_CONTENT_TYPES
+        or filename.endswith(TEXT_EXTENSIONS)
+    ):
         return _handle_text
     return None
 

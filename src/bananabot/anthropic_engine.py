@@ -247,8 +247,11 @@ class AnthropicEngine(InferenceEngine):
 
             results = []
             for call in calls:
+                tool_fn = tool_map.get(call["name"])
+                if tool_fn is None and call["name"] in ("reload_image", "read_file", "reload_file", "read_attachment"):
+                    tool_fn = tool_map.get("recall_attachment")
                 output = await run_tool(
-                    tool_map.get(call["name"]), call["name"], call["args"]
+                    tool_fn, call["name"], call["args"]
                 )
                 acc.record_result(call["id"], output)
                 results.append(

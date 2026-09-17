@@ -12,8 +12,9 @@ from .funny_tools import FUNNY_TOOLS
 from .image_tools import attach_image, generate_image
 from .music_tools import list_music_tracks, play_music
 from .knowledge_tools import edit, forget, list_knowledge_collections, recall, remember
-from .history_tools import reload_image
+from .history_tools import recall_attachment, reload_image
 from .search_tools import find_channel, find_member, find_role, search_messages
+from .sandbox_tools import SANDBOX_TOOLS
 from .families import enabled_tools
 from bananabot.mcp_client import get_mcp_tools
 
@@ -45,11 +46,11 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     # A title has to come from the library before it can be played, so list
     # goes right before play — the pairing recall/remember use too.
     "music": [list_music_tracks, play_music],
-    # reload_image is filtered back out for the LM Studio engine in
-    # get_all_tools below — it's listed here regardless so admin toggles and
-    # schema dumps see it like any other tool.
-    "history": [reload_image],
+    # recall_attachment retrieves files, PDFs, and images from channel history.
+    "history": [recall_attachment],
     "search": [search_messages, find_member, find_channel, find_role],
+    # Persistent workspace and code execution sandbox
+    "sandbox": list(SANDBOX_TOOLS),
     # The funny tools are a family like any other now, not a mode. They used
     # to be gated behind /ask chaos_tools, which also switched the bot's
     # personality — the personality was the reason nobody turned it on, and
@@ -80,16 +81,7 @@ def get_all_tools(
     """
     tools = enabled_tools(TOOL_FAMILIES)
 
-    # reload_image needs to splice a message into a tool round already in
-    # flight (see history_tools' docstring) — openai_engine and
-    # anthropic_engine own that loop and can do it, but LM Studio hands the
-    # whole thing to the SDK's act(), which has no hook for it. Offering the
-    # tool there would let the model call it, get told the image is "back in
-    # view", and never see it.
-    from bananabot.engines import engine
-    from bananabot.lmstudio_engine import LMStudioEngine
-
-    if isinstance(engine, LMStudioEngine):
-        tools = [t for t in tools if t is not reload_image]
-
+    # reload_image spliced base64 images into multi-round prompts, which LM Studio's
+    # act() loop could not support. recall_attachment is safe everywhere because it
+    # returns text content directly (and provides OCR for images).
     return tools + (get_mcp_tools(mcp_servers) if include_mcp else [])

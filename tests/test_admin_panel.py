@@ -1,0 +1,200 @@
+"""
+Tests for Admin Panel components V2, tab navigation, and provider configuration controls.
+"""
+from __future__ import annotations
+
+import os
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
+import discord
+
+os.environ.setdefault("DISCORD_TOKEN", "x")
+os.environ.setdefault("ADMIN_USER_ID", "1")
+
+from bananabot.admin_panel import (
+    AdminPanelView,
+    _TabButton,
+    _TargetSelectButton,
+    _TargetEngineSelect,
+    _TargetEditModal,
+    _TargetEditButton,
+    _TargetTestButton,
+    _TargetResetButton,
+    _RouterEngineSelect,
+    _RouterEndpointButton,
+    _RouterTestButton,
+    _RouterResetButton,
+    _build_container,
+)
+from bananabot.config import Endpoint, config
+
+
+@pytest.fixture(autouse=True)
+def clean_config(monkeypatch):
+    original_chat = config.chat
+    original_images = config.images
+    original_embeddings = config.embeddings
+    config.chat = Endpoint(engine="openai", host="localhost:1234", scheme="http", api_key="k")
+    config.images = config.chat
+    config.embeddings = config.chat
+    yield
+    config.chat = original_chat
+    config.images = original_images
+    config.embeddings = original_embeddings
+
+
+def test_admin_panel_view_init_and_tabs() -> None:
+    """AdminPanelView initializes with default or specified tab."""
+    view_providers = AdminPanelView(admin_id=1, initial_tab="providers")
+    assert view_providers.active_tab == "providers"
+    assert view_providers.selected_target == "chat"
+    assert len(view_providers.children) >= 1
+
+    view_tools = AdminPanelView(admin_id=1, initial_tab="tools")
+    assert view_tools.active_tab == "tools"
+
+
+def test_build_container_providers_and_tools() -> None:
+    """_build_container constructs valid Components V2 containers for both tabs."""
+    container_prov = _build_container(active_tab="providers", selected_target="chat")
+    assert isinstance(container_prov, discord.ui.Container)
+
+    container_img = _build_container(active_tab="providers", selected_target="image")
+    assert isinstance(container_img, discord.ui.Container)
+
+    container_emb = _build_container(active_tab="providers", selected_target="embedding")
+    assert isinstance(container_emb, discord.ui.Container)
+
+    container_tools = _build_container(active_tab="tools")
+    assert isinstance(container_tools, discord.ui.Container)
+
+
+@pytest.mark.asyncio
+async def test_tab_button_callback() -> None:
+    """Clicking a tab button updates view.active_tab and refreshes."""
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+    interaction = MagicMock()
+
+    btn = _TabButton("tools", "🎛️ Features & Tools")
+    btn._view = view
+
+    await btn.callback(interaction)
+    assert view.active_tab == "tools"
+    view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_target_select_button_callback() -> None:
+    """Clicking a target button updates view.selected_target and refreshes."""
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+    interaction = MagicMock()
+
+    btn = _TargetSelectButton("image", "🎨 Images")
+    btn._view = view
+
+    await btn.callback(interaction)
+    assert view.selected_target == "image"
+    view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_target_engine_select_callback() -> None:
+    """Selecting an engine from dropdown triggers switch_provider."""
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+    interaction.followup.send = AsyncMock()
+    interaction.client = MagicMock()
+
+    select = _TargetEngineSelect("image")
+    select._view = view
+    select._values = ["inherit"]
+
+    with patch("bananabot.router_state.switch_provider", new_callable=AsyncMock) as mock_switch:
+        mock_switch.return_value = (True, "Switched successfully")
+        await select.callback(interaction)
+
+        mock_switch.assert_called_once_with(interaction.client, target="image", inherit=True)
+        view.refresh.assert_called_once_with(interaction)
+        assert interaction.followup.send.called
+
+
+@pytest.mark.asyncio
+async def test_target_edit_modal_submission() -> None:
+    """Submitting edit modal calls switch_provider with updated values."""
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+
+    modal = _TargetEditModal(view, "image")
+    modal.host_input._value = "http://new-image-host:8080"
+    modal.key_input._value = "secret-key"
+    modal.model_input._value = "flux-dev"
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+    interaction.followup.send = AsyncMock()
+    interaction.client = MagicMock()
+
+    with patch("bananabot.router_state.switch_provider", new_callable=AsyncMock) as mock_switch:
+        mock_switch.return_value = (True, "Updated")
+        await modal.on_submit(interaction)
+
+        mock_switch.assert_called_once_with(
+            interaction.client,
+            target="image",
+            host="http://new-image-host:8080",
+            api_key="secret-key",
+            model="flux-dev",
+        )
+        view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_target_test_button_callback() -> None:
+    """Clicking test button triggers diagnostic probe and sends followup."""
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+    interaction.followup.send = AsyncMock()
+    interaction.client = MagicMock()
+
+    btn = _TargetTestButton("chat")
+    with patch("bananabot.router_state.test_provider", new_callable=AsyncMock) as mock_test:
+        mock_test.return_value = (True, "Connection OK")
+        await btn.callback(interaction)
+
+        mock_test.assert_called_once_with(interaction.client, target="chat")
+        interaction.followup.send.assert_called_once_with("Connection OK", ephemeral=True)
+
+
+@pytest.mark.asyncio
+async def test_target_reset_button_callback() -> None:
+    """Clicking reset button triggers reset_provider and refreshes view."""
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+    interaction.followup.send = AsyncMock()
+    interaction.client = MagicMock()
+
+    btn = _TargetResetButton("image")
+    btn._view = view
+
+    with patch("bananabot.router_state.reset_provider", new_callable=AsyncMock) as mock_reset:
+        mock_reset.return_value = (True, "Reverted")
+        await btn.callback(interaction)
+
+        mock_reset.assert_called_once_with(interaction.client, target="image")
+        view.refresh.assert_called_once_with(interaction)
+
+
+def test_backward_compatibility_aliases() -> None:
+    """Legacy _Router* button aliases instantiate without error."""
+    assert isinstance(_RouterEngineSelect(), _TargetEngineSelect)
+    assert isinstance(_RouterEndpointButton(), _TargetEditButton)
+    assert isinstance(_RouterTestButton(), _TargetTestButton)
+    assert isinstance(_RouterResetButton(), _TargetResetButton)

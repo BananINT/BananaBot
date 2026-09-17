@@ -104,6 +104,7 @@ class Endpoint:
     host: str  # host[:port], e.g. "localhost:1234", "api.anthropic.com"
     scheme: str  # "http" | "https"
     api_key: str  # bearer token / API key
+    model: Optional[str] = None
 
     @property
     def root_url(self) -> str:
@@ -164,6 +165,7 @@ def _endpoint(prefix: str, fallback: "Endpoint | None" = None) -> Endpoint:
         host=host,
         scheme=scheme,
         api_key=_get(f"{prefix}_API_KEY") or fallback.api_key,
+        model=fallback.model,
     )
 
 
@@ -281,6 +283,11 @@ class Config:
     # ── Web Search & Browser ──────────────────────────────────────────────
     searxng_host: str
     playwright_browsers_path: str
+    sandbox_host: str
+
+    # ── Model ─────────────────────────────────────────────────────────────
+    # Active loaded model (persisted in data/config.json, None until loaded)
+    model: Optional[str] = None
 
     # ── Constants ─────────────────────────────────────────────────────────
     max_discord_embed_length: int = 1000
@@ -323,6 +330,7 @@ def load_config() -> Config:
         rag_db_path=_get("RAG_DB_PATH", "data/rag/knowledge.db"),
         reminder_db_path=_get("REMINDER_DB_PATH", "data/reminders/reminders.db"),
         context_length=_get_int("CONTEXT_LENGTH", 32 * 1024),
+        model=None,
         stream_idle_timeout_seconds=_get_int("STREAM_IDLE_TIMEOUT_SECONDS", 180),
         tool_timeout_seconds=_get_int("TOOL_TIMEOUT_SECONDS", 30),
         max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),
@@ -337,6 +345,7 @@ def load_config() -> Config:
         banter_cooldown_seconds=_get_int("BANTER_COOLDOWN_SECONDS", 1800),
         searxng_host=_get("SEARXNG_HOST", "http://localhost:8080"),
         playwright_browsers_path=_get("PLAYWRIGHT_BROWSERS_PATH", "./data/playwright"),
+        sandbox_host=_get("SANDBOX_HOST", "http://localhost:8000"),
     )
 
 
