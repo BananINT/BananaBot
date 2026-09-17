@@ -45,11 +45,14 @@ def test_ninerouter_dashboard_url() -> None:
     engine = NineRouterEngine()
     url = engine.dashboard_url
     assert url.endswith("/dashboard")
-    assert "20128" in url or "1234" in url  # depends on test env config.chat.host
+    assert "20129" in url or "1234" in url  # depends on test env config.chat.host
 
     with patch("bananabot.ninerouter_engine.config") as mock_config:
         mock_config.chat.root_url = "http://9router:20128"
-        assert engine.dashboard_url == "http://localhost:20128/dashboard"
+        assert engine.dashboard_url == "http://localhost:20129/dashboard"
+
+        mock_config.chat.root_url = "http://localhost:30000"
+        assert engine.dashboard_url == "http://localhost:30000/dashboard"
 
 
 @pytest.mark.asyncio

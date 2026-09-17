@@ -10,7 +10,7 @@ Features leveraged:
   - Smart 3-tier fallback across subscriptions, low-cost models, and free tiers
   - RTK (Router Token Keeper) tool output token compression (-20% to -40%)
   - Multi-account round-robin and combo routing
-  - Web dashboard (http://localhost:20128/dashboard) for live traffic and quota tracking
+  - Web dashboard (http://localhost:20129/dashboard) for live traffic and quota tracking
 
 Because 9Router proxies requests to upstream cloud and local providers:
   - Models are not loaded into local GPU VRAM; `load_model` sets the active
@@ -29,6 +29,7 @@ from bananabot.openai_engine import OpenAIEngine, _looks_like_vision, list_opena
 log = get_logger(__name__)
 
 DEFAULT_9ROUTER_PORT = 20128
+DEFAULT_9ROUTER_UI_PORT = 20129
 
 
 class NineRouterEngine(OpenAIEngine):
@@ -41,7 +42,7 @@ class NineRouterEngine(OpenAIEngine):
         host = parsed.hostname or "localhost"
         if host in ("9router", "127.0.0.1"):
             host = "localhost"
-        port = parsed.port or DEFAULT_9ROUTER_PORT
+        port = DEFAULT_9ROUTER_UI_PORT if parsed.port in (DEFAULT_9ROUTER_PORT, None) else parsed.port
         scheme = parsed.scheme or "http"
         return f"{scheme}://{host}:{port}/dashboard"
 

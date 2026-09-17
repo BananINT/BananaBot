@@ -85,7 +85,7 @@ Or spin up BananaBot together with the **9Router AI Gateway** and **SearXNG Meta
 ```bash
 docker compose up -d
 ```
-*(Check `.env` / `.env.example` for the simple setup steps to copy your pre-generated gateway key from `http://localhost:20128/dashboard`).*
+*(Check `.env` / `.env.example` for the simple setup steps to access your dashboard at `http://localhost:20129/dashboard`).*
 
 ### Optional: Local Headless Browser (Playwright)
 

@@ -65,7 +65,7 @@ services:
     container_name: 9router
     restart: unless-stopped
     ports:
-      - "127.0.0.1:20128:20129"
+      - "20129:20129"
     environment:
       DATA_DIR: /app/data
       PORT: 20128

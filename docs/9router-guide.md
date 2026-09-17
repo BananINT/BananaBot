@@ -6,7 +6,7 @@ When paired with BananaBot, 9Router provides:
 * **Smart 3-Tier Auto-Fallback**: Seamlessly falls back from Paid Subscriptions → Low-cost Models (DeepSeek, GLM, MiniMax) → Free Providers (Kiro, OpenCode Free) when quotas or rate limits hit.
 * **RTK Token Saver**: Compresses tool-calling outputs (git diffs, RAG results, code blocks) to reduce prompt token usage by **20–40%**.
 * **Multi-Account Round-Robin**: Balances loads across multiple accounts per provider to maximize quota utilization.
-* **Unified Web Dashboard**: Live traffic, provider health, token savings, and routing configuration at `http://localhost:20128/dashboard`.
+* **Unified Web Dashboard**: Live traffic, provider health, token savings, and routing configuration at `http://localhost:20129/dashboard` (or `http://<your-ip>:20129/dashboard`).
 * **Hybrid Local + Cloud Combos**: Route requests to your local GPU (Ollama/LM Studio) first for free compute, falling back to cloud models if your local GPU is busy.
 
 ---
@@ -34,7 +34,7 @@ BananaBot includes a `compose.yaml` that starts both BananaBot and 9Router toget
    ```
 
 3. **Open the 9Router Dashboard**:
-   Open [http://localhost:20128/dashboard](http://localhost:20128/dashboard) in your browser to connect your providers (or enable free providers like OpenCode Free / Kiro with one click).
+   Open [http://localhost:20129/dashboard](http://localhost:20129/dashboard) (or from any machine on your network: `http://<machine-ip>:20129/dashboard`) in your browser to connect your providers (or enable free providers like OpenCode Free / Kiro with one click).
 
 ---
 
@@ -68,7 +68,7 @@ If you already run 9Router locally:
 You can plug your local models into 9Router so BananaBot can use them alongside cloud models.
 
 ### 1. Connecting Ollama
-1. Open the 9Router dashboard at `http://localhost:20128/dashboard`.
+1. Open the 9Router dashboard at `http://localhost:20129/dashboard`.
 2. Go to **Providers** → **Add Provider** → **Ollama**.
 3. Set the endpoint address:
    * If running BananaBot & 9Router in Docker: `http://host.docker.internal:11434`
@@ -122,6 +122,6 @@ BananaBot will now send all requests to `hybrid-coder`, and 9Router handles the 
 
 1. **Internal Docker Network Isolation**:
    In `compose.yaml`, BananaBot communicates with 9Router over the private internal bridge network (`http://9router:20128`). This connection is apikey-less, letting the bot communicate with 9Router without storing sensitive API keys in the bot environment.
-2. **Protected Host UI Port**:
-   Port `20128` on the host maps to an isolated internal UI port (`UI_PORT: 20129`). The web dashboard (`/dashboard`), login, and settings are fully accessible from your browser, but direct `/v1/*` inference endpoints are rejected with `403 Forbidden` unless authenticated by a valid session or authorized API key, preventing token theft from untrusted host processes or LAN requests.
+2. **Protected LAN / Host UI Port**:
+   Port `20129` is published to the network (`20129:20129`), allowing the web dashboard (`/dashboard`), login, and settings to be accessed from your browser or other machines on your LAN. Direct, token-consuming `/v1/*` inference endpoints on this port are rejected with `403 Forbidden` unless authenticated by a valid admin session or authorized API key, preventing token theft from untrusted LAN machines while keeping the internal Docker network inference apikey-less.
 3. **Keep 9Router Updated**: Ensure you run the latest release (`v0.5.35`+) to include all security patches.
