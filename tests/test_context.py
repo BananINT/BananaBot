@@ -877,7 +877,11 @@ def test_the_guide_describes_the_format_the_renderer_produces():
         "\n-# 💬 model • 10 tok",
         "\n🗑️ *Cancelled.*",
         "\n⚠️ *(Response cut short — hit the limit)*",
+        "> 💭 *Pre-tool commentary*\n\n",
     ],
 )
 def test_clean_bot_message_strips_every_decoration(artifact: str):
-    assert clean_bot_message(f"real content{artifact}") == "real content"
+    if artifact.startswith(">"):
+        assert clean_bot_message(f"{artifact}real content") == "real content"
+    else:
+        assert clean_bot_message(f"real content{artifact}") == "real content"

@@ -148,6 +148,15 @@ def _build_container(active_tab: str = "providers", selected_target: str = "chat
                 _ToggleButton("mermaid"), _ToggleButton("math")
             )
         )
+        container.add_item(discord.ui.Separator())
+        container.add_item(discord.ui.TextDisplay("**Discussion traces**"))
+        container.add_item(
+            discord.ui.ActionRow(
+                _ToggleButton("show_artifacts"),
+                _ToggleButton("show_tools"),
+                _ToggleButton("show_thinking"),
+            )
+        )
 
         container.add_item(discord.ui.Separator())
         container.add_item(discord.ui.TextDisplay("**Tool families**"))
@@ -273,6 +282,30 @@ class _ToggleButton(discord.ui.Button):
                 f"Math text: {'On' if on else 'Off'}",
                 discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
             )
+        if self.setting == "show_artifacts":
+            from bananabot.discussion_state import is_show_artifacts_enabled
+
+            on = is_show_artifacts_enabled()
+            return (
+                f"Artifacts: {'On' if on else 'Off'}",
+                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
+            )
+        if self.setting == "show_tools":
+            from bananabot.discussion_state import is_show_tools_enabled
+
+            on = is_show_tools_enabled()
+            return (
+                f"Tools: {'On' if on else 'Off'}",
+                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
+            )
+        if self.setting == "show_thinking":
+            from bananabot.discussion_state import is_show_thinking_enabled
+
+            on = is_show_thinking_enabled()
+            return (
+                f"Thinking: {'On' if on else 'Off'}",
+                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
+            )
         from bananabot.lockdown_state import is_locked
 
         locked = is_locked()
@@ -310,6 +343,30 @@ class _ToggleButton(discord.ui.Button):
 
             set_math_text_enabled(not is_math_text_enabled())
             log.info(f"🧮 Admin {interaction.user} toggled math text via panel.")
+        elif self.setting == "show_artifacts":
+            from bananabot.discussion_state import (
+                is_show_artifacts_enabled,
+                set_show_artifacts_enabled,
+            )
+
+            set_show_artifacts_enabled(not is_show_artifacts_enabled())
+            log.info(f"💭 Admin {interaction.user} toggled discussion artifacts via panel.")
+        elif self.setting == "show_tools":
+            from bananabot.discussion_state import (
+                is_show_tools_enabled,
+                set_show_tools_enabled,
+            )
+
+            set_show_tools_enabled(not is_show_tools_enabled())
+            log.info(f"🔧 Admin {interaction.user} toggled discussion tools via panel.")
+        elif self.setting == "show_thinking":
+            from bananabot.discussion_state import (
+                is_show_thinking_enabled,
+                set_show_thinking_enabled,
+            )
+
+            set_show_thinking_enabled(not is_show_thinking_enabled())
+            log.info(f"🧠 Admin {interaction.user} toggled discussion thinking via panel.")
         else:
             await self._toggle_lockdown(interaction)
 

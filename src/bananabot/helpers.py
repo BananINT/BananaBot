@@ -384,6 +384,10 @@ def format_thinking_trace(events: list[dict] | None) -> str:
             content = e.get("content", "").strip()
             if content:
                 lines.append(f"💭 {content}")
+        elif e["type"] == "artifact":
+            content = e.get("content", "").strip()
+            if content:
+                lines.append(f"💬 **Artifact:**\n> *{content}*")
         elif e["type"] == "call":
             name = e.get("name", "unknown")
             args = e.get("args", {})

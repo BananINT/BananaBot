@@ -147,17 +147,14 @@ async def run_managed_request(
     extra_info: str = "",
     header: str = "",
     tools: list[Callable] | None = None,
-    show_tools: bool = False,
+    show_tools: bool | None = None,
     # None leaves the model's own reasoning behaviour alone; False asks the
     # backend to skip the reasoning pass, which is a real latency/token saving
     # where the model supports it. Distinct from show_thinking below, which
     # only decides whether the trace is *displayed* once produced.
     enable_thinking: bool | None = None,
-    # Off unless a caller asks for it: a reasoning trace is an inspection
-    # tool, and hanging a thread off every reply is noise for everyone who
-    # didn't want to read how the answer was reached. /ask show_thinking:true
-    # turns it on per request.
-    show_thinking: bool = False,
+    show_thinking: bool | None = None,
+    show_artifacts: bool | None = None,
     # Who actually asked, for the cases where that isn't whoever `target`
     # belongs to. A reaction's target is the message being reacted to, not
     # the reactor — deriving "requester" from it the way every other trigger
@@ -221,6 +218,18 @@ async def run_managed_request(
             requester_id, requester_name = target.author.id, target.author.display_name
     bot_name = bot.user.display_name if bot.user else DEFAULT_ATTRIBUTION
     channel = target.channel
+
+    from bananabot.discussion_state import (
+        is_show_artifacts_enabled,
+        is_show_thinking_enabled,
+        is_show_tools_enabled,
+    )
+    if show_artifacts is None:
+        show_artifacts = is_show_artifacts_enabled()
+    if show_tools is None:
+        show_tools = is_show_tools_enabled()
+    if show_thinking is None:
+        show_thinking = is_show_thinking_enabled()
 
     # Refused before anything else — the queue, a tool's start_collecting,
     # even resolve_model's own round trip — so a locked-down bot costs a
@@ -510,6 +519,9 @@ async def run_managed_request(
                     tools=tools,
                     enable_thinking=enable_thinking,
                     continuation_from=continuation_from,
+                    show_artifacts=show_artifacts,
+                    show_tools=show_tools,
+                    show_thinking=show_thinking,
                 )
                 reply, model, used_vision, tokens, tps, reasoning, tool_events = result[:7]
 
@@ -526,21 +538,19 @@ async def run_managed_request(
         else:
             guild = target.guild
 
-            # Strip the reasoning trace out entirely when thinking display is
-            # disabled — only tool calls/results remain in the trace.
-            # Note this is display only: the model still *generated* those
-            # tokens and still paid for them. See engines' reasoning controls
-            # for suppressing the reasoning pass itself.
-            display_events = tool_events if show_thinking else [
-                e for e in tool_events if e.get("type") != "thinking"
+            # Filter events based on show_thinking, show_tools, and show_artifacts.
+            display_events = [
+                e for e in tool_events
+                if (e.get("type") == "thinking" and show_thinking)
+                or (e.get("type") in ("call", "result") and show_tools)
+                or (e.get("type") == "artifact" and show_artifacts)
             ]
             has_thinking = any(e.get("type") == "thinking" for e in display_events)
+            has_tools = any(e.get("type") == "call" for e in display_events)
+            has_artifacts = any(e.get("type") == "artifact" for e in display_events)
 
-            # Thinking (when enabled) always goes to a thread, and any tool
-            # calls join it there too so the trace reads in the order it
-            # happened. Without a guild (e.g. DMs) threads aren't possible,
-            # so tool calls fall back to inline display if show_tools was asked.
-            should_thread = bool(guild) and bool(display_events) and (show_tools or has_thinking)
+            # Threads are created when any of the enabled trace categories has events.
+            should_thread = bool(guild) and bool(display_events) and (show_tools or has_thinking or has_artifacts)
 
             # Nothing was shown while the tools ran, so this inline block is
             # the whole record when a thread isn't possible: the calls and
@@ -644,6 +654,7 @@ async def run_managed_request(
                             enable_thinking=enable_thinking,
                             show_thinking=show_thinking,
                             show_tools=show_tools,
+                            show_artifacts=show_artifacts,
                             continuation_from=result.reply,
                         ),
                     )
@@ -653,7 +664,12 @@ async def run_managed_request(
             # Create a thread with the reasoning + tool-call trace, in order
             if should_thread and main_sent:
                 try:
-                    thread_name = "💭 Thinking" if has_thinking else "🔧 Tool Execution Logs"
+                    if has_thinking:
+                        thread_name = "💭 Thinking"
+                    elif has_tools:
+                        thread_name = "🔧 Tool Execution Logs"
+                    else:
+                        thread_name = "💭 Generation Trace"
                     thread = await main_sent.create_thread(
                         name=thread_name,
                         auto_archive_duration=60
@@ -719,6 +735,7 @@ async def run_managed_request(
                     enable_thinking=enable_thinking,
                     show_thinking=show_thinking,
                     show_tools=show_tools,
+                    show_artifacts=show_artifacts,
                     continuation_from=partial_reply,
                 )
                 store_pending_continuation(continuation_id, continuation)
@@ -861,6 +878,7 @@ class PendingContinuation:
     enable_thinking: bool | None = None
     show_thinking: bool = False
     show_tools: bool = False
+    show_artifacts: bool = True
     continuation_from: str = ""
     created_at: float = field(default_factory=time.monotonic)
     registered_ids: list[int] = field(default_factory=list)
@@ -961,6 +979,7 @@ class QuotaRetryView(discord.ui.View):
             enable_thinking=pending.enable_thinking,
             show_thinking=pending.show_thinking,
             show_tools=pending.show_tools,
+            show_artifacts=pending.show_artifacts,
             continuation_from=pending.continuation_from,
             requester_id=pending.requester_id,
             requester_name=pending.requester_name,

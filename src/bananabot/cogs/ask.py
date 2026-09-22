@@ -205,9 +205,10 @@ class AskCog(commands.Cog):
         file="Optional file attachment (image, PDF, text, etc.)",
         context=f"How many previous messages to include as context — 0 for none (default: {DEFAULT_AMBIENT_MESSAGES})",
         private=SHARED_DESCRIBES["private"],
-        thinking="Let the model reason before answering? Off is faster (default: on)",
-        show_thinking="Post the reasoning trace to a thread on the reply? (default: false)",
-        show_tools="Show tool calls and results in the message? (default: false)",
+        thinking="Allow the model to reason before answering? (default: model's own setting)",
+        show_thinking="Show reasoning trace in a thread? (default: from admin panel)",
+        show_tools="Show tool calls and results? (default: from admin panel)",
+        show_artifacts="Show thinking artifacts (pre-tool commentary)? (default: from admin panel)",
         tools="Enable tool calling for this request? (default: true)",
         # Discord caps a parameter description at 100 characters.
         mcp="MCP servers for this request — names, comma-separated, or 'all'/'none' (default: admin's setting)",
@@ -223,8 +224,9 @@ class AskCog(commands.Cog):
         context: app_commands.Range[int, 0, MAX_AMBIENT_MESSAGES] | None = None,
         private: bool = False,
         thinking: bool | None = None,
-        show_thinking: bool = False,
-        show_tools: bool = False,
+        show_thinking: bool | None = None,
+        show_tools: bool | None = None,
+        show_artifacts: bool | None = None,
         tools: bool | None = None,
         mcp: str | None = None,
         system_prompt: str | None = None,
@@ -316,6 +318,7 @@ class AskCog(commands.Cog):
                 show_tools=show_tools,
                 enable_thinking=thinking,
                 show_thinking=show_thinking,
+                show_artifacts=show_artifacts,
             )
 
         except Exception as err:
@@ -439,17 +442,10 @@ class AskCog(commands.Cog):
                 messages=user_messages,
                 extra_info="",
                 tools=active_tools,
-                show_tools=False,
-                # None, not False: forcing the reasoning pass off bought
-                # latency at the cost of the decisions reasoning is *for* —
-                # a pinged model would name the tool it should call and then
-                # ask permission instead of calling it. Left alone, a hybrid
-                # model still skips thinking on turns that don't need it.
-                #
-                # A ping is a conversation, not an inspection, so none of it
-                # is shown: no trace thread, and no tool-call lines either.
+                show_tools=None,
                 enable_thinking=None,
-                show_thinking=False,
+                show_thinking=None,
+                show_artifacts=None,
             )
 
         except Exception as err:

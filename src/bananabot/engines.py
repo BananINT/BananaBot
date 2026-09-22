@@ -419,6 +419,9 @@ class GenerationRequest:
     # concurrent generations against the one engine singleton can't collide.
     extra_body: dict[str, Any] = field(default_factory=dict)
     continuation_from: str = ""
+    show_artifacts: bool = True
+    show_tools: bool = False
+    show_thinking: bool = False
 
     @property
     def has_images(self) -> bool:
@@ -440,9 +443,20 @@ class StreamAccumulator:
     `flush_reasoning()` does and why `record_calls()` calls it first.
     """
 
-    def __init__(self, model_id: str, on_update: OnUpdate | None) -> None:
+    def __init__(
+        self,
+        model_id: str,
+        on_update: OnUpdate | None,
+        *,
+        show_artifacts: bool = True,
+        show_tools: bool = False,
+        show_thinking: bool = False,
+    ) -> None:
         self.model_id = model_id
         self._on_update = on_update
+        self.show_artifacts = show_artifacts
+        self.show_tools = show_tools
+        self.show_thinking = show_thinking
         # Silence, not total elapsed time, is what ends a generation early:
         # a stream still producing tokens is making progress however long it
         # takes, while a quiet one holds its channel's lock for nothing.
@@ -460,6 +474,7 @@ class StreamAccumulator:
         # when the backend doesn't report real counts of its own.
         self.token_count = 0
         self.tool_events: list[dict] = []
+        self.artifacts: list[str] = []
         self.used_vision = False
         self.timed_out = False
         self.finish_reason = None
@@ -564,6 +579,19 @@ class StreamAccumulator:
         self._flushed_reasoning = len(self.reasoning)
         if pending.strip():
             self.tool_events.append({"type": "thinking", "content": pending})
+
+    def record_artifact(self, text: str) -> None:
+        """Commit an intermediate pre-tool monologue / commentary artifact."""
+        clean = text.strip()
+        if not clean:
+            return
+        self.flush_reasoning()
+        self.artifacts.append(clean)
+        self.tool_events.append({"type": "artifact", "content": clean})
+        if self.show_artifacts:
+            callout = f"> 💭 *{clean}*\n\n"
+            self.reply += callout
+            self._state = "writing"
 
     def record_calls(self, calls: list[dict]) -> None:
         """Record tool calls about to run. `calls` items are
@@ -828,6 +856,9 @@ class InferenceEngine(abc.ABC):
         tools: list[Callable] | None = None,
         enable_thinking: bool | None = None,
         continuation_from: str = "",
+        show_artifacts: bool = True,
+        show_tools: bool = False,
+        show_thinking: bool = False,
     ) -> GenerationResult:
         """Stream a chat completion from this engine.
 
@@ -860,8 +891,17 @@ class InferenceEngine(abc.ABC):
             tools=tools,
             enable_thinking=enable_thinking,
             continuation_from=continuation_from,
+            show_artifacts=show_artifacts,
+            show_tools=show_tools,
+            show_thinking=show_thinking,
         )
-        acc = StreamAccumulator(model_id, on_update)
+        acc = StreamAccumulator(
+            model_id,
+            on_update,
+            show_artifacts=show_artifacts,
+            show_tools=show_tools,
+            show_thinking=show_thinking,
+        )
 
         try:
             await self._run_with_retries(request, acc)

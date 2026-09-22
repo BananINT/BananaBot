@@ -73,8 +73,9 @@ def dummy_tool(url: str) -> str:
 
 @pytest.mark.asyncio
 async def test_tool_round_isolates_pre_tool_monologue():
-    """When a model outputs text before calling a tool, that text must route to reasoning,
-    never leaking into acc.reply."""
+    """When a model outputs text before calling a tool, that text is captured
+    in the thinking artifacts pool and formatted into a callout if show_artifacts=True,
+    or omitted from acc.reply if show_artifacts=False."""
     engine = OpenAIEngine()
     request = GenerationRequest(
         client=None,
@@ -85,7 +86,6 @@ async def test_tool_round_isolates_pre_tool_monologue():
         tools=[dummy_tool],
     )
     payload = _Payload(request)
-    acc = StreamAccumulator("test-model", None)
 
     chunks = [
         _FakeChunk([_FakeChoice(_FakeDelta(content="The dog.ceo API returns JSON... let me fetch another way."))]),
@@ -93,15 +93,32 @@ async def test_tool_round_isolates_pre_tool_monologue():
         _FakeChunk([_FakeChoice(_FakeDelta(), finish_reason="tool_calls")]),
     ]
 
+    # Case 1: show_artifacts = False (omitted from regular reply)
+    acc_hidden = StreamAccumulator("test-model", None, show_artifacts=False)
     with patch.object(engine, "_open_stream", new_callable=AsyncMock, return_value=_FakeAsyncStream(chunks)):
-        calls = await engine._run_round(acc, payload, round_index=1)
+        calls = await engine._run_round(acc_hidden, payload, round_index=1)
 
     assert len(calls) == 1
     assert calls[0]["name"] == "dummy_tool"
-    # Pre-tool thought must NOT be in reply!
-    assert acc.reply == ""
-    # Pre-tool thought MUST be captured in reasoning
-    assert "The dog.ceo API returns JSON" in acc.reasoning
+    assert acc_hidden.reply == ""
+    assert "The dog.ceo API returns JSON" in acc_hidden.artifacts[0]
+    assert acc_hidden.tool_events[0] == {
+        "type": "artifact",
+        "content": "The dog.ceo API returns JSON... let me fetch another way.",
+    }
+
+    # Case 2: show_artifacts = True (rendered as callout in regular reply)
+    acc_visible = StreamAccumulator("test-model", None, show_artifacts=True)
+    with patch.object(engine, "_open_stream", new_callable=AsyncMock, return_value=_FakeAsyncStream(chunks)):
+        calls2 = await engine._run_round(acc_visible, payload, round_index=1)
+
+    assert len(calls2) == 1
+    assert acc_visible.reply == "> 💭 *The dog.ceo API returns JSON... let me fetch another way.*\n\n"
+    assert "The dog.ceo API returns JSON" in acc_visible.artifacts[0]
+    assert acc_visible.tool_events[0] == {
+        "type": "artifact",
+        "content": "The dog.ceo API returns JSON... let me fetch another way.",
+    }
 
 
 @pytest.mark.asyncio

@@ -520,6 +520,8 @@ _ARTIFACTS = [
     # or legacy telemetry signatures (💬, ⚙️, tok) so AI-generated `-# ` subtext is preserved.
     re.compile(rf"\n-#\s*{re.escape(FOOTER_DELIMITER)}[\s\S]*$"),
     re.compile(r"\n-#\s*(?:💬|⚙️|[a-zA-Z0-9_-]+ •|\d+ tok)[\s\S]*$"),
+    # Thinking artifact callout: intermediate pre-tool commentary / monologue.
+    re.compile(r"^> 💭 \*[\s\S]*?\*[ \t]*\n?", re.MULTILINE),
     # Inline tool-event block: the call line plus the fenced result under it.
     re.compile(r"^🔧 \*\*[^\n]*\n(?:```[^\n]*\n[\s\S]*?\n```[ \t]*\n?)?", re.MULTILINE),
     # Live tool-call summary. No longer emitted, but it is still sitting in

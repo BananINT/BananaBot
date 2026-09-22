@@ -683,7 +683,7 @@ class OpenAIEngine(InferenceEngine):
                 if delta.tool_calls:
                     self._merge_tool_call_deltas(collected, delta.tool_calls)
                     if pending_reply_buf:
-                        acc.add_reasoning(pending_reply_buf)
+                        acc.record_artifact(pending_reply_buf)
                         pending_reply_buf = ""
 
                 if delta.content:
@@ -696,8 +696,8 @@ class OpenAIEngine(InferenceEngine):
                         if not has_tools:
                             acc.add_reply(text_delta)
                         elif collected:
-                            # Tool call already detected: route intermediate text to reasoning
-                            acc.add_reasoning(text_delta)
+                            # Tool call already detected: buffer intermediate text as artifact
+                            pending_reply_buf += text_delta
                         elif flushed_to_reply:
                             acc.add_reply(text_delta)
                         else:
@@ -712,7 +712,7 @@ class OpenAIEngine(InferenceEngine):
         finally:
             if pending_reply_buf:
                 if collected:
-                    acc.add_reasoning(pending_reply_buf)
+                    acc.record_artifact(pending_reply_buf)
                 else:
                     acc.add_reply(pending_reply_buf)
                 pending_reply_buf = ""
