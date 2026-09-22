@@ -64,3 +64,125 @@ def test_admin_panel_toggle_buttons():
     btn_thinking = _ToggleButton("show_thinking")
     assert btn_thinking.label == "Thinking: Off"
     assert btn_thinking.style == discord.ButtonStyle.secondary
+
+
+def test_generate_response_signature_parity():
+    """Ensure generation.generate_response keeps exact signature parity with InferenceEngine.generate_response."""
+    import inspect
+    from bananabot import generation
+    from bananabot.engines import InferenceEngine
+
+    wrapper_sig = inspect.signature(generation.generate_response)
+    engine_sig = inspect.signature(InferenceEngine.generate_response)
+
+    wrapper_params = wrapper_sig.parameters
+    engine_params = {k: v for k, v in engine_sig.parameters.items() if k != "self"}
+
+    assert wrapper_params.keys() == engine_params.keys(), (
+        f"Parameter mismatch between generation.generate_response and InferenceEngine.generate_response: "
+        f"{set(wrapper_params.keys()) ^ set(engine_params.keys())}"
+    )
+    for name, p_engine in engine_params.items():
+        p_wrapper = wrapper_params[name]
+        assert p_wrapper.kind == p_engine.kind, f"Param {name} kind mismatch"
+        assert p_wrapper.default == p_engine.default, f"Param {name} default mismatch"
+
+
+@pytest.mark.asyncio
+async def test_generate_response_forwards_all_trace_options(monkeypatch):
+    """Ensure generation.generate_response forwards show_artifacts, show_tools, show_thinking."""
+    from bananabot import generation
+    from bananabot.engines import GenerationResult
+    import bananabot.engines
+
+    captured = {}
+
+    async def fake_engine_generate_response(**kwargs):
+        captured.update(kwargs)
+        return GenerationResult("ok", "model", False, 1, 1.0, "", [], "stop")
+
+    monkeypatch.setattr(bananabot.engines.engine, "generate_response", fake_engine_generate_response)
+
+    await generation.generate_response(
+        client=None,
+        system_prompt="sys",
+        messages=[],
+        username="user",
+        show_artifacts=False,
+        show_tools=True,
+        show_thinking=True,
+    )
+
+    assert captured["show_artifacts"] is False
+    assert captured["show_tools"] is True
+    assert captured["show_thinking"] is True
+
+
+@pytest.mark.asyncio
+async def test_run_managed_request_calls_generate_response_end_to_end(monkeypatch):
+    """Verify run_managed_request flows cleanly into generation.generate_response without TypeError."""
+    from bananabot import generation
+    import bananabot.engines
+    from bananabot.context import ChatMessage
+    from bananabot.engines import GenerationResult
+
+    class _FakeMessage:
+        def __init__(self, content: str = ""):
+            self.content = content
+            self.id = 100
+        async def edit(self, content=None, **kwargs):
+            if content is not None:
+                self.content = content
+        async def add_reaction(self, emoji):
+            pass
+
+    class _FakeChannel:
+        id = 1234
+        name = "test-channel"
+        guild = None
+        def __init__(self):
+            self.sent = []
+        async def send(self, content: str, **kwargs):
+            msg = _FakeMessage(content)
+            self.sent.append(msg)
+            return msg
+        async def typing(self):
+            pass
+
+    class _FakeUser:
+        display_name = "BananaBot"
+        id = 1
+
+    class _FakeBot:
+        user = _FakeUser()
+        client = None
+
+    captured = {}
+
+    async def fake_engine_generate_response(**kwargs):
+        captured.update(kwargs)
+        on_update = kwargs.get("on_update")
+        if on_update:
+            await on_update("hello", "fake-model", "writing")
+        return GenerationResult("hello", "fake-model", False, 1, 1.0, "", [], "stop")
+
+    monkeypatch.setattr(bananabot.engines.engine, "generate_response", fake_engine_generate_response)
+    monkeypatch.setattr(generation, "resolve_model", AsyncMock(return_value="fake-model"))
+
+    channel = _FakeChannel()
+    target = generation.ChannelTarget(channel=channel, requester_id=42, requester_name="Bob")
+
+    await generation.run_managed_request(
+        bot=_FakeBot(),
+        target=target,
+        system_prompt="prompt",
+        messages=[ChatMessage(role="user", content="hi")],
+        show_artifacts=False,
+        show_tools=True,
+        show_thinking=True,
+    )
+
+    assert captured.get("show_artifacts") is False
+    assert captured.get("show_tools") is True
+    assert captured.get("show_thinking") is True
+

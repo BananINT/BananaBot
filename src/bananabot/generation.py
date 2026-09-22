@@ -1019,6 +1019,9 @@ async def generate_response(
     tools: list[Callable] | None = None,
     enable_thinking: bool | None = None,
     continuation_from: str = "",
+    show_artifacts: bool = True,
+    show_tools: bool = False,
+    show_thinking: bool = False,
 ) -> Any:
     """
     Stream a chat completion from the active inference engine.
@@ -1042,4 +1045,7 @@ async def generate_response(
         tools=tools,
         enable_thinking=enable_thinking,
         continuation_from=continuation_from,
+        show_artifacts=show_artifacts,
+        show_tools=show_tools,
+        show_thinking=show_thinking,
     )
