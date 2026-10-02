@@ -10,7 +10,7 @@ import random
 import re
 import time
 import discord
-from typing import TYPE_CHECKING, Iterable
+from typing import TYPE_CHECKING, Any, Iterable
 
 from bananabot.footer_state import is_footer_enabled
 from bananabot.log import get_logger
@@ -302,6 +302,7 @@ LANG_TO_EXT = {
     # code snippet when it is read back out of a message (context._SNIPPET).
     "mermaid": "mmd",
     "math": "tex",
+    "table": "md",
 }
 
 
@@ -339,6 +340,13 @@ def render_math_squeeze(content: str) -> str:
         formula = formula[:120] + "…"
     # Backticks neutralized so they can't break out of the inline code span.
     return f"🧮 `{formula.replace('`', chr(39))}`"
+
+
+def render_table_squeeze(content: str) -> str:
+    """One-line summary for a table block on its way to becoming a picture."""
+    first_line = next((ln.strip() for ln in content.splitlines() if ln.strip()), "")
+    header = first_line[:120].replace("`", "'")
+    return f"📊 `{header}`"
 
 
 def format_tool_events(events: list[dict] | None) -> str:

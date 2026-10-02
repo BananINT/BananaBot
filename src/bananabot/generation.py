@@ -188,7 +188,8 @@ async def run_managed_request(
     from bananabot.engines import WRITING_UPDATE_INTERVAL
     from bananabot.diagrams import image_name, render_mermaid
     from bananabot.latex import render_latex
-    from bananabot.live_view import CHUNK_LIMIT, MATH, LiveView
+    from bananabot.tables import render_table
+    from bananabot.live_view import CHUNK_LIMIT, MATH, TABLE, LiveView
     from bananabot.tools.image_tools import start_collecting, take_pending
     from bananabot.tools.music_tools import (
         start_collecting as start_collecting_tracks,
@@ -585,6 +586,10 @@ async def run_managed_request(
                         from bananabot.render_state import is_math_rendering_enabled
 
                         image = await render_latex(block.source) if is_math_rendering_enabled() else None
+                    elif block.kind == TABLE:
+                        from bananabot.render_state import is_table_rendering_enabled
+
+                        image = await render_table(block.source) if is_table_rendering_enabled() else None
                     else:
                         from bananabot.render_state import is_mermaid_rendering_enabled
 

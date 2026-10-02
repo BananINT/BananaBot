@@ -145,7 +145,7 @@ def _build_container(active_tab: str = "providers", selected_target: str = "chat
         )
         container.add_item(
             discord.ui.ActionRow(
-                _ToggleButton("mermaid"), _ToggleButton("math")
+                _ToggleButton("mermaid"), _ToggleButton("math"), _ToggleButton("table")
             )
         )
         container.add_item(discord.ui.Separator())
@@ -282,6 +282,14 @@ class _ToggleButton(discord.ui.Button):
                 f"Math text: {'On' if on else 'Off'}",
                 discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
             )
+        if self.setting == "table":
+            from bananabot.render_state import is_table_text_enabled
+
+            on = is_table_text_enabled()
+            return (
+                f"Table text: {'On' if on else 'Off'}",
+                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
+            )
         if self.setting == "show_artifacts":
             from bananabot.discussion_state import is_show_artifacts_enabled
 
@@ -343,6 +351,14 @@ class _ToggleButton(discord.ui.Button):
 
             set_math_text_enabled(not is_math_text_enabled())
             log.info(f"🧮 Admin {interaction.user} toggled math text via panel.")
+        elif self.setting == "table":
+            from bananabot.render_state import (
+                is_table_text_enabled,
+                set_table_text_enabled,
+            )
+
+            set_table_text_enabled(not is_table_text_enabled())
+            log.info(f"📋 Admin {interaction.user} toggled table text via panel.")
         elif self.setting == "show_artifacts":
             from bananabot.discussion_state import (
                 is_show_artifacts_enabled,

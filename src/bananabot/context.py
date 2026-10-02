@@ -540,6 +540,8 @@ _ARTIFACTS = [
     # " — attached as `formula-N.tex`" to this line too. The source itself
     # comes back from that attachment, as a `<CODE lang=math>` blob.
     re.compile(r"^🧮 `[^\n]*\n?", re.MULTILINE),
+    # Squeezed table block (helpers.render_table_squeeze), same reasoning.
+    re.compile(r"^📊 `[^\n]*\n?", re.MULTILINE),
     re.compile(r"^⚠️ \*\(Response cut short[^\n]*\)\*[ \t]*\n?", re.MULTILINE),
     re.compile(r"^🗑️ \*Cancelled\.\*[ \t]*\n?", re.MULTILINE),
 ]
@@ -677,7 +679,7 @@ def _entry(message: discord.Message, bot_id: int, bot_name: str) -> Entry:
 # putting a hole in the turn exactly where the diagram's source used to be.
 # Both extensions a render can come back as (diagrams.image_name).
 _SNIPPET = re.compile(
-    r"^(?:snippet|diagram|formula)-\d+\.(?!(?:png|jpg)$)(\w+)$", re.IGNORECASE
+    r"^(?:snippet|diagram|formula|table)-\d+\.(?!(?:png|jpg)$)(\w+)$", re.IGNORECASE
 )
 
 # How many of our own recent messages get their snippet read back. A channel

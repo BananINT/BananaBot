@@ -37,6 +37,7 @@ model didn't write.
 from __future__ import annotations
 
 import io
+import re
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Iterable, NamedTuple
 
@@ -68,6 +69,21 @@ Sender = Callable[..., Awaitable[discord.Message]]
 
 MERMAID = "mermaid"
 MATH = "math"
+TABLE = "table"
+
+
+def _is_table_content(content: str) -> bool:
+    """Check if content has markdown table syntax or latex tabular syntax."""
+    stripped = content.strip()
+    if r"\begin{tabular}" in stripped:
+        return True
+    lines = [ln.strip() for ln in stripped.splitlines() if ln.strip()]
+    if len(lines) < 2:
+        return False
+    for line in lines[:3]:
+        if re.match(r"^\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?$", line):
+            return True
+    return False
 
 
 def render_kind(lang: str) -> str:
@@ -89,6 +105,10 @@ def render_kind(lang: str) -> str:
         from bananabot.render_state import is_math_rendering_enabled
 
         return MATH if is_math_rendering_enabled() else ""
+    if tag in (TABLE, "tables", "tabular"):
+        from bananabot.render_state import is_table_rendering_enabled
+
+        return TABLE if is_table_rendering_enabled() else ""
     return ""
 
 
@@ -165,6 +185,7 @@ class LiveView:
         self._file_count = 0
         self._diagram_count = 0
         self._formula_count = 0
+        self._table_count = 0
         # A picture is owed to the current page, so the next thing written
         # starts a new one — see _take_split.
         self._pending_split = False
@@ -321,30 +342,64 @@ class LiveView:
 
         while work:
             if self._in_code:
-                # Only the delimiter that opened this block closes it, so a
-                # `$` inside a code snippet — a shell prompt, a jQuery call —
-                # is just text, and so are the backticks inside a formula.
-                idx = work.find(self._closer)
+                if self._closer == "\n\n":
+                    idx = work.find("\n\n")
+                    m_end = re.search(r"\n(?![\|\s])", work)
+                    if m_end and (idx == -1 or m_end.start() < idx):
+                        idx = m_end.start()
+                        closer_len = 1
+                    else:
+                        closer_len = len(self._closer)
+                else:
+                    idx = work.find(self._closer)
+                    closer_len = len(self._closer)
+
                 if idx == -1:
                     await self._absorb(work)
                     break
                 await self._absorb(work[:idx])
-                work = work[idx + len(self._closer):]
+                work = work[idx + closer_len:]
                 await self._close_fence()
                 continue
 
             fence = work.find("```")
             math = work.find("$$")
-            if fence == -1 and math == -1:
+            table_pos = -1
+            from bananabot.render_state import is_table_rendering_enabled
+
+            if is_table_rendering_enabled():
+                m_table = re.search(
+                    r"(?:^|\n)(\|[^\n]+\|\n\s*\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?)", work
+                )
+                if m_table:
+                    table_pos = m_table.start(1)
+
+            candidates: list[tuple[int, str]] = []
+            if fence != -1:
+                candidates.append((fence, "fence"))
+            if math != -1:
+                candidates.append((math, "math"))
+            if table_pos != -1:
+                candidates.append((table_pos, "table"))
+
+            if not candidates:
                 await self._absorb(work)
                 break
-            if math != -1 and (fence == -1 or math < fence):
-                await self._absorb(work[:math])
-                work = work[math + 2:]
+
+            candidates.sort(key=lambda c: c[0])
+            first_pos, first_kind = candidates[0]
+
+            if first_kind == "math":
+                await self._absorb(work[:first_pos])
+                work = work[first_pos + 2:]
                 self._open_fence(closer="$$", lang=MATH)
+            elif first_kind == "table":
+                await self._absorb(work[:first_pos])
+                work = work[first_pos:]
+                self._open_fence(closer="\n\n", lang=TABLE)
             else:
-                await self._absorb(work[:fence])
-                work = work[fence + 3:]
+                await self._absorb(work[:first_pos])
+                work = work[first_pos + 3:]
                 self._open_fence()
 
     async def _absorb(self, text: str) -> None:
@@ -404,8 +459,15 @@ class LiveView:
 
     async def _on_code_grew(self) -> None:
         lang, content = self._code_parts()
-        if render_kind(lang):
-            # Diagrams and math blocks are not squeezed into snippet files.
+        kind = render_kind(lang)
+        if not kind and lang.strip().lower() in ("markdown", "md") and _is_table_content(content):
+            from bananabot.render_state import is_table_rendering_enabled
+
+            if is_table_rendering_enabled():
+                kind = TABLE
+
+        if kind:
+            # Diagrams, math blocks, and tables are not squeezed into snippet files.
             # Their content is kept in _code_body until the fence closes.
             return
         if not self._squeezed:
@@ -437,6 +499,11 @@ class LiveView:
         await self._take_split()
         page = self._last()
         kind = render_kind(lang)
+        if not kind and lang.strip().lower() in ("markdown", "md") and _is_table_content(content):
+            from bananabot.render_state import is_table_rendering_enabled
+
+            if is_table_rendering_enabled():
+                kind = TABLE
 
         if kind:
             stripped = content.strip()
@@ -447,6 +514,12 @@ class LiveView:
                     from bananabot.render_state import is_math_text_enabled
 
                     show_text = is_math_text_enabled()
+                elif kind == TABLE:
+                    self._table_count += 1
+                    source_name = f"table-{self._table_count}.md"
+                    from bananabot.render_state import is_table_text_enabled
+
+                    show_text = is_table_text_enabled()
                 else:
                     self._diagram_count += 1
                     source_name = f"diagram-{self._diagram_count}.mmd"
@@ -461,7 +534,12 @@ class LiveView:
                 self._render_page_indices[source_name] = current_page
 
                 if show_text:
-                    fence_lang = "latex" if kind == MATH else lang
+                    if kind == MATH:
+                        fence_lang = "latex"
+                    elif kind == TABLE:
+                        fence_lang = "markdown"
+                    else:
+                        fence_lang = lang
                     body_content = content if content.endswith("\n") else f"{content}\n"
                     block = f"```{fence_lang}\n{body_content}```"
                     if page.text and not page.text.endswith("\n"):
@@ -530,6 +608,12 @@ class LiveView:
             return ""
         lang, content = self._code_parts()
         kind = render_kind(lang)
+        if not kind and lang.strip().lower() in ("markdown", "md") and _is_table_content(content):
+            from bananabot.render_state import is_table_rendering_enabled
+
+            if is_table_rendering_enabled():
+                kind = TABLE
+
         if kind == MERMAID:
             from bananabot.render_state import is_mermaid_text_enabled
 
@@ -540,8 +624,13 @@ class LiveView:
 
             if not is_math_text_enabled():
                 return ""
+        elif kind == TABLE:
+            from bananabot.render_state import is_table_text_enabled
 
-        fence_lang = "latex" if kind == MATH else lang
+            if not is_table_text_enabled():
+                return ""
+
+        fence_lang = "latex" if kind == MATH else ("markdown" if kind == TABLE else lang)
         block = f"```{fence_lang}\n{content}\n```"
         if len(self._last().text) + len(block) > CHUNK_LIMIT:
             # Too big for the page it started in; it'll get its own message

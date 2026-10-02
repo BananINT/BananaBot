@@ -86,7 +86,7 @@ PERSONA = (
     "FORMAT: Discord markdown: **bold**, *italic*, __underline__, ~~strike~~, ||spoiler||, "
     "# headers (H1-H3), -# subtext, > quotes, - lists, [links](url), <url> (hides preview). "
     "Discord tags: @username to ping, #channel to link, <t:unix:style> for dynamic timestamps. "
-    "No markdown tables (use ```code``` or lists), no HTML, and no ![](url) images.\n\n"
+    "No HTML, and no ![](url) images.\n\n"
     "CODE: Write code as a real fenced block, however long. It's turned into "
     "a file for you automatically and still comes back to you as <CODE>. "
     "Never write that summary yourself, and never describe code instead of "
@@ -138,41 +138,157 @@ def system_block(persona: str, bot_name: str) -> str:
     )
 
 
+def build_tool_guidance(active_families: set[str]) -> str:
+    """Build the <TOOLS> guidance text specifically tailored to the active tool families.
+
+    If no tool families are active, returns an empty string.
+    """
+    if not active_families:
+        return ""
+
+    blocks: list[str] = []
+
+    # Knowledge
+    if "knowledge" in active_families:
+        blocks.append(
+            "Your memory of past conversations lives in the knowledge base. Search it, "
+            "not guess, for any name, acronym or term you can't explain from this "
+            "conversation — check list_knowledge_collections first if a specific collection "
+            "might fit better than general. Store what's worth keeping past today, "
+            "whether or not anyone asked you to."
+        )
+
+    # General tool execution rules
+    blocks.append(
+        "Call a tool immediately instead of offering to. Continue calling tools until "
+        "the entire task is completely finished before giving your final answer. Ask "
+        "the user only for what no tool can get you. Never write <call> or any tag to "
+        "fake one.\n\n"
+        "Execute tools silently without intermediate commentary. Do not narrate your "
+        "step-by-step thoughts, tool selection, or retry attempts to the user while calling "
+        "tools. Speak to the user ONLY in your final response after all tool executions are "
+        "finished.\n\n"
+        "A task that takes many tool calls — moving several entries between "
+        "collections, researching multiple sources, or executing multi-step workflows — "
+        "must execute all of them. Never quit partway with a refusal or a joke because "
+        "the rest looked like effort; that's not a style choice, it's the task not done.\n\n"
+        "Synthesize tool results thoroughly and explain findings clearly. Do not dump "
+        "raw unformatted payloads, but do not omit relevant facts, steps, or details."
+    )
+
+    # Reminders
+    if "reminders" in active_families:
+        blocks.append(
+            "You can wait. Asked to say something later, call set_reminder — it comes back "
+            "to you when it's due, in this channel, so say it's set and move on. Never "
+            "offer to keep something in mind yourself; between messages you have no mind."
+        )
+
+    # Image
+    if "image" in active_families:
+        blocks.append(
+            "You can draw. Asked for a picture, call generate_image — it is attached to "
+            "your reply for you, so talk about it as if it's already there.\n\n"
+            "Never write ![](url), a bare image link, or an <IMAGE name></IMAGE> tag to "
+            "show a picture — none of them render as an actual image, the last one is "
+            "harness markup and not something you can produce. To show one you didn't "
+            "generate (from a search result, a page you fetched), call attach_image with "
+            "its direct URL instead; it's attached to your reply the same way."
+        )
+
+    # Music
+    if "music" in active_families:
+        blocks.append(
+            "You can play music. Asked for a song or to set a mood, call "
+            "list_music_tracks first, pick a title from what it returns, then call "
+            "play_music with that title — it is attached to your reply for you, so talk "
+            "about it as if it's already there."
+        )
+
+    # History
+    if "history" in active_families:
+        blocks.append(
+            "You can't see an <IMAGE name></IMAGE> or <FILE name></FILE> with nothing between "
+            "its tags — it was mentioned or attached in this channel but not included in "
+            "your prompt. If you need to inspect an attachment (image, text file, code, or PDF), "
+            "call recall_attachment with that exact name."
+        )
+
+    # Search & Time
+    search_active = "search" in active_families
+    time_active = "time" in active_families
+    if search_active and time_active:
+        blocks.append(
+            "Asked what someone said earlier, who someone is, or looking for a channel or role, "
+            "call search_messages, find_member, find_channel, or find_role rather than guessing. "
+            "For a dynamic timestamp tag, call get_timestamp."
+        )
+    elif search_active:
+        blocks.append(
+            "Asked what someone said earlier, who someone is, or looking for a channel or role, "
+            "call search_messages, find_member, find_channel, or find_role rather than guessing."
+        )
+    elif time_active:
+        blocks.append("For a dynamic timestamp tag, call get_timestamp.")
+
+    # Web
+    if "web" in active_families:
+        blocks.append(
+            'Searching the web, use category="it" for programming, technical libraries, or '
+            'GitHub repositories, category="news" for recent events, and pass time_range '
+            '("day", "week", "month") when recency matters. When reading a long webpage or '
+            'looking for a specific topic, pass focus="topic or keyword" to fetch_webpage to '
+            "extract the most relevant sections directly."
+        )
+
+    # Sandbox
+    if "sandbox" in active_families:
+        blocks.append(
+            "You have access to a secure, persistent code execution sandbox. When asked to write, "
+            "run, debug, or verify code, or when working on software projects:\n"
+            "- Check existing projects with sandbox_list_workspaces or create a named project with sandbox_create_project.\n"
+            "- Use sandbox_write_file to write or update code, scripts, or configuration files.\n"
+            "- Use sandbox_run_bash to execute commands, run scripts, run tests, or install packages. Always test code in the sandbox rather than guessing its output.\n"
+            "- Files and projects in workspaces persist across restarts, so you can continue building on existing work."
+        )
+
+    # General closing rule
+    blocks.append(
+        "Before deciding you can't, try another combination of tools — the direct "
+        "one failing doesn't mean every path does. If you genuinely can't — no tool "
+        "for it, every combination failed, you're not sure — say so and say why: "
+        'name the tool and what went wrong, not just "I can\'t". Not wanting to isn\'t '
+        "in that list. Never claim to have done it anyway."
+    )
+
+    return "\n\n".join(blocks)
+
+
 def with_tool_guidance(prompt: str, tools: list) -> str:
-    """Append the local tool guide as `<TOOLS>`, when there are tools for it
-    to describe.
+    """Append the local tool guide as `<TOOLS>`, describing only the tool
+    families actually present.
 
     Without them it describes capabilities the model doesn't have, which is
-    worse than saying nothing. Shared by /ask and the @mention path so both
-    describe the same toolset — a tool documented for one and not the other
-    is exactly how a tool stops being called.
-
-    `<TOOLS>` rather than a bare paragraph because the trust rule draws its
-    line by tag: `<SYSTEM>` and `<TOOLS>` are instructions, everything else is
-    information. Untagged is the dangerous state, so nothing the harness
-    injects is left untagged.
-
-    MCP server instructions used to be fetched and appended here on every
-    single request: a network round trip per message, and an unbounded
-    number of tokens from servers we don't control, pasted into the system
-    prompt of a model with 8k of window. They now ride on the tool
-    descriptions themselves (mcp_client.wrap_mcp_tool), which is where a
-    model looks when it's deciding whether to call the thing.
+    worse than saying nothing. When no tool families are present, the tools
+    explanations block is empty.
     """
-    global _guide_cache
-
     if not tools:
         return prompt
 
-    if _guide_cache is None:
-        try:
-            with open(_GUIDE_PATH, "r") as f:
-                _guide_cache = f.read().strip()
-        except Exception as exc:
-            log.warning(f"Could not load local tool guide: {exc}")
-            _guide_cache = ""
+    from bananabot.tools import TOOL_FAMILIES
 
-    return f"{prompt}\n\n{tag('TOOLS', _guide_cache)}" if _guide_cache else prompt
+    tool_names = {getattr(t, "__name__", "") for t in tools}
+    active_families = set()
+    for fam_name, fam_tools in TOOL_FAMILIES.items():
+        fam_tool_names = {getattr(ft, "__name__", "") for ft in fam_tools}
+        if any(t in fam_tools for t in tools) or bool(tool_names & fam_tool_names):
+            active_families.add(fam_name)
+
+    if not active_families:
+        return prompt
+
+    guide = build_tool_guidance(active_families)
+    return f"{prompt}\n\n{tag('TOOLS', guide)}" if guide else prompt
 
 
 def _strip_own_mention(text: str, bot_user: discord.ClientUser) -> str:
