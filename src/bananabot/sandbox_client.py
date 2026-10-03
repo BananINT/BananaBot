@@ -37,21 +37,62 @@ class SandboxClient:
         command: str,
         workspace: str = "default",
         timeout: int = 30,
+        allowed_hosts: list[str] | None = None,
+        on_auth_request: Optional[Callable[[str, str], Awaitable[bool]]] = None,
     ) -> dict[str, Any]:
-        """Execute a shell command inside the specified workspace."""
+        """Execute a shell command inside the specified workspace.
+
+        Supports in-flight streaming authorization for uncommon network hosts.
+        """
+        import json
+
         url = f"{self.base_url}/execute"
         payload = {
             "command": command,
             "workspace": workspace,
             "timeout": timeout,
+            "allowed_hosts": allowed_hosts or [],
         }
-        # Client-side timeout has a small grace buffer over server timeout
-        client_timeout = aiohttp.ClientTimeout(total=timeout + 5)
+        # Client-side timeout has generous buffer for user reaction wait time
+        client_timeout = aiohttp.ClientTimeout(total=timeout + 75)
+        headers = {"Accept": "application/x-ndjson"}
+
         try:
             async with aiohttp.ClientSession(timeout=client_timeout) as session:
-                async with session.post(url, json=payload) as resp:
+                async with session.post(url, json=payload, headers=headers) as resp:
                     if resp.status == 200:
+                        content_type = resp.headers.get("Content-Type", "")
+                        if "application/x-ndjson" in content_type:
+                            result_data = None
+                            while True:
+                                line_bytes = await resp.content.readline()
+                                if not line_bytes:
+                                    break
+                                line_str = line_bytes.decode("utf-8").strip()
+                                if not line_str:
+                                    continue
+                                try:
+                                    event = json.loads(line_str)
+                                except Exception:
+                                    continue
+
+                                if event.get("type") == "auth_request":
+                                    auth_id = event.get("auth_id", "")
+                                    host = event.get("host", "")
+                                    approved = False
+                                    if on_auth_request:
+                                        try:
+                                            approved = await on_auth_request(auth_id, host)
+                                        except Exception as auth_err:
+                                            log.error(f"Error handling auth request for '{host}': {auth_err}")
+                                    await self.resolve_auth(auth_id, approved)
+                                elif event.get("type") == "result":
+                                    result_data = event
+                            if result_data is not None:
+                                return result_data
+
                         return await resp.json()
+
                     err = await resp.text()
                     return {
                         "exit_code": -1,
@@ -84,6 +125,47 @@ class SandboxClient:
                 "duration": 0.0,
                 "timed_out": False,
             }
+
+    async def resolve_auth(self, auth_id: str, approved: bool) -> dict[str, Any]:
+        """Resolve an in-flight authorization request in the sandbox proxy."""
+        url = f"{self.base_url}/network/resolve"
+        payload = {"auth_id": auth_id, "approved": approved}
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5.0)) as session:
+                async with session.post(url, json=payload) as resp:
+                    if resp.status == 200:
+                        return await resp.json()
+                    return {"error": f"HTTP {resp.status}"}
+        except Exception as exc:
+            log.debug(f"Failed to resolve auth {auth_id}: {exc}")
+            return {"error": str(exc)}
+
+    async def authorize_host(self, host: str) -> dict[str, Any]:
+        """Pre-authorize a host in the sandbox proxy."""
+        url = f"{self.base_url}/network/authorize"
+        payload = {"host": host}
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5.0)) as session:
+                async with session.post(url, json=payload) as resp:
+                    if resp.status == 200:
+                        return await resp.json()
+                    return {"error": f"HTTP {resp.status}"}
+        except Exception as exc:
+            log.debug(f"Failed to pre-authorize host '{host}': {exc}")
+            return {"error": str(exc)}
+
+    async def reset_session_hosts(self) -> dict[str, Any]:
+        """Reset all request-scoped authorized hosts in the sandbox."""
+        url = f"{self.base_url}/network/reset"
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5.0)) as session:
+                async with session.post(url) as resp:
+                    if resp.status == 200:
+                        return await resp.json()
+                    return {"error": f"HTTP {resp.status}"}
+        except Exception as exc:
+            log.debug(f"Failed to reset sandbox session hosts: {exc}")
+            return {"error": str(exc)}
 
     async def read_file(self, path: str, workspace: str = "default") -> dict[str, Any]:
         """Read text content from a file in the workspace."""

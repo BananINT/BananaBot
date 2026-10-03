@@ -511,7 +511,7 @@ async def run_managed_request(
             with (
                 attribution(requester_name, bot_name),
                 reminder_origin(channel_id, requester_id, requester_name),
-                discord_context.bind(bot, channel),
+                discord_context.bind(bot, channel, requester_id, requester_name),
             ):
                 result = await generate_response(
                     client=bot.client,
@@ -843,6 +843,14 @@ async def run_managed_request(
         if typing_task:
             typing_task.cancel()
         _stop_animating()
+        from bananabot.authorization import authorization_manager
+        from bananabot.sandbox_client import sandbox_client
+
+        authorization_manager.clear_request_authorizations()
+        try:
+            asyncio.create_task(sandbox_client.reset_session_hosts())
+        except Exception:
+            pass
 
 
 async def resolve_model(client: Optional[Any] = None) -> Optional[str]:

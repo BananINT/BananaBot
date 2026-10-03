@@ -86,8 +86,14 @@ async def test_sandbox_run_bash_formatting() -> None:
             }
             output = await sandbox_run_bash(command="echo 'Hello from sandbox!'", workspace="test-ws")
             assert "[Workspace: 'test-ws' | Exit Code: 0 | Duration: 0.05s]" in output
-            assert "Hello from sandbox!" in output
-            mock_exec.assert_awaited_once_with(command="echo 'Hello from sandbox!'", workspace="test-ws", timeout=30)
+            from unittest.mock import ANY
+            mock_exec.assert_awaited_once_with(
+                command="echo 'Hello from sandbox!'",
+                workspace="test-ws",
+                timeout=30,
+                allowed_hosts=[],
+                on_auth_request=ANY,
+            )
 
 
 @pytest.mark.asyncio

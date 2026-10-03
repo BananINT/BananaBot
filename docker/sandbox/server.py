@@ -3,18 +3,24 @@ server.py — Lightweight, unprivileged Sandbox Execution Service for BananaBot.
 
 Runs inside the bananabot_sandbox container.
 Provides:
-  - POST /execute: Run shell commands within a confined workspace directory with timeouts & process group cleanup.
+  - POST /execute: Run shell commands within a confined workspace directory with timeouts,
+    process group cleanup, and real-time streaming authorization for uncommon hosts.
   - POST /files/read: Read file content with strict path traversal checks.
   - POST /files/write: Write/update files within a workspace.
   - POST /files/list: List directory trees within a workspace.
   - GET /workspaces: List all available persistent workspaces.
   - POST /workspaces/create: Create a new named workspace with optional description.
   - POST /workspaces/archive: Export a workspace as a zip archive for Discord attachment.
+  - POST /network/resolve: Resolve an in-flight network authorization request.
+  - POST /network/authorize: Pre-authorize a host for the active session.
+  - POST /network/reset: Reset request-scoped authorized hosts.
+  - GET /network/status: Status and statistics of the security proxy.
   - GET /health: Health status and basic metrics.
 """
 from __future__ import annotations
 
 import asyncio
+import fnmatch
 import io
 import json
 import logging
@@ -22,8 +28,11 @@ import os
 import re
 import signal
 import time
+import uuid
 import zipfile
 from pathlib import Path
+from typing import Any, Awaitable, Callable, Optional
+from urllib.parse import urlparse
 
 from aiohttp import web
 
@@ -38,8 +47,60 @@ MAX_EXECUTION_TIMEOUT = int(os.getenv("MAX_EXECUTION_TIMEOUT", "120"))
 DEFAULT_TIMEOUT = int(os.getenv("DEFAULT_TIMEOUT", "30"))
 MAX_OUTPUT_BYTES = int(os.getenv("MAX_OUTPUT_BYTES", "51200"))  # 50 KB
 MAX_FILE_READ_BYTES = int(os.getenv("MAX_FILE_READ_BYTES", "1048576"))  # 1 MB
+PROXY_PORT = int(os.getenv("PROXY_PORT", "8888"))
 
 SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$")
+
+DEFAULT_COMMON_HOSTS = {
+    # GitHub & Git repos
+    "github.com",
+    "*.github.com",
+    "raw.githubusercontent.com",
+    "*.githubusercontent.com",
+    "gist.github.com",
+    "gist.githubusercontent.com",
+    "gitlab.com",
+    "*.gitlab.com",
+    # PyPI / Python
+    "pypi.org",
+    "*.pypi.org",
+    "pythonhosted.org",
+    "*.pythonhosted.org",
+    "files.pythonhosted.org",
+    "pypi.python.org",
+    # NPM / Node / JavaScript
+    "npmjs.org",
+    "*.npmjs.org",
+    "npmjs.com",
+    "*.npmjs.com",
+    "registry.npmjs.org",
+    "registry.yarnpkg.com",
+    "yarnpkg.com",
+    # Linux distros (apt-get packages)
+    "deb.debian.org",
+    "*.debian.org",
+    "security.debian.org",
+    "archive.ubuntu.com",
+    "security.ubuntu.com",
+    # Common web asset CDNs
+    "cdnjs.cloudflare.com",
+    "cdn.jsdelivr.net",
+    "unpkg.com",
+    # Rust / Cargo / Go
+    "crates.io",
+    "*.crates.io",
+    "proxy.golang.org",
+    "sum.golang.org",
+    # DNS servers & localhost
+    "127.0.0.11",
+    "1.1.1.1",
+    "1.0.0.1",
+    "8.8.8.8",
+    "8.8.4.4",
+    "9.9.9.9",
+    "localhost",
+    "127.0.0.1",
+}
 
 
 def _sanitize_workspace_name(name: str) -> str:
@@ -73,13 +134,334 @@ def _resolve_safe_file_path(ws_dir: Path, rel_path: str) -> Path:
     return target
 
 
+# ── Network Security Proxy ───────────────────────────────────────────────────
+
+class NetworkSecurityProxy:
+    """In-process asynchronous HTTP/CONNECT forward proxy.
+
+    Intercepts outbound HTTP/HTTPS requests from commands in the sandbox.
+    Permits common hosts without prompting.
+    When an uncommon host is contacted:
+      1. Holds the connection open in-flight.
+      2. Dispatches an auth_request event to any registered listeners (e.g. streaming /execute).
+      3. Awaits approval (via /network/resolve from BananaBot Discord reaction).
+      4. If approved: connects upstream, completes handshake, and the packet goes through!
+      5. If denied/timed out: rejects with 403 Forbidden.
+    """
+
+    def __init__(self, port: int = PROXY_PORT) -> None:
+        self.port = port
+        self.server: Optional[asyncio.Server] = None
+        self.session_authorized_hosts: set[str] = set()
+        self.pending_authorizations: dict[str, asyncio.Future[bool]] = {}
+        self.auth_listeners: set[Callable[[dict[str, Any]], Awaitable[None]]] = set()
+
+    def normalize_host(self, host_str: str) -> str:
+        cleaned = host_str.strip().lower()
+        if "://" in cleaned:
+            parsed = urlparse(cleaned)
+            cleaned = parsed.netloc or parsed.path
+        if ":" in cleaned:
+            cleaned = cleaned.split(":")[0]
+        return cleaned.strip("/.")
+
+    def is_host_allowed(self, host_str: str) -> bool:
+        host = self.normalize_host(host_str)
+        if not host:
+            return True
+
+        if host in self.session_authorized_hosts:
+            return True
+
+        for pattern in DEFAULT_COMMON_HOSTS:
+            if pattern == host or fnmatch.fnmatch(host, pattern):
+                return True
+
+        return False
+
+    def authorize_host(self, host_str: str) -> None:
+        host = self.normalize_host(host_str)
+        if host:
+            self.session_authorized_hosts.add(host)
+            logger.info(f"[SECURITY PROXY] Host authorized: '{host}'")
+
+    def reset_session(self) -> None:
+        if self.session_authorized_hosts:
+            logger.info(f"[SECURITY PROXY] Resetting session authorized hosts: {self.session_authorized_hosts}")
+            self.session_authorized_hosts.clear()
+        for fut in list(self.pending_authorizations.values()):
+            if not fut.done():
+                fut.set_result(False)
+        self.pending_authorizations.clear()
+
+    def resolve_auth(self, auth_id: str, approved: bool) -> bool:
+        fut = self.pending_authorizations.get(auth_id)
+        if fut is not None:
+            if not fut.done():
+                fut.set_result(approved)
+            return True
+        return False
+
+    async def start(self) -> None:
+        if self.server is not None:
+            return
+        try:
+            self.server = await asyncio.start_server(
+                self._handle_client,
+                host="127.0.0.1",
+                port=self.port,
+            )
+            logger.info(f"[SECURITY PROXY] Running on 127.0.0.1:{self.port}")
+        except Exception as exc:
+            logger.warning(f"[SECURITY PROXY] Could not start proxy on port {self.port}: {exc}")
+
+    async def stop(self) -> None:
+        if self.server is not None:
+            self.server.close()
+            await self.server.wait_closed()
+            self.server = None
+        self.reset_session()
+
+    @staticmethod
+    async def _pipe(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while True:
+                data = await reader.read(65536)
+                if not data:
+                    break
+                writer.write(data)
+                await writer.drain()
+        except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError):
+            pass
+        except Exception as exc:
+            logger.debug(f"[SECURITY PROXY] Pipe exception: {exc}")
+        finally:
+            try:
+                writer.close()
+                await writer.wait_closed()
+            except Exception:
+                pass
+
+    async def _handle_client(
+        self,
+        client_reader: asyncio.StreamReader,
+        client_writer: asyncio.StreamWriter,
+    ) -> None:
+        target_host = ""
+        target_port = 80
+        is_connect = False
+        raw_header_data = b""
+
+        try:
+            line_bytes = await client_reader.readline()
+            if not line_bytes:
+                client_writer.close()
+                return
+
+            req_line = line_bytes.decode("latin1", errors="replace").strip()
+            parts = req_line.split()
+            if len(parts) < 2:
+                client_writer.close()
+                return
+
+            method, raw_target = parts[0].upper(), parts[1]
+            headers: dict[str, str] = {}
+            raw_headers = [line_bytes]
+
+            while True:
+                header_line = await client_reader.readline()
+                if not header_line or header_line in (b"\r\n", b"\n"):
+                    break
+                raw_headers.append(header_line)
+                decoded_header = header_line.decode("latin1", errors="replace").strip()
+                if ":" in decoded_header:
+                    h_key, h_val = decoded_header.split(":", 1)
+                    headers[h_key.strip().lower()] = h_val.strip()
+
+            raw_header_data = b"".join(raw_headers)
+
+            if method == "CONNECT":
+                is_connect = True
+                if ":" in raw_target:
+                    host_part, port_str = raw_target.split(":", 1)
+                    target_host = host_part
+                    target_port = int(port_str) if port_str.isdigit() else 443
+                else:
+                    target_host = raw_target
+                    target_port = 443
+            else:
+                host_hdr = headers.get("host", "")
+                if host_hdr:
+                    if ":" in host_hdr:
+                        host_part, port_str = host_hdr.split(":", 1)
+                        target_host = host_part
+                        target_port = int(port_str) if port_str.isdigit() else 80
+                    else:
+                        target_host = host_hdr
+                        target_port = 80
+                elif raw_target.startswith(("http://", "https://")):
+                    parsed = urlparse(raw_target)
+                    target_host = parsed.hostname or ""
+                    target_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+
+            target_host = self.normalize_host(target_host)
+            if not target_host:
+                client_writer.close()
+                return
+
+            # Check authorization
+            is_allowed = self.is_host_allowed(target_host)
+            if not is_allowed:
+                logger.info(
+                    f"[SECURITY PROXY] Intercepted uncommon host '{target_host}:{target_port}'. Pausing for authorization..."
+                )
+                auth_id = uuid.uuid4().hex[:8]
+                loop = asyncio.get_running_loop()
+                fut: asyncio.Future[bool] = loop.create_future()
+                self.pending_authorizations[auth_id] = fut
+
+                event = {
+                    "type": "auth_request",
+                    "auth_id": auth_id,
+                    "host": target_host,
+                    "port": target_port,
+                }
+                for listener in list(self.auth_listeners):
+                    try:
+                        await listener(event)
+                    except Exception as err:
+                        logger.debug(f"[SECURITY PROXY] Error dispatching to listener: {err}")
+
+                try:
+                    # In-flight wait for approval from Discord reaction
+                    approved = await asyncio.wait_for(fut, timeout=60.0)
+                except (asyncio.TimeoutError, asyncio.CancelledError):
+                    approved = False
+                finally:
+                    self.pending_authorizations.pop(auth_id, None)
+
+                if approved:
+                    self.authorize_host(target_host)
+                    is_allowed = True
+                    logger.info(f"[SECURITY PROXY] Host '{target_host}' approved! Resuming connection in-flight.")
+                else:
+                    logger.warning(f"[SECURITY PROXY] Host '{target_host}' denied or timed out. Terminating connection.")
+
+            if not is_allowed:
+                err_text = f"[SANDBOX SECURITY] Access to uncommon host '{target_host}' is blocked. Authorization required.\r\n"
+                response_bytes = (
+                    b"HTTP/1.1 403 Forbidden\r\n"
+                    b"Content-Type: text/plain\r\n"
+                    b"Content-Length: " + str(len(err_text)).encode() + b"\r\n"
+                    b"Connection: close\r\n\r\n"
+                    + err_text.encode()
+                )
+                try:
+                    client_writer.write(response_bytes)
+                    await client_writer.drain()
+                except Exception:
+                    pass
+                finally:
+                    client_writer.close()
+                return
+
+            # Connect upstream and pipe traffic ("the packet goes through")
+            try:
+                up_reader, up_writer = await asyncio.wait_for(
+                    asyncio.open_connection(target_host, target_port),
+                    timeout=15.0,
+                )
+            except Exception as up_exc:
+                logger.warning(f"[SECURITY PROXY] Upstream connect to {target_host}:{target_port} failed: {up_exc}")
+                if is_connect:
+                    client_writer.write(b"HTTP/1.1 502 Bad Gateway\r\n\r\n")
+                    await client_writer.drain()
+                client_writer.close()
+                return
+
+            if is_connect:
+                client_writer.write(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                await client_writer.drain()
+            else:
+                # Forward the initial HTTP request line and headers
+                up_writer.write(raw_header_data)
+                up_writer.write(b"\r\n")
+                await up_writer.drain()
+
+            # Bidirectional forwarding
+            await asyncio.gather(
+                self._pipe(client_reader, up_writer),
+                self._pipe(up_reader, client_writer),
+                return_exceptions=True,
+            )
+
+        except Exception as exc:
+            logger.debug(f"[SECURITY PROXY] Client handling exception: {exc}")
+        finally:
+            try:
+                client_writer.close()
+                await client_writer.wait_closed()
+            except Exception:
+                pass
+
+
+security_proxy = NetworkSecurityProxy()
+
+
+# ── HTTP Handlers ─────────────────────────────────────────────────────────────
+
 async def handle_health(request: web.Request) -> web.Response:
     return web.json_response({
         "status": "healthy",
         "workspaces_root": str(WORKSPACES_ROOT),
         "uid": os.getuid(),
         "gid": os.getgid(),
+        "proxy_port": security_proxy.port,
+        "authorized_hosts_count": len(security_proxy.session_authorized_hosts),
         "time": time.time(),
+    })
+
+
+async def handle_network_resolve(request: web.Request) -> web.Response:
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "Invalid JSON"}, status=400)
+
+    auth_id = data.get("auth_id", "").strip()
+    approved = bool(data.get("approved", False))
+    if not auth_id:
+        return web.json_response({"error": "Missing 'auth_id' parameter"}, status=400)
+
+    resolved = security_proxy.resolve_auth(auth_id, approved)
+    return web.json_response({"status": "ok", "auth_id": auth_id, "resolved": resolved, "approved": approved})
+
+
+async def handle_network_authorize(request: web.Request) -> web.Response:
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "Invalid JSON"}, status=400)
+
+    host = data.get("host", "").strip()
+    if not host:
+        return web.json_response({"error": "Missing 'host' parameter"}, status=400)
+
+    security_proxy.authorize_host(host)
+    return web.json_response({"status": "ok", "host": host})
+
+
+async def handle_network_reset(request: web.Request) -> web.Response:
+    security_proxy.reset_session()
+    return web.json_response({"status": "ok", "message": "Session authorized hosts cleared"})
+
+
+async def handle_network_status(request: web.Request) -> web.Response:
+    return web.json_response({
+        "status": "ok",
+        "proxy_port": security_proxy.port,
+        "authorized_hosts": sorted(list(security_proxy.session_authorized_hosts)),
+        "pending_authorizations": list(security_proxy.pending_authorizations.keys()),
     })
 
 
@@ -98,9 +480,20 @@ async def handle_execute(request: web.Request) -> web.Response:
     if timeout <= 0:
         timeout = DEFAULT_TIMEOUT
 
+    # Pre-authorized hosts provided with this execute request
+    allowed_hosts = data.get("allowed_hosts", [])
+    if isinstance(allowed_hosts, list):
+        for h in allowed_hosts:
+            if isinstance(h, str) and h:
+                security_proxy.authorize_host(h)
+
+    # Check if caller wants streaming ndjson output
+    is_stream = (request.headers.get("Accept") == "application/x-ndjson") or (request.query.get("stream") == "true")
+
     ws_dir = _get_workspace_dir(workspace)
 
-    # Sanitize environment variables passed to the subprocess
+    # Subprocess environment routes all HTTP/HTTPS through the security proxy
+    proxy_url = f"http://127.0.0.1:{security_proxy.port}"
     env = {
         "PATH": os.getenv("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "HOME": str(ws_dir),
@@ -108,13 +501,37 @@ async def handle_execute(request: web.Request) -> web.Response:
         "LC_ALL": "C.UTF-8",
         "USER": "sandboxuser",
         "WORKSPACE": str(ws_dir),
+        "HTTP_PROXY": proxy_url,
+        "HTTPS_PROXY": proxy_url,
+        "ALL_PROXY": proxy_url,
+        "http_proxy": proxy_url,
+        "https_proxy": proxy_url,
+        "all_proxy": proxy_url,
+        "NO_PROXY": "localhost,127.0.0.1",
+        "no_proxy": "localhost,127.0.0.1",
     }
 
-    logger.info(f"Executing in '{workspace}' (timeout={timeout}s): {command[:80]}")
+    logger.info(f"Executing in '{workspace}' (timeout={timeout}s, stream={is_stream}): {command[:80]}")
     start_time = time.monotonic()
 
-    # Launch subprocess with its own process group (start_new_session=True)
-    # so we can kill all child threads/processes cleanly on timeout.
+    stream_resp: Optional[web.StreamResponse] = None
+    if is_stream:
+        stream_resp = web.StreamResponse(
+            status=200,
+            reason="OK",
+            headers={"Content-Type": "application/x-ndjson", "Cache-Control": "no-cache"},
+        )
+        await stream_resp.prepare(request)
+
+        async def _stream_auth_listener(event: dict[str, Any]) -> None:
+            if stream_resp is not None:
+                try:
+                    await stream_resp.write(json.dumps(event).encode("utf-8") + b"\n")
+                except Exception as err:
+                    logger.debug(f"Failed to stream auth event: {err}")
+
+        security_proxy.auth_listeners.add(_stream_auth_listener)
+
     try:
         process = await asyncio.create_subprocess_shell(
             command,
@@ -132,28 +549,39 @@ async def handle_execute(request: web.Request) -> web.Response:
             )
         except asyncio.TimeoutError:
             try:
-                # Terminate the whole process group
                 os.killpg(process.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 pass
             duration = time.monotonic() - start_time
-            return web.json_response({
+            timeout_data = {
                 "exit_code": -1,
                 "stdout": "",
                 "stderr": f"Execution timed out after {timeout:.1f} seconds.",
                 "duration": round(duration, 3),
                 "timed_out": True,
-            })
+            }
+            if is_stream and stream_resp is not None:
+                await stream_resp.write(json.dumps({"type": "result", **timeout_data}).encode("utf-8") + b"\n")
+                return stream_resp
+            return web.json_response(timeout_data)
 
     except Exception as exc:
         logger.error(f"Failed to spawn process: {exc}")
-        return web.json_response({
+        err_data = {
             "exit_code": -1,
             "stdout": "",
             "stderr": f"Failed to execute command: {exc}",
             "duration": round(time.monotonic() - start_time, 3),
             "timed_out": False,
-        })
+        }
+        if is_stream and stream_resp is not None:
+            await stream_resp.write(json.dumps({"type": "result", **err_data}).encode("utf-8") + b"\n")
+            return stream_resp
+        return web.json_response(err_data)
+
+    finally:
+        if is_stream:
+            security_proxy.auth_listeners.discard(_stream_auth_listener)
 
     duration = time.monotonic() - start_time
     stdout_text = stdout_bytes.decode("utf-8", errors="replace")
@@ -167,14 +595,20 @@ async def handle_execute(request: web.Request) -> web.Response:
         stderr_text = stderr_text[:MAX_OUTPUT_BYTES] + f"\n... [Output truncated at {MAX_OUTPUT_BYTES} chars]"
         truncated = True
 
-    return web.json_response({
+    result_data = {
         "exit_code": process.returncode,
         "stdout": stdout_text,
         "stderr": stderr_text,
         "duration": round(duration, 3),
         "truncated": truncated,
         "timed_out": False,
-    })
+    }
+
+    if is_stream and stream_resp is not None:
+        await stream_resp.write(json.dumps({"type": "result", **result_data}).encode("utf-8") + b"\n")
+        return stream_resp
+
+    return web.json_response(result_data)
 
 
 async def handle_read_file(request: web.Request) -> web.Response:
@@ -301,7 +735,6 @@ async def handle_list_files(request: web.Request) -> web.Response:
     try:
         iterator = target.rglob("*") if recursive else target.iterdir()
         for item in iterator:
-            # Skip hidden files like .git unless specifically targeted
             if item.name.startswith(".") and not rel_dir.startswith("."):
                 continue
             stat = item.stat()
@@ -405,8 +838,19 @@ async def handle_archive_workspace(request: web.Request) -> web.Response:
     )
 
 
+async def _on_startup_proxy(app: web.Application) -> None:
+    await security_proxy.start()
+
+
+async def _on_cleanup_proxy(app: web.Application) -> None:
+    await security_proxy.stop()
+
+
 def create_app() -> web.Application:
     app = web.Application()
+    app.on_startup.append(_on_startup_proxy)
+    app.on_cleanup.append(_on_cleanup_proxy)
+
     app.router.add_get("/health", handle_health)
     app.router.add_post("/execute", handle_execute)
     app.router.add_post("/files/read", handle_read_file)
@@ -416,6 +860,12 @@ def create_app() -> web.Application:
     app.router.add_get("/workspaces", handle_list_workspaces)
     app.router.add_post("/workspaces/create", handle_create_workspace)
     app.router.add_post("/workspaces/archive", handle_archive_workspace)
+
+    # Network authorization & proxy management
+    app.router.add_post("/network/resolve", handle_network_resolve)
+    app.router.add_post("/network/authorize", handle_network_authorize)
+    app.router.add_post("/network/reset", handle_network_reset)
+    app.router.add_get("/network/status", handle_network_status)
     return app
 
 

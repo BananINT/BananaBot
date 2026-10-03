@@ -1,0 +1,325 @@
+"""
+tests/test_authorization.py — Tests for the expandable real-time authorization system,
+network security policies, reaction permissions, and sandbox in-flight interception.
+"""
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock, MagicMock, patch
+import pytest
+
+import os
+os.environ.setdefault("DISCORD_TOKEN", "mock_token")
+os.environ.setdefault("ADMIN_USER_ID", "99999")
+
+from bananabot.authorization import (
+    AuthorizableAction,
+    AuthorizationManager,
+    AuthorizationPolicy,
+    SandboxNetworkPolicy,
+    authorization_manager,
+)
+
+
+def test_sandbox_network_policy_common_vs_uncommon() -> None:
+    policy = SandboxNetworkPolicy()
+
+    # Common hosts allowed automatically
+    assert policy.is_automatically_allowed("github.com", {}) is True
+    assert policy.is_automatically_allowed("api.github.com", {}) is True
+    assert policy.is_automatically_allowed("raw.githubusercontent.com", {}) is True
+    assert policy.is_automatically_allowed("https://pypi.org/simple", {}) is True
+    assert policy.is_automatically_allowed("files.pythonhosted.org", {}) is True
+    assert policy.is_automatically_allowed("registry.npmjs.org", {}) is True
+    assert policy.is_automatically_allowed("deb.debian.org", {}) is True
+    assert policy.is_automatically_allowed("127.0.0.1", {}) is True
+    assert policy.is_automatically_allowed("1.1.1.1", {}) is True
+
+    # Uncommon hosts require authorization
+    assert policy.is_automatically_allowed("example.com", {}) is False
+    assert policy.is_automatically_allowed("https://api.weatherapi.com/v1", {}) is False
+    assert policy.is_automatically_allowed("httpbin.org", {}) is False
+    assert policy.is_automatically_allowed("185.199.110.153", {}) is False
+
+
+def test_sandbox_network_policy_request_scoped_expiration() -> None:
+    policy = SandboxNetworkPolicy()
+    uncommon = "api.custom-service.org"
+
+    # Initially unauthorized
+    assert policy.is_automatically_allowed(uncommon, {}) is False
+
+    # Authorized during request
+    policy.on_authorized(uncommon, {})
+    assert policy.is_automatically_allowed(uncommon, {}) is True
+
+    # When request completes, authorizations expire
+    policy.clear_request_authorizations()
+    assert policy.is_automatically_allowed(uncommon, {}) is False
+
+
+@pytest.mark.asyncio
+async def test_authorization_manager_initiator_approval() -> None:
+    manager = AuthorizationManager()
+
+    mock_bot = MagicMock()
+    mock_channel = AsyncMock()
+    mock_message = AsyncMock()
+    mock_message.id = 10101
+    mock_channel.send.return_value = mock_message
+    mock_bot.get_channel.return_value = mock_channel
+
+    action = AuthorizableAction(
+        category="sandbox_network",
+        target="example.com",
+        description="Outbound connection to example.com",
+        requester_id=12345,
+        requester_name="Alice",
+        channel_id=777,
+    )
+
+    async def _react_soon() -> None:
+        await asyncio.sleep(0.01)
+        # Initiator reacts ✅
+        handled = await manager.handle_reaction(
+            bot=mock_bot,
+            channel=mock_channel,
+            message_id=10101,
+            user_id=12345,
+            emoji="✅",
+        )
+        assert handled is True
+
+    react_task = asyncio.create_task(_react_soon())
+    approved = await manager.authorize_action(bot=mock_bot, action=action, timeout=5.0)
+    await react_task
+
+    assert approved is True
+    assert manager.is_allowed("sandbox_network", "example.com") is True
+    mock_message.add_reaction.assert_any_await("✅")
+    mock_message.add_reaction.assert_any_await("❌")
+    mock_message.edit.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_authorization_manager_admin_approval() -> None:
+    from bananabot.config import config
+
+    manager = AuthorizationManager()
+
+    mock_bot = MagicMock()
+    mock_channel = AsyncMock()
+    mock_message = AsyncMock()
+    mock_message.id = 20202
+    mock_channel.send.return_value = mock_message
+    mock_bot.get_channel.return_value = mock_channel
+
+    action = AuthorizableAction(
+        category="sandbox_network",
+        target="httpbin.org",
+        description="Outbound connection to httpbin.org",
+        requester_id=12345,
+        requester_name="Alice",
+        channel_id=777,
+    )
+
+    admin_id = config.admin_user_id
+
+    async def _react_soon() -> None:
+        await asyncio.sleep(0.01)
+        # Admin reacts ✅
+        handled = await manager.handle_reaction(
+            bot=mock_bot,
+            channel=mock_channel,
+            message_id=20202,
+            user_id=admin_id,
+            emoji="✅",
+        )
+        assert handled is True
+
+    react_task = asyncio.create_task(_react_soon())
+    approved = await manager.authorize_action(bot=mock_bot, action=action, timeout=5.0)
+    await react_task
+
+    assert approved is True
+    assert manager.is_allowed("sandbox_network", "httpbin.org") is True
+
+
+@pytest.mark.asyncio
+async def test_authorization_manager_bystander_rejected() -> None:
+    manager = AuthorizationManager()
+
+    mock_bot = MagicMock()
+    mock_channel = AsyncMock()
+    mock_message = AsyncMock()
+    mock_message.id = 30303
+    mock_channel.send.return_value = mock_message
+    mock_bot.get_channel.return_value = mock_channel
+
+    action = AuthorizableAction(
+        category="sandbox_network",
+        target="untrusted-domain.com",
+        description="Outbound connection",
+        requester_id=12345,
+        requester_name="Alice",
+        channel_id=777,
+    )
+
+    async def _react_sequence() -> None:
+        await asyncio.sleep(0.01)
+        # Bystander (user 44444, neither initiator nor admin) tries to approve
+        bystander_handled = await manager.handle_reaction(
+            bot=mock_bot,
+            channel=mock_channel,
+            message_id=30303,
+            user_id=44444,
+            emoji="✅",
+        )
+        assert bystander_handled is False  # Rejected/ignored!
+
+        # Then initiator reacts ❌ to deny
+        deny_handled = await manager.handle_reaction(
+            bot=mock_bot,
+            channel=mock_channel,
+            message_id=30303,
+            user_id=12345,
+            emoji="❌",
+        )
+        assert deny_handled is True
+
+    react_task = asyncio.create_task(_react_sequence())
+    approved = await manager.authorize_action(bot=mock_bot, action=action, timeout=5.0)
+    await react_task
+
+    assert approved is False
+    assert manager.is_allowed("sandbox_network", "untrusted-domain.com") is False
+
+
+@pytest.mark.asyncio
+async def test_authorization_manager_timeout() -> None:
+    manager = AuthorizationManager()
+
+    mock_bot = MagicMock()
+    mock_channel = AsyncMock()
+    mock_message = AsyncMock()
+    mock_message.id = 40404
+    mock_channel.send.return_value = mock_message
+    mock_bot.get_channel.return_value = mock_channel
+
+    action = AuthorizableAction(
+        category="sandbox_network",
+        target="slow-approval.com",
+        description="Outbound connection",
+        requester_id=12345,
+        requester_name="Alice",
+        channel_id=777,
+    )
+
+    approved = await manager.authorize_action(bot=mock_bot, action=action, timeout=0.05)
+    assert approved is False
+    assert manager.is_allowed("sandbox_network", "slow-approval.com") is False
+    mock_message.edit.assert_awaited()
+
+
+def test_expandability_custom_policy() -> None:
+    manager = AuthorizationManager()
+
+    class CustomFilePolicy(AuthorizationPolicy):
+        @property
+        def category(self) -> str:
+            return "file_mutation"
+
+        def is_automatically_allowed(self, target: str, details: dict) -> bool:
+            return not target.startswith("/etc/")
+
+        def on_authorized(self, target: str, details: dict) -> None:
+            pass
+
+        def clear_request_authorizations(self) -> None:
+            pass
+
+    manager.register_policy(CustomFilePolicy())
+
+    # Safe target allowed without prompt
+    assert manager.is_allowed("file_mutation", "data/test.txt") is True
+
+    # Sensitive target requires authorization
+    assert manager.is_allowed("file_mutation", "/etc/passwd") is False
+
+
+def test_security_proxy_logic_unit() -> None:
+    from pathlib import Path
+    import importlib.util
+
+    _server_path = Path(__file__).parent.parent / "docker" / "sandbox" / "server.py"
+    _spec = importlib.util.spec_from_file_location("sandbox_server", _server_path)
+    server_module = importlib.util.module_from_spec(_spec)
+    _spec.loader.exec_module(server_module)
+
+    proxy = server_module.NetworkSecurityProxy(port=9999)
+
+    # Common hosts allowed
+    assert proxy.is_host_allowed("github.com") is True
+    assert proxy.is_host_allowed("pypi.org") is True
+
+    # Uncommon host blocked by default
+    assert proxy.is_host_allowed("example.com") is False
+
+    # Authorizing host
+    proxy.authorize_host("example.com")
+    assert proxy.is_host_allowed("example.com") is True
+
+    # Reset clears authorization
+    proxy.reset_session()
+    assert proxy.is_host_allowed("example.com") is False
+
+
+@pytest.mark.asyncio
+async def test_sandbox_client_streaming_execute_with_auth_request() -> None:
+    from bananabot.sandbox_client import SandboxClient
+
+    client = SandboxClient(base_url="http://mock:8000")
+
+    # Simulate ndjson response with auth_request followed by result
+    def mock_post(url, json=None, headers=None):
+        mock_resp = AsyncMock()
+        mock_resp.status = 200
+        mock_resp.headers = {"Content-Type": "application/x-ndjson"}
+
+        lines = [
+            b'{"type": "auth_request", "auth_id": "auth123", "host": "example.com"}\n',
+            b'{"type": "result", "exit_code": 0, "stdout": "Success with example.com", "stderr": ""}\n',
+        ]
+        line_iter = iter(lines)
+
+        async def readline():
+            try:
+                return next(line_iter)
+            except StopIteration:
+                return b""
+
+        mock_resp.content.readline = AsyncMock(side_effect=readline)
+
+        ctx_manager = AsyncMock()
+        ctx_manager.__aenter__.return_value = mock_resp
+        return ctx_manager
+
+    auth_called = []
+
+    async def mock_on_auth(auth_id: str, host: str) -> bool:
+        auth_called.append((auth_id, host))
+        return True
+
+    with patch("aiohttp.ClientSession.post", side_effect=mock_post):
+        with patch.object(client, "resolve_auth", new_callable=AsyncMock) as mock_resolve:
+            mock_resolve.return_value = {"status": "ok"}
+            result = await client.execute(
+                command="python3 fetch.py",
+                workspace="default",
+                on_auth_request=mock_on_auth,
+            )
+
+            assert auth_called == [("auth123", "example.com")]
+            mock_resolve.assert_awaited_once_with("auth123", True)
+            assert result.get("exit_code") == 0
+            assert result.get("stdout") == "Success with example.com"

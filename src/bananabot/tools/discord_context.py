@@ -25,13 +25,15 @@ import discord
 class DiscordContext(NamedTuple):
     bot: Optional[discord.Client]
     channel: Optional[discord.abc.Messageable]
+    requester_id: int = 0
+    requester_name: str = ""
 
     @property
     def guild(self) -> Optional[discord.Guild]:
         return getattr(self.channel, "guild", None)
 
 
-_NONE = DiscordContext(None, None)
+_NONE = DiscordContext(None, None, 0, "")
 _CONTEXT: ContextVar[DiscordContext] = ContextVar(
     "bananabot_discord_context", default=_NONE
 )
@@ -39,9 +41,12 @@ _CONTEXT: ContextVar[DiscordContext] = ContextVar(
 
 @contextmanager
 def bind(
-    bot: Optional[discord.Client], channel: Optional[discord.abc.Messageable]
+    bot: Optional[discord.Client],
+    channel: Optional[discord.abc.Messageable],
+    requester_id: int = 0,
+    requester_name: str = "",
 ) -> Iterator[None]:
-    token = _CONTEXT.set(DiscordContext(bot, channel))
+    token = _CONTEXT.set(DiscordContext(bot, channel, requester_id, requester_name))
     try:
         yield
     finally:

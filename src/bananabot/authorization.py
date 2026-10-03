@@ -1,0 +1,347 @@
+"""
+authorization.py — Expandable real-time authorization engine for BananaBot.
+
+Allows sensitive operations (e.g. sandbox network access to uncommon hosts,
+dangerous bash commands, file mutations) to pause execution, request
+authorization in Discord via reaction emojis (✅ / ❌), and resume once
+authorized by either the bot admin or the AI request initiator.
+
+The authorization scope is request-scoped by default: authorizations granted
+during an AI response remain active only until that response completes.
+"""
+from __future__ import annotations
+
+import asyncio
+import fnmatch
+import time
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import Any, Optional
+from urllib.parse import urlparse
+
+import discord
+
+from bananabot.log import get_logger
+from bananabot.permissions import is_admin
+
+log = get_logger(__name__)
+
+APPROVE_EMOJI = "✅"
+DENY_EMOJI = "❌"
+
+
+@dataclass
+class AuthorizableAction:
+    category: str  # e.g. "sandbox_network", "command", "file"
+    target: str  # e.g. "example.com", "rm -rf ..."
+    description: str
+    requester_id: int
+    requester_name: str
+    channel_id: int
+    details: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class PendingAuthorization:
+    action: AuthorizableAction
+    message_id: int
+    future: asyncio.Future[bool]
+    created_at: float = field(default_factory=time.monotonic)
+    message: Optional[discord.Message] = None
+
+
+class AuthorizationPolicy(ABC):
+    @property
+    @abstractmethod
+    def category(self) -> str:
+        """Category string identifier (e.g. 'sandbox_network')."""
+        pass
+
+    @abstractmethod
+    def is_automatically_allowed(self, target: str, details: dict[str, Any]) -> bool:
+        """Return True if target is pre-approved or safe without asking."""
+        pass
+
+    @abstractmethod
+    def on_authorized(self, target: str, details: dict[str, Any]) -> None:
+        """Hook invoked when authorization is granted for this response."""
+        pass
+
+    @abstractmethod
+    def clear_request_authorizations(self) -> None:
+        """Reset request-scoped authorizations at the end of a response."""
+        pass
+
+
+class SandboxNetworkPolicy(AuthorizationPolicy):
+    """Policy for sandbox outbound network requests.
+
+    Common developer hosts (GitHub, PyPI, NPM, distro repositories, CDNs, DNS)
+    are permitted automatically. All other hosts require real-time authorization.
+    Authorizations persist only for the duration of the active response execution.
+    """
+
+    DEFAULT_COMMON_HOSTS = {
+        # GitHub & Git repos
+        "github.com",
+        "*.github.com",
+        "raw.githubusercontent.com",
+        "*.githubusercontent.com",
+        "gist.github.com",
+        "gist.githubusercontent.com",
+        "gitlab.com",
+        "*.gitlab.com",
+        # PyPI / Python
+        "pypi.org",
+        "*.pypi.org",
+        "pythonhosted.org",
+        "*.pythonhosted.org",
+        "files.pythonhosted.org",
+        "pypi.python.org",
+        # NPM / Node / JavaScript
+        "npmjs.org",
+        "*.npmjs.org",
+        "npmjs.com",
+        "*.npmjs.com",
+        "registry.npmjs.org",
+        "registry.yarnpkg.com",
+        "yarnpkg.com",
+        # Linux distros (apt-get packages)
+        "deb.debian.org",
+        "*.debian.org",
+        "security.debian.org",
+        "archive.ubuntu.com",
+        "security.ubuntu.com",
+        # Common web asset CDNs
+        "cdnjs.cloudflare.com",
+        "cdn.jsdelivr.net",
+        "unpkg.com",
+        # Rust / Cargo / Go
+        "crates.io",
+        "*.crates.io",
+        "proxy.golang.org",
+        "sum.golang.org",
+        # DNS servers & localhost
+        "127.0.0.11",
+        "1.1.1.1",
+        "1.0.0.1",
+        "8.8.8.8",
+        "8.8.4.4",
+        "9.9.9.9",
+        "localhost",
+        "127.0.0.1",
+    }
+
+    def __init__(self, extra_common_hosts: list[str] | None = None) -> None:
+        self.common_hosts: set[str] = set(self.DEFAULT_COMMON_HOSTS)
+        if extra_common_hosts:
+            self.common_hosts.update(extra_common_hosts)
+        # Request-scoped authorized hosts
+        self.request_authorized_hosts: set[str] = set()
+
+    @property
+    def category(self) -> str:
+        return "sandbox_network"
+
+    def normalize_host(self, host_or_url: str) -> str:
+        cleaned = host_or_url.strip().lower()
+        if "://" in cleaned:
+            parsed = urlparse(cleaned)
+            cleaned = parsed.netloc or parsed.path
+        if ":" in cleaned:
+            cleaned = cleaned.split(":")[0]
+        return cleaned.strip("/.")
+
+    def is_automatically_allowed(self, target: str, details: dict[str, Any]) -> bool:
+        host = self.normalize_host(target)
+        if not host:
+            return True
+
+        if host in self.request_authorized_hosts:
+            return True
+
+        for pattern in self.common_hosts:
+            if pattern == host or fnmatch.fnmatch(host, pattern):
+                return True
+
+        return False
+
+    def on_authorized(self, target: str, details: dict[str, Any]) -> None:
+        host = self.normalize_host(target)
+        if host:
+            self.request_authorized_hosts.add(host)
+            log.info(f"Sandbox network host authorized for current response: '{host}'")
+
+    def clear_request_authorizations(self) -> None:
+        if self.request_authorized_hosts:
+            log.debug(f"Clearing request-scoped authorized hosts: {self.request_authorized_hosts}")
+            self.request_authorized_hosts.clear()
+
+
+class AuthorizationManager:
+    """Central singleton managing expandable authorization requests."""
+
+    def __init__(self) -> None:
+        self._policies: dict[str, AuthorizationPolicy] = {}
+        self._pending: dict[int, PendingAuthorization] = {}  # message_id -> PendingAuthorization
+
+        # Register default policies
+        self.register_policy(SandboxNetworkPolicy())
+
+    def register_policy(self, policy: AuthorizationPolicy) -> None:
+        self._policies[policy.category] = policy
+
+    def get_policy(self, category: str) -> Optional[AuthorizationPolicy]:
+        return self._policies.get(category)
+
+    def is_allowed(self, category: str, target: str, details: dict[str, Any] | None = None) -> bool:
+        policy = self._policies.get(category)
+        if policy is None:
+            return False
+        return policy.is_automatically_allowed(target, details or {})
+
+    def get_authorized_hosts(self) -> list[str]:
+        policy = self._policies.get("sandbox_network")
+        if isinstance(policy, SandboxNetworkPolicy):
+            return sorted(list(policy.request_authorized_hosts))
+        return []
+
+    def clear_request_authorizations(self) -> None:
+        for policy in self._policies.values():
+            policy.clear_request_authorizations()
+
+    def has_pending_request(self, message_id: int) -> bool:
+        return message_id in self._pending
+
+    async def authorize_action(
+        self,
+        bot: discord.Client,
+        action: AuthorizableAction,
+        timeout: float = 60.0,
+    ) -> bool:
+        """Request real-time authorization in Discord."""
+        # 1. Check if policy permits automatically
+        policy = self._policies.get(action.category)
+        if policy and policy.is_automatically_allowed(action.target, action.details):
+            return True
+
+        channel = bot.get_channel(action.channel_id)
+        if channel is None:
+            try:
+                channel = await bot.fetch_channel(action.channel_id)
+            except Exception as exc:
+                log.warning(f"Could not fetch channel {action.channel_id} for authorization: {exc}")
+                return False
+
+        from bananabot.generation import active_ops
+
+        op = active_ops.get(action.channel_id)
+        prev_pause_status = op.pause_status if op else None
+        if op:
+            op.pause_status = f"⏳ Waiting for authorization to contact {action.target}…"
+
+        prompt_text = (
+            f"🛡️ **Security Authorization Required**\n"
+            f"A program in the sandbox is attempting to contact an uncommon host:\n"
+            f"• **Host**: `{action.target}`\n"
+            f"• **Action**: {action.description}\n"
+            f"• **Requested for**: <@{action.requester_id}>\n\n"
+            f"React with {APPROVE_EMOJI} to **Authorize & Allow** or {DENY_EMOJI} to **Deny & Block**.\n"
+            f"-# *Authorized by AI request initiator (<@{action.requester_id}>) or Bot Admin.*"
+        )
+
+        try:
+            msg = await channel.send(prompt_text)
+            await msg.add_reaction(APPROVE_EMOJI)
+            await msg.add_reaction(DENY_EMOJI)
+        except Exception as exc:
+            log.error(f"Failed to send authorization message: {exc}")
+            if op:
+                op.pause_status = prev_pause_status
+            return False
+
+        loop = asyncio.get_running_loop()
+        future: asyncio.Future[bool] = loop.create_future()
+        pending = PendingAuthorization(action=action, message_id=msg.id, future=future, message=msg)
+        self._pending[msg.id] = pending
+
+        try:
+            approved = await asyncio.wait_for(future, timeout=timeout)
+            if approved and policy:
+                policy.on_authorized(action.target, action.details)
+            return approved
+        except asyncio.TimeoutError:
+            log.info(f"Authorization for '{action.target}' timed out after {timeout}s.")
+            try:
+                await msg.edit(
+                    content=(
+                        f"⏰ **Security Authorization Timed Out**\n"
+                        f"Access to `{action.target}` was not authorized within {timeout:.0f}s."
+                    )
+                )
+                await msg.clear_reactions()
+            except Exception:
+                pass
+            return False
+        finally:
+            self._pending.pop(msg.id, None)
+            if op:
+                op.pause_status = prev_pause_status
+
+    async def handle_reaction(
+        self,
+        bot: discord.Client,
+        channel: discord.abc.Messageable,
+        message_id: int,
+        user_id: int,
+        emoji: str,
+    ) -> bool:
+        """Handle reaction on an authorization message."""
+        pending = self._pending.get(message_id)
+        if pending is None or pending.future.done():
+            return False
+
+        # Permissions check: only AI request initiator OR bot admin
+        if user_id != pending.action.requester_id and not is_admin(user_id):
+            if pending.message:
+                try:
+                    user = bot.get_user(user_id) or discord.Object(user_id)
+                    await pending.message.remove_reaction(emoji, user)
+                except Exception:
+                    pass
+            return False
+
+        if emoji == APPROVE_EMOJI:
+            pending.future.set_result(True)
+            if pending.message:
+                try:
+                    await pending.message.edit(
+                        content=(
+                            f"✅ **Security Authorization Granted**\n"
+                            f"Host `{pending.action.target}` authorized by <@{user_id}> for this response."
+                        )
+                    )
+                    await pending.message.clear_reactions()
+                except Exception:
+                    pass
+            return True
+
+        if emoji == DENY_EMOJI:
+            pending.future.set_result(False)
+            if pending.message:
+                try:
+                    await pending.message.edit(
+                        content=(
+                            f"🚫 **Security Authorization Denied**\n"
+                            f"Host `{pending.action.target}` denied by <@{user_id}>."
+                        )
+                    )
+                    await pending.message.clear_reactions()
+                except Exception:
+                    pass
+            return True
+
+        return False
+
+
+authorization_manager = AuthorizationManager()

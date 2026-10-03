@@ -65,11 +65,29 @@ class ReactionsCog(commands.Cog):
         is_token_continue = emoji in (CONTINUE_TOKEN, "▶")
         is_quota_retry = emoji == RETRY_QUOTA
 
-        if emoji not in (BANANA, NOTEPAD, DELETE) and not is_token_continue and not is_quota_retry:
-            return
-
         # Ignore bot reactions
         if payload.user_id == self.bot.user.id:
+            return
+
+        from bananabot.authorization import authorization_manager
+
+        if authorization_manager.has_pending_request(payload.message_id):
+            channel = self.bot.get_channel(payload.channel_id)
+            if channel is None:
+                try:
+                    channel = await self.bot.fetch_channel(payload.channel_id)
+                except Exception:
+                    return
+            await authorization_manager.handle_reaction(
+                bot=self.bot,
+                channel=channel,
+                message_id=payload.message_id,
+                user_id=payload.user_id,
+                emoji=emoji,
+            )
+            return
+
+        if emoji not in (BANANA, NOTEPAD, DELETE) and not is_token_continue and not is_quota_retry:
             return
 
         channel = self.bot.get_channel(payload.channel_id)

@@ -58,13 +58,41 @@ async def sandbox_run_bash(
     Execute a bash command safely inside an isolated persistent workspace.
     The sandbox has Python, Node.js, bash, git, curl, and build tools installed.
     Data in the workspace persists across restarts. Private LAN access is blocked.
+    Outbound connections to uncommon hosts require real-time Discord authorization.
 
     Args:
         command: The shell command to run (e.g. 'python3 main.py', 'pip install requests', 'git status').
         workspace: Workspace folder name (e.g. 'default', 'my-project', 'scraper'). Defaults to 'default'.
         timeout: Maximum seconds to allow the command to run (default 30, max 120).
     """
-    res = await sandbox_client.execute(command=command, workspace=workspace, timeout=timeout)
+    from bananabot.authorization import AuthorizableAction, authorization_manager
+    from bananabot.tools.discord_context import current as current_discord_context
+
+    async def _on_auth_request(auth_id: str, host: str) -> bool:
+        ctx = current_discord_context()
+        if not ctx.bot or not ctx.channel:
+            log.warning(f"No Discord context available to authorize network host '{host}'.")
+            return False
+
+        action = AuthorizableAction(
+            category="sandbox_network",
+            target=host,
+            description=f"Outbound network connection to `{host}`",
+            requester_id=ctx.requester_id,
+            requester_name=ctx.requester_name,
+            channel_id=ctx.channel.id,
+            details={"workspace": workspace, "command": command, "auth_id": auth_id},
+        )
+        return await authorization_manager.authorize_action(bot=ctx.bot, action=action)
+
+    allowed_hosts = authorization_manager.get_authorized_hosts()
+    res = await sandbox_client.execute(
+        command=command,
+        workspace=workspace,
+        timeout=timeout,
+        allowed_hosts=allowed_hosts,
+        on_auth_request=_on_auth_request,
+    )
     exit_code = res.get("exit_code", -1)
     stdout = res.get("stdout", "").strip()
     stderr = res.get("stderr", "").strip()
@@ -86,8 +114,8 @@ async def sandbox_run_bash(
     return "\n\n".join(output_parts)
 
 
-# Allocate generous tool timeout in tool_runner.py for shell executions
-setattr(sandbox_run_bash, "__tool_timeout__", 65.0)
+# Allocate generous tool timeout in tool_runner.py for shell executions and Discord reaction authorization
+setattr(sandbox_run_bash, "__tool_timeout__", 150.0)
 
 
 async def sandbox_read_file(
