@@ -582,7 +582,7 @@ def test_an_empty_blob_is_a_pair_with_nothing_in_it():
     assert Blob("FILE", "notes.pdf").render() == "<FILE notes.pdf></FILE>"
     assert Blob("IMAGE", "shot.png").render() == "<IMAGE shot.png></IMAGE>"
     assert Blob("CODE", "python", "print(1)").render() == (
-        "<CODE python>\nprint(1)\n</CODE>"
+        "```python\nprint(1)\n```"
     )
 
 
@@ -721,9 +721,9 @@ async def test_our_own_snippet_comes_back_as_code():
     finally:
         attachments_module.attachment_blobs = real
 
-    # Ours is read back and re-tagged as code, in the language it was written
+    # Ours is read back and rendered as a fenced code block, in the language it was written
     # in; someone else's PDF is still named and unread.
-    assert "<CODE python>\nimport re\n</CODE>" in window
+    assert "```python\nimport re\n```" in window
     assert "<FILE report.pdf></FILE>" in window
     assert fetched == ["snippet-1.py"]
 

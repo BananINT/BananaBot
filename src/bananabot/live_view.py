@@ -358,6 +358,18 @@ class LiveView:
                         await self._absorb(line)
                         work = work[nl + 1:]
                         continue
+                elif self._closer.startswith("</"):
+                    tag_name = self._closer[2:-1]
+                    m_close = re.search(rf"</{tag_name}>", work, re.IGNORECASE)
+                    if not m_close:
+                        await self._absorb(work)
+                        break
+                    idx = m_close.start()
+                    closer_len = m_close.end() - m_close.start()
+                    await self._absorb(work[:idx])
+                    work = work[idx + closer_len:]
+                    await self._close_fence()
+                    continue
                 else:
                     idx = work.find(self._closer)
                     closer_len = len(self._closer)
@@ -372,6 +384,9 @@ class LiveView:
 
             fence = work.find("```")
             math = work.find("$$")
+            code_tag_match = re.search(
+                r"<(?:CODE|code)(?:\s+([a-zA-Z0-9_+-]+))?\s*>", work
+            )
             from bananabot.render_state import is_table_rendering_enabled
 
             # Check for table start in self._tail + work
@@ -390,6 +405,8 @@ class LiveView:
                 candidates.append((fence, "fence"))
             if math != -1:
                 candidates.append((math, "math"))
+            if code_tag_match is not None:
+                candidates.append((code_tag_match.start(), "code_tag"))
 
             if table_match is not None:
                 table_start_in_combined = table_match.start(1)
@@ -418,7 +435,17 @@ class LiveView:
             candidates.sort(key=lambda c: c[0])
             first_pos, first_kind = candidates[0]
 
-            if first_kind == "math":
+            if first_kind == "code_tag":
+                assert code_tag_match is not None
+                await self._absorb(work[:code_tag_match.start()])
+                lang = code_tag_match.group(1) or ""
+                work = work[code_tag_match.end():]
+                if work.startswith("\r\n"):
+                    work = work[2:]
+                elif work.startswith("\n"):
+                    work = work[1:]
+                self._open_fence(closer="</CODE>", lang=lang)
+            elif first_kind == "math":
                 await self._absorb(work[:first_pos])
                 work = work[first_pos + 2:]
                 self._open_fence(closer="$$", lang=MATH)
@@ -473,10 +500,14 @@ class LiveView:
         self._commit_tail()
         self._in_code = True
         self._closer = closer
-        # `$$` carries no language line of its own, so one is written for it:
-        # everything downstream reads the tag off the body's first line
+        # `$$` carries no language line of its own, so one is written for it.
+        # Tag closers like `</CODE>` also write their language line immediately.
+        # Everything downstream reads the tag off the body's first line
         # (_code_parts) and needs no idea which delimiter it came from.
-        self._code_body = f"{lang}\n" if lang else ""
+        if closer.startswith("</"):
+            self._code_body = f"{lang}\n"
+        else:
+            self._code_body = f"{lang}\n" if lang else ""
         self._squeezed = False
         self._code_file = None
         self._code_filename = ""
@@ -610,6 +641,7 @@ class LiveView:
                 page.text += block
 
         self._in_code = False
+        self._closer = "```"
         self._code_body = ""
         self._squeezed = False
         self._code_file = None

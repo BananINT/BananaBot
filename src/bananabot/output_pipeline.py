@@ -334,22 +334,80 @@ class OutputPipeline:
         return text
 
 
-class HarnessTagStripper:
-    """Strips accidental raw harness tags (<FILE ...>, <CODE ...>, <IMAGE ...>) from generated replies."""
-    name: str = "harness_tag_stripper"
+class CodeTagTransformer:
+    """Converts accidental <CODE ...>...</CODE> tags into standard markdown code fences."""
+    name: str = "code_tag_transformer"
 
+    _CODE_PATTERN = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
     _TAG_PATTERN = re.compile(
-        r"<(FILE|CODE|IMAGE)\s+[^>]*>(?:</\1>)?|<(FILE|CODE|IMAGE)\s+[^>]*/>",
+        r"<(?:CODE|code)(?:\s+([a-zA-Z0-9_+-]+))?\s*>([\s\S]*?)</(?:CODE|code)>",
         re.IGNORECASE,
     )
 
     def transform(self, text: str) -> str:
-        return self._TAG_PATTERN.sub("", text)
+        if "CODE" not in text.upper():
+            return text
+
+        # 1. Mask existing code fences and inline backticks
+        placeholders: list[str] = []
+
+        def stash(m: re.Match) -> str:
+            idx = len(placeholders)
+            placeholders.append(m.group(0))
+            return f"\x00PROTECTED_CODE_{idx}\x00"
+
+        s = self._CODE_PATTERN.sub(stash, text)
+
+        # 2. Transform <CODE lang>...</CODE>
+        def replacer(m: re.Match) -> str:
+            lang = (m.group(1) or "").strip()
+            content = m.group(2)
+            if not content.strip():
+                return ""
+            body = content.strip("\r\n")
+            return f"```{lang}\n{body}\n```"
+
+        s = self._TAG_PATTERN.sub(replacer, s)
+
+        # 3. Restore placeholders
+        for i, original in enumerate(placeholders):
+            s = s.replace(f"\x00PROTECTED_CODE_{i}\x00", original)
+
+        return s
+
+
+class HarnessTagStripper:
+    """Strips accidental raw harness tags (<FILE ...>, <CODE ...>, <IMAGE ...>) from generated replies."""
+    name: str = "harness_tag_stripper"
+
+    _CODE_PATTERN = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
+    _TAG_PATTERN = re.compile(
+        r"<(FILE|CODE|IMAGE)\s*[^>]*>(?:</\1>)?|<(FILE|CODE|IMAGE)\s*[^>]*/>|</(FILE|CODE|IMAGE)>",
+        re.IGNORECASE,
+    )
+
+    def transform(self, text: str) -> str:
+        # Mask code fences and inline backticks so examples aren't stripped
+        placeholders: list[str] = []
+
+        def stash(m: re.Match) -> str:
+            idx = len(placeholders)
+            placeholders.append(m.group(0))
+            return f"\x00PROTECTED_HTS_{idx}\x00"
+
+        s = self._CODE_PATTERN.sub(stash, text)
+        s = self._TAG_PATTERN.sub("", s)
+
+        for i, original in enumerate(placeholders):
+            s = s.replace(f"\x00PROTECTED_HTS_{i}\x00", original)
+
+        return s
 
 
 # Default pre-configured pipeline
 default_pipeline = OutputPipeline()
 default_pipeline.register_transformer(InlineMathTransformer())
+default_pipeline.register_transformer(CodeTagTransformer())
 default_pipeline.register_transformer(HarnessTagStripper())
 default_pipeline.register_interceptor(MarkdownTableInterceptor())
 

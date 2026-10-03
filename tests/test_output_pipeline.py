@@ -153,3 +153,50 @@ def test_harness_tag_stripper():
     assert "<IMAGE sample.png/>" not in cleaned
     assert "Le voilà — Cosmic Playground." in cleaned
 
+
+def test_code_tag_transformer_converts_code_tags():
+    from bananabot.output_pipeline import default_pipeline
+
+    text = "Here is the code:\n<CODE python>\ndef foo():\n    return 42\n</CODE>\nDone!"
+    cleaned = default_pipeline.transform_text(text)
+    assert "```python\ndef foo():\n    return 42\n```" in cleaned
+    assert "<CODE" not in cleaned
+    assert "</CODE>" not in cleaned
+
+
+def test_code_tag_transformer_without_language():
+    from bananabot.output_pipeline import default_pipeline
+
+    text = "<CODE>\nx = 1\n</CODE>"
+    cleaned = default_pipeline.transform_text(text)
+    assert "```\nx = 1\n```" in cleaned
+
+
+def test_code_tag_transformer_protects_inline_and_fenced_blocks():
+    from bananabot.output_pipeline import default_pipeline
+
+    text = (
+        "Inline `<CODE>` should stay as-is.\n"
+        "```markdown\n"
+        "Example: <CODE python>print(1)</CODE>\n"
+        "```\n"
+        "Real tag:\n"
+        "<CODE bash>\necho hi\n</CODE>"
+    )
+    cleaned = default_pipeline.transform_text(text)
+    assert "`<CODE>`" in cleaned
+    assert "Example: <CODE python>print(1)</CODE>" in cleaned
+    assert "```bash\necho hi\n```" in cleaned
+
+
+def test_code_tag_stripper_removes_empty_or_stray_tags():
+    from bananabot.output_pipeline import default_pipeline
+
+    text = "Intro\n<CODE></CODE>\n<CODE python></CODE>\n</CODE>\nOutro"
+    cleaned = default_pipeline.transform_text(text)
+    assert "<CODE" not in cleaned
+    assert "</CODE>" not in cleaned
+    assert "Intro" in cleaned
+    assert "Outro" in cleaned
+
+

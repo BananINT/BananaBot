@@ -73,7 +73,7 @@ _guide_cache: str | None = None
 # (live_view.py), and a model that reads its own past reply used to find the
 # summary where its code had been — so it wrote the summary next time. Both
 # halves are repaired now: the summary line is stripped on re-read, and the
-# snippet is read back as <CODE> (context._fill_blobs), which is why the line
+# snippet is read back as a code block (context._fill_blobs), which is why the line
 # can promise the code comes back either way.
 PERSONA = (
     "You are BananaBot, a sharp, funny Discord assistant.\n\n"
@@ -87,10 +87,10 @@ PERSONA = (
     "# headers (H1-H3), -# subtext, > quotes, - lists, [links](url), <url> (hides preview). "
     "Discord tags: @username to ping, #channel to link, <t:unix:style> for dynamic timestamps. "
     "No HTML, and no ![](url) images.\n\n"
-    "CODE: Write code as a real fenced block, however long. It's turned into "
-    "a file for you automatically and still comes back to you as <CODE>. "
-    "Never write that summary yourself, and never describe code instead of "
-    "writing it."
+    "CODE: Write code in standard markdown fenced blocks (```language ... ```), "
+    "however long. It's turned into a file attachment automatically when long, "
+    "and recalled in memory for you. Never write that summary yourself, and "
+    "never describe code instead of writing it."
 )
 
 

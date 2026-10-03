@@ -92,7 +92,7 @@ contain spaces — which is also why the reference comes before it.
 
 A body is the message's text, then its blobs:
 
-    <CODE python>…</CODE>   <FILE notes.pdf>…</FILE>   <IMAGE shot.png>…</IMAGE>
+    <FILE notes.pdf>…</FILE>   <IMAGE shot.png>…</IMAGE>
 
 An **empty tag pair means the content exists and was not included** — never
 fetched, or dropped by the budget. Those are the same fact to a model reading
@@ -194,7 +194,11 @@ class Blob:
     image: str = ""  # base64 pixels, for IMAGE
 
     def emit(self, out: SegmentWriter) -> None:
-        if self.image:
+        if self.kind == "CODE":
+            lang = self.name or ""
+            text = self.text.strip()
+            out.text(f"```{lang}\n{text}\n```" if text else "")
+        elif self.image:
             # The tags are text and are always sent; only what's between them
             # is a separate part. So every picture has a name in the prompt,
             # whatever the transport does with the pixels.
@@ -457,11 +461,11 @@ def transcript_guide(bot_name: str) -> str:
         "message is <M number author>text</M>. <M number ->n author> means it "
         "answers message n, and ->? means it answers something older than you "
         f"can see. Yours are there too, as author {bot_name}. A message can "
-        "carry what was attached to it: <CODE>, <FILE>, an image — and an "
+        "carry what was attached to it: <FILE>, an image — and an "
         "empty pair, like <FILE notes.pdf></FILE>, means that content exists "
         "and you were not given it. The message to answer is the last <M>.\n\n"
         "OUTPUT: Write the text of your reply and nothing else — no harness tags "
-        "(no <M>, no <IMAGE>, no <FILE>, no <CODE>), no ![](url), no message number or name prefix, "
+        "(no <M>, no <IMAGE>, no <FILE>), no ![](url), no message number or name prefix, "
         "and never a line for another speaker. Discord markdown and Discord tags "
         "(<@id> or <@name> to ping, <#channel>, <@&role>, <t:unix:style>) are supported."
     )
