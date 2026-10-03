@@ -169,8 +169,45 @@ def _get_text_size(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFo
     return max(width, 0), max(height, 0)
 
 
+def compute_table_scale(num_cols: int, num_rows: int, max_cell_len: int) -> int:
+    """Determine canvas scale factor (2x for standard, 3x for complex)."""
+    score = num_cols * 3 + num_rows * 2 + (max_cell_len // 20) * 3
+    if score >= 35 or num_cols >= 6 or num_rows >= 12:
+        return 3
+    return 2
+
+
+def _wrap_cell_text(
+    draw: ImageDraw.ImageDraw,
+    text: str,
+    font: ImageFont.ImageFont,
+    max_width: int,
+) -> list[str]:
+    """Wrap cell text into lines so it fits within max_width."""
+    if not text:
+        return [""]
+    # Check if already fits in a single line
+    bbox = draw.textbbox((0, 0), text, font=font)
+    if (bbox[2] - bbox[0]) <= max_width:
+        return [text]
+
+    words = text.split(" ")
+    lines: list[str] = []
+    current = words[0]
+    for word in words[1:]:
+        candidate = f"{current} {word}"
+        bbox = draw.textbbox((0, 0), candidate, font=font)
+        if (bbox[2] - bbox[0]) <= max_width:
+            current = candidate
+        else:
+            lines.append(current)
+            current = word
+    lines.append(current)
+    return lines
+
+
 async def render_table(source: str) -> bytes | None:
-    """Render a Markdown or LaTeX table into PNG image bytes with Discord palette."""
+    """Render a Markdown or LaTeX table into PNG image bytes with Discord palette and adaptive 2x/3x scaling."""
     source = source.strip()
     if not source:
         return None
@@ -183,46 +220,85 @@ async def render_table(source: str) -> bytes | None:
             log.info("Could not parse table structure for rendering.")
             return None
 
-        # Setup styling dimensions
-        font_regular = _load_font(15)
-        font_bold = _load_font(15)
+        num_cols = len(data.headers)
+        if num_cols == 0:
+            return None
 
-        # Temporary image to measure text bounding boxes
+        # Calculate max cell length across headers and data
+        max_cell_len = max(len(h) for h in data.headers)
+        for row in data.rows:
+            for cell in row:
+                max_cell_len = max(max_cell_len, len(cell))
+
+        # Complexity-based scale factor (2x standard high-res, 3x for complex)
+        scale = compute_table_scale(num_cols, len(data.rows), max_cell_len)
+
+        # Scale fonts and dimensions
+        base_font_size = 15
+        scaled_font_size = base_font_size * scale
+        font_regular = _load_font(scaled_font_size)
+        font_bold = _load_font(scaled_font_size)
+
+        # Temporary draw to measure bounding boxes
         temp_img = Image.new("RGB", (1, 1))
         temp_draw = ImageDraw.Draw(temp_img)
 
-        pad_x = 16
-        pad_y = 10
-        min_col_width = 60
+        pad_x = 16 * scale
+        pad_y = 10 * scale
+        border_width = 1 * scale
+        margin = 16 * scale
+        min_col_width = 60 * scale
+        max_col_width = 350 * scale
+        min_table_width = 450 * scale
 
-        num_cols = len(data.headers)
+        # 1. Wrap headers and data cells to determine column widths and row heights
+        wrapped_headers: list[list[str]] = []
+        for h in data.headers:
+            wrapped_headers.append(_wrap_cell_text(temp_draw, h, font_bold, max_col_width))
+
+        wrapped_rows: list[list[list[str]]] = []
+        for row in data.rows:
+            wrapped_row: list[list[str]] = []
+            for cell in row:
+                wrapped_row.append(_wrap_cell_text(temp_draw, cell, font_regular, max_col_width))
+            wrapped_rows.append(wrapped_row)
+
+        # 2. Compute column widths based on wrapped lines
         col_widths = [min_col_width] * num_cols
 
-        # Compute column widths from headers
-        for i, h in enumerate(data.headers):
-            w, _ = _get_text_size(temp_draw, h, font_bold)
-            col_widths[i] = max(col_widths[i], w + pad_x * 2)
+        for i, lines in enumerate(wrapped_headers):
+            for ln in lines:
+                w, _ = _get_text_size(temp_draw, ln, font_bold)
+                col_widths[i] = max(col_widths[i], w + pad_x * 2)
 
-        # Compute column widths from data rows
-        for row in data.rows:
-            for i, cell in enumerate(row):
+        for w_row in wrapped_rows:
+            for i, lines in enumerate(w_row):
                 if i < num_cols:
-                    w, _ = _get_text_size(temp_draw, cell, font_regular)
-                    col_widths[i] = max(col_widths[i], w + pad_x * 2)
+                    for ln in lines:
+                        w, _ = _get_text_size(temp_draw, ln, font_regular)
+                        col_widths[i] = max(col_widths[i], w + pad_x * 2)
 
-        # Row heights
-        _, h_height = _get_text_size(temp_draw, "Ag", font_bold)
-        header_row_height = h_height + pad_y * 2
+        # Distribute extra width if table width < min_table_width
+        current_table_width = sum(col_widths)
+        if current_table_width < min_table_width:
+            extra_per_col = (min_table_width - current_table_width) // num_cols
+            col_widths = [w + extra_per_col for w in col_widths]
 
-        _, r_height = _get_text_size(temp_draw, "Ag", font_regular)
-        data_row_height = r_height + pad_y * 2
+        # 3. Calculate row heights based on number of wrapped lines
+        _, base_line_h = _get_text_size(temp_draw, "Ag", font_regular)
+        line_spacing = max(int(base_line_h * 1.3), 1)
 
-        border_width = 1
-        margin = 12
+        header_lines_count = max((len(lines) for lines in wrapped_headers), default=1)
+        header_row_height = header_lines_count * line_spacing + pad_y * 2
+
+        data_row_heights: list[int] = []
+        for w_row in wrapped_rows:
+            row_lines_count = max((len(lines) for lines in w_row), default=1)
+            data_row_heights.append(row_lines_count * line_spacing + pad_y * 2)
 
         table_width = sum(col_widths) + (num_cols + 1) * border_width
         total_rows = 1 + len(data.rows)
-        table_height = header_row_height + len(data.rows) * data_row_height + (total_rows + 1) * border_width
+        table_height = header_row_height + sum(data_row_heights) + (total_rows + 1) * border_width
 
         img_width = table_width + margin * 2
         img_height = table_height + margin * 2
@@ -244,16 +320,16 @@ async def render_table(source: str) -> bytes | None:
 
         # Draw alternating data rows backgrounds
         curr_y = start_y + header_row_height + border_width
-        for idx, _ in enumerate(data.rows):
+        for idx, row_h in enumerate(data_row_heights):
             row_bg = DISCORD_ALT_ROW if idx % 2 == 1 else DISCORD_BG
             row_rect = [
                 start_x,
                 curr_y,
                 start_x + table_width,
-                curr_y + data_row_height,
+                curr_y + row_h,
             ]
             draw.rectangle(row_rect, fill=row_bg)
-            curr_y += data_row_height + border_width
+            curr_y += row_h + border_width
 
         # Draw horizontal grid lines
         y_line = start_y
@@ -261,8 +337,8 @@ async def render_table(source: str) -> bytes | None:
         y_line += header_row_height + border_width
         draw.line([(start_x, y_line), (start_x + table_width, y_line)], fill=DISCORD_BORDER, width=border_width)
 
-        for _ in data.rows:
-            y_line += data_row_height + border_width
+        for row_h in data_row_heights:
+            y_line += row_h + border_width
             draw.line([(start_x, y_line), (start_x + table_width, y_line)], fill=DISCORD_BORDER, width=border_width)
 
         # Draw vertical grid lines
@@ -275,30 +351,12 @@ async def render_table(source: str) -> bytes | None:
         # Draw Header text
         curr_x = start_x + border_width
         header_text_y = start_y + border_width + pad_y
-        for i, header_text in enumerate(data.headers):
-            tw, _ = _get_text_size(draw, header_text, font_bold)
+        for i, lines in enumerate(wrapped_headers):
             col_w = col_widths[i]
             align = data.alignments[i] if i < len(data.alignments) else "left"
 
-            if align == "center":
-                tx = curr_x + (col_w - tw) // 2
-            elif align == "right":
-                tx = curr_x + col_w - tw - pad_x
-            else:
-                tx = curr_x + pad_x
-
-            draw.text((tx, header_text_y), header_text, fill=DISCORD_HEADER_TEXT, font=font_bold)
-            curr_x += col_w + border_width
-
-        # Draw Data rows text
-        row_y = start_y + header_row_height + border_width * 2 + pad_y
-        for row in data.rows:
-            curr_x = start_x + border_width
-            for i, cell_text in enumerate(row):
-                tw, _ = _get_text_size(draw, cell_text, font_regular)
-                col_w = col_widths[i]
-                align = data.alignments[i] if i < len(data.alignments) else "left"
-
+            for line_idx, line_text in enumerate(lines):
+                tw, _ = _get_text_size(draw, line_text, font_bold)
                 if align == "center":
                     tx = curr_x + (col_w - tw) // 2
                 elif align == "right":
@@ -306,9 +364,36 @@ async def render_table(source: str) -> bytes | None:
                 else:
                     tx = curr_x + pad_x
 
-                draw.text((tx, row_y), cell_text, fill=DISCORD_TEXT, font=font_regular)
+                ty = header_text_y + line_idx * line_spacing
+                draw.text((tx, ty), line_text, fill=DISCORD_HEADER_TEXT, font=font_bold)
+
+            curr_x += col_w + border_width
+
+        # Draw Data rows text
+        row_y = start_y + header_row_height + border_width * 2 + pad_y
+        for row_idx, w_row in enumerate(wrapped_rows):
+            curr_x = start_x + border_width
+            row_h = data_row_heights[row_idx]
+
+            for i, lines in enumerate(w_row):
+                col_w = col_widths[i]
+                align = data.alignments[i] if i < len(data.alignments) else "left"
+
+                for line_idx, line_text in enumerate(lines):
+                    tw, _ = _get_text_size(draw, line_text, font_regular)
+                    if align == "center":
+                        tx = curr_x + (col_w - tw) // 2
+                    elif align == "right":
+                        tx = curr_x + col_w - tw - pad_x
+                    else:
+                        tx = curr_x + pad_x
+
+                    ty = row_y + line_idx * line_spacing
+                    draw.text((tx, ty), line_text, fill=DISCORD_TEXT, font=font_regular)
+
                 curr_x += col_w + border_width
-            row_y += data_row_height + border_width
+
+            row_y += row_h + border_width
 
         buf = io.BytesIO()
         img.save(buf, format="PNG")

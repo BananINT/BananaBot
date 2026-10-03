@@ -183,6 +183,39 @@ async def test_raw_markdown_table_becomes_a_picture():
 
 
 @pytest.mark.asyncio
+async def test_raw_markdown_table_streaming_across_chunks():
+    channel = _Channel()
+    live = _live(channel)
+
+    chunks = [
+        "Summary below:\n\n",
+        "| Fruit | Quantity ",
+        "| Price |\n",
+        "| :--- | :---: ",
+        "| ---: |\n",
+        "| Apple | 10 ",
+        "| $1.00 |\n",
+        "| Banana | 25 | $0.50 |\n\n",
+        "Next section."
+    ]
+
+    accumulated = ""
+    for c in chunks:
+        accumulated += c
+        await live.feed(accumulated)
+
+    await live.close()
+    for block in live.take_renders():
+        live.attach(image_name(block.source_name, PNG), PNG, near=block.source_name)
+    await live.finalize()
+
+    assert channel.filenames(0) == {"table-1.png"}
+    assert "```markdown" in channel.messages[0].content
+    assert "Apple" in channel.messages[0].content
+    assert "Next section." in channel.messages[1].content
+
+
+@pytest.mark.asyncio
 async def test_table_rendering_disabled_keeps_raw_block():
     from bananabot.render_state import set_table_rendering_enabled
 

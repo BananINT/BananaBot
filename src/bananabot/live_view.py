@@ -342,45 +342,74 @@ class LiveView:
 
         while work:
             if self._in_code:
-                if self._closer == "\n\n":
-                    idx = work.find("\n\n")
-                    m_end = re.search(r"\n(?![\|\s])", work)
-                    if m_end and (idx == -1 or m_end.start() < idx):
-                        idx = m_end.start()
-                        closer_len = 1
+                if self._closer == "table_end":
+                    nl = work.find("\n")
+                    if nl == -1:
+                        await self._absorb(work)
+                        break
+                    line = work[:nl + 1]
+                    stripped = line.strip()
+                    if stripped == "" or ("|" not in stripped):
+                        # Table has ended
+                        await self._close_fence()
+                        work = work[nl + 1:]
+                        continue
                     else:
-                        closer_len = len(self._closer)
+                        await self._absorb(line)
+                        work = work[nl + 1:]
+                        continue
                 else:
                     idx = work.find(self._closer)
                     closer_len = len(self._closer)
 
-                if idx == -1:
-                    await self._absorb(work)
-                    break
-                await self._absorb(work[:idx])
-                work = work[idx + closer_len:]
-                await self._close_fence()
-                continue
+                    if idx == -1:
+                        await self._absorb(work)
+                        break
+                    await self._absorb(work[:idx])
+                    work = work[idx + closer_len:]
+                    await self._close_fence()
+                    continue
 
             fence = work.find("```")
             math = work.find("$$")
-            table_pos = -1
             from bananabot.render_state import is_table_rendering_enabled
 
+            # Check for table start in self._tail + work
+            table_match = None
             if is_table_rendering_enabled():
+                combined = self._tail + work
                 m_table = re.search(
-                    r"(?:^|\n)(\|[^\n]+\|\n\s*\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?)", work
+                    r"(?:^|\n)([^\n]*\|[^\n]*\n\s*\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\n?)",
+                    combined,
                 )
                 if m_table:
-                    table_pos = m_table.start(1)
+                    table_match = m_table
 
             candidates: list[tuple[int, str]] = []
             if fence != -1:
                 candidates.append((fence, "fence"))
             if math != -1:
                 candidates.append((math, "math"))
-            if table_pos != -1:
-                candidates.append((table_pos, "table"))
+
+            if table_match is not None:
+                table_start_in_combined = table_match.start(1)
+                table_str = table_match.group(1)
+                tail_len = len(self._tail)
+                table_pos_in_work = max(0, table_start_in_combined - tail_len)
+
+                earlier_candidates = [c for c in candidates if c[0] < table_pos_in_work]
+                if not earlier_candidates:
+                    # Table occurs first
+                    if table_start_in_combined < tail_len:
+                        self._tail = combined[:table_start_in_combined]
+                    else:
+                        pre = combined[tail_len:table_start_in_combined]
+                        await self._absorb(pre)
+
+                    self._open_fence(closer="table_end", lang=TABLE)
+                    self._code_body = f"table\n{table_str.rstrip()}\n"
+                    work = combined[table_start_in_combined + len(table_str):]
+                    continue
 
             if not candidates:
                 await self._absorb(work)
@@ -393,10 +422,6 @@ class LiveView:
                 await self._absorb(work[:first_pos])
                 work = work[first_pos + 2:]
                 self._open_fence(closer="$$", lang=MATH)
-            elif first_kind == "table":
-                await self._absorb(work[:first_pos])
-                work = work[first_pos:]
-                self._open_fence(closer="\n\n", lang=TABLE)
             else:
                 await self._absorb(work[:first_pos])
                 work = work[first_pos + 3:]
@@ -683,6 +708,9 @@ class LiveView:
         prepared = unescape_ansi_blocks(content)
         prepared = strip_horizontal_rules(prepared)
         prepared = resolve_discord_mentions(prepared, guild, self._extra_users)
+        from bananabot.output_pipeline import transform_text
+
+        prepared = transform_text(prepared)
         prepared = prepared[:HARD_LIMIT]
 
         if prepared == page.displayed and not files:

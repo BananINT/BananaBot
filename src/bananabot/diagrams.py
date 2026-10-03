@@ -33,6 +33,54 @@ _DARK_DIRECTIVE = (
 )
 
 
+import io
+from PIL import Image
+
+def compute_diagram_scale(source: str) -> int:
+    """Determine scale factor (2x for standard/simple, 3x for complex diagrams)."""
+    lines = [l.strip() for l in source.splitlines() if l.strip()]
+    edge_count = sum(l.count("-->") + l.count("---") + l.count("==>") + l.count("-.->") for l in lines)
+    node_count = sum(l.count("[") + l.count("(") + l.count("{") for l in lines)
+    subgraph_count = sum(1 for l in lines if "subgraph" in l.lower())
+    score = node_count + int(edge_count * 1.5) + subgraph_count * 3
+    if score > 20 or len(lines) > 15:
+        return 3
+    return 2
+
+
+def _post_process_diagram(data: bytes, source: str) -> bytes:
+    """Scale diagram to 2x or 3x using Lanczos resampling and add Discord background padding."""
+    try:
+        img = Image.open(io.BytesIO(data))
+        scale = compute_diagram_scale(source)
+        # Small diagrams (e.g. <= 200px) benefit from 3x so they don't look like tiny icons
+        if img.width < 200 and scale < 3:
+            scale = 3
+
+        new_width = max(int(img.width * scale), 1)
+        new_height = max(int(img.height * scale), 1)
+        scaled_img = img.resize((new_width, new_height), Image.Resampling.LANCZOS)
+
+        padding = 24
+        padded = Image.new(
+            "RGB",
+            (scaled_img.width + padding * 2, scaled_img.height + padding * 2),
+            color="#313338",
+        )
+        mask = scaled_img if scaled_img.mode == "RGBA" else None
+        padded.paste(scaled_img, (padding, padding), mask=mask)
+
+        buf = io.BytesIO()
+        padded.save(buf, format="PNG")
+        result = buf.getvalue()
+        if result.startswith(b"\x89PNG"):
+            return result
+    except Exception as exc:
+        log.debug(f"Pillow diagram post-processing failed, using original bytes: {exc}")
+
+    return data
+
+
 async def render_mermaid(source: str) -> bytes | None:
     """A mermaid diagram as image bytes, or None if it wouldn't render."""
     source = source.strip()
@@ -60,7 +108,8 @@ async def render_mermaid(source: str) -> bytes | None:
     if not data.startswith(b"\x89PNG") and not data.startswith(b"\xff\xd8\xff"):
         log.info(f"Mermaid answered a diagram with {len(data)} bytes that aren't an image.")
         return None
-    return data
+
+    return _post_process_diagram(data, source)
 
 
 def image_name(source_name: str, data: bytes) -> str:

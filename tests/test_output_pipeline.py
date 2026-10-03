@@ -1,0 +1,148 @@
+"""
+test_output_pipeline.py — Unit tests for extensible output normalization,
+inline math conversion, and raw table encapsulation.
+"""
+from __future__ import annotations
+
+import pytest
+
+from bananabot.output_pipeline import (
+    InlineMathTransformer,
+    MarkdownTableInterceptor,
+    OutputPipeline,
+    TextTransformer,
+    BlockInterceptor,
+    default_pipeline,
+    transform_text,
+    encapsulate_blocks,
+    convert_inline_math_to_unicode,
+    encapsulate_tables,
+)
+
+
+def test_inline_math_greek_symbols():
+    text = r"Values: $\alpha = 0.05$, $\beta \approx 1.2$, $\gamma < 3$, $\pi \approx 3.14$, $\Omega = 100$"
+    res = convert_inline_math_to_unicode(text)
+    assert "α = 0.05" in res
+    assert "β ≈ 1.2" in res
+    assert "γ < 3" in res
+    assert "π ≈ 3.14" in res
+    assert "Ω = 100" in res
+
+
+def test_inline_math_operators_and_relations():
+    text = r"Given $a \le b$, $c \ge d$, $x \ne y$, $p \pm q$, $u \times v \div w$"
+    res = convert_inline_math_to_unicode(text)
+    assert "a ≤ b" in res
+    assert "c ≥ d" in res
+    assert "x ≠ y" in res
+    assert "p ± q" in res
+    assert "u × v ÷ w" in res
+
+
+def test_inline_math_superscripts_and_subscripts():
+    text = r"Formula: $x^2 + y^2 = z^2$ and $x^{2n}$ with $a_i \le b_{k}$ and $x_0$"
+    res = convert_inline_math_to_unicode(text)
+    assert "x² + y² = z²" in res
+    assert "x²ⁿ" in res
+    assert "aᵢ ≤ bₖ" in res
+    assert "x₀" in res
+
+
+def test_inline_math_fractions_and_roots():
+    text = r"We have $\frac{1}{2}$ and $\frac{a + b}{c}$ and $\sqrt{x}$"
+    res = convert_inline_math_to_unicode(text)
+    assert "1/2" in res
+    assert "(a + b)/c" in res
+    assert "√(x)" in res
+
+
+def test_inline_math_set_and_logic():
+    text = r"If $x \in A$ and $A \subseteq B$, then $\forall y \exists z$ such that $y \to z$"
+    res = convert_inline_math_to_unicode(text)
+    assert "x ∈ A" in res
+    assert "A ⊆ B" in res
+    assert "∀ y ∃ z" in res
+    assert "y → z" in res
+
+
+def test_currency_is_strictly_protected():
+    text = "The item costs $50, or between $10 and $20. I gave $100.00 for it."
+    res = convert_inline_math_to_unicode(text)
+    assert res == text
+
+
+def test_code_blocks_and_display_math_protected():
+    text = (
+        "Inline code `$x^2$` must be kept.\n"
+        "```python\n"
+        "val = '$y^2$'\n"
+        "```\n"
+        "Display math:\n"
+        "$$\n"
+        r"\int x^2 dx" "\n"
+        "$$\n"
+        "Real math: $z^2 = 4$."
+    )
+    res = convert_inline_math_to_unicode(text)
+    assert "`$x^2$`" in res
+    assert "val = '$y^2$'" in res
+    assert r"\int x^2 dx" in res
+    assert "z² = 4" in res
+
+
+def test_markdown_table_interceptor_detection_and_encapsulation():
+    interceptor = MarkdownTableInterceptor()
+    raw = (
+        "Here is the data:\n"
+        "| Name | Score |\n"
+        "| :--- | ---: |\n"
+        "| Alice | 95 |\n"
+        "| Bob | 82 |\n"
+        "\n"
+        "End of report."
+    )
+    assert interceptor.can_intercept(raw) is True
+    encapsulated = interceptor.encapsulate(raw)
+    assert "```table\n| Name | Score |\n| :--- | ---: |\n| Alice | 95 |\n| Bob | 82 |\n```" in encapsulated
+    assert "Here is the data:\n" in encapsulated
+    assert "End of report." in encapsulated
+
+
+def test_table_interceptor_ignores_already_fenced_tables():
+    interceptor = MarkdownTableInterceptor()
+    fenced = (
+        "```markdown\n"
+        "| Name | Score |\n"
+        "| --- | --- |\n"
+        "| Alice | 95 |\n"
+        "```"
+    )
+    encapsulated = interceptor.encapsulate(fenced)
+    assert encapsulated == fenced
+    assert "```table" not in encapsulated
+
+
+def test_output_pipeline_extensibility():
+    pipeline = OutputPipeline()
+
+    class CustomShoutingTransformer:
+        name = "shouting"
+        def transform(self, text: str) -> str:
+            return text.replace("banana", "BANANA!")
+
+    class CustomCSVInterceptor:
+        name = "csv_to_table"
+        def can_intercept(self, text: str) -> bool:
+            return "CSV:" in text
+        def encapsulate(self, text: str) -> str:
+            return text.replace("CSV:", "```table\n[CSV TABLE]\n```")
+
+    pipeline.register_transformer(CustomShoutingTransformer())
+    pipeline.register_interceptor(CustomCSVInterceptor())
+
+    res_text = pipeline.transform_text("I love banana trees.")
+    assert res_text == "I love BANANA! trees."
+
+    res_block = pipeline.encapsulate_blocks("Here is CSV:\n1,2,3")
+    assert "```table\n[CSV TABLE]\n```" in res_block

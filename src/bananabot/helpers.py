@@ -349,6 +349,20 @@ def render_table_squeeze(content: str) -> str:
     return f"📊 `{header}`"
 
 
+def convert_inline_math_to_unicode(text: str) -> str:
+    """Convert inline LaTeX math expressions ($...$) to Unicode text."""
+    from bananabot.output_pipeline import convert_inline_math_to_unicode as _convert
+
+    return _convert(text)
+
+
+def encapsulate_tables(text: str) -> str:
+    """Encapsulate raw Markdown tables into ```table blocks."""
+    from bananabot.output_pipeline import encapsulate_tables as _encapsulate
+
+    return _encapsulate(text)
+
+
 def format_tool_events(events: list[dict] | None) -> str:
     """Format tool calls and results into a CLI-like string for the message
     body. Ignores any "thinking" (reasoning trace) entries — those are only
