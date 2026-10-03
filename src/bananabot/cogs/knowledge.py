@@ -17,6 +17,7 @@ from bananabot.rag import (
     create_collection,
     delete_collection,
     list_collections,
+    reembed_stale_chunks,
 )
 from bananabot.permissions import deny_non_admin
 from bananabot.helpers import BOT_IDENTITY_COLOR, bot_identity_footer, split_message
@@ -314,9 +315,22 @@ class KnowledgeCog(commands.Cog):
         query="What to search for",
         limit="Max results (default 5, -1 for every entry)",
         collection="Which collection (default: general)",
+        mode="Search strategy: hybrid (default), keyword only, or vector only",
+    )
+    @app_commands.choices(
+        mode=[
+            app_commands.Choice(name="Hybrid (Semantic + Keyword)", value="hybrid"),
+            app_commands.Choice(name="Keyword Only (FTS5)", value="keyword"),
+            app_commands.Choice(name="Vector Only (Semantic)", value="vector"),
+        ]
     )
     async def search(
-        self, interaction: discord.Interaction, query: str, limit: int = 5, collection: str = "general"
+        self,
+        interaction: discord.Interaction,
+        query: str,
+        limit: int = 5,
+        collection: str = "general",
+        mode: str = "hybrid",
     ) -> None:
         if await deny_non_admin(interaction):
             return
@@ -324,7 +338,7 @@ class KnowledgeCog(commands.Cog):
         dump_everything = limit < 0
         try:
             results = await search_knowledge(
-                query, k=ALL_RESULTS if dump_everything else limit, collection=collection
+                query, k=ALL_RESULTS if dump_everything else limit, collection=collection, mode=mode
             )
         except Exception as exc:
             log.error(f"knowledge search failed: {exc}")
@@ -348,6 +362,23 @@ class KnowledgeCog(commands.Cog):
         # private to the admin who asked.
         for page in split_message("\n\n".join(lines)):
             await interaction.followup.send(page, ephemeral=True)
+
+    @knowledge.command(name="reembed", description="[Admin] Re-embed stale or unembedded knowledge entries")
+    @app_commands.describe(limit="Maximum entries to re-embed in this run (default: 50)")
+    async def reembed(self, interaction: discord.Interaction, limit: int = 50) -> None:
+        if await deny_non_admin(interaction):
+            return
+        await interaction.response.defer(ephemeral=True)
+        try:
+            stats = await reembed_stale_chunks(batch_size=limit)
+            failed_str = f" ({stats['failed']} failed)" if stats["failed"] > 0 else ""
+            await interaction.followup.send(
+                f"🔄 Re-embedded **{stats['reembedded']}** entries{failed_str}.",
+                ephemeral=True,
+            )
+        except Exception as exc:
+            log.error(f"knowledge reembed failed: {exc}")
+            await interaction.followup.send(f"⚠️ Re-embedding failed: {exc}", ephemeral=True)
 
     @knowledge.command(name="forget", description="[Admin] Delete an entry by id")
     @app_commands.describe(entry_id="The entry id shown by /knowledge search")

@@ -20,6 +20,7 @@ no longer comparable to new ones — the DB won't stop you, but
 from __future__ import annotations
 
 import os
+import re
 import sqlite3
 import time
 from dataclasses import dataclass
@@ -33,7 +34,7 @@ from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
-_SCHEMA_VERSION = 3
+_SCHEMA_VERSION = 4
 
 _embedding_client: Optional[AsyncOpenAI] = None
 _embedding_dim: Optional[int] = None
@@ -54,13 +55,26 @@ def _connect() -> sqlite3.Connection:
     return conn
 
 
-def _migrate(conn: sqlite3.Connection, dim: int) -> None:
-    """Apply schema migrations up to _SCHEMA_VERSION, gated by PRAGMA user_version."""
+def _migrate(conn: sqlite3.Connection, dim: int | None = None) -> None:
+    """Apply schema migrations up to _SCHEMA_VERSION, gated by PRAGMA user_version.
+
+    `dim` is optional: if embeddings are unavailable or not yet configured,
+    tables that don't depend on vector dimensions (metadata, chunks, audit log,
+    collections, and FTS5 keyword index) are migrated immediately, while vec0
+    is created as soon as an embedding dimension is known.
+    """
     current = conn.execute("PRAGMA user_version").fetchone()[0]
+
+    if dim is None:
+        row = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'").fetchone()
+        if row:
+            dim_row = conn.execute("SELECT value FROM meta WHERE key = 'embedding_dim'").fetchone()
+            if dim_row:
+                dim = int(dim_row["value"])
 
     if current < 1:
         conn.executescript(
-            f"""
+            """
             CREATE TABLE IF NOT EXISTS meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
@@ -75,10 +89,6 @@ def _migrate(conn: sqlite3.Connection, dim: int) -> None:
                 created_at TEXT NOT NULL
             );
 
-            CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0(
-                embedding float[{dim}]
-            );
-
             CREATE TABLE IF NOT EXISTS audit_log (
                 id INTEGER PRIMARY KEY,
                 ts TEXT NOT NULL,
@@ -89,6 +99,11 @@ def _migrate(conn: sqlite3.Connection, dim: int) -> None:
             );
             """
         )
+        if dim is not None:
+            conn.execute(
+                f"CREATE VIRTUAL TABLE IF NOT EXISTS vec_chunks USING vec0("
+                f"embedding float[{dim}])"
+            )
         conn.execute("PRAGMA user_version = 1")
         conn.commit()
 
@@ -127,25 +142,33 @@ def _migrate(conn: sqlite3.Connection, dim: int) -> None:
         # option either: vec0's shadow tables (vec_chunks_info, etc.) don't
         # follow an ALTER TABLE RENAME, so the new table's own shadow tables
         # collide with them on create — dropped and copied via Python instead.
-        vec_cols = {row["name"] for row in conn.execute("PRAGMA table_info(vec_chunks)")}
-        if "collection" not in vec_cols:
-            existing_dim = dim
-            dim_row = conn.execute("SELECT value FROM meta WHERE key = 'embedding_dim'").fetchone()
-            if dim_row:
-                existing_dim = int(dim_row["value"])
-            old_rows = conn.execute(
-                "SELECT vec_chunks.rowid AS rowid, chunks.collection AS collection, "
-                "vec_chunks.embedding AS embedding "
-                "FROM vec_chunks JOIN chunks ON chunks.id = vec_chunks.rowid"
-            ).fetchall()
-            conn.execute("DROP TABLE vec_chunks")
+        has_vec = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vec_chunks'").fetchone()
+        if has_vec:
+            vec_cols = {row["name"] for row in conn.execute("PRAGMA table_info(vec_chunks)")}
+            if "collection" not in vec_cols:
+                existing_dim = dim
+                dim_row = conn.execute("SELECT value FROM meta WHERE key = 'embedding_dim'").fetchone()
+                if dim_row:
+                    existing_dim = int(dim_row["value"])
+                if existing_dim is not None:
+                    old_rows = conn.execute(
+                        "SELECT vec_chunks.rowid AS rowid, chunks.collection AS collection, "
+                        "vec_chunks.embedding AS embedding "
+                        "FROM vec_chunks JOIN chunks ON chunks.id = vec_chunks.rowid"
+                    ).fetchall()
+                    conn.execute("DROP TABLE vec_chunks")
+                    conn.execute(
+                        f"CREATE VIRTUAL TABLE vec_chunks USING vec0("
+                        f"collection text partition key, embedding float[{existing_dim}])"
+                    )
+                    conn.executemany(
+                        "INSERT INTO vec_chunks (rowid, collection, embedding) VALUES (?, ?, ?)",
+                        [(r["rowid"], r["collection"], r["embedding"]) for r in old_rows],
+                    )
+        elif dim is not None:
             conn.execute(
                 f"CREATE VIRTUAL TABLE vec_chunks USING vec0("
-                f"collection text partition key, embedding float[{existing_dim}])"
-            )
-            conn.executemany(
-                "INSERT INTO vec_chunks (rowid, collection, embedding) VALUES (?, ?, ?)",
-                [(r["rowid"], r["collection"], r["embedding"]) for r in old_rows],
+                f"collection text partition key, embedding float[{dim}])"
             )
 
         conn.execute("PRAGMA user_version = 2")
@@ -168,6 +191,47 @@ def _migrate(conn: sqlite3.Connection, dim: int) -> None:
 
         conn.execute("PRAGMA user_version = 3")
         conn.commit()
+
+    if current < 4:
+        # Full-text search (FTS5) for keyword queries and hybrid search.
+        # An external-content table mirrors chunks.content; triggers keep
+        # insertions, deletions, and updates synchronized automatically.
+        conn.executescript(
+            """
+            CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(
+                content,
+                tokenize = 'porter unicode61',
+                content=chunks,
+                content_rowid=id
+            );
+
+            CREATE TRIGGER IF NOT EXISTS chunks_ai AFTER INSERT ON chunks BEGIN
+                INSERT INTO chunks_fts(rowid, content) VALUES (new.id, new.content);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS chunks_ad AFTER DELETE ON chunks BEGIN
+                INSERT INTO chunks_fts(chunks_fts, rowid, content) VALUES('delete', old.id, old.content);
+            END;
+
+            CREATE TRIGGER IF NOT EXISTS chunks_au AFTER UPDATE ON chunks BEGIN
+                INSERT INTO chunks_fts(chunks_fts, rowid, content) VALUES('delete', old.id, old.content);
+                INSERT INTO chunks_fts(rowid, content) VALUES (new.id, new.content);
+            END;
+            """
+        )
+        conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild')")
+        conn.execute("PRAGMA user_version = 4")
+        conn.commit()
+
+    # If vec_chunks has not been created yet and dim is now known, create it
+    if dim is not None:
+        has_vec = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vec_chunks'").fetchone()
+        if not has_vec:
+            conn.execute(
+                f"CREATE VIRTUAL TABLE vec_chunks USING vec0("
+                f"collection text partition key, embedding float[{dim}])"
+            )
+            conn.commit()
 
 
 def _media_dir() -> str:
@@ -280,24 +344,26 @@ async def embed_text(text: str) -> list[float]:
     return response.data[0].embedding
 
 
-async def _resolve_dim() -> int:
+async def _resolve_dim() -> Optional[int]:
     """The embedding dimension to migrate a connection with.
 
-    Read from `meta` if the DB already exists; otherwise a collection is
-    being created before anything was ever remembered, so there's no vector
-    on hand to size vec0 with — embed a throwaway string instead. Only ever
-    costs a real request on the very first write to a brand new deployment.
+    Read from `meta` if the DB already exists; otherwise attempt to embed a
+    throwaway string to size vec0. Returns None if embeddings are unavailable.
     """
     if os.path.exists(config.rag_db_path):
         conn = _connect()
         try:
-            stored = _get_meta(conn, "embedding_dim")
-            if stored:
-                return int(stored)
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").fetchone():
+                stored = _get_meta(conn, "embedding_dim")
+                if stored:
+                    return int(stored)
         finally:
             conn.close()
-    vector = await embed_text(" ")
-    return len(vector)
+    try:
+        vector = await embed_text(" ")
+        return len(vector)
+    except Exception:
+        return None
 
 
 # ── Public API ────────────────────────────────────────────────────────────────
@@ -319,6 +385,66 @@ class KnowledgeMatch:
     media_filename: Optional[str] = None
 
 
+def _sanitize_fts_query(query: str) -> str:
+    """Convert a natural search query into safe FTS5 query syntax.
+
+    Extracts word tokens and wraps each in double quotes to prevent syntax errors
+    from punctuation and boolean operator collisions (AND, OR, NOT, NEAR). Terms
+    are joined with OR so partial matches are retrieved and ranked by BM25.
+    """
+    tokens = re.findall(r"\w+", query)
+    if not tokens:
+        return ""
+    quoted = [f'"{t.replace(chr(34), chr(34) + chr(34))}"' for t in tokens if t]
+    return " OR ".join(quoted)
+
+
+def _rrf_fuse(
+    vec_matches: list[KnowledgeMatch],
+    fts_matches: list[KnowledgeMatch],
+    k: int = 5,
+    rrf_k: int = 60,
+) -> list[KnowledgeMatch]:
+    """Combine vector and keyword search matches using Reciprocal Rank Fusion (RRF).
+
+    Each document's score is sum(1 / (rrf_k + rank_m)).
+    Results appearing in both rankings receive a substantial boost.
+    """
+    scores: dict[int, float] = {}
+    items: dict[int, KnowledgeMatch] = {}
+
+    for rank, match in enumerate(vec_matches):
+        scores[match.id] = scores.get(match.id, 0.0) + 1.0 / (rrf_k + rank + 1)
+        items[match.id] = match
+
+    for rank, match in enumerate(fts_matches):
+        scores[match.id] = scores.get(match.id, 0.0) + 1.0 / (rrf_k + rank + 1)
+        if match.id not in items:
+            items[match.id] = match
+
+    sorted_ids = sorted(scores.keys(), key=lambda cid: scores[cid], reverse=True)
+    if k >= 0:
+        sorted_ids = sorted_ids[:k]
+
+    results: list[KnowledgeMatch] = []
+    for cid in sorted_ids:
+        m = items[cid]
+        # Return distance as 1 / (1 + score) for compatibility with smaller-distance-is-better
+        dist = 1.0 / (1.0 + scores[cid])
+        results.append(
+            KnowledgeMatch(
+                id=m.id,
+                content=m.content,
+                source=m.source,
+                distance=dist,
+                kind=m.kind,
+                media_path=m.media_path,
+                media_filename=m.media_filename,
+            )
+        )
+    return results
+
+
 async def add_knowledge(
     content: str,
     source: str | None = None,
@@ -335,28 +461,40 @@ async def add_knowledge(
     `media_data`/`media_filename` are required — the file is written under
     `_media_dir()` and `content` becomes its caption rather than the memory
     itself.
+
+    If embeddings are unavailable, the chunk is stored as a keyword-only entry
+    with embedding_model="none" and can be re-embedded later.
     """
     if kind != "text" and (media_data is None or media_filename is None):
         raise ValueError("media_data and media_filename are required when kind is not 'text'.")
 
-    vector = await embed_text(content)
-    dim = len(vector)
+    vector: Optional[list[float]] = None
+    try:
+        vector = await embed_text(content)
+    except Exception as exc:
+        log.warning(
+            f"Embedding endpoint unavailable when adding knowledge ({exc}); "
+            f"storing as keyword-only entry."
+        )
+
+    dim = len(vector) if vector is not None else None
 
     conn = _connect()
     try:
         _migrate(conn, dim)
 
-        stored_model = _get_meta(conn, "embedding_model")
-        stored_dim = _get_meta(conn, "embedding_dim")
-        if stored_model is None:
-            _set_meta(conn, "embedding_model", config.embedding_model)
-            _set_meta(conn, "embedding_dim", str(dim))
-        elif stored_dim is not None and int(stored_dim) != dim:
-            raise ValueError(
-                f"Embedding dimension mismatch: DB was built with '{stored_model}' "
-                f"({stored_dim}-dim) but current EMBEDDING_MODEL '{config.embedding_model}' "
-                f"produced {dim}-dim vectors. Re-embed existing chunks before mixing models."
-            )
+        if dim is not None:
+            stored_model = _get_meta(conn, "embedding_model")
+            stored_dim = _get_meta(conn, "embedding_dim")
+            if stored_model is None:
+                _set_meta(conn, "embedding_model", config.embedding_model)
+                _set_meta(conn, "embedding_dim", str(dim))
+            elif stored_dim is not None and int(stored_dim) != dim:
+                raise ValueError(
+                    f"Embedding dimension mismatch: DB was built with '{stored_model}' "
+                    f"({stored_dim}-dim) but current EMBEDDING_MODEL '{config.embedding_model}' "
+                    f"produced {dim}-dim vectors. Re-embed existing chunks before mixing models."
+                )
 
         if conn.execute(
             "SELECT 1 FROM collections WHERE name = ?", (collection,)
@@ -364,11 +502,12 @@ async def add_knowledge(
             raise ValueError(f"No such collection '{collection}'. Create it first, or use 'general'.")
 
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        model_recorded = config.embedding_model if vector is not None else "none"
         cur = conn.execute(
             "INSERT INTO chunks "
             "(content, source, actor, embedding_model, created_at, collection, kind, media_filename, media_mime) "
             "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (content, source, actor, config.embedding_model, now, collection, kind, media_filename, media_mime),
+            (content, source, actor, model_recorded, now, collection, kind, media_filename, media_mime),
         )
         chunk_id = cur.lastrowid
 
@@ -382,10 +521,11 @@ async def add_knowledge(
                 f.write(media_data)
             conn.execute("UPDATE chunks SET media_path = ? WHERE id = ?", (path, chunk_id))
 
-        conn.execute(
-            "INSERT INTO vec_chunks (rowid, collection, embedding) VALUES (?, ?, ?)",
-            (chunk_id, collection, sqlite_vec.serialize_float32(vector)),
-        )
+        if vector is not None:
+            conn.execute(
+                "INSERT INTO vec_chunks (rowid, collection, embedding) VALUES (?, ?, ?)",
+                (chunk_id, collection, sqlite_vec.serialize_float32(vector)),
+            )
 
         conn.execute(
             "INSERT INTO audit_log (ts, action, chunk_id, actor, content_snapshot, collection) "
@@ -399,26 +539,142 @@ async def add_knowledge(
         conn.close()
 
 
-async def search_knowledge(query: str, k: int = 5, collection: str = "general") -> list[KnowledgeMatch]:
-    """Return the k most semantically similar stored chunks to the query,
-    within one collection.
+async def search_knowledge(
+    query: str,
+    k: int = 5,
+    collection: str = "general",
+    mode: str = "hybrid",
+) -> list[KnowledgeMatch]:
+    """Search stored chunks within one collection.
 
-    A negative `k` (see ALL_RESULTS) returns every stored entry, still ordered
-    by distance: vec0 needs a concrete k, so the row count stands in for one.
+    mode:
+      - 'hybrid' (default): Run both vector semantic search and FTS5 keyword
+        search, combined via Reciprocal Rank Fusion (RRF). If embeddings are
+        unavailable, automatically falls back to keyword search.
+      - 'keyword': FTS5 BM25 keyword search only (no embedding request).
+      - 'vector': Semantic vector search only (raises EmbeddingUnavailable if offline).
+
+    A negative `k` (see ALL_RESULTS) returns every stored entry in the collection.
     """
-    vector = await embed_text(query)
+    if not os.path.exists(config.rag_db_path):
+        return []
 
     conn = _connect()
     try:
-        _migrate(conn, len(vector))
-        if k < 0:
-            k = conn.execute(
-                "SELECT COUNT(*) FROM chunks WHERE collection = ?", (collection,)
-            ).fetchone()[0]
-        # vec0 rejects k = 0, and an empty store has nothing to rank anyway.
-        if k == 0:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunks'").fetchone() is None:
             return []
-        rows = conn.execute(
+
+        _migrate(conn, None)
+
+        total_chunks = conn.execute(
+            "SELECT COUNT(*) FROM chunks WHERE collection = ?", (collection,)
+        ).fetchone()[0]
+        if total_chunks == 0:
+            return []
+
+        target_k = total_chunks if k < 0 else max(1, k)
+
+        if mode == "keyword":
+            fts_query = _sanitize_fts_query(query)
+            if not fts_query:
+                return []
+            rows = conn.execute(
+                """
+                SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
+                       chunks.kind AS kind, chunks.media_path AS media_path,
+                       chunks.media_filename AS media_filename, bm25(chunks_fts) AS rank
+                FROM chunks_fts
+                JOIN chunks ON chunks.id = chunks_fts.rowid
+                WHERE chunks_fts MATCH ? AND chunks.collection = ?
+                ORDER BY rank
+                LIMIT ?
+                """,
+                (fts_query, collection, target_k),
+            ).fetchall()
+            return [
+                KnowledgeMatch(
+                    id=r["id"],
+                    content=r["content"],
+                    source=r["source"],
+                    distance=float(r["rank"]),
+                    kind=r["kind"],
+                    media_path=r["media_path"],
+                    media_filename=r["media_filename"],
+                )
+                for r in rows
+            ]
+
+        if mode == "vector":
+            vector = await embed_text(query)
+            has_vec = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vec_chunks'").fetchone()
+            if not has_vec:
+                return []
+            rows = conn.execute(
+                """
+                SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
+                       chunks.kind AS kind, chunks.media_path AS media_path,
+                       chunks.media_filename AS media_filename, vec_chunks.distance AS distance
+                FROM vec_chunks
+                JOIN chunks ON chunks.id = vec_chunks.rowid
+                WHERE vec_chunks.collection = ? AND vec_chunks.embedding MATCH ? AND k = ?
+                ORDER BY vec_chunks.distance
+                """,
+                (collection, sqlite_vec.serialize_float32(vector), target_k),
+            ).fetchall()
+            return [
+                KnowledgeMatch(
+                    id=r["id"],
+                    content=r["content"],
+                    source=r["source"],
+                    distance=r["distance"],
+                    kind=r["kind"],
+                    media_path=r["media_path"],
+                    media_filename=r["media_filename"],
+                )
+                for r in rows
+            ]
+
+        # mode == 'hybrid' (default)
+        vector: Optional[list[float]] = None
+        try:
+            vector = await embed_text(query)
+        except Exception as exc:
+            log.warning(f"Embedding failed during search ({exc}); falling back to keyword search.")
+
+        has_vec = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vec_chunks'").fetchone()
+        if vector is None or not has_vec:
+            fts_query = _sanitize_fts_query(query)
+            if not fts_query:
+                return []
+            rows = conn.execute(
+                """
+                SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
+                       chunks.kind AS kind, chunks.media_path AS media_path,
+                       chunks.media_filename AS media_filename, bm25(chunks_fts) AS rank
+                FROM chunks_fts
+                JOIN chunks ON chunks.id = chunks_fts.rowid
+                WHERE chunks_fts MATCH ? AND chunks.collection = ?
+                ORDER BY rank
+                LIMIT ?
+                """,
+                (fts_query, collection, target_k),
+            ).fetchall()
+            return [
+                KnowledgeMatch(
+                    id=r["id"],
+                    content=r["content"],
+                    source=r["source"],
+                    distance=float(r["rank"]),
+                    kind=r["kind"],
+                    media_path=r["media_path"],
+                    media_filename=r["media_filename"],
+                )
+                for r in rows
+            ]
+
+        fetch_limit = target_k if k < 0 else min(total_chunks, max(target_k * 3, 20))
+
+        vec_rows = conn.execute(
             """
             SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
                    chunks.kind AS kind, chunks.media_path AS media_path,
@@ -428,9 +684,10 @@ async def search_knowledge(query: str, k: int = 5, collection: str = "general") 
             WHERE vec_chunks.collection = ? AND vec_chunks.embedding MATCH ? AND k = ?
             ORDER BY vec_chunks.distance
             """,
-            (collection, sqlite_vec.serialize_float32(vector), k),
+            (collection, sqlite_vec.serialize_float32(vector), fetch_limit),
         ).fetchall()
-        return [
+
+        vec_matches = [
             KnowledgeMatch(
                 id=r["id"],
                 content=r["content"],
@@ -440,8 +697,39 @@ async def search_knowledge(query: str, k: int = 5, collection: str = "general") 
                 media_path=r["media_path"],
                 media_filename=r["media_filename"],
             )
-            for r in rows
+            for r in vec_rows
         ]
+
+        fts_query = _sanitize_fts_query(query)
+        fts_matches: list[KnowledgeMatch] = []
+        if fts_query:
+            fts_rows = conn.execute(
+                """
+                SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
+                       chunks.kind AS kind, chunks.media_path AS media_path,
+                       chunks.media_filename AS media_filename, bm25(chunks_fts) AS rank
+                FROM chunks_fts
+                JOIN chunks ON chunks.id = chunks_fts.rowid
+                WHERE chunks_fts MATCH ? AND chunks.collection = ?
+                ORDER BY rank
+                LIMIT ?
+                """,
+                (fts_query, collection, fetch_limit),
+            ).fetchall()
+            fts_matches = [
+                KnowledgeMatch(
+                    id=r["id"],
+                    content=r["content"],
+                    source=r["source"],
+                    distance=float(r["rank"]),
+                    kind=r["kind"],
+                    media_path=r["media_path"],
+                    media_filename=r["media_filename"],
+                )
+                for r in fts_rows
+            ]
+
+        return _rrf_fuse(vec_matches, fts_matches, k=target_k)
     finally:
         conn.close()
 
@@ -479,7 +767,9 @@ async def forget_knowledge(chunk_id: int, actor: str | None = None) -> Optional[
             "VALUES (?, 'forget', ?, ?, ?, ?)",
             (now, chunk_id, actor, row["content"], row["collection"]),
         )
-        conn.execute("DELETE FROM vec_chunks WHERE rowid = ?", (chunk_id,))
+        has_vec = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vec_chunks'").fetchone()
+        if has_vec:
+            conn.execute("DELETE FROM vec_chunks WHERE rowid = ?", (chunk_id,))
         conn.execute("DELETE FROM chunks WHERE id = ?", (chunk_id,))
         conn.commit()
         _delete_media_file(row["media_path"])
@@ -491,15 +781,25 @@ async def forget_knowledge(chunk_id: int, actor: str | None = None) -> Optional[
 async def edit_knowledge(
     chunk_id: int, content: str, source: str | None = None, actor: str | None = None
 ) -> Optional[str]:
-    """Replace a chunk's content in place, re-embedding it. Returns the old
+    """Replace a chunk's content in place, re-embedding it if possible. Returns the old
     content, or None if there was no such entry.
 
     Same id, new text and vector — a correction is still the entry the model
     already pointed a #id at, not a delete-and-re-add that would hand out a
     new one. The audit log snapshots what was there before the change, same
     as `forget_knowledge`.
+
+    If embeddings are unavailable, the text is updated as a keyword-searchable entry
+    with embedding_model="none" and can be re-embedded later.
     """
-    vector = await embed_text(content)
+    vector: Optional[list[float]] = None
+    try:
+        vector = await embed_text(content)
+    except Exception as exc:
+        log.warning(
+            f"Embedding endpoint unavailable when editing knowledge #{chunk_id} ({exc}); "
+            f"updating text as keyword-only entry."
+        )
 
     conn = _connect()
     try:
@@ -520,16 +820,81 @@ async def edit_knowledge(
             "VALUES (?, 'edit', ?, ?, ?, ?)",
             (now, chunk_id, actor, row["content"], row["collection"]),
         )
+        model_recorded = config.embedding_model if vector is not None else "none"
         conn.execute(
             "UPDATE chunks SET content = ?, source = ?, embedding_model = ? WHERE id = ?",
-            (content, source if source is not None else row["source"], config.embedding_model, chunk_id),
+            (content, source if source is not None else row["source"], model_recorded, chunk_id),
         )
-        conn.execute(
-            "UPDATE vec_chunks SET embedding = ? WHERE rowid = ?",
-            (sqlite_vec.serialize_float32(vector), chunk_id),
-        )
+
+        has_vec = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vec_chunks'").fetchone()
+        if has_vec:
+            conn.execute("DELETE FROM vec_chunks WHERE rowid = ?", (chunk_id,))
+            if vector is not None:
+                conn.execute(
+                    "INSERT INTO vec_chunks (rowid, collection, embedding) VALUES (?, ?, ?)",
+                    (chunk_id, row["collection"], sqlite_vec.serialize_float32(vector)),
+                )
+
         conn.commit()
         return row["content"]
+    finally:
+        conn.close()
+
+
+async def reembed_stale_chunks(batch_size: int = 50) -> dict[str, int]:
+    """Re-embed chunks whose embedding_model does not match config.embedding_model,
+    or chunks that do not yet have an embedding in vec_chunks.
+
+    Returns a dict with 'reembedded' count and 'failed' count.
+    """
+    if not os.path.exists(config.rag_db_path):
+        return {"reembedded": 0, "failed": 0}
+
+    conn = _connect()
+    try:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunks'").fetchone() is None:
+            return {"reembedded": 0, "failed": 0}
+
+        dim = await _resolve_dim()
+        _migrate(conn, dim)
+
+        rows = conn.execute(
+            """
+            SELECT chunks.id, chunks.content, chunks.collection
+            FROM chunks
+            LEFT JOIN vec_chunks ON vec_chunks.rowid = chunks.id
+            WHERE chunks.embedding_model != ? OR vec_chunks.rowid IS NULL
+            LIMIT ?
+            """,
+            (config.embedding_model, batch_size),
+        ).fetchall()
+
+        reembedded = 0
+        failed = 0
+        for r in rows:
+            chunk_id = r["id"]
+            content = r["content"]
+            coll = r["collection"]
+            try:
+                vector = await embed_text(content)
+                _dim = len(vector)
+                _migrate(conn, _dim)
+                conn.execute(
+                    "UPDATE chunks SET embedding_model = ? WHERE id = ?",
+                    (config.embedding_model, chunk_id),
+                )
+                conn.execute("DELETE FROM vec_chunks WHERE rowid = ?", (chunk_id,))
+                conn.execute(
+                    "INSERT INTO vec_chunks (rowid, collection, embedding) VALUES (?, ?, ?)",
+                    (chunk_id, coll, sqlite_vec.serialize_float32(vector)),
+                )
+                conn.commit()
+                reembedded += 1
+            except Exception as exc:
+                log.warning(f"Could not re-embed chunk #{chunk_id}: {exc}")
+                failed += 1
+
+        return {"reembedded": reembedded, "failed": failed}
     finally:
         conn.close()
 
@@ -541,12 +906,16 @@ def embedding_status() -> dict[str, Any]:
 
     conn = _connect()
     try:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunks'").fetchone() is None:
+            return {"exists": False}
         stored_model = _get_meta(conn, "embedding_model")
         stale = conn.execute(
             "SELECT COUNT(*) FROM chunks WHERE embedding_model != ?", (config.embedding_model,)
         ).fetchone()[0]
         total = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
-        collections = conn.execute("SELECT COUNT(*) FROM collections").fetchone()[0]
+        collections = conn.execute("SELECT COUNT(*) FROM collections").fetchone()[0] if conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'collections'"
+        ).fetchone() else 0
         return {
             "exists": True,
             "stored_model": stored_model,
@@ -555,6 +924,7 @@ def embedding_status() -> dict[str, Any]:
             "stale_chunks": stale,
             "total_chunks": total,
             "total_collections": collections,
+            "fts_enabled": True,
         }
     finally:
         conn.close()
