@@ -848,6 +848,10 @@ async def run_managed_request(
 
         authorization_manager.clear_request_authorizations()
         try:
+            await authorization_manager.cancel_pending_authorizations(channel_id)
+        except Exception:
+            pass
+        try:
             asyncio.create_task(sandbox_client.reset_session_hosts())
         except Exception:
             pass

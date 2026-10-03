@@ -885,3 +885,40 @@ def test_clean_bot_message_strips_every_decoration(artifact: str):
         assert clean_bot_message(f"{artifact}real content") == "real content"
     else:
         assert clean_bot_message(f"real content{artifact}") == "real content"
+
+
+@pytest.mark.parametrize(
+    "auth_text",
+    [
+        "🛡️ **Security Authorization Required**\nA program in the sandbox is attempting to contact an uncommon host:\n• **Host**: `api.example.com`\n\nReact with ✅ or ❌.",
+        "✅ **Security Authorization Granted**\nHost `api.example.com` authorized by @Alice for this response.",
+        "🚫 **Security Authorization Denied**\nHost `api.example.com` denied by @Alice.",
+        "⏰ **Security Authorization Timed Out**\nAccess to `api.example.com` was not authorized within 60s.",
+    ],
+)
+def test_clean_bot_message_strips_security_authorization(auth_text: str):
+    assert clean_bot_message(auth_text) == ""
+
+
+async def test_authorization_messages_are_excluded_from_conversation_history():
+    channel = FakeChannel(
+        [
+            FakeMessage(1, user("Alice", 1), "fetch data from api.example.com", order=1),
+            FakeMessage(
+                2,
+                bot(),
+                "✅ **Security Authorization Granted**\nHost `api.example.com` authorized by @Alice for this response.",
+                order=2,
+            ),
+            FakeMessage(3, bot(), "Here is the data from api.example.com", order=3, reply_to=1),
+        ]
+    )
+
+    rendered = await window_for(channel, text="can you format it?")
+
+    assert "Security Authorization" not in rendered
+    assert "api.example.com authorized" not in rendered
+    assert "<M 1 Alice>fetch data from api.example.com</M>" in rendered
+    assert "<M 2 ->1 BananaBot>Here is the data from api.example.com</M>" in rendered
+    assert "<M 3 Alice>can you format it?</M>" in rendered
+

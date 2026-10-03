@@ -213,6 +213,26 @@ class AuthorizationManager:
     def has_pending_request(self, message_id: int) -> bool:
         return message_id in self._pending
 
+    def get_pending_message_ids(self) -> set[int]:
+        return set(self._pending.keys())
+
+    async def cancel_pending_authorizations(self, channel_id: int | None = None) -> None:
+        """Cancel and delete any pending authorization requests for a channel (or all channels)."""
+        to_cancel = [
+            p
+            for p in list(self._pending.values())
+            if channel_id is None or p.action.channel_id == channel_id
+        ]
+        for pending in to_cancel:
+            self._pending.pop(pending.message_id, None)
+            if not pending.future.done():
+                pending.future.set_result(False)
+            if pending.message:
+                try:
+                    await pending.message.delete()
+                except Exception:
+                    pass
+
     async def authorize_action(
         self,
         bot: discord.Client,
@@ -280,6 +300,7 @@ class AuthorizationManager:
                     )
                 )
                 await msg.clear_reactions()
+                await msg.delete(delay=3.0)
             except Exception:
                 pass
             return False
@@ -322,6 +343,7 @@ class AuthorizationManager:
                         )
                     )
                     await pending.message.clear_reactions()
+                    await pending.message.delete(delay=3.0)
                 except Exception:
                     pass
             return True
@@ -337,6 +359,7 @@ class AuthorizationManager:
                         )
                     )
                     await pending.message.clear_reactions()
+                    await pending.message.delete(delay=3.0)
                 except Exception:
                     pass
             return True

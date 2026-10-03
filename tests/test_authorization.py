@@ -17,7 +17,6 @@ from bananabot.authorization import (
     AuthorizationManager,
     AuthorizationPolicy,
     SandboxNetworkPolicy,
-    authorization_manager,
 )
 
 
@@ -99,6 +98,7 @@ async def test_authorization_manager_initiator_approval() -> None:
     mock_message.add_reaction.assert_any_await("✅")
     mock_message.add_reaction.assert_any_await("❌")
     mock_message.edit.assert_awaited()
+    mock_message.delete.assert_awaited_with(delay=3.0)
 
 
 @pytest.mark.asyncio
@@ -143,6 +143,7 @@ async def test_authorization_manager_admin_approval() -> None:
 
     assert approved is True
     assert manager.is_allowed("sandbox_network", "httpbin.org") is True
+    mock_message.delete.assert_awaited_with(delay=3.0)
 
 
 @pytest.mark.asyncio
@@ -193,6 +194,7 @@ async def test_authorization_manager_bystander_rejected() -> None:
 
     assert approved is False
     assert manager.is_allowed("sandbox_network", "untrusted-domain.com") is False
+    mock_message.delete.assert_awaited_with(delay=3.0)
 
 
 @pytest.mark.asyncio
@@ -219,6 +221,42 @@ async def test_authorization_manager_timeout() -> None:
     assert approved is False
     assert manager.is_allowed("sandbox_network", "slow-approval.com") is False
     mock_message.edit.assert_awaited()
+    mock_message.delete.assert_awaited_with(delay=3.0)
+
+
+@pytest.mark.asyncio
+async def test_authorization_manager_cancellation_and_pending_ids() -> None:
+    manager = AuthorizationManager()
+
+    mock_bot = MagicMock()
+    mock_channel = AsyncMock()
+    mock_message = AsyncMock()
+    mock_message.id = 50505
+    mock_channel.send.return_value = mock_message
+    mock_bot.get_channel.return_value = mock_channel
+
+    action = AuthorizableAction(
+        category="sandbox_network",
+        target="cancelled.com",
+        description="Outbound connection to cancelled.com",
+        requester_id=12345,
+        requester_name="Alice",
+        channel_id=888,
+    )
+
+    async def _cancel_soon() -> None:
+        await asyncio.sleep(0.01)
+        assert 50505 in manager.get_pending_message_ids()
+        await manager.cancel_pending_authorizations(channel_id=888)
+        assert 50505 not in manager.get_pending_message_ids()
+
+    cancel_task = asyncio.create_task(_cancel_soon())
+    approved = await manager.authorize_action(bot=mock_bot, action=action, timeout=5.0)
+    await cancel_task
+
+    assert approved is False
+    mock_message.delete.assert_awaited()
+
 
 
 def test_expandability_custom_policy() -> None:

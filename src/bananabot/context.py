@@ -545,6 +545,12 @@ _ARTIFACTS = [
     re.compile(r"^📊 `[^\n]*\n?", re.MULTILINE),
     re.compile(r"^⚠️ \*\(Response cut short[^\n]*\)\*[ \t]*\n?", re.MULTILINE),
     re.compile(r"^🗑️ \*Cancelled\.\*[ \t]*\n?", re.MULTILINE),
+    # Real-time security authorization operational prompts & resolution notices.
+    # These are interactive operational dialogs, not conversational responses.
+    re.compile(
+        r"^\s*(?:🛡️|✅|🚫|⏰)\s+\*\*Security Authorization (?:Required|Granted|Denied|Timed Out)\*\*[\s\S]*$",
+        re.MULTILINE,
+    ),
 ]
 
 
@@ -850,6 +856,13 @@ async def _recent_messages(
     except Exception as exc:
         log.error(f"Failed to fetch channel history: {exc}")
         return []
+
+    try:
+        from bananabot.authorization import authorization_manager
+
+        exclude = exclude | authorization_manager.get_pending_message_ids()
+    except Exception:
+        pass
 
     kept = [
         m
