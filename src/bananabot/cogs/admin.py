@@ -159,7 +159,7 @@ class AdminCog(commands.Cog):
 
         from bananabot.admin_panel import send_panel
 
-        await send_panel(interaction, initial_tab="overview")
+        await send_panel(interaction, initial_tab="providers")
 
     @admin.command(name="providers", description="[Admin] Open the providers & generation configuration panel")
     async def providers(self, interaction: discord.Interaction) -> None:

@@ -463,11 +463,26 @@ def test_set_persisted_model_and_apply_persisted() -> None:
 async def test_provider_diagnostic_probes() -> None:
     """test_provider executes reachability and probe tests for each target."""
     # Chat probe
-    with patch.object(engine, "is_reachable", new_callable=AsyncMock) as mock_reach:
+    from bananabot.engines import GenerationResult
+    with (
+        patch.object(engine, "is_reachable", new_callable=AsyncMock) as mock_reach,
+        patch.object(engine, "generate_response", new_callable=AsyncMock) as mock_gen,
+    ):
         mock_reach.return_value = True
+        engine.slots["chat"].set_active("test-model")
+        mock_gen.return_value = GenerationResult(
+            reply="PONG",
+            model="test-model",
+            used_vision=False,
+            token_count=2,
+            tokens_per_second=25.0,
+            reasoning=None,
+            tool_events=[],
+            finish_reason="stop",
+        )
         ok, msg = await run_test_provider(target="chat")
         assert ok is True
-        assert "reachable" in msg.lower()
+        assert "test-model" in msg
 
     # Image probe
     with patch("httpx.AsyncClient.get", new_callable=AsyncMock) as mock_get:

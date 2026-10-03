@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
+import asyncio
 import aiohttp
 
 from bananabot.config import config
@@ -170,6 +171,29 @@ class SandboxClient:
                     return await resp.json()
         except Exception as exc:
             return {"error": f"Failed to create workspace: {exc}"}
+
+    async def download_file(self, path: str, workspace: str = "default") -> bytes | None:
+        """Download raw file bytes from the workspace.
+
+        First attempts POST /files/download for binary efficiency, and falls back to
+        POST /files/read if running against an older container.
+        """
+        url = f"{self.base_url}/files/download"
+        payload = {"path": path, "workspace": workspace}
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15.0)) as session:
+                async with session.post(url, json=payload) as resp:
+                    if resp.status == 200:
+                        return await resp.read()
+        except Exception as exc:
+            log.debug(f"POST /files/download failed for '{path}' ({exc}), trying /files/read fallback.")
+
+        # Fallback to /files/read
+        res = await self.read_file(path=path, workspace=workspace)
+        if "content" in res and "error" not in res:
+            content = res["content"]
+            return content.encode("utf-8") if isinstance(content, str) else None
+        return None
 
     async def archive_workspace(self, workspace: str = "default") -> bytes | None:
         """Download workspace as a zip archive."""

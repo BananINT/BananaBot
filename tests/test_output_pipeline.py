@@ -4,19 +4,10 @@ inline math conversion, and raw table encapsulation.
 """
 from __future__ import annotations
 
-import pytest
-
 from bananabot.output_pipeline import (
-    InlineMathTransformer,
     MarkdownTableInterceptor,
     OutputPipeline,
-    TextTransformer,
-    BlockInterceptor,
-    default_pipeline,
-    transform_text,
-    encapsulate_blocks,
     convert_inline_math_to_unicode,
-    encapsulate_tables,
 )
 
 
@@ -146,3 +137,19 @@ def test_output_pipeline_extensibility():
 
     res_block = pipeline.encapsulate_blocks("Here is CSV:\n1,2,3")
     assert "```table\n[CSV TABLE]\n```" in res_block
+
+
+def test_harness_tag_stripper():
+    from bananabot.output_pipeline import default_pipeline
+
+    raw_text = (
+        "29/09/2026 12:55\n"
+        "<FILE cosmic_playground.html></FILE>\n\n"
+        "Le voilà — Cosmic Playground.\n"
+        "<IMAGE sample.png/>"
+    )
+    cleaned = default_pipeline.transform_text(raw_text)
+    assert "<FILE cosmic_playground.html></FILE>" not in cleaned
+    assert "<IMAGE sample.png/>" not in cleaned
+    assert "Le voilà — Cosmic Playground." in cleaned
+

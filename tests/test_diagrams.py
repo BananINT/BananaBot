@@ -436,8 +436,6 @@ def test_mermaid_dark_mode_directive():
 def test_admin_panel_mermaid_and_math_text_toggles():
     from bananabot.admin_panel import _ToggleButton
     from bananabot.render_state import (
-        is_math_text_enabled,
-        is_mermaid_text_enabled,
         set_math_text_enabled,
         set_mermaid_text_enabled,
     )

@@ -334,9 +334,23 @@ class OutputPipeline:
         return text
 
 
+class HarnessTagStripper:
+    """Strips accidental raw harness tags (<FILE ...>, <CODE ...>, <IMAGE ...>) from generated replies."""
+    name: str = "harness_tag_stripper"
+
+    _TAG_PATTERN = re.compile(
+        r"<(FILE|CODE|IMAGE)\s+[^>]*>(?:</\1>)?|<(FILE|CODE|IMAGE)\s+[^>]*/>",
+        re.IGNORECASE,
+    )
+
+    def transform(self, text: str) -> str:
+        return self._TAG_PATTERN.sub("", text)
+
+
 # Default pre-configured pipeline
 default_pipeline = OutputPipeline()
 default_pipeline.register_transformer(InlineMathTransformer())
+default_pipeline.register_transformer(HarnessTagStripper())
 default_pipeline.register_interceptor(MarkdownTableInterceptor())
 
 

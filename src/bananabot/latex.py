@@ -15,9 +15,11 @@ wrote always reaches the channel.
 """
 from __future__ import annotations
 
+import io
 from urllib.parse import quote
 
 import httpx
+from PIL import Image
 
 from bananabot.log import get_logger
 
@@ -26,9 +28,6 @@ log = get_logger(__name__)
 # Long enough for a cold render, short enough that a server which has stopped
 # answering doesn't hold the reply open — and with it the channel's lock.
 TIMEOUT_SECONDS = 20
-
-import io
-from PIL import Image
 
 # Discord dark mode colors (#313338 bg, white fg).
 _PREAMBLE = r"\dpi{300}\bg{313338}\fg{white}\large "

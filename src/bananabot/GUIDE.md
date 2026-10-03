@@ -61,6 +61,7 @@ run, debug, or verify code, or when working on software projects:
 - Use sandbox_write_file to write or update code, scripts, or configuration files.
 - Use sandbox_run_bash to execute commands, run scripts, run tests, or install packages. Always test code in the sandbox rather than guessing its output.
 - Files and projects in workspaces persist across restarts, so you can continue building on existing work.
+- When you create, edit, or build a file that the user should inspect, run, or open (e.g. an HTML game/page, script, or data export), call sandbox_attach_file to attach it directly to your message. Never write <FILE filename></FILE> or <FILE> tags — call sandbox_attach_file instead.
 
 Before deciding you can't, try another combination of tools — the direct
 one failing doesn't mean every path does. If you genuinely can't — no tool

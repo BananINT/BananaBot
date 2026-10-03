@@ -590,13 +590,69 @@ async def test_provider(bot: Any = None, target: str = "chat") -> tuple[bool, st
                     loaded = await engine.list_loaded_models(client)
                 except Exception:
                     loaded = []
-                active_model = loaded[0] if loaded else (engine.slots["chat"].active or config.model or "None")
-                return (
-                    True,
-                    f"🟢 **Chat Connection OK**: `{engine.describe()}` is reachable.\n"
-                    f"• Available models in catalog: **{len(available)}**\n"
-                    f"• Active route / model: `{active_model}`",
+
+                active_model = (
+                    engine.slots["chat"].active
+                    or (config.chat.model if getattr(config, "chat", None) else None)
+                    or config.model
                 )
+                if not active_model and loaded:
+                    active_model = loaded[0]
+
+                if not active_model:
+                    return (
+                        True,
+                        f"🟢 **Chat Gateway Reachable**: `{engine.describe()}` is reachable, but no chat model is loaded or configured.\n"
+                        f"• Available models in catalog: **{len(available)}**\n"
+                        f"• Hint: Select a model in this panel or run `/admin load`.",
+                    )
+
+                if "chat" in engine.slots:
+                    engine.slots["chat"].set_active(active_model)
+
+                import time
+                from bananabot.context import ChatMessage
+
+                start = time.perf_counter()
+                try:
+                    probe = await engine.generate_response(
+                        client=client,
+                        system_prompt="You are a connection diagnostic probe. Respond with 'PONG' and nothing else.",
+                        messages=[ChatMessage(role="user", content="PING")],
+                        username="AdminProbe",
+                        show_artifacts=False,
+                        show_tools=False,
+                        show_thinking=False,
+                    )
+                    latency_ms = (time.perf_counter() - start) * 1000.0
+                    reply_preview = probe.reply.strip()
+                    if len(reply_preview) > 60:
+                        reply_preview = reply_preview[:57] + "..."
+                    if not reply_preview:
+                        reply_preview = "(empty reply)"
+
+                    speed_info = (
+                        f" ({probe.tokens_per_second:.1f} tok/s)"
+                        if getattr(probe, "tokens_per_second", 0) > 0
+                        else ""
+                    )
+                    model_used = getattr(probe, "model", None) or getattr(probe, "model_used", None) or active_model
+
+                    return (
+                        True,
+                        f"🟢 **Chat Connection & Inference OK**: `{engine.describe()}` responded in {latency_ms:.0f}ms{speed_info}.\n"
+                        f"• Active route / model: `{model_used}`\n"
+                        f"• Probe response: `{reply_preview}`\n"
+                        f"• Available models in catalog: **{len(available)}**",
+                    )
+                except Exception as exc:
+                    latency_ms = (time.perf_counter() - start) * 1000.0
+                    return (
+                        False,
+                        f"🔴 **Chat Inference Failed**: Router `{engine.describe()}` is reachable, but model `{active_model}` failed inference probe ({latency_ms:.0f}ms).\n"
+                        f"• Error: {exc}\n"
+                        f"{engine.connection_error_hint()}",
+                    )
             return (
                 False,
                 f"🔴 **Chat Connection Failed**: Could not reach `{engine.describe()}`.\n"

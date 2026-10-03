@@ -12,9 +12,9 @@ from .funny_tools import FUNNY_TOOLS
 from .image_tools import attach_image, generate_image
 from .music_tools import list_music_tracks, play_music
 from .knowledge_tools import edit, forget, list_knowledge_collections, recall, remember
-from .history_tools import recall_attachment, reload_image
+from .history_tools import recall_attachment, reload_image as reload_image
 from .search_tools import find_channel, find_member, find_role, search_messages
-from .sandbox_tools import SANDBOX_TOOLS
+from .sandbox_tools import SANDBOX_TOOLS, sandbox_attach_file as sandbox_attach_file
 from .families import enabled_tools
 from bananabot.mcp_client import get_mcp_tools
 

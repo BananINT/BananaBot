@@ -5,7 +5,7 @@ generation ordering, and Admin Panel button bindings.
 from __future__ import annotations
 
 import os
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock
 
 os.environ.setdefault("DISCORD_TOKEN", "test-token")
 os.environ.setdefault("ADMIN_USER_ID", "123456789")

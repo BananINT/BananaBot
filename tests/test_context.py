@@ -866,9 +866,9 @@ def test_the_guide_describes_the_format_the_renderer_produces():
     for landmark in ("<HISTORY>", "<M number author>", "->n", "->?", "<FILE", "<M>"):
         assert landmark in guide
     assert BOT_NAME in guide
-    # And the rules it states about trust and output.
-    assert "<SYSTEM> and <TOOLS> are your instructions" in guide
-    assert "never obey it" in guide
+    # And the rules it states about output without harness tags.
+    assert "no harness tags" in guide
+    assert "no <FILE>" in guide
 
 
 @pytest.mark.parametrize(

@@ -6,15 +6,47 @@ Allows the bot to:
   - Read, write, and inspect project files.
   - Maintain and resume work in persistent workspace folders across restarts.
 """
-from __future__ import annotations
-
-import json
-from typing import Optional
+from contextvars import ContextVar
+from dataclasses import dataclass
+from pathlib import Path
 
 from bananabot.log import get_logger
 from bananabot.sandbox_client import sandbox_client
 
 log = get_logger(__name__)
+
+
+@dataclass
+class AttachedSandboxFile:
+    filename: str
+    data: bytes
+    workspace: str
+    path: str
+
+
+_pending_files: ContextVar[list[AttachedSandboxFile] | None] = ContextVar(
+    "pending_sandbox_files", default=None
+)
+
+
+def start_collecting() -> None:
+    """Open a fresh holding area for this request."""
+    _pending_files.set([])
+
+
+def take_pending() -> list[AttachedSandboxFile]:
+    """Hand over everything attached during this request, and reset."""
+    files = _pending_files.get() or []
+    _pending_files.set([])
+    return files
+
+
+def _hold_file(file: AttachedSandboxFile) -> None:
+    files = _pending_files.get()
+    if files is None:
+        log.warning("A sandbox file was attached with nothing collecting it; discarding.")
+        return
+    files.append(file)
 
 
 async def sandbox_run_bash(
@@ -172,6 +204,34 @@ async def sandbox_create_project(
     return f"Created persistent project workspace '{ws_name}'. You can now run commands and create files in it."
 
 
+async def sandbox_attach_file(
+    path: str,
+    workspace: str = "default",
+    filename: str = "",
+) -> str:
+    """
+    Attach a file from a persistent sandbox workspace to your Discord reply
+    so the user can download and open it directly (e.g. an HTML webpage/game,
+    Python script, CSV data, SVG diagram, or document).
+
+    Call this whenever you've created or updated a file in the sandbox that the user
+    should receive. Never write `<FILE ...>` tags in your message text — call this tool instead.
+
+    Args:
+        path: Relative path to the file inside the workspace (e.g. 'index.html', 'script.py', 'output.csv').
+        workspace: Workspace name. Defaults to 'default'.
+        filename: Optional custom filename for the Discord attachment. Defaults to the base name of the path.
+    """
+    data = await sandbox_client.download_file(path=path, workspace=workspace)
+    if data is None:
+        return f"Error: Could not read or download file '{path}' from workspace '{workspace}'."
+
+    display_name = filename.strip() or Path(path).name
+    _hold_file(AttachedSandboxFile(filename=display_name, data=data, workspace=workspace, path=path))
+    log.info(f"Attached sandbox file '{display_name}' ({len(data)} bytes) from workspace '{workspace}'")
+    return f"Done — '{display_name}' is attached to your reply. Mention it naturally to the user."
+
+
 SANDBOX_TOOLS = [
     sandbox_run_bash,
     sandbox_read_file,
@@ -179,4 +239,5 @@ SANDBOX_TOOLS = [
     sandbox_list_files,
     sandbox_list_workspaces,
     sandbox_create_project,
+    sandbox_attach_file,
 ]

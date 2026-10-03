@@ -17,12 +17,13 @@ from bananabot.sandbox_client import SandboxClient
 from bananabot.tools import TOOL_FAMILIES
 from bananabot.tools.sandbox_tools import (
     SANDBOX_TOOLS,
-    sandbox_create_project,
-    sandbox_list_files,
+    sandbox_attach_file,
     sandbox_list_workspaces,
     sandbox_read_file,
     sandbox_run_bash,
     sandbox_write_file,
+    start_collecting,
+    take_pending,
 )
 import importlib.util
 
@@ -140,3 +141,33 @@ async def test_sandbox_list_workspaces() -> None:
             assert "Found 2 persistent workspace(s):" in res
             assert "• default (2 files) - Default workspace" in res
             assert "• scraper (5 files) - Web scraper" in res
+
+
+@pytest.mark.asyncio
+async def test_sandbox_attach_file() -> None:
+    mock_client = SandboxClient(base_url="http://mock:8000")
+    with patch("bananabot.tools.sandbox_tools.sandbox_client", mock_client):
+        start_collecting()
+        with patch.object(mock_client, "download_file", new_callable=AsyncMock) as mock_dl:
+            mock_dl.return_value = b"<html><body>Playground</body></html>"
+            res = await sandbox_attach_file(path="cosmic_playground.html", workspace="games")
+            assert "cosmic_playground.html" in res
+            assert "attached to your reply" in res
+
+            pending = take_pending()
+            assert len(pending) == 1
+            assert pending[0].filename == "cosmic_playground.html"
+            assert pending[0].data == b"<html><body>Playground</body></html>"
+            assert pending[0].workspace == "games"
+
+
+@pytest.mark.asyncio
+async def test_sandbox_client_download_file_fallback() -> None:
+    client = SandboxClient(base_url="http://mock:8000")
+    with patch.object(client, "read_file", new_callable=AsyncMock) as mock_read:
+        # Simulate /files/download failing with exception, falling back to read_file
+        with patch("aiohttp.ClientSession.post", side_effect=Exception("Connection refused")):
+            mock_read.return_value = {"content": "const x = 42;"}
+            data = await client.download_file(path="script.js", workspace="default")
+            assert data == b"const x = 42;"
+

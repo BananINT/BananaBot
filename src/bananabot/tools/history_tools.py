@@ -16,6 +16,8 @@ from __future__ import annotations
 from contextvars import ContextVar
 from typing import NamedTuple
 
+import discord
+
 from bananabot.log import get_logger
 
 log = get_logger(__name__)

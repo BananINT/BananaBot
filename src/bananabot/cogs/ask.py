@@ -94,31 +94,6 @@ PERSONA = (
 )
 
 
-# Sits with the harness description rather than in the persona for the same
-# reason the CODE rule exists: what happens to the block is invisible from
-# inside. The model writes a fenced block, and what lands in the channel is a
-# summary line and a picture.
-DIAGRAM_RULE = (
-    "DIAGRAMS: For anything with a shape — a flow, a sequence, a hierarchy, a "
-    "state machine — write a ```mermaid block. It is rendered to an image and "
-    "attached to your reply for you, so talk about it as a picture that is "
-    "already there, and never say you can't draw one."
-)
-
-# Same reasoning as DIAGRAM_RULE, and the same shape: what the model writes is
-# not what lands in the channel. Discord renders no math whatsoever, so the
-# inline half of this is a plain prohibition — there is no picture to promise
-# there, an attachment can only hang under a message and never mid-sentence.
-MATH_RULE = (
-    "MATHS: A $$...$$ block is rendered to an image and attached to your reply "
-    "for you, so use one for any equation worth looking at, and talk about it "
-    "as a picture that is already there. Never write $...$ inline — Discord "
-    "renders no maths at all and it reaches the channel as literal dollar "
-    "signs. Inline, write it in plain Unicode instead: x², H₂O, √2, π, ≈, ≤, "
-    "∑, ∫, θ, α, →, ·, ½."
-)
-
-
 def system_block(persona: str, bot_name: str) -> str:
     """The persona and the harness guide, as one `<SYSTEM>` block.
 
@@ -129,12 +104,11 @@ def system_block(persona: str, bot_name: str) -> str:
     The guide goes last, unconditionally, which puts the description of the
     format immediately before the thing it describes — and means a custom
     `/ask system_prompt:` replaces the character without taking the format
-    description with it. What the harness does to a reply — collapsing a
-    diagram into a picture — travels with it, for the same reason.
+    description with it.
     """
     return tag(
         "SYSTEM",
-        f"{persona}\n\n{DIAGRAM_RULE}\n\n{MATH_RULE}\n\n{transcript_guide(bot_name)}",
+        f"{persona}\n\n{transcript_guide(bot_name)}",
     )
 
 
@@ -249,7 +223,8 @@ def build_tool_guidance(active_families: set[str]) -> str:
             "- Check existing projects with sandbox_list_workspaces or create a named project with sandbox_create_project.\n"
             "- Use sandbox_write_file to write or update code, scripts, or configuration files.\n"
             "- Use sandbox_run_bash to execute commands, run scripts, run tests, or install packages. Always test code in the sandbox rather than guessing its output.\n"
-            "- Files and projects in workspaces persist across restarts, so you can continue building on existing work."
+            "- Files and projects in workspaces persist across restarts, so you can continue building on existing work.\n"
+            "- When you create or update a file the user should receive or open (like an HTML app, script, or export), call sandbox_attach_file so it attaches to your reply. Never write <FILE ...> tags in your message."
         )
 
     # General closing rule

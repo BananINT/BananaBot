@@ -12,9 +12,11 @@ wrote always reaches the channel.
 from __future__ import annotations
 
 import base64
+import io
 import os
 
 import httpx
+from PIL import Image
 
 from bananabot.log import get_logger
 
@@ -33,15 +35,12 @@ _DARK_DIRECTIVE = (
 )
 
 
-import io
-from PIL import Image
-
 def compute_diagram_scale(source: str) -> int:
     """Determine scale factor (2x for standard/simple, 3x for complex diagrams)."""
-    lines = [l.strip() for l in source.splitlines() if l.strip()]
-    edge_count = sum(l.count("-->") + l.count("---") + l.count("==>") + l.count("-.->") for l in lines)
-    node_count = sum(l.count("[") + l.count("(") + l.count("{") for l in lines)
-    subgraph_count = sum(1 for l in lines if "subgraph" in l.lower())
+    lines = [line.strip() for line in source.splitlines() if line.strip()]
+    edge_count = sum(line.count("-->") + line.count("---") + line.count("==>") + line.count("-.->") for line in lines)
+    node_count = sum(line.count("[") + line.count("(") + line.count("{") for line in lines)
+    subgraph_count = sum(1 for line in lines if "subgraph" in line.lower())
     score = node_count + int(edge_count * 1.5) + subgraph_count * 3
     if score > 20 or len(lines) > 15:
         return 3

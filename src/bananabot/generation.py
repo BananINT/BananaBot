@@ -202,6 +202,10 @@ async def run_managed_request(
         start_collecting as start_collecting_media,
         take_pending as take_pending_media,
     )
+    from bananabot.tools.sandbox_tools import (
+        start_collecting as start_collecting_sandbox_files,
+        take_pending as take_pending_sandbox_files,
+    )
     from bananabot.tools.reminder_tools import origin as reminder_origin
     from bananabot.tools import discord_context
 
@@ -257,6 +261,7 @@ async def run_managed_request(
     start_collecting_tracks()
     start_collecting_reloads()
     start_collecting_media()
+    start_collecting_sandbox_files()
 
     # Checked here, before any of the streaming machinery is set up, so that
     # "nothing is loaded" is one ephemeral line rather than a failed
@@ -634,6 +639,38 @@ async def run_managed_request(
                         f"Recalled '{media.filename[:40]}' from the knowledge base "
                         "but this request renders without a LiveView; it can't be attached."
                     )
+
+            # Anything sandbox_attach_file produced during the tool rounds, the same way.
+            attached_filenames: set[str] = set()
+            for sfile in take_pending_sandbox_files():
+                attached_filenames.add(sfile.filename.lower())
+                if live:
+                    live.attach(sfile.filename, sfile.data)
+                else:
+                    log.warning(
+                        f"Attached sandbox file '{sfile.filename}' but this request "
+                        "renders without a LiveView; it can't be attached."
+                    )
+
+            # Auto-attach safety net: if the model wrote `<FILE filename></FILE>` in reply text
+            # instead of calling sandbox_attach_file, retrieve and attach it from sandbox.
+            if live and reply:
+                import re
+                from pathlib import Path
+                from bananabot.sandbox_client import sandbox_client
+
+                for match in re.finditer(r"<FILE\s+([^>]+)>(?:.*?</FILE>)?", reply, re.IGNORECASE):
+                    raw_name = match.group(1).strip().strip("\"'").strip("<>")
+                    base_name = Path(raw_name).name
+                    if base_name and base_name.lower() not in attached_filenames:
+                        try:
+                            data = await sandbox_client.download_file(path=raw_name)
+                            if data:
+                                live.attach(base_name, data)
+                                attached_filenames.add(base_name.lower())
+                                log.info(f"Auto-attached referenced sandbox file '{base_name}' from reply text.")
+                        except Exception as exc:
+                            log.debug(f"Could not auto-attach referenced sandbox file '{raw_name}': {exc}")
 
             async with send_lock:
                 sent_messages = await live.finalize(footer=footer, extra_blocks=extra_blocks) if live else []

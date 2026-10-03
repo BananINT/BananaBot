@@ -21,11 +21,9 @@ import logging
 import os
 import re
 import signal
-import sys
 import time
 import zipfile
 from pathlib import Path
-from typing import Any
 
 from aiohttp import web
 
@@ -216,6 +214,38 @@ async def handle_read_file(request: web.Request) -> web.Response:
         return web.json_response({"error": f"Failed to read file: {exc}"}, status=500)
 
 
+async def handle_download_file(request: web.Request) -> web.Response:
+    try:
+        data = await request.json()
+    except Exception:
+        return web.json_response({"error": "Invalid JSON body"}, status=400)
+
+    path_str = data.get("path", "").strip()
+    if not path_str:
+        return web.json_response({"error": "Missing 'path' parameter"}, status=400)
+
+    workspace = data.get("workspace", "default")
+    ws_dir = _get_workspace_dir(workspace)
+    target = _resolve_safe_file_path(ws_dir, path_str)
+
+    if not target.exists():
+        return web.json_response({"error": f"File '{path_str}' not found in workspace '{workspace}'"}, status=404)
+    if not target.is_file():
+        return web.json_response({"error": f"Path '{path_str}' is a directory, not a file"}, status=400)
+
+    try:
+        data_bytes = target.read_bytes()
+        return web.Response(
+            body=data_bytes,
+            content_type="application/octet-stream",
+            headers={
+                "Content-Disposition": f'attachment; filename="{target.name}"'
+            },
+        )
+    except Exception as exc:
+        return web.json_response({"error": f"Failed to read file bytes: {exc}"}, status=500)
+
+
 async def handle_write_file(request: web.Request) -> web.Response:
     try:
         data = await request.json()
@@ -380,6 +410,7 @@ def create_app() -> web.Application:
     app.router.add_get("/health", handle_health)
     app.router.add_post("/execute", handle_execute)
     app.router.add_post("/files/read", handle_read_file)
+    app.router.add_post("/files/download", handle_download_file)
     app.router.add_post("/files/write", handle_write_file)
     app.router.add_post("/files/list", handle_list_files)
     app.router.add_get("/workspaces", handle_list_workspaces)
