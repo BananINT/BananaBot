@@ -113,7 +113,7 @@ async def test_tool_round_isolates_pre_tool_monologue():
         calls2 = await engine._run_round(acc_visible, payload, round_index=1)
 
     assert len(calls2) == 1
-    assert acc_visible.reply == "> 💭 *The dog.ceo API returns JSON... let me fetch another way.*\n\n"
+    assert acc_visible.reply == "The dog.ceo API returns JSON... let me fetch another way.\n\n"
     assert "The dog.ceo API returns JSON" in acc_visible.artifacts[0]
     assert acc_visible.tool_events[0] == {
         "type": "artifact",

@@ -285,6 +285,19 @@ class LiveView:
     async def close(self) -> None:
         """Commit whatever is still in flight (an unterminated code block, or
         text that never overflowed) so every page holds its final content."""
+        if self._in_code and self._closer == "table_end":
+            if self._buf:
+                if "|" in self._buf:
+                    buf, self._buf = self._buf, ""
+                    await self._absorb(buf)
+                    await self._close_fence()
+                else:
+                    await self._close_fence()
+                    buf, self._buf = self._buf, ""
+                    await self._absorb(buf)
+            else:
+                await self._close_fence()
+
         if self._buf:
             # A held-back partial delimiter that turned out to be the last
             # thing written: nothing follows it, so it was text after all.
@@ -345,14 +358,18 @@ class LiveView:
                 if self._closer == "table_end":
                     nl = work.find("\n")
                     if nl == -1:
-                        await self._absorb(work)
+                        self._buf = work + self._buf
                         break
                     line = work[:nl + 1]
                     stripped = line.strip()
-                    if stripped == "" or ("|" not in stripped):
-                        # Table has ended
+                    if stripped == "":
+                        # Empty line ends the table
                         await self._close_fence()
                         work = work[nl + 1:]
+                        continue
+                    elif "|" not in stripped:
+                        # Non-table line ends the table; keep line in work so it's absorbed as regular text
+                        await self._close_fence()
                         continue
                     else:
                         await self._absorb(line)
@@ -394,7 +411,7 @@ class LiveView:
             if is_table_rendering_enabled():
                 combined = self._tail + work
                 m_table = re.search(
-                    r"(?:^|\n)([^\n]*\|[^\n]*\n\s*\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\n?)",
+                    r"(?:^|\n)([^\n]*\|[^\n]*\n\s*\|?(\s*:?-+:?\s*\|)+\s*:?-+:?\s*\|?\n)",
                     combined,
                 )
                 if m_table:
@@ -688,7 +705,9 @@ class LiveView:
                 return ""
 
         fence_lang = "latex" if kind == MATH else ("markdown" if kind == TABLE else lang)
-        block = f"```{fence_lang}\n{content}\n```"
+        partial_content = content + self._buf if (self._closer == "table_end" and self._buf) else content
+        body_content = partial_content if partial_content.endswith("\n") else f"{partial_content}\n"
+        block = f"```{fence_lang}\n{body_content}```"
         if len(self._last().text) + len(block) > CHUNK_LIMIT:
             # Too big for the page it started in; it'll get its own message
             # once it closes — showing a truncated half of it until then

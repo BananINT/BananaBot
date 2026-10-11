@@ -285,3 +285,110 @@ def test_the_table_summary_line_is_stripped_from_history():
     cleaned = clean_bot_message(f"Look:\n{line}\nDone.")
     assert "📊" not in cleaned
     assert cleaned == "Look:\nDone."
+
+
+@pytest.mark.asyncio
+async def test_raw_markdown_table_streaming_split_at_row_boundary():
+    """Verify that a table split across chunks right before a newline is not cut in two."""
+    channel = _Channel()
+    live = _live(channel)
+
+    chunks = [
+        "Sans API credits (juste les sièges)\n",
+        "| Membres | Revenu adhésions | Coût Teams | Résultat mensuel |\n",
+        "|---------|-----------------|------------|------------------|\n",
+        "| 5 | €50 | €90,0 | **-€40** |",
+        "\n| 10 | €100 | €180,0 | -€80 |\n",
+        "| 20 | €200 | €360,0 | -€160 |\n",
+        "| 50 | €500 | €900,0 | -€400 |\n",
+        "| 100 | €1000 | €1800,0 | -€800 |\n",
+    ]
+
+    accumulated = ""
+    for c in chunks:
+        accumulated += c
+        await live.feed(accumulated)
+
+    await live.close()
+    renders = live.take_renders()
+    for block in renders:
+        live.attach(image_name(block.source_name, PNG), PNG, near=block.source_name)
+    await live.finalize()
+
+    # Must be 1 table render with all 5 rows, not cut in two
+    assert len(renders) == 1
+    assert "100" in renders[0].source
+    assert channel.filenames(0) == {"table-1.png"}
+    # Single message containing the full table in markdown block
+    assert len(channel.messages) == 1
+    assert "-€800" in channel.messages[0].content
+
+
+@pytest.mark.asyncio
+async def test_raw_markdown_table_streaming_split_at_separator_boundary():
+    """Verify that a table separator split across chunks is not prematurely triggered."""
+    channel = _Channel()
+    live = _live(channel)
+
+    chunks = [
+        "Table intro:\n",
+        "| A | B |\n|---|",
+        "---|\n",
+        "| 1 | 2 |\n",
+    ]
+
+    accumulated = ""
+    for c in chunks:
+        accumulated += c
+        await live.feed(accumulated)
+
+    await live.close()
+    renders = live.take_renders()
+    assert len(renders) == 1
+    assert "| 1 | 2 |" in renders[0].source
+
+
+@pytest.mark.asyncio
+async def test_table_streaming_ends_without_trailing_newline():
+    """Verify that a table ending on EOF without a trailing newline retains the final row."""
+    channel = _Channel()
+    live = _live(channel)
+
+    chunks = [
+        "| Col1 | Col2 |\n|---|---|\n",
+        "| row1 | val1 |\n",
+        "| row2 | val2 |",  # no trailing newline
+    ]
+
+    accumulated = ""
+    for c in chunks:
+        accumulated += c
+        await live.feed(accumulated)
+
+    await live.close()
+    renders = live.take_renders()
+    assert len(renders) == 1
+    assert "row2" in renders[0].source
+
+
+@pytest.mark.asyncio
+async def test_table_streaming_followed_immediately_by_prose_no_dropped_lines():
+    """Verify that prose immediately following a table without an empty line is not dropped."""
+    channel = _Channel()
+    live = _live(channel)
+
+    reply = (
+        "| A | B |\n"
+        "|---|---|\n"
+        "| 1 | 2 |\n"
+        "Here is line one of conclusion.\n"
+        "Here is line two of conclusion.\n"
+    )
+    await live.feed(reply)
+    await live.close()
+    await live.finalize()
+
+    all_content = "\n".join(m.content for m in channel.messages)
+    assert "Here is line one of conclusion." in all_content
+    assert "Here is line two of conclusion." in all_content
+

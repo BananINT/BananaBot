@@ -100,3 +100,135 @@ class OmniRouteEngine(OpenAIEngine):
         """
         models = await list_openai_models(client)
         return {m for m in models if _looks_like_vision(m)}
+
+    async def refresh_model_capabilities(self, client: Any) -> None:
+        """Refresh model capabilities, auto-registering g4f in OmniRoute if available."""
+        try:
+            await auto_setup_g4f_provider()
+        except Exception as exc:
+            log.debug(f"Could not auto-setup g4f provider in OmniRoute: {exc}")
+        await super().refresh_model_capabilities(client)
+
+
+async def auto_setup_g4f_provider(
+    omniroute_url: str | None = None,
+    g4f_url: str | None = None,
+    password: str | None = None,
+) -> bool:
+    """Auto-register g4f as an OpenAI-compatible provider in OmniRoute if reachable and not yet configured.
+
+    1. Checks if the g4f endpoint is reachable.
+    2. Authenticates with OmniRoute via POST /api/auth/login.
+    3. Queries GET /api/providers to check if g4f is already registered.
+    4. If absent, registers g4f via POST /api/providers.
+    """
+    import os
+    import httpx
+
+    root_url = omniroute_url or config.chat.root_url
+    parsed = urlparse(root_url)
+    host = parsed.hostname or "localhost"
+    port = parsed.port or DEFAULT_OMNIROUTE_PORT
+    scheme = parsed.scheme or "http"
+    base_api = f"{scheme}://{host}:{port}"
+
+    # Target g4f base URL
+    target_g4f = g4f_url or os.getenv("G4F_HOST") or os.getenv("G4F_URL")
+    if not target_g4f:
+        if host in ("omniroute", "9router"):
+            target_g4f = "http://g4f:1337/v1"
+        else:
+            target_g4f = "http://localhost:1337/v1"
+    elif not target_g4f.endswith("/v1"):
+        target_g4f = f"{target_g4f.rstrip('/')}/v1"
+
+    # 1. Quick connectivity probe: check if g4f is online
+    try:
+        async with httpx.AsyncClient(timeout=2.0) as http_client:
+            resp = await http_client.get(f"{target_g4f}/models")
+            if resp.status_code not in (200, 401, 403):
+                # Try root URL of g4f
+                base_g4f = target_g4f.rsplit("/v1", 1)[0]
+                resp_root = await http_client.get(base_g4f or target_g4f)
+                if resp_root.status_code >= 500:
+                    return False
+    except Exception:
+        # g4f is not running or unreachable
+        return False
+
+    # 2. Authenticate with OmniRoute management API
+    admin_password = password or os.getenv("ROUTER_ADMIN_PASSWORD", "bananabot")
+    auth_headers: dict[str, str] = {}
+    auth_cookies: dict[str, str] = {}
+
+    try:
+        async with httpx.AsyncClient(timeout=4.0) as http_client:
+            login_resp = await http_client.post(
+                f"{base_api}/api/auth/login",
+                json={"password": admin_password},
+            )
+            if login_resp.status_code == 200:
+                try:
+                    data = login_resp.json()
+                    token = data.get("token") or data.get("auth_token") or data.get("jwt")
+                    if token:
+                        auth_headers["Authorization"] = f"Bearer {token}"
+                except Exception:
+                    pass
+                try:
+                    auth_cookies = dict(login_resp.cookies)
+                except Exception:
+                    pass
+            else:
+                api_key = config.chat.api_key or os.getenv("INFERENCE_API_KEY", "omniroute")
+                if api_key:
+                    auth_headers["Authorization"] = f"Bearer {api_key}"
+
+            # 3. Check existing providers in OmniRoute
+            prov_resp = await http_client.get(
+                f"{base_api}/api/providers",
+                headers=auth_headers,
+                cookies=auth_cookies,
+            )
+            if prov_resp.status_code == 200:
+                try:
+                    prov_data = prov_resp.json()
+                    providers_list = (
+                        prov_data
+                        if isinstance(prov_data, list)
+                        else prov_data.get("providers", prov_data.get("entries", []))
+                    )
+                    for p in providers_list:
+                        if isinstance(p, dict):
+                            p_name = p.get("name", "").lower()
+                            p_url = p.get("baseUrl", p.get("base_url", "")).lower()
+                            if "g4f" in p_name or "1337" in p_url or "g4f" in p_url:
+                                log.debug(f"g4f provider already registered in OmniRoute as '{p.get('name')}'.")
+                                return True
+                except Exception:
+                    pass
+
+            # 4. Register g4f provider
+            create_resp = await http_client.post(
+                f"{base_api}/api/providers",
+                headers=auth_headers,
+                cookies=auth_cookies,
+                json={
+                    "provider": "openai",
+                    "name": "g4f",
+                    "apiKey": "g4f",
+                    "baseUrl": target_g4f,
+                },
+            )
+            if create_resp.status_code in (200, 201):
+                log.info(f"✨ Auto-registered g4f provider in OmniRoute ({target_g4f}).")
+                return True
+            else:
+                log.warning(
+                    f"Failed to auto-register g4f provider in OmniRoute (HTTP {create_resp.status_code}): {create_resp.text[:200]}"
+                )
+    except Exception as exc:
+        log.debug(f"OmniRoute g4f auto-setup check skipped: {exc}")
+        return False
+
+    return False

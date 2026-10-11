@@ -545,18 +545,20 @@ async def run_managed_request(
             guild = target.guild
 
             # Filter events based on show_thinking, show_tools, and show_artifacts.
+            # Thinking artifacts do not trigger a thread to be created; only thinking traces
+            # or tool executions trigger thread creation.
+            has_thinking = any(e.get("type") == "thinking" for e in tool_events) and bool(show_thinking)
+            has_tools = any(e.get("type") == "call" for e in tool_events) and bool(show_tools)
+            should_thread = bool(guild) and (has_thinking or has_tools)
+
+            # If a thread is created, thinking artifacts should appear in it in their right place
+            # (interleaved chronologically with thinking and tool events).
             display_events = [
                 e for e in tool_events
                 if (e.get("type") == "thinking" and show_thinking)
                 or (e.get("type") in ("call", "result") and show_tools)
-                or (e.get("type") == "artifact" and show_artifacts)
+                or (e.get("type") == "artifact" and (show_artifacts or should_thread))
             ]
-            has_thinking = any(e.get("type") == "thinking" for e in display_events)
-            has_tools = any(e.get("type") == "call" for e in display_events)
-            has_artifacts = any(e.get("type") == "artifact" for e in display_events)
-
-            # Threads are created when any of the enabled trace categories has events.
-            should_thread = bool(guild) and bool(display_events) and (show_tools or has_thinking or has_artifacts)
 
             # Nothing was shown while the tools ran, so this inline block is
             # the whole record when a thread isn't possible: the calls and

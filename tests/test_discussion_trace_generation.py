@@ -186,3 +186,211 @@ async def test_run_managed_request_calls_generate_response_end_to_end(monkeypatc
     assert captured.get("show_tools") is True
     assert captured.get("show_thinking") is True
 
+
+def test_record_artifact_no_special_formatting():
+    """Verify thinking artifacts do not use '> 💭 *...*' special formatting when shown."""
+    from bananabot.engines import StreamAccumulator
+
+    acc = StreamAccumulator("model", None, show_artifacts=True)
+    acc.record_artifact("Thinking about database queries...")
+
+    # Must NOT contain special formatting (> cloud, italics)
+    assert "> 💭" not in acc.reply
+    assert "*Thinking about" not in acc.reply
+    assert acc.reply == "Thinking about database queries...\n\n"
+
+    # Subsequent replies attach properly without formatting corruption
+    acc.add_reply("Here is the answer.")
+    assert acc.reply == "Thinking about database queries...\n\nHere is the answer."
+
+
+@pytest.mark.asyncio
+async def test_artifact_alone_does_not_trigger_thread(monkeypatch):
+    """Verify that an artifact event alone does NOT trigger a thread to be created."""
+    from bananabot import generation
+    from bananabot.context import ChatMessage
+    from bananabot.engines import GenerationResult
+    import bananabot.engines
+
+    created_threads = []
+
+    class _FakeThread:
+        async def send(self, content):
+            pass
+
+    class _FakeMessage:
+        def __init__(self, content: str = ""):
+            self.content = content
+            self.id = 100
+        async def edit(self, content=None, **kwargs):
+            if content is not None:
+                self.content = content
+        async def add_reaction(self, emoji):
+            pass
+        async def create_thread(self, name, auto_archive_duration=60):
+            created_threads.append(name)
+            return _FakeThread()
+
+    class _FakeGuild:
+        id = 999
+        name = "Test Server"
+
+    class _FakeChannel:
+        id = 1234
+        name = "test-channel"
+        guild = _FakeGuild()
+        def __init__(self):
+            self.sent = []
+        async def send(self, content: str, **kwargs):
+            msg = _FakeMessage(content)
+            self.sent.append(msg)
+            return msg
+        async def typing(self):
+            pass
+
+    class _FakeUser:
+        display_name = "BananaBot"
+        id = 1
+
+    class _FakeBot:
+        user = _FakeUser()
+        client = None
+
+    tool_events = [
+        {"type": "artifact", "content": "Just pondering a query."}
+    ]
+
+    async def fake_engine_generate_response(**kwargs):
+        return GenerationResult("done", "fake-model", False, 1, 1.0, "", tool_events, "stop")
+
+    monkeypatch.setattr(bananabot.engines.engine, "generate_response", fake_engine_generate_response)
+    monkeypatch.setattr(generation, "resolve_model", AsyncMock(return_value="fake-model"))
+
+    channel = _FakeChannel()
+    target = generation.ChannelTarget(channel=channel, requester_id=42, requester_name="Bob")
+
+    await generation.run_managed_request(
+        bot=_FakeBot(),
+        target=target,
+        system_prompt="prompt",
+        messages=[ChatMessage(role="user", content="hi")],
+        show_artifacts=True,
+        show_tools=False,
+        show_thinking=False,
+    )
+
+    # NO thread should be created since it was only an artifact
+    assert created_threads == []
+
+
+@pytest.mark.asyncio
+async def test_thread_creation_includes_artifacts_in_place(monkeypatch):
+    """Verify that when a thread is triggered by tools, artifacts appear in the thread in their right place."""
+    from bananabot import generation
+    from bananabot.context import ChatMessage
+    from bananabot.engines import GenerationResult
+    import bananabot.engines
+
+    created_threads = []
+    thread_messages = []
+
+    class _FakeThread:
+        async def send(self, content):
+            thread_messages.append(content)
+
+    class _FakeMessage:
+        def __init__(self, content: str = ""):
+            self.content = content
+            self.id = 100
+        async def edit(self, content=None, **kwargs):
+            if content is not None:
+                self.content = content
+        async def add_reaction(self, emoji):
+            pass
+        async def create_thread(self, name, auto_archive_duration=60):
+            created_threads.append(name)
+            return _FakeThread()
+
+    class _FakeGuild:
+        id = 999
+        name = "Test Server"
+
+    class _FakeChannel:
+        id = 1234
+        name = "test-channel"
+        guild = _FakeGuild()
+        def __init__(self):
+            self.sent = []
+        async def send(self, content: str, **kwargs):
+            msg = _FakeMessage(content)
+            self.sent.append(msg)
+            return msg
+        async def typing(self):
+            pass
+
+    class _FakeUser:
+        display_name = "BananaBot"
+        id = 1
+
+    class _FakeBot:
+        user = _FakeUser()
+        client = None
+
+    tool_events = [
+        {"type": "artifact", "content": "Checking user record..."},
+        {"type": "call", "id": "call_1", "name": "get_user", "args": {"user": "Bob"}},
+        {"type": "result", "id": "call_1", "content": "User found"},
+    ]
+
+    async def fake_engine_generate_response(**kwargs):
+        return GenerationResult("done", "fake-model", False, 1, 1.0, "", tool_events, "stop")
+
+    monkeypatch.setattr(bananabot.engines.engine, "generate_response", fake_engine_generate_response)
+    monkeypatch.setattr(generation, "resolve_model", AsyncMock(return_value="fake-model"))
+
+    # Test 1: show_artifacts = True, show_tools = True
+    channel = _FakeChannel()
+    target = generation.ChannelTarget(channel=channel, requester_id=42, requester_name="Bob")
+
+    await generation.run_managed_request(
+        bot=_FakeBot(),
+        target=target,
+        system_prompt="prompt",
+        messages=[ChatMessage(role="user", content="hi")],
+        show_artifacts=True,
+        show_tools=True,
+        show_thinking=False,
+    )
+
+    assert created_threads == ["🔧 Tool Execution Logs"]
+    assert len(thread_messages) == 1
+    thread_content = thread_messages[0]
+    # Artifact appears before the call
+    pos_artifact = thread_content.find("Checking user record...")
+    pos_call = thread_content.find("get_user")
+    assert 0 <= pos_artifact < pos_call
+
+    # Test 2: show_artifacts = False, but show_tools = True (thread is created and artifact still appears in thread)
+    created_threads.clear()
+    thread_messages.clear()
+    channel2 = _FakeChannel()
+    target2 = generation.ChannelTarget(channel=channel2, requester_id=42, requester_name="Bob")
+
+    await generation.run_managed_request(
+        bot=_FakeBot(),
+        target=target2,
+        system_prompt="prompt",
+        messages=[ChatMessage(role="user", content="hi")],
+        show_artifacts=False,
+        show_tools=True,
+        show_thinking=False,
+    )
+
+    assert created_threads == ["🔧 Tool Execution Logs"]
+    assert len(thread_messages) == 1
+    thread_content2 = thread_messages[0]
+    pos_artifact2 = thread_content2.find("Checking user record...")
+    pos_call2 = thread_content2.find("get_user")
+    assert 0 <= pos_artifact2 < pos_call2
+
+

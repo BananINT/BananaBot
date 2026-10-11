@@ -589,8 +589,13 @@ class StreamAccumulator:
         self.artifacts.append(clean)
         self.tool_events.append({"type": "artifact", "content": clean})
         if self.show_artifacts:
-            callout = f"> 💭 *{clean}*\n\n"
-            self.reply += callout
+            if self.reply and not self.reply.endswith("\n\n"):
+                if self.reply.endswith("\n"):
+                    self.reply += f"\n{clean}\n\n"
+                else:
+                    self.reply += f"\n\n{clean}\n\n"
+            else:
+                self.reply += f"{clean}\n\n"
             self._state = "writing"
 
     def record_calls(self, calls: list[dict]) -> None:
@@ -1129,6 +1134,7 @@ _ENGINES: dict[str, tuple[str, str]] = {
     "omniroute": ("bananabot.omniroute_engine", "OmniRouteEngine"),
     "9router": ("bananabot.ninerouter_engine", "NineRouterEngine"),
     "ninerouter": ("bananabot.ninerouter_engine", "NineRouterEngine"),
+    "g4f": ("bananabot.openai_engine", "OpenAIEngine"),
 }
 
 _DEFAULT_ENGINE = "openai"

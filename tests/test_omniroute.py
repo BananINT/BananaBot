@@ -13,7 +13,7 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.config import config
 from bananabot.engines import _ENGINES, get_engine
-from bananabot.omniroute_engine import OmniRouteEngine
+from bananabot.omniroute_engine import OmniRouteEngine, auto_setup_g4f_provider
 from bananabot.openai_engine import OpenAIEngine
 
 
@@ -113,3 +113,92 @@ async def test_openai_engine_suggests_omniroute_or_gateway_on_port_20128() -> No
         mock_log.info.assert_called_once()
         log_msg = mock_log.info.call_args[0][0]
         assert "INFERENCE_ENGINE=omniroute" in log_msg
+
+
+@pytest.mark.asyncio
+async def test_auto_setup_g4f_provider_unreachable() -> None:
+    """When g4f is unreachable, auto_setup_g4f_provider returns False and does not touch OmniRoute."""
+    import httpx
+
+    async def mock_get(url: str, *args, **kwargs):
+        if "1337" in str(url) or "g4f" in str(url):
+            raise httpx.ConnectError("Connection refused")
+        return httpx.Response(200, json={})
+
+    with patch("httpx.AsyncClient.get", side_effect=mock_get), \
+         patch("httpx.AsyncClient.post", new_callable=AsyncMock) as mock_post:
+        result = await auto_setup_g4f_provider(
+            omniroute_url="http://omniroute:20128",
+            g4f_url="http://g4f:1337/v1",
+        )
+        assert result is False
+        mock_post.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_auto_setup_g4f_provider_already_exists() -> None:
+    """When g4f is online and provider is already listed in OmniRoute, returns True without creating."""
+    import httpx
+
+    async def mock_get(url: str, *args, **kwargs):
+        if "models" in str(url):
+            return httpx.Response(200, json={"data": [{"id": "gpt-4"}]})
+        if "/api/providers" in str(url):
+            return httpx.Response(
+                200,
+                json=[{"id": "prov-1", "name": "g4f", "baseUrl": "http://g4f:1337/v1"}],
+            )
+        return httpx.Response(200, json={})
+
+    async def mock_post(url: str, *args, **kwargs):
+        if "/api/auth/login" in str(url):
+            return httpx.Response(200, json={"token": "fake-jwt-token"})
+        return httpx.Response(200, json={})
+
+    with patch("httpx.AsyncClient.get", side_effect=mock_get), \
+         patch("httpx.AsyncClient.post", side_effect=mock_post) as post_spy:
+        result = await auto_setup_g4f_provider(
+            omniroute_url="http://omniroute:20128",
+            g4f_url="http://g4f:1337/v1",
+        )
+        assert result is True
+        # Only login should be called, not POST /api/providers
+        call_urls = [call.args[0] for call in post_spy.call_args_list if call.args]
+        assert any("/api/auth/login" in u for u in call_urls)
+        assert not any("/api/providers" in u for u in call_urls)
+
+
+@pytest.mark.asyncio
+async def test_auto_setup_g4f_provider_registers_missing() -> None:
+    """When g4f is online and provider is missing from OmniRoute, it gets registered."""
+    import httpx
+
+    async def mock_get(url: str, *args, **kwargs):
+        if "models" in str(url):
+            return httpx.Response(200, json={"data": [{"id": "gpt-4"}]})
+        if "/api/providers" in str(url):
+            return httpx.Response(200, json=[])
+        return httpx.Response(200, json={})
+
+    created_payloads = []
+
+    async def mock_post(url: str, *args, **kwargs):
+        if "/api/auth/login" in str(url):
+            return httpx.Response(200, json={"token": "fake-jwt-token"})
+        if "/api/providers" in str(url):
+            created_payloads.append(kwargs.get("json"))
+            return httpx.Response(201, json={"success": True})
+        return httpx.Response(200, json={})
+
+    with patch("httpx.AsyncClient.get", side_effect=mock_get), \
+         patch("httpx.AsyncClient.post", side_effect=mock_post):
+        result = await auto_setup_g4f_provider(
+            omniroute_url="http://omniroute:20128",
+            g4f_url="http://g4f:1337/v1",
+        )
+        assert result is True
+        assert len(created_payloads) == 1
+        assert created_payloads[0]["name"] == "g4f"
+        assert created_payloads[0]["provider"] == "openai"
+        assert created_payloads[0]["baseUrl"] == "http://g4f:1337/v1"
+

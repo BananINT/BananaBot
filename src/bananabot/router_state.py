@@ -46,6 +46,7 @@ ENGINE_DEFAULTS: dict[str, tuple[str, str, str]] = {
     "unsloth": ("localhost:8000", "http", "unsloth"),
     "anthropic": ("api.anthropic.com", "https", ""),
     "gemini": ("generativelanguage.googleapis.com", "https", ""),
+    "g4f": ("localhost:1337", "http", "g4f"),
 }
 
 SUPPORTED_TARGETS = ("chat", "image", "embedding")
