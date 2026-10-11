@@ -136,7 +136,7 @@ async def auto_setup_g4f_provider(
     target_g4f = g4f_url or os.getenv("G4F_HOST") or os.getenv("G4F_URL")
     if not target_g4f:
         if host in ("omniroute", "9router"):
-            target_g4f = "http://g4f:1337/v1"
+            target_g4f = "http://g4f:8080/v1"
         else:
             target_g4f = "http://localhost:1337/v1"
     elif not target_g4f.endswith("/v1"):
@@ -202,9 +202,22 @@ async def auto_setup_g4f_provider(
                         if isinstance(p, dict):
                             p_name = p.get("name", "").lower()
                             p_url = p.get("baseUrl", p.get("base_url", "")).lower()
-                            if "g4f" in p_name or "1337" in p_url or "g4f" in p_url:
-                                log.debug(f"g4f provider already registered in OmniRoute as '{p.get('name')}'.")
-                                return True
+                            p_id = p.get("id")
+                            if "g4f" in p_name or "g4f" in p_url or "1337" in p_url or "8080" in p_url:
+                                if p_url == target_g4f.lower() or p_url == target_g4f.lower().rstrip("/"):
+                                    log.debug(f"g4f provider already registered in OmniRoute as '{p.get('name')}'.")
+                                    return True
+                                # If registered with outdated/wrong URL (e.g. port 1337 instead of 8080), delete to recreate
+                                if p_id:
+                                    try:
+                                        await http_client.delete(
+                                            f"{base_api}/api/providers/{p_id}",
+                                            headers=auth_headers,
+                                            cookies=auth_cookies,
+                                        )
+                                        log.info(f"Re-registering g4f provider with updated URL ({p_url} -> {target_g4f}).")
+                                    except Exception:
+                                        pass
                 except Exception:
                     pass
 

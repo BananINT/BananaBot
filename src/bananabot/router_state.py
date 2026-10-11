@@ -45,7 +45,7 @@ def _resolve_g4f_default() -> tuple[str, str, str]:
         host = f"{p.hostname}:{p.port}" if p.port else (p.hostname or "localhost:1337")
         return (host, p.scheme or "http", "g4f")
     if "omniroute" in os.getenv("INFERENCE_HOST", ""):
-        return ("g4f:1337", "http", "g4f")
+        return ("g4f:8080", "http", "g4f")
     return ("localhost:1337", "http", "g4f")
 
 

@@ -146,7 +146,7 @@ async def test_auto_setup_g4f_provider_already_exists() -> None:
         if "/api/providers" in str(url):
             return httpx.Response(
                 200,
-                json=[{"id": "prov-1", "name": "g4f", "baseUrl": "http://g4f:1337/v1"}],
+                json=[{"id": "prov-1", "name": "g4f", "baseUrl": "http://g4f:8080/v1"}],
             )
         return httpx.Response(200, json={})
 
@@ -159,13 +159,56 @@ async def test_auto_setup_g4f_provider_already_exists() -> None:
          patch("httpx.AsyncClient.post", side_effect=mock_post) as post_spy:
         result = await auto_setup_g4f_provider(
             omniroute_url="http://omniroute:20128",
-            g4f_url="http://g4f:1337/v1",
+            g4f_url="http://g4f:8080/v1",
         )
         assert result is True
         # Only login should be called, not POST /api/providers
         call_urls = [call.args[0] for call in post_spy.call_args_list if call.args]
         assert any("/api/auth/login" in u for u in call_urls)
         assert not any("/api/providers" in u for u in call_urls)
+
+
+@pytest.mark.asyncio
+async def test_auto_setup_g4f_provider_updates_outdated_url() -> None:
+    """When g4f has an outdated port (1337) in OmniRoute, it gets deleted and replaced with 8080."""
+    import httpx
+
+    async def mock_get(url: str, *args, **kwargs):
+        if "models" in str(url):
+            return httpx.Response(200, json={"data": [{"id": "gpt-4"}]})
+        if "/api/providers" in str(url):
+            return httpx.Response(
+                200,
+                json=[{"id": "prov-old", "name": "g4f", "baseUrl": "http://g4f:1337/v1"}],
+            )
+        return httpx.Response(200, json={})
+
+    deleted_urls = []
+    created_payloads = []
+
+    async def mock_delete(url: str, *args, **kwargs):
+        deleted_urls.append(url)
+        return httpx.Response(200, json={"success": True})
+
+    async def mock_post(url: str, *args, **kwargs):
+        if "/api/auth/login" in str(url):
+            return httpx.Response(200, json={"token": "fake-jwt-token"})
+        if "/api/providers" in str(url):
+            created_payloads.append(kwargs.get("json"))
+            return httpx.Response(201, json={"success": True})
+        return httpx.Response(200, json={})
+
+    with patch("httpx.AsyncClient.get", side_effect=mock_get), \
+         patch("httpx.AsyncClient.delete", side_effect=mock_delete), \
+         patch("httpx.AsyncClient.post", side_effect=mock_post):
+        result = await auto_setup_g4f_provider(
+            omniroute_url="http://omniroute:20128",
+            g4f_url="http://g4f:8080/v1",
+        )
+        assert result is True
+        assert any("prov-old" in u for u in deleted_urls)
+        assert len(created_payloads) == 1
+        assert created_payloads[0]["baseUrl"] == "http://g4f:8080/v1"
 
 
 @pytest.mark.asyncio
@@ -194,11 +237,11 @@ async def test_auto_setup_g4f_provider_registers_missing() -> None:
          patch("httpx.AsyncClient.post", side_effect=mock_post):
         result = await auto_setup_g4f_provider(
             omniroute_url="http://omniroute:20128",
-            g4f_url="http://g4f:1337/v1",
+            g4f_url="http://g4f:8080/v1",
         )
         assert result is True
         assert len(created_payloads) == 1
         assert created_payloads[0]["name"] == "g4f"
         assert created_payloads[0]["provider"] == "openai"
-        assert created_payloads[0]["baseUrl"] == "http://g4f:1337/v1"
+        assert created_payloads[0]["baseUrl"] == "http://g4f:8080/v1"
 

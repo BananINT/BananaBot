@@ -38,7 +38,7 @@ services:
       SANDBOX_HOST: ${SANDBOX_HOST:-http://sandbox:8000}
       PLAYWRIGHT_BROWSERS_PATH: /app/data/playwright
       ROUTER_ADMIN_PASSWORD: ${ROUTER_ADMIN_PASSWORD:-bananabot}
-      G4F_HOST: ${G4F_HOST:-http://g4f:1337}
+      G4F_HOST: ${G4F_HOST:-http://g4f:8080}
     volumes:
       - type: volume
         source: bananabot_config
@@ -68,8 +68,10 @@ services:
     image: hlohaus789/g4f:latest
     container_name: g4f
     restart: unless-stopped
+    shm_size: 2gb
     ports:
-      - "1337:1337"
+      - "1337:8080"
+      - "7900:7900"
     networks:
       - bananabot_net
 
