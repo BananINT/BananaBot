@@ -564,6 +564,12 @@ class _TargetEngineSelect(discord.ui.Select):
                     description="Local Ollama instance",
                     default=(current_engine == "ollama"),
                 ),
+                discord.SelectOption(
+                    label="GPT4Free / g4f (:1337)",
+                    value="g4f",
+                    description="Local g4f proxy container",
+                    default=(current_engine == "g4f"),
+                ),
             ]
         elif target == "image":
             inherited = is_target_inherited("image")

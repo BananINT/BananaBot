@@ -11,8 +11,10 @@ process restarts while allowing clean reversion back to `.env` or Chat fallback.
 """
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from typing import Any, Optional
+from urllib.parse import urlparse
 
 import httpx
 
@@ -36,6 +38,17 @@ log = get_logger(__name__)
 _KEY = "router"
 _PROVIDERS_KEY = "providers"
 
+def _resolve_g4f_default() -> tuple[str, str, str]:
+    g4f_env = os.getenv("G4F_HOST") or os.getenv("G4F_URL")
+    if g4f_env:
+        p = urlparse(g4f_env)
+        host = f"{p.hostname}:{p.port}" if p.port else (p.hostname or "localhost:1337")
+        return (host, p.scheme or "http", "g4f")
+    if "omniroute" in os.getenv("INFERENCE_HOST", ""):
+        return ("g4f:1337", "http", "g4f")
+    return ("localhost:1337", "http", "g4f")
+
+
 # Sensible out-of-the-box defaults for each engine family
 ENGINE_DEFAULTS: dict[str, tuple[str, str, str]] = {
     "omniroute": ("localhost:20128", "http", "omniroute"),
@@ -46,7 +59,7 @@ ENGINE_DEFAULTS: dict[str, tuple[str, str, str]] = {
     "unsloth": ("localhost:8000", "http", "unsloth"),
     "anthropic": ("api.anthropic.com", "https", ""),
     "gemini": ("generativelanguage.googleapis.com", "https", ""),
-    "g4f": ("localhost:1337", "http", "g4f"),
+    "g4f": _resolve_g4f_default(),
 }
 
 SUPPORTED_TARGETS = ("chat", "image", "embedding")
@@ -257,7 +270,10 @@ async def switch_provider(
         if host is not None and host.strip():
             scheme, host_str = _split_scheme(host.strip(), default_scheme=config.chat.scheme)
         elif engine_name is not None and target_engine in ENGINE_DEFAULTS:
-            default_host, default_scheme, default_key = ENGINE_DEFAULTS[target_engine]
+            if target_engine == "g4f":
+                default_host, default_scheme, default_key = _resolve_g4f_default()
+            else:
+                default_host, default_scheme, default_key = ENGINE_DEFAULTS[target_engine]
             host_str = default_host
             scheme = default_scheme
             if api_key is None:
