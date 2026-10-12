@@ -368,6 +368,80 @@ class ImageSlot(ModelSlot):
         return None
 
 
+class EmbeddingSlot(ModelSlot):
+    """The embedding model position.
+
+    Unlike chat/image, 'loading' here is just setting config.embedding_model
+    and resetting the client — there is no VRAM load RPC. The slot still
+    makes sense because it gives /admin load a consistent slot: embedding,
+    persists the model name across restarts, surfaces stale-chunk warnings in
+    /status, and lets autocomplete list the models the endpoint actually serves.
+
+    If the new model has a different vector dimension from what the DB was
+    built with, subsequent writes will raise until /knowledge reembed has
+    backfilled every chunk.
+    """
+
+    kind = "embedding"
+    label = "Embedding model"
+
+    @property
+    def endpoint(self) -> Any:
+        return config.embeddings
+
+    def set_active(self, model: Optional[str]) -> None:
+        super().set_active(model)
+        from bananabot.rag import reset_embedding_client
+        config.embedding_model = model
+        reset_embedding_client()
+
+    async def list_available(self, client: Any = None) -> list[str]:
+        """List /v1/models from the embeddings endpoint, filtering for likely embedding models."""
+        from openai import AsyncOpenAI
+        try:
+            emb_client = AsyncOpenAI(
+                api_key=config.embeddings.api_key or "none",
+                base_url=config.embeddings.base_url,
+                timeout=10.0,
+            )
+            resp = await emb_client.models.list()
+            all_models = [m.id for m in resp.data]
+            # Heuristic: prefer models with 'embed' in the name; fall back to all
+            embed_models = [m for m in all_models if "embed" in m.lower()]
+            return embed_models or all_models
+        except Exception:
+            current = config.embedding_model
+            return [current] if current else []
+
+    async def list_loaded(self, client: Any = None) -> list[str]:
+        current = config.embedding_model
+        return [current] if current else []
+
+    async def load(self, model: str, client: Any = None) -> None:
+        """Set the active embedding model and probe the endpoint to confirm it works."""
+        from bananabot.rag import embed_text, reset_embedding_client, embedding_status
+        config.embedding_model = model
+        reset_embedding_client()
+        # Probe: catches wrong model name or unavailable endpoint early
+        await embed_text("probe")
+        # Warn about stale chunks so the admin knows to /knowledge reembed
+        status = embedding_status()
+        stale = status.get("stale_chunks", 0)
+        if stale:
+            log.warning(
+                f"🧠 Embedding model set to '{model}'. "
+                f"{stale} knowledge chunk(s) were embedded with a different model — "
+                f"run /knowledge reembed to backfill them."
+            )
+
+    async def unload(self, client: Any = None) -> Optional[str]:
+        self.set_active(None)
+        return (
+            "Cleared active embedding model. "
+            "Queries will fail until a new model is loaded with `/admin load slot: embedding`."
+        )
+
+
 class GenerationResult(NamedTuple):
     """What a completed generation reports back to generation.py.
 
@@ -711,6 +785,11 @@ class InferenceEngine(abc.ABC):
             cached = {"chat": ChatSlot(self)}
             if self.supports_image_generation():
                 cached["image"] = ImageSlot(self)
+            cached["embedding"] = EmbeddingSlot(self)
+            # Seed the embedding slot's active state from config so it
+            # reflects what was persisted on startup without a round trip.
+            if config.embedding_model:
+                cached["embedding"].set_active(config.embedding_model)
             self._slots = cached
         return cached
 

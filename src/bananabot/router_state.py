@@ -181,6 +181,8 @@ def set_persisted_model(slot_name: str, model_id: str | None) -> None:
     elif slot == "embedding":
         if model_id:
             config.embedding_model = model_id
+        if "embedding" in engine.slots:
+            engine.slots["embedding"].set_active(model_id)
 
 
 # ── Provider Inspection ───────────────────────────────────────────────────────
