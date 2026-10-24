@@ -376,13 +376,85 @@ class CodeTagTransformer:
         return s
 
 
+class HtmlTagTransformer:
+    """Converts common HTML formatting tags to Discord markdown and strips stray HTML."""
+    name: str = "html_tag_transformer"
+
+    _CODE_PATTERN = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
+
+    def transform(self, text: str) -> str:
+        if "<" not in text:
+            return text
+
+        placeholders: list[str] = []
+
+        def stash(m: re.Match) -> str:
+            idx = len(placeholders)
+            placeholders.append(m.group(0))
+            return f"\x00PROTECTED_HTML_{idx}\x00"
+
+        s = self._CODE_PATTERN.sub(stash, text)
+
+        s = re.sub(r"<(?:b|strong)>(.*?)</(?:b|strong)>", r"**\1**", s, flags=re.IGNORECASE | re.DOTALL)
+        s = re.sub(r"<(?:i|em)>(.*?)</(?:i|em)>", r"*\1*", s, flags=re.IGNORECASE | re.DOTALL)
+        s = re.sub(r"<code>(.*?)</code>", r"`\1`", s, flags=re.IGNORECASE | re.DOTALL)
+        s = re.sub(r"<br\s*/?>", "\n", s, flags=re.IGNORECASE)
+        s = re.sub(r"</?p\s*>", "\n\n", s, flags=re.IGNORECASE)
+        s = re.sub(r"</?(?:div|span|small)\b[^>]*>", "", s, flags=re.IGNORECASE)
+
+        for i, original in enumerate(placeholders):
+            s = s.replace(f"\x00PROTECTED_HTML_{i}\x00", original)
+
+        return s
+
+
+class MarkdownImageTransformer:
+    """Converts unsupported Discord markdown images (![alt](url)) into standard links or URLs."""
+    name: str = "markdown_image_transformer"
+
+    _CODE_PATTERN = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
+    _IMG_PATTERN = re.compile(r"!\[([^\]]*)\]\((https?://[^\s)]+)\)")
+
+    def transform(self, text: str) -> str:
+        if "![" not in text:
+            return text
+
+        placeholders: list[str] = []
+
+        def stash(m: re.Match) -> str:
+            idx = len(placeholders)
+            placeholders.append(m.group(0))
+            return f"\x00PROTECTED_IMG_{idx}\x00"
+
+        s = self._CODE_PATTERN.sub(stash, text)
+
+        def repl(m: re.Match) -> str:
+            alt = m.group(1).strip()
+            url = m.group(2).strip()
+            if alt and alt.lower() not in ("image", "img", "picture", "photo"):
+                return f"[{alt}]({url})"
+            return f"<{url}>"
+
+        s = self._IMG_PATTERN.sub(repl, s)
+
+        for i, original in enumerate(placeholders):
+            s = s.replace(f"\x00PROTECTED_IMG_{i}\x00", original)
+
+        return s
+
+
 class HarnessTagStripper:
-    """Strips accidental raw harness tags (<FILE ...>, <CODE ...>, <IMAGE ...>) from generated replies."""
+    """Strips accidental raw harness tags (<FILE ...>, <CODE ...>, <IMAGE ...>, <M ...>, <call>) from generated replies."""
     name: str = "harness_tag_stripper"
 
     _CODE_PATTERN = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
     _TAG_PATTERN = re.compile(
-        r"<(FILE|CODE|IMAGE)\s*[^>]*>(?:</\1>)?|<(FILE|CODE|IMAGE)\s*[^>]*/>|</(FILE|CODE|IMAGE)>",
+        r"<(FILE|CODE|IMAGE)\s*[^>]*>(?:</\1>)?|"
+        r"<(FILE|CODE|IMAGE)\s*[^>]*/>|"
+        r"</(?:FILE|CODE|IMAGE)>|"
+        r"</?M(?:\s+\d+(?:\s*->[\d?]+)?[^>\n]*|\s+[^>\n]*)?>|"
+        r"<(?:THOUGHT|CALL|OUTPUT|tool_call|call)\s*[^>]*>[\s\S]*?</(?:THOUGHT|CALL|OUTPUT|tool_call|call)>|"
+        r"</?(?:THOUGHT|CALL|OUTPUT|tool_call|call)\b[^>]*>",
         re.IGNORECASE,
     )
 
@@ -404,11 +476,27 @@ class HarnessTagStripper:
         return s
 
 
+class SpeakerPrefixStripper:
+    """Strips accidental speaker/dialogue prefixes (BananaBot:, Bot:, <M 12 ...>) from the start of replies."""
+    name: str = "speaker_prefix_stripper"
+
+    _PREFIX_PATTERN = re.compile(
+        r"^(?:\s*<M\s+\d+(?:\s*->[\d?]+)?[^>\n]*>\s*|\s*(?:BananaBot|Assistant|Bot)\s*:\s*)",
+        re.IGNORECASE,
+    )
+
+    def transform(self, text: str) -> str:
+        return self._PREFIX_PATTERN.sub("", text)
+
+
 # Default pre-configured pipeline
 default_pipeline = OutputPipeline()
 default_pipeline.register_transformer(InlineMathTransformer())
 default_pipeline.register_transformer(CodeTagTransformer())
+default_pipeline.register_transformer(HtmlTagTransformer())
+default_pipeline.register_transformer(MarkdownImageTransformer())
 default_pipeline.register_transformer(HarnessTagStripper())
+default_pipeline.register_transformer(SpeakerPrefixStripper())
 default_pipeline.register_interceptor(MarkdownTableInterceptor())
 
 

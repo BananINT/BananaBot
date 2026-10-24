@@ -200,3 +200,79 @@ def test_code_tag_stripper_removes_empty_or_stray_tags():
     assert "Outro" in cleaned
 
 
+def test_markdown_image_transformer():
+    from bananabot.output_pipeline import default_pipeline
+
+    text = "Look at this: ![cute dog](https://example.com/dog.png) and ![](https://example.com/cat.png)"
+    res = default_pipeline.transform_text(text)
+    assert "[cute dog](https://example.com/dog.png)" in res
+    assert "<https://example.com/cat.png>" in res
+    assert "![" not in res
+
+
+def test_markdown_image_transformer_protects_code_blocks():
+    from bananabot.output_pipeline import default_pipeline
+
+    text = "Code block:\n```markdown\n![keep](https://example.com/pic.png)\n```\n`![keep2](url)`"
+    res = default_pipeline.transform_text(text)
+    assert "![keep](https://example.com/pic.png)" in res
+    assert "`![keep2](url)`" in res
+
+
+def test_html_tag_transformer():
+    from bananabot.output_pipeline import default_pipeline
+
+    text = "Here is <b>bold</b>, <i>italic</i>, and <code>print(1)</code>.<br><div>New line</div>"
+    res = default_pipeline.transform_text(text)
+    assert "**bold**" in res
+    assert "*italic*" in res
+    assert "print(1)" in res
+    assert "<b>" not in res
+    assert "<div>" not in res
+
+
+def test_html_tag_transformer_preserves_discord_tags():
+    from bananabot.output_pipeline import default_pipeline
+
+    text = "Hello <@123456789> in <#987654321> at <t:1234567890:R>"
+    res = default_pipeline.transform_text(text)
+    assert res == text
+
+
+def test_expanded_harness_tag_stripper():
+    from bananabot.output_pipeline import default_pipeline
+
+    text = (
+        "<M 12 BananaBot>Actual response here</M>\n"
+        "<THOUGHT>internal thought</THOUGHT>\n"
+        "<call:weather city='Paris'>fake call</call>\n"
+        "<tool_call>search</tool_call>\n"
+        "<IMAGE picture.png/>\n"
+        "<FILE notes.txt></FILE>"
+    )
+    res = default_pipeline.transform_text(text)
+    assert "Actual response here" in res
+    assert "<M" not in res
+    assert "</M>" not in res
+    assert "<THOUGHT>" not in res
+    assert "internal thought" not in res
+    assert "<call" not in res
+    assert "<tool_call>" not in res
+    assert "<IMAGE" not in res
+    assert "<FILE" not in res
+
+
+def test_speaker_prefix_stripper():
+    from bananabot.output_pipeline import default_pipeline
+
+    samples = [
+        ("BananaBot: Here is the answer.", "Here is the answer."),
+        ("assistant: Sure thing!", "Sure thing!"),
+        ("Bot: Done.", "Done."),
+        ("<M 42 ->3 BananaBot> Hello there!", "Hello there!"),
+    ]
+    for raw, expected in samples:
+        assert default_pipeline.transform_text(raw).strip() == expected
+
+
+
