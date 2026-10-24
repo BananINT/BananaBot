@@ -62,8 +62,11 @@ def test_admin_panel_toggle_buttons():
     assert btn_tools.style == discord.ButtonStyle.secondary
 
     btn_thinking = _ToggleButton("show_thinking")
-    assert btn_thinking.label == "Thinking: Off"
+    assert btn_thinking.label == "Thinking trace: Off"
     assert btn_thinking.style == discord.ButtonStyle.secondary
+
+    btn_gen_thinking = _ToggleButton("thinking")
+    assert "Thinking:" in btn_gen_thinking.label
 
 
 def test_generate_response_signature_parity():

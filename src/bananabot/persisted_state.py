@@ -72,6 +72,16 @@ def save_flag(key: str, value: bool) -> None:
     _save_key(key, value)
 
 
+def load_str(key: str, default: str = "") -> str:
+    """The string stored under `key`, `default` if absent or unreadable."""
+    val = _load_all().get(key, default)
+    return str(val) if isinstance(val, str) else default
+
+
+def save_str(key: str, value: str) -> None:
+    _save_key(key, str(value))
+
+
 def load_dict(key: str) -> dict:
     """The dict stored under `key`, empty if absent."""
     value = _load_all().get(key, {})

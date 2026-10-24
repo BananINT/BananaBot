@@ -229,12 +229,15 @@ async def run_managed_request(
         is_show_thinking_enabled,
         is_show_tools_enabled,
     )
+    from bananabot.thinking_state import resolve_enable_thinking
+
     if show_artifacts is None:
         show_artifacts = is_show_artifacts_enabled()
     if show_tools is None:
         show_tools = is_show_tools_enabled()
     if show_thinking is None:
         show_thinking = is_show_thinking_enabled()
+    enable_thinking = resolve_enable_thinking(enable_thinking)
 
     # Refused before anything else — the queue, a tool's start_collecting,
     # even resolve_model's own round trip — so a locked-down bot costs a
@@ -589,25 +592,28 @@ async def run_managed_request(
                 # calls it again below.
                 await live.close()
                 for block in live.take_renders():
-                    if block.kind == MATH:
-                        from bananabot.render_state import is_math_rendering_enabled
+                    try:
+                        if block.kind == MATH:
+                            from bananabot.render_state import is_math_rendering_enabled
 
-                        image = await render_latex(block.source) if is_math_rendering_enabled() else None
-                    elif block.kind == TABLE:
-                        from bananabot.render_state import is_table_rendering_enabled
+                            image = await render_latex(block.source) if is_math_rendering_enabled() else None
+                        elif block.kind == TABLE:
+                            from bananabot.render_state import is_table_rendering_enabled
 
-                        image = await render_table(block.source) if is_table_rendering_enabled() else None
-                    else:
-                        from bananabot.render_state import is_mermaid_rendering_enabled
+                            image = await render_table(block.source) if is_table_rendering_enabled() else None
+                        else:
+                            from bananabot.render_state import is_mermaid_rendering_enabled
 
-                        image = await render_mermaid(block.source) if is_mermaid_rendering_enabled() else None
-                    if image:
-                        live.attach(
-                            image_name(block.source_name, image),
-                            image,
-                            near=block.source_name,
-                            page_index=block.page_index,
-                        )
+                            image = await render_mermaid(block.source) if is_mermaid_rendering_enabled() else None
+                        if image:
+                            live.attach(
+                                image_name(block.source_name, image),
+                                image,
+                                near=block.source_name,
+                                page_index=block.page_index,
+                            )
+                    except Exception as render_err:
+                        log.warning(f"Failed rendering attachment for {block.source_name}: {render_err}")
 
             # Anything generate_image produced during the tool rounds. Queued
             # rather than sent: finalize() is the one point where the reply
@@ -743,8 +749,16 @@ async def run_managed_request(
         if is_abort_error(err) and op and op.aborted_by_id:
             await _notify_cancelled()
             await send_cancellation_dms(bot, op, channel)
-        elif isinstance(err, ProviderQuotaExceededError) or classify_provider_error(err).is_quota_exceeded:
-            log.warning(f"Provider quota exhausted: {err}")
+        elif (
+            isinstance(err, ProviderQuotaExceededError)
+            or classify_provider_error(err).is_quota_exceeded
+            or classify_provider_error(err).is_rate_limit
+        ):
+            classification = classify_provider_error(err)
+            is_rl = classification.is_rate_limit and not (
+                isinstance(err, ProviderQuotaExceededError) or classification.is_quota_exceeded
+            )
+            log.warning(f"Provider {'rate limit / cooldown' if is_rl else 'quota exhausted'}: {err}")
             _stop_animating()
             if live is not None:
                 try:
@@ -754,11 +768,19 @@ async def run_managed_request(
                     pass
             model_name = getattr(err, "model", "") or "current model"
             partial_reply = getattr(err, "partial_reply", "") or continuation_from
-            quota_text = (
-                f"⚠️ **Provider Quota Reached** for model `{model_name}`.\n"
-                f"Please ask an admin to load another model (e.g. `/admin load`) or switch router.\n"
-                f"Once ready, click **Retry Request** below (or react with 🔄) to continue your request."
-            )
+            if is_rl:
+                wait_sec = int(classification.retry_after or 60)
+                notice_text = (
+                    f"⏳ **Model Cooldown / Rate Limit** for `{model_name}`.\n"
+                    f"The provider requested a pause of ~{wait_sec}s.\n"
+                    f"Click **Retry Request** below (or react with 🔄) to resume once the cooldown clears."
+                )
+            else:
+                notice_text = (
+                    f"⚠️ **Provider Quota Reached** for model `{model_name}`.\n"
+                    f"Please ask an admin to load another model (e.g. `/admin load`) or switch router.\n"
+                    f"Once ready, click **Retry Request** below (or react with 🔄) to continue your request."
+                )
             try:
                 continuation_id = random.randint(1_000_000_000, 9_999_999_999)
                 retry_view = QuotaRetryView(
@@ -767,7 +789,7 @@ async def run_managed_request(
                     bot=bot,
                 )
                 continuation = PendingContinuation(
-                    kind="quota",
+                    kind="cooldown" if is_rl else "quota",
                     channel_id=channel_id,
                     requester_id=requester_id,
                     requester_name=requester_name,
@@ -787,7 +809,7 @@ async def run_managed_request(
                 quota_msg = None
                 if is_interaction:
                     quota_msg = await target.followup.send(
-                        quota_text,
+                        notice_text,
                         ephemeral=True,
                         view=retry_view,
                         wait=True,
@@ -796,7 +818,7 @@ async def run_managed_request(
                     quota_msg = await send_private_error(
                         bot,
                         requester_id,
-                        quota_text,
+                        notice_text,
                         fallback=channel if is_self else target,
                         view=retry_view,
                     )
@@ -1088,6 +1110,9 @@ async def generate_response(
     'animation' or 'writing'.
     """
     from bananabot.engines import engine
+    from bananabot.thinking_state import resolve_enable_thinking
+
+    effective_enable_thinking = resolve_enable_thinking(enable_thinking)
 
     return await engine.generate_response(
         client=client,
@@ -1099,7 +1124,7 @@ async def generate_response(
         channel_id=channel_id,
         response_format=response_format,
         tools=tools,
-        enable_thinking=enable_thinking,
+        enable_thinking=effective_enable_thinking,
         continuation_from=continuation_from,
         show_artifacts=show_artifacts,
         show_tools=show_tools,

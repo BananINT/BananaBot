@@ -140,7 +140,10 @@ def _build_container(active_tab: str = "providers", selected_target: str = "chat
         container.add_item(discord.ui.TextDisplay("**Toggles**"))
         container.add_item(
             discord.ui.ActionRow(
-                _ToggleButton("footer"), _ToggleButton("banter"), _ToggleButton("lockdown")
+                _ToggleButton("footer"),
+                _ToggleButton("banter"),
+                _ToggleButton("lockdown"),
+                _ToggleButton("thinking"),
             )
         )
         container.add_item(
@@ -306,12 +309,21 @@ class _ToggleButton(discord.ui.Button):
                 f"Tools: {'On' if on else 'Off'}",
                 discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
             )
+        if self.setting == "thinking":
+            from bananabot.thinking_state import get_thinking_mode
+
+            mode = get_thinking_mode()
+            if mode == "on":
+                return "Thinking: On", discord.ButtonStyle.success
+            if mode == "off":
+                return "Thinking: Off", discord.ButtonStyle.danger
+            return "Thinking: Auto", discord.ButtonStyle.secondary
         if self.setting == "show_thinking":
             from bananabot.discussion_state import is_show_thinking_enabled
 
             on = is_show_thinking_enabled()
             return (
-                f"Thinking: {'On' if on else 'Off'}",
+                f"Thinking trace: {'On' if on else 'Off'}",
                 discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
             )
         from bananabot.lockdown_state import is_locked
@@ -382,7 +394,12 @@ class _ToggleButton(discord.ui.Button):
             )
 
             set_show_thinking_enabled(not is_show_thinking_enabled())
-            log.info(f"🧠 Admin {interaction.user} toggled discussion thinking via panel.")
+            log.info(f"🧠 Admin {interaction.user} toggled discussion thinking trace via panel.")
+        elif self.setting == "thinking":
+            from bananabot.thinking_state import cycle_thinking_mode
+
+            new_mode = cycle_thinking_mode()
+            log.info(f"🧠 Admin {interaction.user} cycled thinking generation to '{new_mode}' via panel.")
         else:
             await self._toggle_lockdown(interaction)
 
