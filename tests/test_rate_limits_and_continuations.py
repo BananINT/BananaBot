@@ -70,6 +70,35 @@ def test_classify_gemini_daily_quota_error():
     assert res.is_rate_limit is False
 
 
+def test_classify_key_limit_exceeded_as_quota():
+    req = httpx.Request("POST", "http://localhost/chat")
+    resp = httpx.Response(
+        403,
+        request=req,
+        text='{"error": {"message": "openrouter/openrouter/auto: auth — [403]: Key limit exceeded (total limit). Manage it using https://openrouter.ai/workspaces/default/keys/conn:e92e4b36 $0.00 of $0.00 used; does not reset. (HTTP 403)", "type": "permission_error", "code": "permission_denied"}}',
+    )
+    exc = httpx.HTTPStatusError("Forbidden", request=req, response=resp)
+
+    res = classify_provider_error(exc)
+    assert res.is_quota_exceeded is True
+    assert res.is_rate_limit is False
+
+
+def test_classify_model_cooldown_with_reset_seconds():
+    req = httpx.Request("POST", "http://localhost/chat")
+    resp = httpx.Response(
+        429,
+        request=req,
+        text='{"error": {"message": "All credentials for model openrouter/free are cooling down", "type": "rate_limit_error", "code": "model_cooldown", "reset_seconds": 80}}',
+    )
+    exc = httpx.HTTPStatusError("Rate limited", request=req, response=resp)
+
+    res = classify_provider_error(exc)
+    assert res.is_rate_limit is True
+    assert res.is_quota_exceeded is False
+    assert res.retry_after == 80.0
+
+
 def test_classify_non_rate_limit_error():
     req = httpx.Request("POST", "http://localhost/chat")
     resp = httpx.Response(500, request=req, text="Internal Server Error")

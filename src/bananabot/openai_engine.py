@@ -23,6 +23,7 @@ Unsloth-specific notes:
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import re
 from typing import Any, Callable, Optional
@@ -586,6 +587,9 @@ class OpenAIEngine(InferenceEngine):
         # — rather than a round count, so a model working through a genuinely
         # long chain isn't cut off mid-way and told to answer from half of it.
         round_index = 0
+        consecutive_tool_failures: dict[str, int] = collections.defaultdict(int)
+        disabled_tools: set[str] = set()
+
         while True:
             round_index += 1
             calls = await self._run_round(acc, payload, round_index)
@@ -595,12 +599,42 @@ class OpenAIEngine(InferenceEngine):
             acc.record_calls(calls)
 
             for call in calls:
-                tool_fn = tool_map.get(call["name"])
-                if tool_fn is None and call["name"] in ("reload_image", "read_file", "reload_file", "read_attachment"):
+                tool_name = call["name"]
+                if tool_name in disabled_tools:
+                    result = (
+                        f"[System Notice: Tool '{tool_name}' has failed repeatedly and is disabled for this turn. "
+                        f"Do NOT call it again. Formulate your final response now using the information already provided.]"
+                    )
+                    acc.record_result(call["id"], result)
+                    payload.add_tool_result(call["id"], result)
+                    continue
+
+                tool_fn = tool_map.get(tool_name)
+                if tool_fn is None and tool_name in ("reload_image", "read_file", "reload_file", "read_attachment"):
                     tool_fn = tool_map.get("recall_attachment")
                 result = await run_tool(
-                    tool_fn, call["name"], call["args"]
+                    tool_fn, tool_name, call["args"]
                 )
+
+                is_failure = (
+                    result.startswith(f"Tool '{tool_name}'")
+                    or result.startswith(f"Tool {tool_name}")
+                ) and any(
+                    indicator in result.lower()
+                    for indicator in ("failed", "unavailable", "timed out", "error", "not found")
+                )
+                if is_failure:
+                    consecutive_tool_failures[tool_name] += 1
+                    if consecutive_tool_failures[tool_name] >= 2:
+                        disabled_tools.add(tool_name)
+                        payload.disable_tool(tool_name)
+                        result += (
+                            f"\n[System Notice: Tool '{tool_name}' has failed {consecutive_tool_failures[tool_name]} times "
+                            "and has been disabled for the remainder of this request. Formulate your final answer now.]"
+                        )
+                else:
+                    consecutive_tool_failures[tool_name] = 0
+
                 acc.record_result(call["id"], result)
                 payload.add_tool_result(call["id"], result)
 
@@ -916,6 +950,13 @@ class _Payload:
                 ),
             }
         )
+
+    def disable_tool(self, name: str) -> None:
+        """Strip a specific tool from the active tools list after repeated failures."""
+        if self.tools:
+            self.tools = [t for t in self.tools if t.get("function", {}).get("name") != name]
+            if not self.tools:
+                self.want_tools = False
 
     def build(self, model_id: str) -> dict[str, Any]:
         kwargs: dict[str, Any] = {

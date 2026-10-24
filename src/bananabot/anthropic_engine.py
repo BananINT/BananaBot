@@ -31,6 +31,7 @@ real API, or any other Anthropic-shaped endpoint (Unsloth Studio serves one at
 from __future__ import annotations
 
 import asyncio
+import collections
 from typing import Any, Callable, Optional
 
 import anthropic
@@ -238,7 +239,12 @@ class AnthropicEngine(InferenceEngine):
         # asking. The idle timeout, the per-tool timeout and /ftg are what end
         # a runaway — note that on a metered API those are the only things
         # that do, so a loop that keeps calling tools keeps costing.
+        round_index = 0
+        consecutive_tool_failures: dict[str, int] = collections.defaultdict(int)
+        disabled_tools: set[str] = set()
+
         while True:
+            round_index += 1
             calls = await self._run_round(acc, messages, system, state)
             if acc.timed_out or not calls:
                 break
@@ -247,12 +253,55 @@ class AnthropicEngine(InferenceEngine):
 
             results = []
             for call in calls:
-                tool_fn = tool_map.get(call["name"])
-                if tool_fn is None and call["name"] in ("reload_image", "read_file", "reload_file", "read_attachment"):
+                tool_name = call["name"]
+                if tool_name in disabled_tools:
+                    output = (
+                        f"[System Notice: Tool '{tool_name}' has failed repeatedly and is disabled for this turn. "
+                        f"Do NOT call it again. Formulate your final response now using the information already provided.]"
+                    )
+                    acc.record_result(call["id"], output)
+                    results.append(
+                        {
+                            "type": "tool_result",
+                            "tool_use_id": call["id"],
+                            "content": output,
+                        }
+                    )
+                    continue
+
+                tool_fn = tool_map.get(tool_name)
+                if tool_fn is None and tool_name in ("reload_image", "read_file", "reload_file", "read_attachment"):
                     tool_fn = tool_map.get("recall_attachment")
                 output = await run_tool(
-                    tool_fn, call["name"], call["args"]
+                    tool_fn, tool_name, call["args"]
                 )
+
+                is_failure = (
+                    output.startswith(f"Tool '{tool_name}'")
+                    or output.startswith(f"Tool {tool_name}")
+                ) and any(
+                    indicator in output.lower()
+                    for indicator in ("failed", "unavailable", "timed out", "error", "not found")
+                )
+                if is_failure:
+                    consecutive_tool_failures[tool_name] += 1
+                    if consecutive_tool_failures[tool_name] >= 2:
+                        disabled_tools.add(tool_name)
+                        if state.tools:
+                            state.tools = [
+                                t
+                                for t in state.tools
+                                if (t.get("name") if isinstance(t, dict) else getattr(t, "name", None)) != tool_name
+                            ]
+                            if not state.tools:
+                                state.tools = None
+                        output += (
+                            f"\n[System Notice: Tool '{tool_name}' has failed {consecutive_tool_failures[tool_name]} times "
+                            "and has been disabled for the remainder of this request. Formulate your final answer now.]"
+                        )
+                else:
+                    consecutive_tool_failures[tool_name] = 0
+
                 acc.record_result(call["id"], output)
                 results.append(
                     {

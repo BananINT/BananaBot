@@ -37,6 +37,70 @@ from bananabot.log import get_logger
 log = get_logger(__name__)
 
 
+def format_tool_error(name: str, exc: Exception) -> str:
+    """Format an exception into an actionable, guidance-rich message for the LLM.
+
+    Rather than dumping bare tracebacks or status codes that induce hallucinations
+    or stubborn retry loops, classify the failure mode and provide explicit directives
+    on how to proceed without the tool.
+    """
+    msg = str(exc)
+    exc_type = type(exc).__name__
+    lower_msg = msg.lower()
+
+    # 1. Connection / Unreachable / Network down
+    is_connection = (
+        "connection" in exc_type.lower()
+        or "connect" in lower_msg
+        or "refused" in lower_msg
+        or "unreachable" in lower_msg
+        or "name or service not known" in lower_msg
+        or "getaddrinfo" in lower_msg
+        or "nodename nor servname provided" in lower_msg
+    )
+    if is_connection:
+        return (
+            f"Tool '{name}' unavailable: The external service is unreachable ({exc}). "
+            f"Do NOT retry '{name}' in this turn. Proceed using your existing knowledge, "
+            "or explain to the user that the service is temporarily offline."
+        )
+
+    # 2. HTTP Status Errors
+    status_code = getattr(exc, "status_code", None)
+    if status_code is None and hasattr(exc, "response"):
+        status_code = getattr(exc.response, "status_code", None)
+
+    if status_code in (401, 403) or "forbidden" in lower_msg or "unauthorized" in lower_msg:
+        return (
+            f"Tool '{name}' failed: Authentication or permission denied ({exc}). "
+            f"Do NOT retry '{name}' with the same arguments. Continue your answer without this tool."
+        )
+
+    if status_code == 404 or "not found" in lower_msg:
+        return (
+            f"Tool '{name}' failed: Target resource not found ({exc}). "
+            "Verify your input parameters, or continue without this resource."
+        )
+
+    if status_code == 429 or "rate limit" in lower_msg or "too many requests" in lower_msg:
+        return (
+            f"Tool '{name}' failed: Rate limit exceeded ({exc}). "
+            f"Do NOT retry '{name}' in this turn. Complete your response using the context already available."
+        )
+
+    if (status_code and status_code >= 500) or "bad gateway" in lower_msg or "internal server error" in lower_msg:
+        return (
+            f"Tool '{name}' failed: Upstream service error ({exc}). "
+            f"Do NOT retry '{name}' in this turn. Continue your answer with available knowledge."
+        )
+
+    # 3. Fallback generic failure
+    return (
+        f"Tool '{name}' encountered an error: {exc}. "
+        "Continue formulating your response using the available information."
+    )
+
+
 async def run_tool(
     tool: Callable | None,
     name: str,
@@ -55,7 +119,7 @@ async def run_tool(
     loop and lets /ftg finish promptly, which is the part that matters.
     """
     if tool is None:
-        return f"Tool {name} not found."
+        return f"Tool '{name}' not found. Formulate your response without calling this tool."
 
     # TOOL_TIMEOUT_SECONDS is sized for a web fetch, which is what nearly
     # every tool is. A tool that is honestly slower says so by carrying
@@ -83,9 +147,9 @@ async def run_tool(
     except asyncio.TimeoutError:
         log.warning(f"Tool {name} exceeded its {budget:.0f}s budget; abandoning it.")
         return (
-            f"Error: tool {name} timed out after {budget:.0f}s and was abandoned. "
-            "Continue without its result, or try a different approach."
+            f"Tool '{name}' timed out after {budget:.0f}s and was abandoned. "
+            f"Do NOT retry '{name}' in this turn. Continue formulating your response without its result."
         )
     except Exception as exc:
         log.warning(f"Tool {name} failed after {time.monotonic() - started:.1f}s: {exc}")
-        return f"Error executing tool {name}: {exc}"
+        return format_tool_error(name, exc)

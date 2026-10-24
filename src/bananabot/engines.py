@@ -116,11 +116,18 @@ def classify_provider_error(exc: Exception) -> ErrorClassification:
     # Extract body / error object if available (e.g. OpenAI / Anthropic / httpx)
     body = getattr(exc, "body", None)
     code = getattr(exc, "code", None)
+    explicit_retry_after: float | None = None
     if isinstance(body, dict):
         err_obj = body.get("error") if isinstance(body.get("error"), dict) else body
         code = err_obj.get("code") or code
         msg += " " + str(err_obj.get("message", "")).lower()
         msg += " " + str(err_obj.get("type", "")).lower()
+        reset_val = err_obj.get("reset_seconds") or body.get("reset_seconds")
+        if reset_val is not None:
+            try:
+                explicit_retry_after = max(float(reset_val), 1.0)
+            except (TypeError, ValueError):
+                pass
 
     # Permanent quota exhaustion checks
     is_quota = (
@@ -132,6 +139,9 @@ def classify_provider_error(exc: Exception) -> ErrorClassification:
         or "check your plan and billing details" in msg
         or "exceeded your current quota" in msg
         or "usage_limit_reached" in msg
+        or "key limit exceeded" in msg
+        or ("limit exceeded" in msg and "limit" in msg)
+        or ("permission_denied" in msg and "limit" in msg)
         or status == 402
     )
 
@@ -143,7 +153,7 @@ def classify_provider_error(exc: Exception) -> ErrorClassification:
             error_message=str(exc),
         )
 
-    # Rate limit checks (HTTP 429, RateLimitError, RESOURCE_EXHAUSTED rate limits)
+    # Rate limit checks (HTTP 429, RateLimitError, RESOURCE_EXHAUSTED rate limits, cooldowns)
     is_rate_limit = (
         status == 429
         or "rate_limit" in msg
@@ -151,6 +161,8 @@ def classify_provider_error(exc: Exception) -> ErrorClassification:
         or "too many requests" in msg
         or "resource_exhausted" in msg
         or "throttled" in msg
+        or "model_cooldown" in msg
+        or "cooling down" in msg
         or type(exc).__name__ in ("RateLimitError",)
     )
 
@@ -162,10 +174,10 @@ def classify_provider_error(exc: Exception) -> ErrorClassification:
             error_message=str(exc),
         )
 
-    # Determine retry_after from headers or error message
+    # Determine retry_after from headers, parsed body, or error message
     headers = getattr(response, "headers", None) if response is not None else None
-    retry_after: float | None = None
-    if headers:
+    retry_after: float | None = explicit_retry_after
+    if retry_after is None and headers:
         # OpenAI sometimes sends retry-after-ms
         ms_val = headers.get("retry-after-ms")
         if ms_val:
@@ -187,6 +199,14 @@ def classify_provider_error(exc: Exception) -> ErrorClassification:
         if match:
             try:
                 retry_after = max(float(match.group(1)), 1.0)
+            except (TypeError, ValueError):
+                pass
+
+    if retry_after is None:
+        match_cooldown = re.search(r"reset_seconds[\"':\s]+(\d+(?:\.\d+)?)", msg)
+        if match_cooldown:
+            try:
+                retry_after = max(float(match_cooldown.group(1)), 1.0)
             except (TypeError, ValueError):
                 pass
 
