@@ -87,19 +87,14 @@ def _describe_delay(seconds: float) -> str:
 
 def set_reminder(note: str, in_minutes: float, repeat_every_minutes: float = 0) -> str:
     """
-    Remind someone about something later, once or on a cycle. You are prompted
-    again in this channel each time it comes due and the person who asked is
-    pinged for you, so agree to it and move on — never offer to remember
-    something yourself.
+    Schedule a reminder for a future time in this channel, once or on a repeating cycle.
+
+    When the reminder expires, BananaBot is prompted in this channel and pings the requester. Confirm the scheduled time and note to the user.
 
     Args:
-        note: What to remind them about, in their own words.
-        in_minutes: How long from now the first one is, in minutes. For a clock
-            time or a day, call get_current_time first and work out the
-            difference.
-        repeat_every_minutes: Minutes between repeats, 0 for a one-off. Daily
-            is 1440, weekly 10080 — and "every day at 9" is the minutes until
-            the next 9 o'clock, repeating every 1440.
+        note: What to remind the user about, preserving their specific details.
+        in_minutes: Delay in minutes from right now until the reminder fires. Call get_current_time to calculate the difference for a specific clock time or date.
+        repeat_every_minutes: Interval in minutes between recurring repeats, or 0 for a one-off reminder (e.g. 1440 for daily, 10080 for weekly).
     """
     channel_id, user_id, user_name = _ORIGIN.get()
     if not channel_id or not user_id:

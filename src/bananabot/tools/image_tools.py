@@ -104,14 +104,13 @@ def _filename(prompt: str) -> str:
 
 async def generate_image(prompt: str, size: str = DEFAULT_SIZE) -> str:
     """
-    Draw a new image from a description, when asked for a picture, drawing,
-    artwork or illustration that doesn't exist yet. The image is attached to
-    your reply automatically — describe it or comment on it, but never claim
-    you cannot send images, and never paste a link or a file name.
+    Generate an original image, drawing, or illustration from a descriptive prompt.
+
+    The generated image attaches directly to your Discord reply. Accompany the image with your natural commentary.
 
     Args:
-        prompt: What to draw, in English, as descriptive as you can make it.
-        size: Pixel dimensions as WIDTHxHEIGHT, e.g. 1024x1024 or 1280x768.
+        prompt: Detailed visual description in English of what to draw.
+        size: Pixel dimensions as WIDTHxHEIGHT (e.g. 1024x1024 or 1280x768).
     """
     from bananabot.engines import ImageModelNotLoaded, engine
 
@@ -175,18 +174,13 @@ _USER_AGENT = (
 
 async def attach_image(url: str, caption: str = "") -> str:
     """
-    Attach an existing picture to your reply so it actually shows up — a
-    result from web_search, an image link on a page you fetched, anything
-    with a direct image URL that isn't one you're generating from
-    scratch. Never write ![](url) or paste a bare link and call it shown —
-    Discord doesn't render the markdown and a bare link is an unstyled,
-    unreliable client-side unfurl at best. This is the only real way to
-    put someone else's picture in front of the person you're answering.
+    Attach an online picture to your Discord reply from a direct image URL.
+
+    Downloads the image from the web (e.g. found via web_search or fetched pages) and attaches it directly as a Discord image attachment. Use this whenever sharing existing web images rather than generating new ones.
 
     Args:
-        url: The direct http(s) URL of the image — not a webpage that
-            contains one, the image file itself.
-        caption: What it's a picture of, for the filename. Optional.
+        url: Direct HTTP(S) URL pointing to the image file (e.g. ending in .png, .jpg, .webp).
+        caption: Optional brief description used for the attachment filename.
     """
     url = (url or "").strip()
     if not url.lower().startswith(("http://", "https://")):

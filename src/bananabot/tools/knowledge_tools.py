@@ -234,12 +234,12 @@ async def remember(
 
 async def forget(entry_id: int) -> str:
     """
-    Delete one stored entry, by the #id recall gives you. Use it when
-    something you stored is wrong or out of date — recall first if you don't
-    have the id, and never guess at one.
+    Delete an entry from the knowledge base by its unique entry ID.
+
+    Use when stored information is outdated, inaccurate, or requested to be removed. Call recall first to retrieve the entry's #id.
 
     Args:
-        entry_id: The #id shown beside an entry by recall.
+        entry_id: The integer #id of the entry to delete, as returned by recall.
     """
     try:
         deleted = await forget_knowledge(entry_id, actor=_source(unprompted=False))
@@ -261,14 +261,13 @@ async def forget(entry_id: int) -> str:
 
 async def edit(entry_id: int, content: str) -> str:
     """
-    Correct one stored entry in place, by the #id recall gives you — same id,
-    new text. Use it instead of forget-then-remember when an entry is only
-    outdated or wrong, not gone; recall first if you don't have the id, and
-    never guess at one.
+    Update an existing knowledge base entry in place with revised text.
+
+    Preserves the entry's ID and collection while updating its content. Call recall first to find the entry's #id.
 
     Args:
-        entry_id: The #id shown beside an entry by recall.
-        content: The corrected text to replace it with.
+        entry_id: The integer #id of the entry to update, as returned by recall.
+        content: The updated text content to replace the old entry.
     """
     try:
         old = await edit_knowledge(entry_id, content, source=_source(unprompted=False))
@@ -284,19 +283,14 @@ async def edit(entry_id: int, content: str) -> str:
 
 async def recall(query: str, collection: str = "general", max_results: int = MAX_RECALL_RESULTS) -> str:
     """
-    Search everything you were asked to remember and everything you stored
-    yourself: people, projects, decisions, preferences, links, in-jokes,
-    images, audio clips — anything you weren't told in this conversation. If
-    the closest match is a stored file, it's attached to your reply
-    automatically; you don't need any other tool to fetch it. Search with
-    the user's own words.
+    Search long-term memory and the knowledge base for past conversations, user preferences, decisions, projects, server lore, and saved files.
+
+    Matches are retrieved semantically using natural language. If the matching entry contains a stored file or image, it attaches to your reply automatically.
 
     Args:
-        query: What to look for, in natural language.
-        collection: Which collection to search. Defaults to "general" — call
-            list_knowledge_collections if a more specific one might fit.
-        max_results: How many entries to return. Defaults to 3; -1 returns
-            every entry in the store.
+        query: Natural language search query or keywords.
+        collection: Target knowledge collection (defaults to "general"). Call list_knowledge_collections to see specific collections.
+        max_results: Maximum number of entries to return (default 3; -1 returns all matches).
     """
     try:
         k = ALL_RESULTS if max_results < 0 else max(1, min(max_results, MAX_RECALL_RESULTS))

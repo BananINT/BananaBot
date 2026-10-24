@@ -130,13 +130,12 @@ def _find_track(tracks: list[Track], title: str) -> Track | None:
 
 async def play_music(title: str) -> str:
     """
-    Send a track from the banana music library as an attachment. Call
-    list_music_tracks first to see what's available, then pass the exact (or
-    closest) title here. The file is attached to your reply automatically —
-    don't paste a link, and don't claim you can't play music.
+    Play an audio track from the banana music library by attaching it to your reply.
+
+    Call list_music_tracks first to inspect available titles, then pass the matching title here. The audio file attaches directly to your Discord response.
 
     Args:
-        title: The track's title, from list_music_tracks.
+        title: Exact track title chosen from list_music_tracks.
     """
     try:
         tracks = await _fetch_manifest()

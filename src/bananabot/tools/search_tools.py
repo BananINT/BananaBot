@@ -135,14 +135,12 @@ def _describe_member(member: discord.abc.User) -> str:
 
 async def find_member(query: str) -> str:
     """
-    Resolve a person in this server by name, nickname, or numeric user id —
-    for a mention you can't place, or a question like "who is X". Only their
-    display name and id come back; never anything about what they've said or
-    done, which is search_messages' job, not this one.
+    Look up a server member by display name, nickname, or user ID to get their profile and mention tag (<@USER_ID>).
+
+    Returns their display name, username, and ID. To find messages or statements by this user, call search_messages with author.
 
     Args:
-        query: A display name, a nickname, or a numeric user id. Name
-            matching is "starts with", not a substring search.
+        query: Display name prefix, nickname prefix, or numeric Discord user ID.
     """
     from bananabot.tools.discord_context import current
 

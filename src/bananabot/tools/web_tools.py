@@ -177,17 +177,15 @@ async def web_search(
     time_range: SearchTimeRange = "",
 ) -> str:
     """
-    Search the web for current information, documentation, news, or articles.
-    Powered by a private local metasearch engine (SearXNG) aggregating Google,
-    Bing, Brave, GitHub, Wikipedia, and Reddit, with automatic fallback to DuckDuckGo.
+    Search the web across search engines, documentation sites, code repositories, news, and forums.
+
+    Returns top search results with titles, source URLs, snippets, and publication dates.
 
     Args:
-        query: What to search for in natural language.
-        max_results: How many results to return (1 to 10). Defaults to 5.
-        category: Search domain filter: "general", "it" (code, github, tech docs),
-            "news" (current events), or "science" (papers, research). Defaults to "general".
-        time_range: Optional recency filter: "day", "week", "month", or "year".
-            Leave empty for all-time.
+        query: Natural language search query or keywords.
+        max_results: Number of results to return (1 to 10, default 5).
+        category: Domain focus: "general" for broad web search, "it" for programming, GitHub, and technical documentation, "news" for current events, or "science" for research papers.
+        time_range: Optional recency filter ("day", "week", "month", "year"), or empty for all-time results.
     """
     clean_query = (query or "").strip()
     if not clean_query:

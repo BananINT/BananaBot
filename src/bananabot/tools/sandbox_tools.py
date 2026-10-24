@@ -238,12 +238,9 @@ async def sandbox_attach_file(
     filename: str = "",
 ) -> str:
     """
-    Attach a file from a persistent sandbox workspace to your Discord reply
-    so the user can download and open it directly (e.g. an HTML webpage/game,
-    Python script, CSV data, SVG diagram, or document).
+    Attach a file from a persistent sandbox workspace to your Discord reply as a downloadable attachment.
 
-    Call this whenever you've created or updated a file in the sandbox that the user
-    should receive. Never write `<FILE ...>` tags in your message text — call this tool instead.
+    Call this after creating or updating files (such as HTML pages/games, Python scripts, CSV reports, or diagrams) that the user requested or should inspect directly.
 
     Args:
         path: Relative path to the file inside the workspace (e.g. 'index.html', 'script.py', 'output.csv').
