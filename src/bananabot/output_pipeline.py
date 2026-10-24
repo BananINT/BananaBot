@@ -398,6 +398,9 @@ class HtmlTagTransformer:
         s = re.sub(r"<(?:b|strong)>(.*?)</(?:b|strong)>", r"**\1**", s, flags=re.IGNORECASE | re.DOTALL)
         s = re.sub(r"<(?:i|em)>(.*?)</(?:i|em)>", r"*\1*", s, flags=re.IGNORECASE | re.DOTALL)
         s = re.sub(r"<code>(.*?)</code>", r"`\1`", s, flags=re.IGNORECASE | re.DOTALL)
+        s = re.sub(r"<h1>(.*?)</h1>", r"# \1", s, flags=re.IGNORECASE | re.DOTALL)
+        s = re.sub(r"<h2>(.*?)</h2>", r"## \1", s, flags=re.IGNORECASE | re.DOTALL)
+        s = re.sub(r"<h[3-6]>(.*?)</h[3-6]>", r"### \1", s, flags=re.IGNORECASE | re.DOTALL)
         s = re.sub(r"<br\s*/?>", "\n", s, flags=re.IGNORECASE)
         s = re.sub(r"</?p\s*>", "\n\n", s, flags=re.IGNORECASE)
         s = re.sub(r"</?(?:div|span|small)\b[^>]*>", "", s, flags=re.IGNORECASE)
@@ -439,6 +442,33 @@ class MarkdownImageTransformer:
 
         for i, original in enumerate(placeholders):
             s = s.replace(f"\x00PROTECTED_IMG_{i}\x00", original)
+
+        return s
+
+
+class MarkdownHeadingTransformer:
+    """Clamps unsupported Markdown headings (####, #####, ######) to Discord's supported level 3 (###)."""
+    name: str = "markdown_heading_transformer"
+
+    _CODE_PATTERN = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
+    _HEADING_PATTERN = re.compile(r"^[ \t]*#{4,}[ \t]+(.*)$", re.MULTILINE)
+
+    def transform(self, text: str) -> str:
+        if "####" not in text:
+            return text
+
+        placeholders: list[str] = []
+
+        def stash(m: re.Match) -> str:
+            idx = len(placeholders)
+            placeholders.append(m.group(0))
+            return f"\x00PROTECTED_HEADING_{idx}\x00"
+
+        s = self._CODE_PATTERN.sub(stash, text)
+        s = self._HEADING_PATTERN.sub(r"### \1", s)
+
+        for i, original in enumerate(placeholders):
+            s = s.replace(f"\x00PROTECTED_HEADING_{i}\x00", original)
 
         return s
 
@@ -494,6 +524,7 @@ default_pipeline = OutputPipeline()
 default_pipeline.register_transformer(InlineMathTransformer())
 default_pipeline.register_transformer(CodeTagTransformer())
 default_pipeline.register_transformer(HtmlTagTransformer())
+default_pipeline.register_transformer(MarkdownHeadingTransformer())
 default_pipeline.register_transformer(MarkdownImageTransformer())
 default_pipeline.register_transformer(HarnessTagStripper())
 default_pipeline.register_transformer(SpeakerPrefixStripper())

@@ -275,4 +275,76 @@ def test_speaker_prefix_stripper():
         assert default_pipeline.transform_text(raw).strip() == expected
 
 
+def test_markdown_heading_transformer_clamps_h4_to_h3():
+    from bananabot.output_pipeline import default_pipeline
+
+    text = (
+        "🔥 TUTO ULTIME : Installer un projet GitHub via les Releases (la méthode Pro)\n"
+        "Pourquoi ? Parce que le code source brut, c'est pour les geeks.\n\n"
+        "#### 1. Va sur la page du projet\n"
+        "Exemple : github.com/BadKiko/Arachnel\n\n"
+        "#### 2. Choisis la dernière version\n"
+        "Regarde les releases récentes.\n\n"
+        "#### 3. Télécharge le bon fichier\n"
+        ".exe → Windows"
+    )
+    res = default_pipeline.transform_text(text)
+    assert "### 1. Va sur la page du projet" in res
+    assert "### 2. Choisis la dernière version" in res
+    assert "### 3. Télécharge le bon fichier" in res
+    assert "####" not in res
+
+
+def test_markdown_heading_transformer_clamps_deep_headings():
+    from bananabot.output_pipeline import default_pipeline
+
+    text = (
+        "# Level 1\n"
+        "## Level 2\n"
+        "### Level 3\n"
+        "#### Level 4\n"
+        "##### Level 5\n"
+        "###### Level 6\n"
+    )
+    res = default_pipeline.transform_text(text)
+    assert "# Level 1" in res
+    assert "## Level 2" in res
+    assert "### Level 3" in res
+    assert "### Level 4" in res
+    assert "### Level 5" in res
+    assert "### Level 6" in res
+    assert "####" not in res
+    assert "#####" not in res
+    assert "######" not in res
+
+
+def test_markdown_heading_transformer_protects_code_blocks_and_inline_code():
+    from bananabot.output_pipeline import default_pipeline
+
+    text = (
+        "Outside heading:\n"
+        "#### Real Section\n\n"
+        "```python\n"
+        "#### This is a comment banner ####\n"
+        "x = 10\n"
+        "```\n\n"
+        "Also see `#### inline_code` here."
+    )
+    res = default_pipeline.transform_text(text)
+    assert "### Real Section" in res
+    assert "```python\n#### This is a comment banner ####\nx = 10\n```" in res
+    assert "`#### inline_code`" in res
+
+
+def test_html_tag_transformer_headings():
+    from bananabot.output_pipeline import default_pipeline
+
+    text = "<h1>Main</h1>\n<h2>Sub</h2>\n<h4>Deep</h4>"
+    res = default_pipeline.transform_text(text)
+    assert "# Main" in res
+    assert "## Sub" in res
+    assert "### Deep" in res
+
+
+
 
