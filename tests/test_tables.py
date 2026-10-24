@@ -478,3 +478,48 @@ async def test_table_streaming_followed_immediately_by_prose_no_dropped_lines():
     assert "Here is line one of conclusion." in all_content
     assert "Here is line two of conclusion." in all_content
 
+
+@pytest.mark.asyncio
+async def test_table_rich_formatting_code_strike_underline_italic():
+    """Verify rendering tables with inline code, strikethrough, underline, italic, and bold-italic."""
+    table_src = """
+| Command | Status | Description |
+| :--- | :---: | --- |
+| `git status` | **Active** | Check `working tree` |
+| <code>git commit</code> | ~~deprecated~~ | Use *rebase* instead |
+| `npm run build` | __Critical__ | <u>Do not skip</u> |
+| `SELECT *` | ***Very High*** | <s>old query</s> with *italic* |
+| `docker compose` | **`combo`** | __**nested underline bold**__ |
+"""
+    data = await render_table(table_src)
+    assert data is not None
+    assert data.startswith(b"\x89PNG")
+    import io
+    from PIL import Image
+    img = Image.open(io.BytesIO(data))
+    assert img.width >= 450
+    assert img.height >= 120
+
+
+@pytest.mark.asyncio
+async def test_table_rich_span_parsing_helpers():
+    """Unit test the formatting span parser directly for all markdown and HTML tags."""
+    from bananabot.tables import StyleState, _parse_formatting_spans
+
+    text = "Hello `code` **bold** *italic* ~~strike~~ __underline__"
+    spans = _parse_formatting_spans(text, StyleState())
+    assert any(s[0] == "code" and s[1].code for s in spans)
+    assert any(s[0] == "bold" and s[1].bold for s in spans)
+    assert any(s[0] == "italic" and s[1].italic for s in spans)
+    assert any(s[0] == "strike" and s[1].strikethrough for s in spans)
+    assert any(s[0] == "underline" and s[1].underline for s in spans)
+
+    # Nested combinations
+    nested = "**`bold code`**"
+    nested_spans = _parse_formatting_spans(nested, StyleState())
+    assert len(nested_spans) == 1
+    assert nested_spans[0][0] == "bold code"
+    assert nested_spans[0][1].bold is True
+    assert nested_spans[0][1].code is True
+
+

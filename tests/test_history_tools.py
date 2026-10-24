@@ -113,7 +113,8 @@ async def test_recall_attachment_image():
                 with patch("bananabot.attachments._ocr_text", return_value="Chart Title: CPU Usage"):
                     result = await recall_attachment("diagram.png")
 
-    assert "Done — 'diagram.png' is back in view" in result
+    assert "is back in view" not in result
+    assert "just above" not in result
     assert '<IMAGE_TEXT name="diagram.png">' in result
     assert "Chart Title: CPU Usage" in result
 
@@ -121,6 +122,23 @@ async def test_recall_attachment_image():
     assert len(pending) == 1
     assert pending[0].name == "diagram.png"
     assert pending[0].data == fake_b64
+
+
+async def test_recall_attachment_image_no_ocr():
+    start_collecting()
+    img_att = FakeAttachment("photo.jpg", content_type="image/jpeg")
+    msg = FakeMessage(1, FakeAuthor(1, "Alice"), "look at photo", [img_att])
+    channel = FakeChannel([msg])
+
+    fake_b64 = "abc"
+    with bind(bot=None, channel=channel):
+        with patch("bananabot.attachments.download_image_as_base64", return_value=fake_b64):
+            with patch("bananabot.attachments.download_attachment_bytes", return_value=b"bytes"):
+                with patch("bananabot.attachments._ocr_text", return_value=""):
+                    result = await recall_attachment("photo.jpg")
+
+    assert result == "[Image 'photo.jpg' retrieved and attached]"
+    assert "just above" not in result
 
 
 async def test_recall_attachment_pagination():

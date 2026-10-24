@@ -329,7 +329,7 @@ async def recall(query: str, collection: str = "general", max_results: int = MAX
                 data = _read_media(r.media_path)
                 if data is not None:
                     _hold_media(RecalledMedia(r.media_filename or f"entry-{r.id}", data))
-                    attached = f" [{r.kind}, attached above]"
+                    attached = f" [{r.kind} attached]"
             elif r.kind != "text":
                 attached = f" [{r.kind}, not attached — not the closest match]"
             lines.append(f"#{r.id}{source_str}{attached}: {truncate(r.content, MAX_ENTRY_CHARS)}")

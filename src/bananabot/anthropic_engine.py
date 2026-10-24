@@ -42,7 +42,7 @@ from bananabot.context import ImageSegment
 from bananabot.engine_payloads import describe_tool, prepare_image
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
 from bananabot.log import get_logger
-from bananabot.tool_runner import run_tool
+from bananabot.tool_runner import is_tool_failure, run_tool
 
 log = get_logger(__name__)
 
@@ -276,13 +276,7 @@ class AnthropicEngine(InferenceEngine):
                     tool_fn, tool_name, call["args"]
                 )
 
-                is_failure = (
-                    output.startswith(f"Tool '{tool_name}'")
-                    or output.startswith(f"Tool {tool_name}")
-                ) and any(
-                    indicator in output.lower()
-                    for indicator in ("failed", "unavailable", "timed out", "error", "not found")
-                )
+                is_failure = is_tool_failure(tool_name, output)
                 if is_failure:
                     consecutive_tool_failures[tool_name] += 1
                     if consecutive_tool_failures[tool_name] >= 2:

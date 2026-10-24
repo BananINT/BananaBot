@@ -258,6 +258,80 @@ async def test_authorization_manager_cancellation_and_pending_ids() -> None:
     mock_message.delete.assert_awaited()
 
 
+@pytest.mark.asyncio
+async def test_authorization_manager_timeout_deletes_even_when_clear_reactions_forbidden() -> None:
+    """Verify that when clear_reactions fails (e.g. Missing MANAGE_MESSAGES permission),
+    the message is still edited and delete(delay=3.0) is still called."""
+    manager = AuthorizationManager()
+
+    mock_bot = MagicMock()
+    mock_channel = AsyncMock()
+    mock_message = AsyncMock()
+    mock_message.id = 60606
+    # clear_reactions raises 403 Forbidden
+    mock_message.clear_reactions.side_effect = Exception("403 Forbidden (error code: 50013): Missing Permissions")
+    mock_channel.send.return_value = mock_message
+    mock_bot.get_channel.return_value = mock_channel
+
+    action = AuthorizableAction(
+        category="sandbox_network",
+        target="timeout-forbidden.com",
+        description="Outbound connection",
+        requester_id=12345,
+        requester_name="Alice",
+        channel_id=777,
+    )
+
+    approved = await manager.authorize_action(bot=mock_bot, action=action, timeout=0.05)
+    assert approved is False
+    mock_message.edit.assert_awaited()
+    # delete must have been called despite clear_reactions throwing
+    mock_message.delete.assert_awaited_with(delay=3.0)
+
+
+@pytest.mark.asyncio
+async def test_authorization_manager_approval_deletes_even_when_clear_reactions_forbidden() -> None:
+    """Verify that on approval, delete(delay=3.0) runs even if clear_reactions raises."""
+    manager = AuthorizationManager()
+
+    mock_bot = MagicMock()
+    mock_channel = AsyncMock()
+    mock_message = AsyncMock()
+    mock_message.id = 70707
+    mock_message.clear_reactions.side_effect = Exception("403 Forbidden: Missing Permissions")
+    mock_channel.send.return_value = mock_message
+    mock_bot.get_channel.return_value = mock_channel
+
+    action = AuthorizableAction(
+        category="sandbox_network",
+        target="approved-forbidden.com",
+        description="Outbound connection",
+        requester_id=12345,
+        requester_name="Alice",
+        channel_id=777,
+    )
+
+    async def _react_soon() -> None:
+        await asyncio.sleep(0.01)
+        handled = await manager.handle_reaction(
+            bot=mock_bot,
+            channel=mock_channel,
+            message_id=70707,
+            user_id=12345,
+            emoji="✅",
+        )
+        assert handled is True
+
+    react_task = asyncio.create_task(_react_soon())
+    approved = await manager.authorize_action(bot=mock_bot, action=action, timeout=5.0)
+    await react_task
+
+    assert approved is True
+    mock_message.edit.assert_awaited()
+    mock_message.delete.assert_awaited_with(delay=3.0)
+
+
+
 
 def test_expandability_custom_policy() -> None:
     manager = AuthorizationManager()

@@ -299,10 +299,18 @@ class AuthorizationManager:
                         f"Access to `{action.target}` was not authorized within {timeout:.0f}s."
                     )
                 )
+            except Exception as exc:
+                log.debug(f"Failed to edit authorization timeout message: {exc}")
+
+            try:
                 await msg.clear_reactions()
-                await msg.delete(delay=3.0)
             except Exception:
                 pass
+
+            try:
+                await msg.delete(delay=3.0)
+            except Exception as exc:
+                log.debug(f"Failed to schedule deletion of authorization message: {exc}")
             return False
         finally:
             self._pending.pop(msg.id, None)
@@ -342,10 +350,18 @@ class AuthorizationManager:
                             f"Host `{pending.action.target}` authorized by <@{user_id}> for this response."
                         )
                     )
+                except Exception as exc:
+                    log.debug(f"Failed to edit authorization approved message: {exc}")
+
+                try:
                     await pending.message.clear_reactions()
-                    await pending.message.delete(delay=3.0)
                 except Exception:
                     pass
+
+                try:
+                    await pending.message.delete(delay=3.0)
+                except Exception as exc:
+                    log.debug(f"Failed to schedule deletion of authorization message: {exc}")
             return True
 
         if emoji == DENY_EMOJI:
@@ -358,10 +374,18 @@ class AuthorizationManager:
                             f"Host `{pending.action.target}` denied by <@{user_id}>."
                         )
                     )
+                except Exception as exc:
+                    log.debug(f"Failed to edit authorization denied message: {exc}")
+
+                try:
                     await pending.message.clear_reactions()
-                    await pending.message.delete(delay=3.0)
                 except Exception:
                     pass
+
+                try:
+                    await pending.message.delete(delay=3.0)
+                except Exception as exc:
+                    log.debug(f"Failed to schedule deletion of authorization message: {exc}")
             return True
 
         return False

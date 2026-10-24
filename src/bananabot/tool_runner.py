@@ -28,6 +28,7 @@ And three things must hold regardless of shape:
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from typing import Any, Callable
 
@@ -99,6 +100,45 @@ def format_tool_error(name: str, exc: Exception) -> str:
         f"Tool '{name}' encountered an error: {exc}. "
         "Continue formulating your response using the available information."
     )
+
+
+_EXIT_CODE_NONZERO = re.compile(r"Exit Code:\s*(?!0\b)-?\d+", re.IGNORECASE)
+
+
+def is_tool_failure(tool_name: str, result: str) -> bool:
+    """Determine whether a tool output indicates a failure/error.
+
+    Detects:
+    1. Harness-level errors (timeouts, missing tools, unhandled exceptions)
+    2. Generic tool error prefixes ('Error:', '[Error]', 'Failed:', '[Failed]')
+    3. Sandbox execution failures (non-zero exit codes, [TIMED OUT], unauthorized host attempts)
+    """
+    if not result:
+        return False
+
+    res_stripped = result.strip()
+    res_lower = res_stripped.lower()
+
+    # 1. Harness errors: Tool 'name' failed / timed out / not found / error / unavailable
+    if (res_stripped.startswith(f"Tool '{tool_name}'") or res_stripped.startswith(f"Tool {tool_name}")) and any(
+        ind in res_lower for ind in ("failed", "unavailable", "timed out", "error", "not found")
+    ):
+        return True
+
+    # 2. Generic error returns
+    if res_stripped.startswith(("Error:", "[Error]", "Failed:", "[Failed]")):
+        return True
+
+    # 3. Sandbox failures
+    if tool_name.startswith("sandbox_") or "[Workspace:" in res_stripped:
+        if "[timed out]" in res_lower:
+            return True
+        if "not authorized" in res_lower:
+            return True
+        if _EXIT_CODE_NONZERO.search(res_stripped):
+            return True
+
+    return False
 
 
 async def run_tool(

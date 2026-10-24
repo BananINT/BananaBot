@@ -168,6 +168,8 @@ class LiveView:
         self._opening_notice = opening_notice
 
         self._pages: list[_Page] = []
+        self._closed: bool = False
+        self._cancelled: bool = False
         if header:
             # Seeded as ordinary committed content, so it counts against the
             # first page's budget like anything else would.
@@ -251,6 +253,8 @@ class LiveView:
 
     async def feed(self, full_reply: str) -> None:
         """Ingest the accumulated reply so far and refresh the live view."""
+        if self._closed or self._cancelled:
+            return
         new = full_reply[self._consumed:]
         self._consumed = len(full_reply)
         if new:
@@ -260,6 +264,8 @@ class LiveView:
     async def animation(self) -> None:
         """Render the waiting animation — on its own if nothing has been
         written yet, otherwise trailing whatever is already on screen."""
+        if self._closed or self._cancelled:
+            return
         await self._render()
 
     async def mark_cancelled(self, marker: str = "🗑️ *Cancelled.*") -> None:
@@ -267,6 +273,9 @@ class LiveView:
         write. Everything already on screen is kept as-is — the marker is
         appended to the tail of the last message rather than replacing its
         content or costing a whole extra message."""
+        if self._cancelled:
+            return
+        self._cancelled = True
         await self.close()
         # A block that had already squeezed is showing an "attached as
         # snippet-N" mention; make good on it with whatever was written
@@ -285,6 +294,9 @@ class LiveView:
     async def close(self) -> None:
         """Commit whatever is still in flight (an unterminated code block, or
         text that never overflowed) so every page holds its final content."""
+        if self._closed:
+            return
+        self._closed = True
         if self._in_code and self._closer == "table_end":
             if self._buf:
                 if "|" in self._buf:

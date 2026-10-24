@@ -876,6 +876,7 @@ def test_the_guide_describes_the_format_the_renderer_produces():
     [
         "\n-# 💬 model • 10 tok",
         "\n🗑️ *Cancelled.*",
+        "\n🗑️ Cancelled.",
         "\n⚠️ *(Response cut short — hit the limit)*",
         "> 💭 *Pre-tool commentary*\n\n",
     ],
@@ -921,4 +922,36 @@ async def test_authorization_messages_are_excluded_from_conversation_history():
     assert "<M 1 Alice>fetch data from api.example.com</M>" in rendered
     assert "<M 2 ->1 BananaBot>Here is the data from api.example.com</M>" in rendered
     assert "<M 3 Alice>can you format it?</M>" in rendered
+
+
+async def test_cancelled_bot_messages_are_excluded_from_conversation_history():
+    channel = FakeChannel(
+        [
+            FakeMessage(1, user("Alice", 1), "calculate pi to 1000 digits", order=1),
+            FakeMessage(
+                2,
+                bot(),
+                "3.141592653589793...\n\n🗑️ *Cancelled.*",
+                order=2,
+            ),
+            FakeMessage(
+                3,
+                bot(),
+                "🗑️ Cancelled.",
+                order=3,
+            ),
+            FakeMessage(4, user("Alice", 1), "what is 2 + 2?", order=4),
+            FakeMessage(5, bot(), "2 + 2 = 4", order=5, reply_to=4),
+        ]
+    )
+
+    rendered = await window_for(channel, text="great thanks")
+
+    assert "3.141592653589793" not in rendered
+    assert "Cancelled" not in rendered
+    assert "🗑️" not in rendered
+    assert "<M 2 Alice>what is 2 + 2?</M>" in rendered
+    assert "<M 3 ->2 BananaBot>2 + 2 = 4</M>" in rendered
+    assert "<M 4 Alice>great thanks</M>" in rendered
+
 

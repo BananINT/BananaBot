@@ -35,7 +35,7 @@ from bananabot.context import ImageSegment
 from bananabot.engine_payloads import describe_tool, prepare_image
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
 from bananabot.log import get_logger
-from bananabot.tool_runner import run_tool
+from bananabot.tool_runner import is_tool_failure, run_tool
 
 log = get_logger(__name__)
 
@@ -616,13 +616,7 @@ class OpenAIEngine(InferenceEngine):
                     tool_fn, tool_name, call["args"]
                 )
 
-                is_failure = (
-                    result.startswith(f"Tool '{tool_name}'")
-                    or result.startswith(f"Tool {tool_name}")
-                ) and any(
-                    indicator in result.lower()
-                    for indicator in ("failed", "unavailable", "timed out", "error", "not found")
-                )
+                is_failure = is_tool_failure(tool_name, result)
                 if is_failure:
                     consecutive_tool_failures[tool_name] += 1
                     if consecutive_tool_failures[tool_name] >= 2:
@@ -1110,8 +1104,7 @@ class _Payload:
         parts.append(
             {
                 "type": "text",
-                "text": f"(the image{'s' if len(names) > 1 else ''} you just "
-                f"reloaded: {', '.join(names)})",
+                "text": f"[Attachment data: {', '.join(names)}]",
             }
         )
         self.messages.append({"role": "user", "content": parts})

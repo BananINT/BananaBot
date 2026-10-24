@@ -40,8 +40,20 @@ class TableData(NamedTuple):
 class Segment(NamedTuple):
     text: str | None = None
     is_bold: bool = False
+    is_italic: bool = False
+    is_code: bool = False
+    is_strikethrough: bool = False
+    is_underline: bool = False
     emoji_img: Image.Image | None = None
     width: int = 0
+
+
+class StyleState(NamedTuple):
+    bold: bool = False
+    italic: bool = False
+    code: bool = False
+    strikethrough: bool = False
+    underline: bool = False
 
 
 class FormattedLine(NamedTuple):
@@ -57,17 +69,95 @@ EMOJI_PATTERN = regex.compile(
     r"(?:\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?(?:[\U0001F3FB-\U0001F3FF])?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?(?:[\U0001F3FB-\U0001F3FF])?)*)"
 )
 
-# Markdown and HTML bold / italic patterns
-BOLD_PATTERN = re.compile(
-    r"(?:\*\*\*(?P<bi>[^*]+?)\*\*\*)|"
-    r"(?:\*\*(?P<b>[^*]*?)\*\*)|"
-    r"(?:__(?P<u_b>[^_]*?)__)|"
-    r"(?:<b>(?P<h_b>.*?)</b>)|"
-    r"(?:<strong>(?P<s_b>.*?)</strong>)|"
-    r"(?:\\textbf\{(?P<tex_b>[^}]+)\})|"
-    r"(?:\*(?P<i>[^*]+?)\*)|"
-    r"(?:_(?P<u_i>[^_]+?)_)"
+# Markdown and HTML rich formatting patterns (inline code, bold, italic, underline, strikethrough, LaTeX)
+RICH_SPAN_PATTERN = re.compile(
+    r"(?P<code>`[^`]+`|<code>[\s\S]*?</code>|\\texttt\{[^}]*\})|"
+    r"(?P<bi>\*\*\*[^*]+?\*\*\*)|"
+    r"(?P<b>\*\*.*?\*\*|<b>[\s\S]*?</b>|<strong>[\s\S]*?</strong>|\\textbf\{[^}]*\})|"
+    r"(?P<u>__.*?__|<u>[\s\S]*?</u>|<ins>[\s\S]*?</ins>)|"
+    r"(?P<s>~~.*?~~|<s>[\s\S]*?</s>|<del>[\s\S]*?</del>|<strike>[\s\S]*?</strike>)|"
+    r"(?P<i>\*[^*]+?\*|(?<!\w)_[^_]+?_(?!\w)|<i>[\s\S]*?</i>|<em>[\s\S]*?</em>|\\textit\{[^}]*\})",
+    flags=re.IGNORECASE,
 )
+
+
+def _parse_formatting_spans(text: str, current_style: StyleState) -> list[tuple[str, StyleState]]:
+    """Recursively parse rich formatting spans (inline code, bold, italic, underline, strike)."""
+    if not text:
+        return []
+    match = RICH_SPAN_PATTERN.search(text)
+    if not match:
+        return [(text, current_style)]
+
+    res: list[tuple[str, StyleState]] = []
+    start, end = match.span()
+    if start > 0:
+        res.append((text[:start], current_style))
+
+    matched_str = match.group(0)
+    groups = match.groupdict()
+
+    if groups.get("code"):
+        if matched_str.startswith("`"):
+            inner = matched_str[1:-1]
+        elif matched_str.lower().startswith("<code>"):
+            inner = matched_str[6:-7]
+        else:
+            inner = matched_str[8:-1]
+        new_style = current_style._replace(code=True)
+        if inner:
+            res.append((inner, new_style))
+    elif groups.get("bi"):
+        inner = matched_str[3:-3]
+        new_style = current_style._replace(bold=True, italic=True)
+        res.extend(_parse_formatting_spans(inner, new_style))
+    elif groups.get("b"):
+        if matched_str.startswith("**"):
+            inner = matched_str[2:-2]
+        elif matched_str.lower().startswith("<b>"):
+            inner = matched_str[3:-4]
+        elif matched_str.lower().startswith("<strong>"):
+            inner = matched_str[8:-9]
+        else:
+            inner = matched_str[8:-1]
+        new_style = current_style._replace(bold=True)
+        res.extend(_parse_formatting_spans(inner, new_style))
+    elif groups.get("u"):
+        if matched_str.startswith("__"):
+            inner = matched_str[2:-2]
+        elif matched_str.lower().startswith("<u>"):
+            inner = matched_str[3:-4]
+        else:
+            inner = matched_str[5:-6]
+        new_style = current_style._replace(underline=True)
+        res.extend(_parse_formatting_spans(inner, new_style))
+    elif groups.get("s"):
+        if matched_str.startswith("~~"):
+            inner = matched_str[2:-2]
+        elif matched_str.lower().startswith("<s>"):
+            inner = matched_str[3:-4]
+        elif matched_str.lower().startswith("<del>"):
+            inner = matched_str[5:-6]
+        else:
+            inner = matched_str[8:-9]
+        new_style = current_style._replace(strikethrough=True)
+        res.extend(_parse_formatting_spans(inner, new_style))
+    elif groups.get("i"):
+        if matched_str.startswith("*") or matched_str.startswith("_"):
+            inner = matched_str[1:-1]
+        elif matched_str.lower().startswith("<i>"):
+            inner = matched_str[3:-4]
+        elif matched_str.lower().startswith("<em>"):
+            inner = matched_str[4:-5]
+        else:
+            inner = matched_str[8:-1]
+        new_style = current_style._replace(italic=True)
+        res.extend(_parse_formatting_spans(inner, new_style))
+
+    if end < len(text):
+        res.extend(_parse_formatting_spans(text[end:], current_style))
+
+    return res
 
 # Common shortcodes to unicode emoji
 SHORTCODE_TO_EMOJI: dict[str, str] = {
@@ -231,47 +321,129 @@ def parse_latex_tabular(text: str) -> TableData | None:
     return TableData(headers=headers[:num_cols], rows=rows, alignments=alignments[:num_cols])
 
 
-def _load_font(size: int = 14, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
-    """Load a clean system TrueType font if available, falling back to default."""
-    if bold:
-        font_candidates = [
-            "DejaVuSans-Bold.ttf",
-            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-            "/usr/share/fonts/noto/NotoSans-Bold.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
-            "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
-            "/usr/share/fonts/gnu-free/FreeSansBold.otf",
-            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
-        ]
-    else:
-        font_candidates = [
-            "DejaVuSans.ttf",
-            "/usr/share/fonts/TTF/DejaVuSans.ttf",
-            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
-            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
-            "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
-            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-            "/usr/share/fonts/gnu-free/FreeSans.otf",
-            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-        ]
+_font_cache: dict[tuple[int, bool, bool, bool], ImageFont.FreeTypeFont | ImageFont.ImageFont] = {}
 
-    for candidate in font_candidates:
+
+def _load_font(
+    size: int = 14,
+    bold: bool = False,
+    italic: bool = False,
+    mono: bool = False,
+) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    """Load a clean system TrueType font if available, falling back to default."""
+    cache_key = (size, bold, italic, mono)
+    if cache_key in _font_cache:
+        return _font_cache[cache_key]
+
+    if mono:
+        if bold and italic:
+            candidates = [
+                "DejaVuSansMono-BoldOblique.ttf",
+                "/usr/share/fonts/TTF/DejaVuSansMono-BoldOblique.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-BoldOblique.ttf",
+                "DejaVuSansMono-Bold.ttf",
+                "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+            ]
+        elif bold:
+            candidates = [
+                "DejaVuSansMono-Bold.ttf",
+                "/usr/share/fonts/TTF/DejaVuSansMono-Bold.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf",
+                "/usr/share/fonts/noto/NotoSansMono-Bold.ttf",
+                "/usr/share/fonts/liberation/LiberationMono-Bold.ttf",
+            ]
+        elif italic:
+            candidates = [
+                "DejaVuSansMono-Oblique.ttf",
+                "/usr/share/fonts/TTF/DejaVuSansMono-Oblique.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Oblique.ttf",
+                "DejaVuSansMono.ttf",
+                "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+            ]
+        else:
+            candidates = [
+                "DejaVuSansMono.ttf",
+                "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+                "/usr/share/fonts/noto/NotoSansMono-Regular.ttf",
+                "/usr/share/fonts/liberation/LiberationMono-Regular.ttf",
+            ]
+    else:
+        if bold and italic:
+            candidates = [
+                "DejaVuSans-BoldOblique.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans-BoldOblique.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-BoldOblique.ttf",
+                "/usr/share/fonts/noto/NotoSans-BoldItalic.ttf",
+                "/usr/share/fonts/liberation/LiberationSans-BoldItalic.ttf",
+                "DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+            ]
+        elif bold:
+            candidates = [
+                "DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+                "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+                "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+                "/usr/share/fonts/gnu-free/FreeSansBold.otf",
+                "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+            ]
+        elif italic:
+            candidates = [
+                "DejaVuSans-Oblique.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans-Oblique.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans-Oblique.ttf",
+                "/usr/share/fonts/noto/NotoSans-Italic.ttf",
+                "/usr/share/fonts/liberation/LiberationSans-Italic.ttf",
+            ]
+        else:
+            candidates = [
+                "DejaVuSans.ttf",
+                "/usr/share/fonts/TTF/DejaVuSans.ttf",
+                "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+                "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+                "/usr/share/fonts/gnu-free/FreeSans.otf",
+                "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+            ]
+
+    for candidate in candidates:
         try:
-            return ImageFont.truetype(candidate, size)
+            f = ImageFont.truetype(candidate, size)
+            _font_cache[cache_key] = f
+            return f
         except Exception:
             continue
 
-    if bold:
-        # Fall back to regular font if bold candidates fail
-        return _load_font(size, bold=False)
+    # Fallbacks
+    if mono and (bold or italic):
+        f = _load_font(size, bold=False, italic=False, mono=True)
+        _font_cache[cache_key] = f
+        return f
+    if bold and italic:
+        f = _load_font(size, bold=True, italic=False, mono=False)
+        _font_cache[cache_key] = f
+        return f
+    if bold or italic:
+        f = _load_font(size, bold=False, italic=False, mono=False)
+        _font_cache[cache_key] = f
+        return f
+    if mono:
+        f = _load_font(size, bold=False, italic=False, mono=False)
+        _font_cache[cache_key] = f
+        return f
 
     try:
-        return ImageFont.load_default(size=size)
+        f = ImageFont.load_default(size=size)
     except TypeError:
-        return ImageFont.load_default()
+        f = ImageFont.load_default()
+    _font_cache[cache_key] = f
+    return f
 
 
 def _load_emoji_font() -> ImageFont.FreeTypeFont | None:
@@ -443,13 +615,13 @@ async def _wrap_rich_cell(
     draw: ImageDraw.ImageDraw,
     raw_text: str,
     is_header: bool,
-    font_regular: ImageFont.ImageFont,
-    font_bold: ImageFont.ImageFont,
+    scaled_font_size: int,
+    scale: int,
     emoji_target_size: int,
     emoji_font: ImageFont.ImageFont | None,
     max_width: int,
 ) -> list[FormattedLine]:
-    """Parse rich cell text (bold formatting, emojis, shortcodes) and wrap into FormattedLines."""
+    """Parse rich cell text (bold, italic, code, underline, strikethrough, emojis) and wrap into FormattedLines."""
     text = raw_text.strip()
     if not text:
         return [FormattedLine(segments=[], width=0)]
@@ -469,39 +641,16 @@ async def _wrap_rich_cell(
             all_formatted_lines.append(FormattedLine(segments=[], width=0))
             continue
 
-        # 1. Parse bold formatting spans
-        formatting_spans: list[tuple[str, bool]] = []
-        last_idx = 0
-        for m in BOLD_PATTERN.finditer(line_text):
-            start, end = m.span()
-            if start > last_idx:
-                formatting_spans.append((line_text[last_idx:start], is_header))
-            groups = m.groupdict()
-            bold_txt = (
-                groups.get("bi")
-                or groups.get("b")
-                or groups.get("u_b")
-                or groups.get("h_b")
-                or groups.get("s_b")
-                or groups.get("tex_b")
-            )
-            italic_txt = groups.get("i") or groups.get("u_i")
-            if bold_txt is not None:
-                if bold_txt:
-                    formatting_spans.append((bold_txt, True))
-            elif italic_txt is not None:
-                if italic_txt:
-                    formatting_spans.append((italic_txt, is_header))
-            last_idx = end
-        if last_idx < len(line_text):
-            formatting_spans.append((line_text[last_idx:], is_header))
+        # 1. Parse formatting spans
+        base_style = StyleState(bold=is_header)
+        formatting_spans = _parse_formatting_spans(line_text, base_style)
 
         # 2. Within each span, parse emojis and build atomic word chunks
         word_chunks: list[list[Segment]] = []
         current_chunk: list[Segment] = []
 
-        for span_text, is_bold in formatting_spans:
-            font = font_bold if is_bold else font_regular
+        for span_text, style in formatting_spans:
+            font = _load_font(scaled_font_size, bold=style.bold, italic=style.italic, mono=style.code)
             tokens: list[tuple[str, str, dict]] = []
             last_e_idx = 0
             for em_match in EMOJI_PATTERN.finditer(span_text):
@@ -524,18 +673,66 @@ async def _wrap_rich_cell(
                     em_img = await _get_emoji_image(c_name, emoji_target_size, emoji_font, is_custom=True, custom_id=c_id)
                     if em_img is not None:
                         em_w = em_img.size[0] + 4
-                        current_chunk.append(Segment(text=None, is_bold=is_bold, emoji_img=em_img, width=em_w))
+                        current_chunk.append(
+                            Segment(
+                                text=None,
+                                is_bold=style.bold,
+                                is_italic=style.italic,
+                                is_code=style.code,
+                                is_strikethrough=style.strikethrough,
+                                is_underline=style.underline,
+                                emoji_img=em_img,
+                                width=em_w,
+                            )
+                        )
                     else:
                         w, _ = _get_text_size(draw, f":{c_name}:", font)
-                        current_chunk.append(Segment(text=f":{c_name}:", is_bold=is_bold, emoji_img=None, width=w))
+                        if style.code:
+                            w += 4 * scale
+                        current_chunk.append(
+                            Segment(
+                                text=f":{c_name}:",
+                                is_bold=style.bold,
+                                is_italic=style.italic,
+                                is_code=style.code,
+                                is_strikethrough=style.strikethrough,
+                                is_underline=style.underline,
+                                emoji_img=None,
+                                width=w,
+                            )
+                        )
                 elif tok_kind == "emoji":
                     em_img = await _get_emoji_image(tok_val, emoji_target_size, emoji_font)
                     if em_img is not None:
                         em_w = em_img.size[0] + 4
-                        current_chunk.append(Segment(text=None, is_bold=is_bold, emoji_img=em_img, width=em_w))
+                        current_chunk.append(
+                            Segment(
+                                text=None,
+                                is_bold=style.bold,
+                                is_italic=style.italic,
+                                is_code=style.code,
+                                is_strikethrough=style.strikethrough,
+                                is_underline=style.underline,
+                                emoji_img=em_img,
+                                width=em_w,
+                            )
+                        )
                     else:
                         w, _ = _get_text_size(draw, tok_val, font)
-                        current_chunk.append(Segment(text=tok_val, is_bold=is_bold, emoji_img=None, width=w))
+                        if style.code:
+                            w += 4 * scale
+                        current_chunk.append(
+                            Segment(
+                                text=tok_val,
+                                is_bold=style.bold,
+                                is_italic=style.italic,
+                                is_code=style.code,
+                                is_strikethrough=style.strikethrough,
+                                is_underline=style.underline,
+                                emoji_img=None,
+                                width=w,
+                            )
+                        )
                 else:
                     parts = re.split(r"(\s+)", tok_val)
                     for part in parts:
@@ -547,7 +744,20 @@ async def _wrap_rich_cell(
                                 current_chunk = []
                         else:
                             w, _ = _get_text_size(draw, part, font)
-                            current_chunk.append(Segment(text=part, is_bold=is_bold, emoji_img=None, width=w))
+                            if style.code:
+                                w += 4 * scale
+                            current_chunk.append(
+                                Segment(
+                                    text=part,
+                                    is_bold=style.bold,
+                                    is_italic=style.italic,
+                                    is_code=style.code,
+                                    is_strikethrough=style.strikethrough,
+                                    is_underline=style.underline,
+                                    emoji_img=None,
+                                    width=w,
+                                )
+                            )
 
         if current_chunk:
             word_chunks.append(current_chunk)
@@ -556,7 +766,7 @@ async def _wrap_rich_cell(
             all_formatted_lines.append(FormattedLine(segments=[], width=0))
             continue
 
-        space_font = font_bold if is_header else font_regular
+        space_font = _load_font(scaled_font_size, bold=is_header)
         space_w, _ = _get_text_size(draw, " ", space_font)
         space_seg = Segment(text=" ", is_bold=is_header, emoji_img=None, width=space_w)
 
@@ -571,25 +781,31 @@ async def _wrap_rich_cell(
                     for seg in chunk:
                         if seg.text and seg.width > max_width:
                             sub_cur = ""
-                            f = font_bold if seg.is_bold else font_regular
+                            f = _load_font(scaled_font_size, bold=seg.is_bold, italic=seg.is_italic, mono=seg.is_code)
                             for ch in seg.text:
                                 cand = sub_cur + ch
                                 cand_w, _ = _get_text_size(draw, cand, f)
+                                if seg.is_code:
+                                    cand_w += 4 * scale
                                 if cand_w <= max_width:
                                     sub_cur = cand
                                 else:
                                     if sub_cur:
                                         sw, _ = _get_text_size(draw, sub_cur, f)
+                                        if seg.is_code:
+                                            sw += 4 * scale
                                         all_formatted_lines.append(
                                             FormattedLine(
-                                                segments=[Segment(text=sub_cur, is_bold=seg.is_bold, emoji_img=None, width=sw)],
+                                                segments=[seg._replace(text=sub_cur, width=sw)],
                                                 width=sw,
                                             )
                                         )
                                     sub_cur = ch
                             if sub_cur:
                                 sw, _ = _get_text_size(draw, sub_cur, f)
-                                cur_line_segs.append(Segment(text=sub_cur, is_bold=seg.is_bold, emoji_img=None, width=sw))
+                                if seg.is_code:
+                                    sw += 4 * scale
+                                cur_line_segs.append(seg._replace(text=sub_cur, width=sw))
                                 cur_line_w += sw
                         else:
                             cur_line_segs.append(seg)
@@ -665,7 +881,7 @@ async def render_table(source: str) -> bytes | None:
         wrapped_headers: list[list[FormattedLine]] = []
         for h in data.headers:
             lines = await _wrap_rich_cell(
-                temp_draw, h, True, font_regular, font_bold, emoji_target_size, emoji_font, max_col_width
+                temp_draw, h, True, scaled_font_size, scale, emoji_target_size, emoji_font, max_col_width
             )
             wrapped_headers.append(lines)
 
@@ -674,7 +890,7 @@ async def render_table(source: str) -> bytes | None:
             wrapped_row: list[list[FormattedLine]] = []
             for cell in row:
                 lines = await _wrap_rich_cell(
-                    temp_draw, cell, False, font_regular, font_bold, emoji_target_size, emoji_font, max_col_width
+                    temp_draw, cell, False, scaled_font_size, scale, emoji_target_size, emoji_font, max_col_width
                 )
                 wrapped_row.append(lines)
             wrapped_rows.append(wrapped_row)
@@ -769,11 +985,44 @@ async def render_table(source: str) -> bytes | None:
                     em_h = seg.emoji_img.size[1]
                     em_y = line_y + (font_ascent - em_h)
                     img.paste(seg.emoji_img, (pos_x + 2, em_y), seg.emoji_img)
+                    if seg.is_strikethrough:
+                        strike_y = line_y + font_ascent // 2
+                        draw.line([(pos_x, strike_y), (pos_x + seg.width, strike_y)], fill=default_color, width=max(1, scale))
+                    if seg.is_underline:
+                        under_y = line_y + font_ascent + 2 * scale
+                        draw.line([(pos_x, under_y), (pos_x + seg.width, under_y)], fill=default_color, width=max(1, scale))
                     pos_x += seg.width
                 elif seg.text:
-                    f = font_bold if seg.is_bold else font_regular
-                    col = DISCORD_HEADER_TEXT if seg.is_bold else default_color
-                    draw.text((pos_x, line_y), seg.text, fill=col, font=f)
+                    f = _load_font(scaled_font_size, bold=seg.is_bold, italic=seg.is_italic, mono=seg.is_code)
+                    if seg.is_code:
+                        col = "#e0e1e5"
+                    elif seg.is_bold:
+                        col = DISCORD_HEADER_TEXT
+                    else:
+                        col = default_color
+
+                    if seg.is_code:
+                        pill_pad_v = 1 * scale
+                        pill_x1 = pos_x
+                        pill_y1 = line_y - pill_pad_v
+                        pill_x2 = pos_x + seg.width
+                        pill_y2 = line_y + base_line_h + pill_pad_v
+                        try:
+                            draw.rounded_rectangle([pill_x1, pill_y1, pill_x2, pill_y2], radius=3 * scale, fill="#202225")
+                        except AttributeError:
+                            draw.rectangle([pill_x1, pill_y1, pill_x2, pill_y2], fill="#202225")
+                        draw.text((pos_x + 2 * scale, line_y), seg.text, fill=col, font=f)
+                    else:
+                        draw.text((pos_x, line_y), seg.text, fill=col, font=f)
+
+                    if seg.is_strikethrough:
+                        strike_y = line_y + font_ascent // 2
+                        draw.line([(pos_x, strike_y), (pos_x + seg.width, strike_y)], fill=col, width=max(1, scale))
+
+                    if seg.is_underline:
+                        under_y = line_y + font_ascent + 2 * scale
+                        draw.line([(pos_x, under_y), (pos_x + seg.width, under_y)], fill=col, width=max(1, scale))
+
                     pos_x += seg.width
 
         # Draw Header text

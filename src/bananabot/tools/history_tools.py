@@ -197,13 +197,9 @@ async def recall_attachment(
         if raw_bytes:
             ocr_result = await asyncio.to_thread(_ocr_text, raw_bytes)
 
-        msg = (
-            f"Done — '{target_attachment.filename}' is back in view, in a fresh message "
-            "just above. Look at it before answering."
-        )
         if ocr_result:
-            msg += f"\n\n{tag('IMAGE_TEXT', ocr_result, name=target_attachment.filename)}"
-        return msg
+            return tag("IMAGE_TEXT", ocr_result, name=target_attachment.filename)
+        return f"[Image '{target_attachment.filename}' retrieved and attached]"
 
     # 2. Handle PDF attachments
     if _is_pdf(target_attachment):

@@ -170,3 +170,82 @@ async def test_circuit_breaker_in_openai_engine():
     # Payload tools should now have stripped the failing tool:
     assert payload.tools == [] or payload.want_tools is False
 
+
+def test_is_tool_failure_classification():
+    from bananabot.tool_runner import is_tool_failure
+
+    # Sandbox successes
+    assert is_tool_failure("sandbox_run_bash", "[Workspace: 'default' | Exit Code: 0 | Duration: 0.10s]\n\nSTDOUT:\nall good") is False
+    assert is_tool_failure("sandbox_exec", "[Workspace: 'default' | Exit Code: 0 | Duration: 1.20s]") is False
+
+    # Sandbox failures
+    assert is_tool_failure("sandbox_run_bash", "[Workspace: 'default' | Exit Code: 1 | Duration: 0.20s]\n\nSTDERR:\nerror") is True
+    assert is_tool_failure("sandbox_run_bash", "[Workspace: 'default' | Exit Code: 127 | Duration: 0.05s]\n\nSTDERR:\ncommand not found") is True
+    assert is_tool_failure("sandbox_run_bash", "[Workspace: 'default' | Exit Code: 1 | Duration: 60.00s] [TIMED OUT]") is True
+    assert is_tool_failure("sandbox_run_bash", "[Workspace: 'default' | Exit Code: 1 | Duration: 0.20s]\n\nSTDERR:\nNetwork host 'wiki-masters.com' not authorized") is True
+
+    # Generic error returns
+    assert is_tool_failure("recall_attachment", "Error: PDF could not be read") is True
+    assert is_tool_failure("web_search", "[Error] Upstream server error") is True
+    assert is_tool_failure("web_fetch", "Failed: Connection timeout") is True
+
+    # Harness failures
+    assert is_tool_failure("my_tool", "Tool 'my_tool' timed out after 30s") is True
+    assert is_tool_failure("my_tool", "Tool 'my_tool' unavailable") is True
+
+    # Normal non-failing results
+    assert is_tool_failure("web_search", "Here are 5 search results for python") is False
+    assert is_tool_failure("calculate", "42") is False
+
+
+@pytest.mark.asyncio
+async def test_circuit_breaker_trips_on_sandbox_exit_code_failure():
+    """Verify that OpenAIEngine's circuit breaker trips when sandbox_run_bash fails with non-zero exit codes."""
+    from bananabot.openai_engine import OpenAIEngine
+    from bananabot.engines import GenerationRequest, StreamAccumulator
+
+    engine = OpenAIEngine()
+    failing_sandbox = AsyncMock(return_value="[Workspace: 'default' | Exit Code: 1 | Duration: 0.50s]\n\nSTDERR:\nerror")
+    failing_sandbox.__name__ = "sandbox_run_bash"
+    failing_sandbox.__doc__ = "Run bash."
+
+    req = GenerationRequest(
+        client=MagicMock(),
+        model_id="test-model",
+        system_prompt="sys",
+        messages=[],
+        username="Tester",
+        tools=[failing_sandbox],
+    )
+    acc = StreamAccumulator(model_id="test-model", on_update=None)
+
+    round_calls = [
+        [{"id": "call_1", "name": "sandbox_run_bash", "args": {"command": "curl bad"}}],
+        [{"id": "call_2", "name": "sandbox_run_bash", "args": {"command": "curl bad"}}],
+        [],
+    ]
+    current_round = [0]
+
+    async def mock_run_round(acc, payload, round_index):
+        idx = current_round[0]
+        current_round[0] += 1
+        return round_calls[idx] if idx < len(round_calls) else []
+
+    engine._run_round = mock_run_round
+    payload = engine.payload_cls(req, {})
+    engine.payload_cls = MagicMock(return_value=payload)
+
+    await engine._generate(req, acc)
+
+    results = [e for e in acc.tool_events if e.get("type") == "result"]
+    assert len(results) == 2
+    # Round 1 has raw error
+    assert "Exit Code: 1" in results[0]["content"]
+    assert "disabled" not in results[0]["content"]
+    # Round 2 has tripped circuit breaker
+    assert "Exit Code: 1" in results[1]["content"]
+    assert "disabled for the remainder of this request" in results[1]["content"]
+    # Stripped from active tools
+    assert payload.tools == [] or payload.want_tools is False
+
+

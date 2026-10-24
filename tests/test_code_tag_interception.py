@@ -106,3 +106,33 @@ async def test_live_view_closes_unclosed_code_tag():
     content = channel.messages[0].content
     assert "```javascript\nconsole.log(1);```" in content
     assert "<CODE" not in content
+
+
+@pytest.mark.asyncio
+async def test_live_view_cancellation_idempotent_and_drops_late_updates():
+    channel = _Channel()
+    live = _live(channel)
+
+    await live.feed("quoicoubeh quoicoubeh tail text")
+    assert len(channel.messages) == 1
+    assert "…" in channel.messages[0].content  # status line present during streaming
+
+    await live.mark_cancelled()
+    cancelled_content = channel.messages[0].content
+    assert "🗑️ *Cancelled.*" in cancelled_content
+    assert "…" not in cancelled_content  # status line stripped
+    assert cancelled_content.count("tail text") == 1
+
+    # Late updates must be ignored
+    await live.feed("quoicoubeh quoicoubeh tail text late addition")
+    await live.animation()
+    await live.mark_cancelled()
+    await live.close()
+
+    final_content = channel.messages[0].content
+    assert final_content == cancelled_content
+    assert final_content.count("tail text") == 1
+    assert "late addition" not in final_content
+    assert final_content.count("🗑️ *Cancelled.*") == 1
+    assert "…" not in final_content
+

@@ -413,6 +413,8 @@ async def run_managed_request(
     async def wrapped_on_update(partial: str, model: str, state: str) -> None:
         nonlocal sent_message, typing_task, anim_task, anim_done
         nonlocal last_update, last_update_at, last_content_at
+        if anim_done:
+            return
         if typing_task is None:
             typing_task = asyncio.create_task(_keep_typing(channel))
 
@@ -438,6 +440,8 @@ async def run_managed_request(
         # after the fact (trace thread, or the inline block when show_tools
         # is set); the typing indicator covers the gap while they run.
         async with send_lock:
+            if anim_done:
+                return
             # Custom callbacks (embed-based cogs) receive `state` too and
             # render their own indicator. `partial` is the reasoning text
             # while state == "animation", and the reply so far otherwise.

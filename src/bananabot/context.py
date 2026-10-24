@@ -541,7 +541,8 @@ _ARTIFACTS = [
     # Squeezed table block (helpers.render_table_squeeze), same reasoning.
     re.compile(r"^📊 `[^\n]*\n?", re.MULTILINE),
     re.compile(r"^⚠️ \*\(Response cut short[^\n]*\)\*[ \t]*\n?", re.MULTILINE),
-    re.compile(r"^🗑️ \*Cancelled\.\*[ \t]*\n?", re.MULTILINE),
+    re.compile(r"^\s*🗑️\s*\*?Cancelled\.\*?[ \t]*\n?", re.MULTILINE | re.IGNORECASE),
+    re.compile(r"\n+🗑️\s*\*?Cancelled\.\*?[ \t]*$", re.IGNORECASE),
     # Real-time security authorization operational prompts & resolution notices.
     # These are interactive operational dialogs, not conversational responses.
     re.compile(
@@ -861,10 +862,20 @@ async def _recent_messages(
     except Exception:
         pass
 
+    def _is_cancelled_message(m: discord.Message) -> bool:
+        if m.author.id != bot_id:
+            return False
+        content = getattr(m, "clean_content", None) or getattr(m, "content", "")
+        if not content:
+            return False
+        return "🗑️" in content and ("cancelled" in content.lower() or "forget this garbage" in content.lower())
+
     kept = [
         m
         for m in reversed(history)
-        if m.id not in exclude and (message_body(m, bot_id, bot_name) or m.attachments)
+        if m.id not in exclude
+        and not _is_cancelled_message(m)
+        and (message_body(m, bot_id, bot_name) or m.attachments)
     ]
 
     channel_id = getattr(channel, "id", 0) if anchored else 0
