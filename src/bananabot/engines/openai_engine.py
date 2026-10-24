@@ -32,7 +32,7 @@ from openai import AsyncOpenAI, BadRequestError
 
 from bananabot.config import config
 from bananabot.context import ImageSegment
-from bananabot.engine_payloads import describe_tool, prepare_image
+from bananabot.engines.payloads import describe_tool, prepare_image
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
 from bananabot.log import get_logger
 from bananabot.tool_runner import is_tool_failure, run_tool
@@ -1104,7 +1104,7 @@ class _Payload:
         parts.append(
             {
                 "type": "text",
-                "text": f"[Attachment data: {', '.join(names)}]",
+                "text": f'<TOOL_ATTACHMENT name="{", ".join(names)}"/>',
             }
         )
         self.messages.append({"role": "user", "content": parts})

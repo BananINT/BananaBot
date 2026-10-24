@@ -32,7 +32,7 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 from bananabot import reminders  # noqa: E402
 from bananabot.config import config  # noqa: E402
 from bananabot.context import ChatMessage  # noqa: E402
-from bananabot.engine_payloads import describe_tool  # noqa: E402
+from bananabot.engines.payloads import describe_tool  # noqa: E402
 from bananabot.tools.reminder_tools import origin, set_reminder  # noqa: E402
 
 CHANNEL = 4242

@@ -12,7 +12,7 @@ import pytest
 os.environ.setdefault("DISCORD_TOKEN", "mock_token")
 os.environ.setdefault("ADMIN_USER_ID", "123456789")
 
-from bananabot.engine_payloads import describe_tool
+from bananabot.engines.payloads import describe_tool
 from bananabot.sandbox_client import SandboxClient
 from bananabot.tools import TOOL_FAMILIES
 from bananabot.tools.sandbox_tools import (

@@ -81,7 +81,7 @@ async def test_run_tool_missing():
 
 
 def test_payload_disable_tool():
-    from bananabot.openai_engine import _Payload
+    from bananabot.engines.openai_engine import _Payload
     from bananabot.engines import GenerationRequest
 
     def dummy_tool_a():
@@ -121,7 +121,7 @@ def test_payload_disable_tool():
 
 @pytest.mark.asyncio
 async def test_circuit_breaker_in_openai_engine():
-    from bananabot.openai_engine import OpenAIEngine
+    from bananabot.engines.openai_engine import OpenAIEngine
     from bananabot.engines import GenerationRequest, StreamAccumulator
 
     engine = OpenAIEngine()
@@ -201,7 +201,7 @@ def test_is_tool_failure_classification():
 @pytest.mark.asyncio
 async def test_circuit_breaker_trips_on_sandbox_exit_code_failure():
     """Verify that OpenAIEngine's circuit breaker trips when sandbox_run_bash fails with non-zero exit codes."""
-    from bananabot.openai_engine import OpenAIEngine
+    from bananabot.engines.openai_engine import OpenAIEngine
     from bananabot.engines import GenerationRequest, StreamAccumulator
 
     engine = OpenAIEngine()

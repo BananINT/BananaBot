@@ -21,7 +21,7 @@ os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.context import _estimate_tool_tokens, estimate_tokens  # noqa: E402
-from bananabot.engine_payloads import describe_tool, strip_args_section  # noqa: E402
+from bananabot.engines.payloads import describe_tool, strip_args_section  # noqa: E402
 
 
 def documented(query: str, max_results: int = 3) -> str:

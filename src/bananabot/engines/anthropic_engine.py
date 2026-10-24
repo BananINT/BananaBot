@@ -39,7 +39,7 @@ from anthropic import AsyncAnthropic
 
 from bananabot.config import config
 from bananabot.context import ImageSegment
-from bananabot.engine_payloads import describe_tool, prepare_image
+from bananabot.engines.payloads import describe_tool, prepare_image
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
 from bananabot.log import get_logger
 from bananabot.tool_runner import is_tool_failure, run_tool
@@ -305,11 +305,9 @@ class AnthropicEngine(InferenceEngine):
                     }
                 )
             # reload_image dropped bytes here rather than in its own string
-            # result (see tools/history_tools.py). They join the same user
-            # message as the tool_results rather than a message of their
-            # own: Anthropic requires strict user/assistant alternation, so a
-            # second consecutive user turn would be rejected outright — a
-            # content array can freely mix tool_result and image blocks.
+            # result (see tools/history_tools.py). They join the corresponding
+            # tool_result block's content array (as in Claude Code), keeping the
+            # outer user turn strictly composed of tool_result blocks.
             reloaded = take_reloaded_images()
             image_blocks = []
             for image in reloaded:
@@ -326,11 +324,41 @@ class AnthropicEngine(InferenceEngine):
                     )
             if image_blocks:
                 acc.used_vision = True
+                target_result = None
+                for res, call in zip(results, calls):
+                    if call.get("name") in (
+                        "recall_attachment",
+                        "reload_image",
+                        "read_file",
+                        "reload_file",
+                        "read_attachment",
+                    ):
+                        target_result = res
+                        break
+                if target_result is None and results:
+                    target_result = results[-1]
+
+                if target_result is not None:
+                    text_content = target_result["content"]
+                    target_result["content"] = [
+                        {
+                            "type": "text",
+                            "text": text_content
+                            if isinstance(text_content, str)
+                            else str(text_content),
+                        },
+                        *image_blocks,
+                    ]
 
             # Every tool_result for a turn goes back in one user message —
             # splitting them across messages is what trains the model out of
             # calling tools in parallel.
-            messages.append({"role": "user", "content": results + image_blocks})
+            messages.append(
+                {
+                    "role": "user",
+                    "content": results if results else image_blocks,
+                }
+            )
 
     async def _run_round(
         self,

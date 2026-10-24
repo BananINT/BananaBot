@@ -15,7 +15,7 @@ from bananabot.engines import (
     classify_provider_error,
     StreamAccumulator,
 )
-from bananabot.openai_engine import strip_continuation_overlap
+from bananabot.engines.openai_engine import strip_continuation_overlap
 from bananabot.generation import (
     PendingContinuation,
     QuotaRetryView,

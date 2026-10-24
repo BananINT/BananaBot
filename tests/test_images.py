@@ -36,9 +36,9 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 
 import bananabot.attachments as attachments  # noqa: E402
 from bananabot.context import ChatMessage  # noqa: E402
-from bananabot.engine_payloads import prepare_image  # noqa: E402
+from bananabot.engines.payloads import prepare_image  # noqa: E402
 from bananabot.engines import GenerationRequest  # noqa: E402
-from bananabot.openai_engine import (  # noqa: E402
+from bananabot.engines.openai_engine import (  # noqa: E402
     _format_message,
     _Payload,
     _rejected_images,

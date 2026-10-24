@@ -13,9 +13,9 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.config import Endpoint, config
 from bananabot.engines import _EngineProxy, engine, get_engine, set_active_engine
-from bananabot.ninerouter_engine import NineRouterEngine
-from bananabot.omniroute_engine import OmniRouteEngine
-from bananabot.openai_engine import OpenAIEngine
+from bananabot.engines.ninerouter_engine import NineRouterEngine
+from bananabot.engines.omniroute_engine import OmniRouteEngine
+from bananabot.engines.openai_engine import OpenAIEngine
 from bananabot.router_state import (
     _KEY,
     _PROVIDERS_KEY,

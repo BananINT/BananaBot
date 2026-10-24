@@ -25,9 +25,9 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 import bananabot.engines as engines_module  # noqa: E402
 from bananabot import generation  # noqa: E402
 from bananabot.engines import ChatSlot  # noqa: E402
-from bananabot.anthropic_engine import AnthropicEngine  # noqa: E402
-from bananabot.openai_engine import OpenAIEngine  # noqa: E402
-from bananabot.unsloth_engine import UnslothEngine  # noqa: E402
+from bananabot.engines.anthropic_engine import AnthropicEngine  # noqa: E402
+from bananabot.engines.openai_engine import OpenAIEngine  # noqa: E402
+from bananabot.engines.unsloth_engine import UnslothEngine  # noqa: E402
 
 
 class _FakeEngine:

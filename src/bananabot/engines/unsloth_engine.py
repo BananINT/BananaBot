@@ -43,7 +43,7 @@ from typing import Any, Optional
 from bananabot.config import config
 from bananabot.engines import GenerationRequest, StreamAccumulator
 from bananabot.log import get_logger
-from bananabot.openai_engine import OpenAIEngine
+from bananabot.engines.openai_engine import OpenAIEngine
 
 log = get_logger(__name__)
 

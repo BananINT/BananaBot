@@ -31,8 +31,8 @@ def test_tools_injects_resilience_guidance():
 
     assert "<TOOLS>" in result
     assert "</TOOLS>" in result
-    assert "Try alternative tool combinations when a direct approach stalls." in result
-    assert "explain what was attempted and what is missing." in result
+    assert "If a tool fails, times out, or returns an error, do not repeat the identical call." in result
+    assert "Formulate your final response only after all required tool calls have completed." in result
 
 
 def test_mcp_tools_receive_tool_guidance():
@@ -45,7 +45,7 @@ def test_mcp_tools_receive_tool_guidance():
 
     assert "<TOOLS>" in result
     assert "</TOOLS>" in result
-    assert "Try alternative tool combinations when a direct approach stalls." in result
+    assert "If a tool fails, times out, or returns an error, do not repeat the identical call." in result
 
 
 def test_tools_guidance_contains_no_individual_tool_descriptions_or_harness_tags():

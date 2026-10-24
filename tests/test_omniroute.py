@@ -13,8 +13,8 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.config import config
 from bananabot.engines import _ENGINES, get_engine
-from bananabot.omniroute_engine import OmniRouteEngine, auto_setup_g4f_provider
-from bananabot.openai_engine import OpenAIEngine
+from bananabot.engines.omniroute_engine import OmniRouteEngine, auto_setup_g4f_provider
+from bananabot.engines.openai_engine import OpenAIEngine
 
 
 def test_omniroute_engine_registration() -> None:
@@ -42,7 +42,7 @@ def test_omniroute_dashboard_url() -> None:
     url = engine.dashboard_url
     assert "20129" in url or "1234" in url  # depends on test env config.chat.host
 
-    with patch("bananabot.omniroute_engine.config") as mock_config:
+    with patch("bananabot.engines.omniroute_engine.config") as mock_config:
         mock_config.chat.root_url = "http://omniroute:20128"
         assert engine.dashboard_url == "http://localhost:20129"
 
@@ -86,7 +86,7 @@ async def test_omniroute_vision_discovery() -> None:
         "qwen/qwen2.5-vl-72b",
     ]
 
-    with patch("bananabot.omniroute_engine.list_openai_models", new_callable=AsyncMock) as mock_list:
+    with patch("bananabot.engines.omniroute_engine.list_openai_models", new_callable=AsyncMock) as mock_list:
         mock_list.return_value = models
         vision_models = await engine.discover_vision_models(None)
 
@@ -103,8 +103,8 @@ async def test_openai_engine_suggests_omniroute_or_gateway_on_port_20128() -> No
     """OpenAIEngine notices when host is on port 20128 and suggests OmniRoute/9Router."""
     engine = OpenAIEngine()
 
-    with patch("bananabot.openai_engine.config") as mock_config, \
-         patch("bananabot.openai_engine.log") as mock_log:
+    with patch("bananabot.engines.openai_engine.config") as mock_config, \
+         patch("bananabot.engines.openai_engine.log") as mock_log:
         mock_config.chat.host = "localhost:20128"
         mock_config.chat.base_url = "http://localhost:20128/v1"
 

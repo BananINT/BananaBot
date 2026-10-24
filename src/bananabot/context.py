@@ -120,7 +120,7 @@ from typing import Callable, Sequence
 
 import discord
 
-from bananabot.engine_payloads import describe_tool
+from bananabot.engines.payloads import describe_tool
 from bananabot.helpers import FOOTER_DELIMITER
 from bananabot.log import get_logger
 

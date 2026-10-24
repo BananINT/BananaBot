@@ -9,7 +9,7 @@ from unittest.mock import patch
 os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")
 
-from bananabot.engine_payloads import describe_tool
+from bananabot.engines.payloads import describe_tool
 from bananabot.tools.discord_context import bind
 from bananabot.tools.history_tools import (
     read_attachment,

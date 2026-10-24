@@ -13,7 +13,7 @@ os.environ.setdefault("DISCORD_TOKEN", "test-token")
 os.environ.setdefault("ADMIN_USER_ID", "123456789")
 
 from bananabot.engines import GenerationRequest, StreamAccumulator
-from bananabot.openai_engine import OpenAIEngine, _Payload
+from bananabot.engines.openai_engine import OpenAIEngine, _Payload
 
 
 class _FakeFunction:
@@ -175,3 +175,40 @@ async def test_no_tools_offered_streams_directly_to_reply():
 
     assert calls == []
     assert acc.reply == "Direct reply."
+
+
+def test_payload_add_image_message_uses_clean_tool_attachment_tag():
+    """Verify that reloaded images are spliced into OpenAI payloads with <TOOL_ATTACHMENT/> instead of chat monologue."""
+    import base64
+    import io
+    from PIL import Image
+    from bananabot.tools.history_tools import ReloadedImage
+
+    buf = io.BytesIO()
+    Image.new("RGB", (64, 48), (200, 30, 30)).save(buf, format="PNG")
+    png_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    request = GenerationRequest(
+        client=None,
+        system_prompt="System",
+        messages=[],
+        username="tester",
+        model_id="test-model",
+        tools=[],
+    )
+    payload = _Payload(request)
+    images = [ReloadedImage(name="chart.png", data=png_b64)]
+    payload.add_image_message(images)
+
+    assert len(payload.messages) == 2
+    msg = payload.messages[-1]
+    assert msg["role"] == "user"
+    assert len(msg["content"]) == 2
+    assert msg["content"][0]["type"] == "image_url"
+    assert msg["content"][0]["image_url"]["url"].startswith("data:image/")
+    assert msg["content"][1] == {
+        "type": "text",
+        "text": '<TOOL_ATTACHMENT name="chart.png"/>',
+    }
+    assert "[Attachment data:" not in msg["content"][1]["text"]
+

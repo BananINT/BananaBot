@@ -22,7 +22,7 @@ from urllib.parse import urlparse
 
 from bananabot.config import config
 from bananabot.log import get_logger
-from bananabot.openai_engine import OpenAIEngine, _looks_like_vision, list_openai_models
+from bananabot.engines.openai_engine import OpenAIEngine, _looks_like_vision, list_openai_models
 
 log = get_logger(__name__)
 

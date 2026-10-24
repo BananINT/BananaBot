@@ -25,7 +25,7 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot import rag  # noqa: E402
 from bananabot.config import config  # noqa: E402
-from bananabot.engine_payloads import describe_tool  # noqa: E402
+from bananabot.engines.payloads import describe_tool  # noqa: E402
 from bananabot.tools.knowledge_tools import (  # noqa: E402
     attribution,
     forget,

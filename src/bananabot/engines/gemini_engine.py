@@ -22,7 +22,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from bananabot.openai_engine import OpenAIEngine, _Payload
+from bananabot.engines.openai_engine import OpenAIEngine, _Payload
 
 
 class _GeminiPayload(_Payload):

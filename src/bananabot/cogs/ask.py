@@ -95,8 +95,9 @@ def system_block(persona: str, bot_name: str) -> str:
 
 
 TOOL_GUIDANCE = (
-    "Try alternative tool combinations when a direct approach stalls. If a request cannot "
-    "be fulfilled by available tools, explain what was attempted and what is missing."
+    "If a tool fails, times out, or returns an error, do not repeat the identical call. "
+    "Adjust arguments, attempt an alternative approach, or explain what is missing. "
+    "Formulate your final response only after all required tool calls have completed."
 )
 
 

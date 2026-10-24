@@ -18,8 +18,8 @@ lives here in `StreamAccumulator` and `generate_response()`; a subclass only
 implements `_generate()`, which pumps its own SDK into the accumulator.
 
 Concrete engines:
-  - `bananabot.openai_engine.OpenAIEngine`   — OpenAI-compatible REST (Unsloth, vLLM, llama.cpp)
-  - `bananabot.lmstudio_engine.LMStudioEngine` — native LM Studio via the `lmstudio` SDK
+  - `bananabot.engines.openai_engine.OpenAIEngine`   — OpenAI-compatible REST (Unsloth, vLLM, llama.cpp)
+  - `bananabot.engines.lmstudio_engine.LMStudioEngine` — native LM Studio via the `lmstudio` SDK
 
 Nothing here imports either of them at module scope: `get_engine()` resolves
 the configured one lazily, so running against Unsloth never imports the
@@ -36,6 +36,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple, Optional
 
 from bananabot.config import config
+from bananabot.engines.payloads import ToolSchema, describe_tool, prepare_image, strip_args_section
 from bananabot.helpers import frame_index
 from bananabot.log import get_logger
 
@@ -1225,15 +1226,15 @@ class InferenceEngine(abc.ABC):
 # need `lmstudio` importable, and vice versa.
 
 _ENGINES: dict[str, tuple[str, str]] = {
-    "openai": ("bananabot.openai_engine", "OpenAIEngine"),
-    "unsloth": ("bananabot.unsloth_engine", "UnslothEngine"),
-    "lms": ("bananabot.lmstudio_engine", "LMStudioEngine"),
-    "anthropic": ("bananabot.anthropic_engine", "AnthropicEngine"),
-    "gemini": ("bananabot.gemini_engine", "GeminiEngine"),
-    "omniroute": ("bananabot.omniroute_engine", "OmniRouteEngine"),
-    "9router": ("bananabot.ninerouter_engine", "NineRouterEngine"),
-    "ninerouter": ("bananabot.ninerouter_engine", "NineRouterEngine"),
-    "g4f": ("bananabot.openai_engine", "OpenAIEngine"),
+    "openai": ("bananabot.engines.openai_engine", "OpenAIEngine"),
+    "unsloth": ("bananabot.engines.unsloth_engine", "UnslothEngine"),
+    "lms": ("bananabot.engines.lmstudio_engine", "LMStudioEngine"),
+    "anthropic": ("bananabot.engines.anthropic_engine", "AnthropicEngine"),
+    "gemini": ("bananabot.engines.gemini_engine", "GeminiEngine"),
+    "omniroute": ("bananabot.engines.omniroute_engine", "OmniRouteEngine"),
+    "9router": ("bananabot.engines.ninerouter_engine", "NineRouterEngine"),
+    "ninerouter": ("bananabot.engines.ninerouter_engine", "NineRouterEngine"),
+    "g4f": ("bananabot.engines.openai_engine", "OpenAIEngine"),
 }
 
 _DEFAULT_ENGINE = "openai"
@@ -1296,4 +1297,23 @@ engine: Any = _EngineProxy()
 
 if TYPE_CHECKING:  # the singleton above, for type checkers and IDEs
     engine: InferenceEngine
+
+
+def __getattr__(name: str) -> Any:
+    """Lazily load concrete engine classes when imported from bananabot.engines."""
+    _lazy_engines = {
+        "OpenAIEngine": ("bananabot.engines.openai_engine", "OpenAIEngine"),
+        "AnthropicEngine": ("bananabot.engines.anthropic_engine", "AnthropicEngine"),
+        "GeminiEngine": ("bananabot.engines.gemini_engine", "GeminiEngine"),
+        "LMStudioEngine": ("bananabot.engines.lmstudio_engine", "LMStudioEngine"),
+        "NineRouterEngine": ("bananabot.engines.ninerouter_engine", "NineRouterEngine"),
+        "OmniRouteEngine": ("bananabot.engines.omniroute_engine", "OmniRouteEngine"),
+        "UnslothEngine": ("bananabot.engines.unsloth_engine", "UnslothEngine"),
+    }
+    if name in _lazy_engines:
+        mod_name, attr_name = _lazy_engines[name]
+        mod = importlib.import_module(mod_name)
+        return getattr(mod, attr_name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
