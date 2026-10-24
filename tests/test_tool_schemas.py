@@ -154,3 +154,62 @@ def test_a_callable_that_cannot_hold_the_cache_still_describes():
     assert describe_tool(tool).parameters["required"] == ["query"]
     assert describe_tool(tool).parameters["required"] == ["query"]
     assert _estimate_tool_tokens([]) == 0
+
+
+import enum
+from typing import Literal
+
+
+class Mode(enum.Enum):
+    FAST = "fast"
+    SAFE = "safe"
+
+
+def tool_with_enums(
+    choice: Literal["alpha", "beta", "gamma"],
+    mode: Mode = Mode.FAST,
+    optional_opt: Literal["x", "y"] | None = None,
+) -> str:
+    """Tool with enums.
+
+    Args:
+        choice: Choice option.
+        mode: Operational mode.
+        optional_opt: Optional setting.
+    """
+    return ""
+
+
+def test_literal_and_enum_produce_enum_json_schema():
+    schema = describe_tool(tool_with_enums)
+    props = schema.parameters["properties"]
+
+    assert props["choice"]["type"] == "string"
+    assert props["choice"]["enum"] == ["alpha", "beta", "gamma"]
+    assert props["choice"]["description"] == "Choice option."
+
+    assert props["mode"]["type"] == "string"
+    assert props["mode"]["enum"] == ["fast", "safe"]
+    assert props["mode"]["description"] == "Operational mode."
+
+    assert props["optional_opt"]["type"] == "string"
+    assert props["optional_opt"]["enum"] == ["x", "y"]
+
+
+def test_real_tools_have_enum_schemas():
+    from bananabot.tools.time_tools import get_timestamp
+    from bananabot.tools.web_tools import web_search
+
+    ws_schema = describe_tool(web_search)
+    category_prop = ws_schema.parameters["properties"]["category"]
+    assert category_prop["type"] == "string"
+    assert category_prop["enum"] == ["general", "it", "news", "science"]
+
+    time_range_prop = ws_schema.parameters["properties"]["time_range"]
+    assert time_range_prop["type"] == "string"
+    assert time_range_prop["enum"] == ["", "day", "week", "month", "year"]
+
+    ts_schema = describe_tool(get_timestamp)
+    style_prop = ts_schema.parameters["properties"]["style"]
+    assert style_prop["type"] == "string"
+    assert style_prop["enum"] == ["t", "T", "d", "D", "f", "F", "R"]

@@ -18,7 +18,7 @@ import asyncio
 import json
 import os
 import re
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 
 import aiohttp
@@ -166,11 +166,15 @@ def _search_ddg_sync(query: str, max_results: int) -> list[dict[str, Any]]:
     return hits
 
 
+SearchCategory = Literal["general", "it", "news", "science"]
+SearchTimeRange = Literal["", "day", "week", "month", "year"]
+
+
 async def web_search(
     query: str,
     max_results: int = MAX_SEARCH_RESULTS,
-    category: str = "general",
-    time_range: str = "",
+    category: SearchCategory = "general",
+    time_range: SearchTimeRange = "",
 ) -> str:
     """
     Search the web for current information, documentation, news, or articles.

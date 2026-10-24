@@ -19,14 +19,18 @@ internals to reuse them.
 from __future__ import annotations
 
 import base64
+import enum
 import inspect
 import io
 import re
+import types
 from typing import (
     Annotated,
     Any,
     Callable,
+    Literal,
     NamedTuple,
+    Union,
     get_args,
     get_origin,
     get_type_hints,
@@ -59,10 +63,31 @@ class ToolSchema(NamedTuple):
 
 def json_schema_for_annotation(annotation: Any) -> dict[str, Any]:
     """Best-effort mapping from a Python type annotation to a JSON Schema
-    fragment. Handles bare types plus simple generics like list[str], and
-    always fills "items" for arrays — some backends reject an "array" schema
-    that's missing it."""
+    fragment. Handles bare types, Literals, Enums, Optional unions, and simple
+    generics like list[str], and always fills "items" for arrays — some backends
+    reject an "array" schema that's missing it."""
     origin = get_origin(annotation)
+
+    # Unwrap Optional / UnionType (e.g. str | None) if there is a single non-None type
+    if origin in (types.UnionType, Union):
+        non_none = [a for a in get_args(annotation) if a not in (type(None), None)]
+        if len(non_none) == 1:
+            return json_schema_for_annotation(non_none[0])
+
+    # Handle typing.Literal (e.g. Literal["general", "it", "news"])
+    if origin is Literal:
+        args = get_args(annotation)
+        item_type = type(args[0]) if args else str
+        json_type = _TYPE_TO_JSON_TYPE.get(item_type, "string")
+        return {"type": json_type, "enum": list(args)}
+
+    # Handle Python enum.Enum subclasses
+    if isinstance(annotation, type) and issubclass(annotation, enum.Enum):
+        members = list(annotation)
+        item_type = type(members[0].value) if members else str
+        json_type = _TYPE_TO_JSON_TYPE.get(item_type, "string")
+        return {"type": json_type, "enum": [m.value for m in members]}
+
     base = origin if origin in (list, dict) else annotation
 
     json_type = _TYPE_TO_JSON_TYPE.get(base, "string")

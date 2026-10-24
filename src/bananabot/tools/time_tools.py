@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone as dt_timezone
+from typing import Literal
 from zoneinfo import ZoneInfo
 from zoneinfo._common import ZoneInfoNotFoundError
 
@@ -27,7 +28,10 @@ def get_current_time(timezone: str = "UTC") -> str:
         return f"Error getting time: {e}"
 
 
-def get_timestamp(when: str = "now", style: str = "f") -> str:
+TimestampStyle = Literal["t", "T", "d", "D", "f", "F", "R"]
+
+
+def get_timestamp(when: str = "now", style: TimestampStyle = "f") -> str:
     """
     Generate a dynamic Discord timestamp tag (<t:UNIX:STYLE>) from a relative
     or absolute date/time expression. In Discord, dynamic timestamps automatically
