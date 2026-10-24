@@ -118,8 +118,12 @@ class BanterCog(commands.Cog):
                 ambient=POPIN_AMBIENT,
             )
 
+            from bananabot.persona_manager import resolve_persona
+
+            channel_id = getattr(message.channel, "id", None)
+            active_persona = resolve_persona(channel_id=channel_id).system_prompt
             system_prompt = system_block(
-                f"{PERSONA}\n\n{POPIN_RULES}", self.bot.user.display_name
+                f"{active_persona}\n\n{POPIN_RULES}", self.bot.user.display_name
             )
 
             log.info(f"Popping into #{getattr(message.channel, 'name', '?')}")

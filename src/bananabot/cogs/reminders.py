@@ -162,8 +162,12 @@ class RemindersCog(commands.Cog):
 
         bot_name = self.bot.user.display_name
         active_tools = get_all_tools()
+        from bananabot.persona_manager import resolve_persona
+
+        channel_id = getattr(channel, "id", None)
+        active_persona = resolve_persona(channel_id=channel_id).system_prompt
         system_prompt = with_tool_guidance(
-            system_block(f"{PERSONA}\n\n{DELIVERY_RULES}", bot_name), active_tools
+            system_block(f"{active_persona}\n\n{DELIVERY_RULES}", bot_name), active_tools
         )
 
         log.info(f"Delivering reminder #{reminder.id} to #{getattr(channel, 'name', '?')}")

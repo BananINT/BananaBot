@@ -62,7 +62,12 @@ class _TargetSelectButton(discord.ui.Button):
         await view.refresh(interaction)
 
 
-def _build_container(active_tab: str = "providers", selected_target: str = "chat") -> discord.ui.Container:
+def _build_container(
+    active_tab: str = "providers",
+    selected_target: str = "chat",
+    selected_persona: str | None = None,
+    channel_id: int | None = None,
+) -> discord.ui.Container:
     from bananabot.tools import TOOL_FAMILIES
     from bananabot.mcp_client import list_mcp_servers
 
@@ -75,6 +80,7 @@ def _build_container(active_tab: str = "providers", selected_target: str = "chat
         discord.ui.ActionRow(
             _TabButton("providers", "⚡ Providers & Generation", active=(active_tab == "providers")),
             _TabButton("tools", "🎛️ Features & Tools", active=(active_tab == "tools")),
+            _TabButton("personas", "🎭 Personas", active=(active_tab == "personas")),
         )
     )
     container.add_item(discord.ui.Separator())
@@ -134,6 +140,98 @@ def _build_container(active_tab: str = "providers", selected_target: str = "chat
                 f"🧠 Embeddings: `{emb_label} ({emb_info['model']})`"
             )
         )
+
+    elif active_tab == "personas":
+        from bananabot.persona_manager import (
+            DEFAULT_PERSONA,
+            get_channel_persona_id,
+            get_global_default_persona_id,
+            get_persona,
+            list_personas,
+        )
+
+        all_personas = list_personas()
+        global_default_id = get_global_default_persona_id()
+        global_default = get_persona(global_default_id) or DEFAULT_PERSONA
+
+        channel_persona = None
+        if channel_id:
+            ch_pid = get_channel_persona_id(channel_id)
+            if ch_pid:
+                channel_persona = get_persona(ch_pid)
+
+        # Resolve selected persona
+        if not selected_persona or get_persona(selected_persona) is None:
+            selected_persona = channel_persona.id if channel_persona else global_default_id
+
+        current = get_persona(selected_persona) or DEFAULT_PERSONA
+
+        channel_str = (
+            f"**Bound ({channel_persona.display_label})**"
+            if channel_persona
+            else "*Inheriting Global Default*"
+        )
+        channel_header = f"• **This Channel:** {channel_str}\n" if channel_id else ""
+        container.add_item(
+            discord.ui.TextDisplay(
+                f"### 🎭 Persona Manager\n"
+                f"• **Global Default:** {global_default.display_label} (`{global_default.id}`)\n"
+                f"{channel_header}"
+                f"Choose a persona below to preview, configure bindings, or edit."
+            )
+        )
+
+        container.add_item(
+            discord.ui.ActionRow(_PersonaSelect(all_personas, current.id))
+        )
+
+        badge = "🔒 Built-in" if current.is_builtin else "✏️ Custom"
+        is_global = "⭐ Global Default" if current.id == global_default_id else ""
+        is_channel = (
+            "📍 Bound to Channel"
+            if channel_persona and current.id == channel_persona.id
+            else ""
+        )
+        status_tags = " · ".join(filter(None, [badge, is_global, is_channel]))
+
+        prompt_snippet = current.system_prompt.strip()
+        if len(prompt_snippet) > 600:
+            prompt_snippet = prompt_snippet[:597] + "..."
+
+        container.add_item(
+            discord.ui.TextDisplay(
+                f"**{current.icon} {current.name}** (`{current.id}`) — *{status_tags}*\n"
+                f"{current.description}\n\n"
+                f"```yaml\n# System Prompt\n{prompt_snippet}\n```"
+            )
+        )
+
+        binding_buttons: list[discord.ui.Item] = [
+            _PersonaSetGlobalButton(current.id, is_active=(current.id == global_default_id)),
+            _PersonaBindChannelButton(
+                current.id,
+                channel_id=channel_id,
+                is_bound=(channel_persona is not None and channel_persona.id == current.id),
+            ),
+        ]
+        if (
+            channel_persona is not None
+            and current.id != channel_persona.id
+            and channel_id is not None
+        ):
+            binding_buttons.append(_PersonaClearChannelButton(channel_id=channel_id))
+
+        container.add_item(discord.ui.ActionRow(*binding_buttons))
+
+        container.add_item(
+            discord.ui.ActionRow(
+                _PersonaCreateButton(),
+                _PersonaEditButton(current.id, disabled=current.is_builtin),
+                _PersonaDeleteButton(current.id, disabled=current.is_builtin),
+            )
+        )
+
+        container.add_item(discord.ui.Separator())
 
     else:
         # Features & Tools tab
@@ -207,13 +305,27 @@ def _build_container(active_tab: str = "providers", selected_target: str = "chat
 
 
 class AdminPanelView(discord.ui.LayoutView):
-    def __init__(self, admin_id: int, initial_tab: str = "providers"):
+    def __init__(
+        self,
+        admin_id: int,
+        initial_tab: str = "providers",
+        channel_id: int | None = None,
+    ):
         super().__init__(timeout=PANEL_TIMEOUT)
         self.admin_id = admin_id
         self.active_tab = initial_tab
         self.selected_target = "chat"
+        self.selected_persona: str | None = None
+        self.channel_id = channel_id
         self.message: discord.Message | discord.InteractionMessage | None = None
-        self.add_item(_build_container(self.active_tab, self.selected_target))
+        self.add_item(
+            _build_container(
+                self.active_tab,
+                self.selected_target,
+                self.selected_persona,
+                self.channel_id,
+            )
+        )
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
         if interaction.user.id != self.admin_id:
@@ -233,7 +345,14 @@ class AdminPanelView(discord.ui.LayoutView):
 
     async def refresh(self, interaction: discord.Interaction) -> None:
         self.clear_items()
-        self.add_item(_build_container(self.active_tab, self.selected_target))
+        self.add_item(
+            _build_container(
+                self.active_tab,
+                self.selected_target,
+                self.selected_persona,
+                self.channel_id,
+            )
+        )
         if interaction.response.is_done():
             await interaction.edit_original_response(view=self)
         else:
@@ -762,7 +881,274 @@ _RouterTestButton = lambda: _TargetTestButton("chat")  # noqa: E731
 _RouterResetButton = lambda: _TargetResetButton("chat")  # noqa: E731
 
 
-async def send_panel(interaction: discord.Interaction, initial_tab: str = "providers") -> None:
-    view = AdminPanelView(interaction.user.id, initial_tab=initial_tab)
+class _PersonaSelect(discord.ui.Select):
+    def __init__(self, personas: list[Persona], selected_id: str) -> None:
+        options = []
+        for p in personas:
+            desc = p.description[:100] if p.description else None
+            options.append(
+                discord.SelectOption(
+                    label=f"{p.icon} {p.name}"[:100],
+                    value=p.id,
+                    description=desc,
+                    default=(p.id == selected_id),
+                )
+            )
+        super().__init__(
+            placeholder="Select a persona to preview or configure...",
+            min_values=1,
+            max_values=1,
+            options=options,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        view.selected_persona = self.values[0]
+        await view.refresh(interaction)
+
+
+class _PersonaSetGlobalButton(discord.ui.Button):
+    def __init__(self, persona_id: str, is_active: bool = False) -> None:
+        self.persona_id = persona_id
+        label = "⭐ Active Global Default" if is_active else "Set as Global Default"
+        style = discord.ButtonStyle.success if is_active else discord.ButtonStyle.secondary
+        super().__init__(label=label, style=style, disabled=is_active)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from bananabot.persona_manager import set_global_default_persona
+
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        set_global_default_persona(self.persona_id)
+        await view.refresh(interaction)
+
+
+class _PersonaBindChannelButton(discord.ui.Button):
+    def __init__(
+        self,
+        persona_id: str,
+        channel_id: int | None = None,
+        is_bound: bool = False,
+    ) -> None:
+        self.persona_id = persona_id
+        self.channel_id = channel_id
+        self.is_bound = is_bound
+
+        if channel_id is None:
+            label = "📍 Bind to Channel"
+            disabled = True
+            style = discord.ButtonStyle.secondary
+        elif is_bound:
+            label = "📍 Unbind from Channel"
+            disabled = False
+            style = discord.ButtonStyle.danger
+        else:
+            label = "📍 Bind to Current Channel"
+            disabled = False
+            style = discord.ButtonStyle.secondary
+
+        super().__init__(label=label, style=style, disabled=disabled)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from bananabot.persona_manager import set_channel_persona
+
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        if self.channel_id is not None:
+            if self.is_bound:
+                set_channel_persona(self.channel_id, None)
+            else:
+                set_channel_persona(self.channel_id, self.persona_id)
+        await view.refresh(interaction)
+
+
+class _PersonaClearChannelButton(discord.ui.Button):
+    def __init__(self, channel_id: int) -> None:
+        self.channel_id = channel_id
+        super().__init__(
+            label="❌ Clear Channel Override",
+            style=discord.ButtonStyle.secondary,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from bananabot.persona_manager import set_channel_persona
+
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        set_channel_persona(self.channel_id, None)
+        await view.refresh(interaction)
+
+
+class _PersonaCreateButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="➕ New Persona", style=discord.ButtonStyle.success)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await interaction.response.send_modal(_PersonaModal(panel_view=view, persona=None))
+
+
+class _PersonaEditButton(discord.ui.Button):
+    def __init__(self, persona_id: str, disabled: bool = False) -> None:
+        self.persona_id = persona_id
+        super().__init__(
+            label="✏️ Edit Persona",
+            style=discord.ButtonStyle.primary,
+            disabled=disabled,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from bananabot.persona_manager import get_persona
+
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        persona = get_persona(self.persona_id)
+        if not persona:
+            await interaction.response.send_message("⚠️ Persona not found.", ephemeral=True)
+            return
+        await interaction.response.send_modal(_PersonaModal(panel_view=view, persona=persona))
+
+
+class _PersonaDeleteButton(discord.ui.Button):
+    def __init__(self, persona_id: str, disabled: bool = False) -> None:
+        self.persona_id = persona_id
+        super().__init__(
+            label="🗑️ Delete",
+            style=discord.ButtonStyle.danger,
+            disabled=disabled,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from bananabot.persona_manager import delete_custom_persona
+
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        try:
+            delete_custom_persona(self.persona_id)
+            view.selected_persona = None
+            await view.refresh(interaction)
+        except Exception as exc:
+            await interaction.response.send_message(f"⚠️ Error deleting persona: {exc}", ephemeral=True)
+
+
+class _PersonaModal(discord.ui.Modal):
+    def __init__(
+        self,
+        panel_view: AdminPanelView,
+        persona: Persona | None = None,
+    ) -> None:
+        title = "Edit Persona" if persona else "Create New Persona"
+        super().__init__(title=title)
+        self.panel_view = panel_view
+        self.original_id = persona.id if persona else None
+
+        self.slug_input = discord.ui.TextInput(
+            label="ID / Slug (a-z, 0-9, _, -)",
+            default=persona.id if persona else "",
+            placeholder="e.g. pirate_captain",
+            required=True,
+            max_length=32,
+        )
+        self.name_input = discord.ui.TextInput(
+            label="Display Name",
+            default=persona.name if persona else "",
+            placeholder="e.g. Captain Bananabeard",
+            required=True,
+            max_length=50,
+        )
+        self.icon_input = discord.ui.TextInput(
+            label="Emoji / Icon",
+            default=persona.icon if persona else "🎭",
+            placeholder="e.g. 🏴‍☠️ or 🍌",
+            required=False,
+            max_length=8,
+        )
+        self.desc_input = discord.ui.TextInput(
+            label="Short Description",
+            default=persona.description if persona else "",
+            placeholder="e.g. Speaks in pirate slang and loves grog",
+            required=False,
+            max_length=120,
+        )
+        self.prompt_input = discord.ui.TextInput(
+            label="System Prompt",
+            default=persona.system_prompt if persona else "",
+            style=discord.TextStyle.paragraph,
+            placeholder="Personality, attitude, tone of voice, style quirks...",
+            required=True,
+            max_length=3000,
+        )
+
+        self.add_item(self.slug_input)
+        self.add_item(self.name_input)
+        self.add_item(self.icon_input)
+        self.add_item(self.desc_input)
+        self.add_item(self.prompt_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        import re
+        from bananabot.persona_manager import (
+            BUILTIN_PERSONAS,
+            _KEY_CHANNEL_PERSONAS,
+            delete_custom_persona,
+            get_global_default_persona_id,
+            load_dict,
+            save_custom_persona,
+            save_dict,
+            set_global_default_persona,
+        )
+
+        clean_slug = re.sub(r"[^a-zA-Z0-9_\-]", "_", self.slug_input.value.lower().strip()).strip("_")
+        if not clean_slug:
+            await interaction.response.send_message("⚠️ Persona ID cannot be empty.", ephemeral=True)
+            return
+
+        if clean_slug in BUILTIN_PERSONAS:
+            await interaction.response.send_message(
+                f"⚠️ '{clean_slug}' is a reserved built-in persona ID.", ephemeral=True
+            )
+            return
+
+        was_global = False
+        bound_channels: list[str] = []
+        if self.original_id and self.original_id != clean_slug:
+            was_global = get_global_default_persona_id() == self.original_id
+            channels = load_dict(_KEY_CHANNEL_PERSONAS)
+            bound_channels = [ch for ch, pid in channels.items() if pid == self.original_id]
+            try:
+                delete_custom_persona(self.original_id)
+            except ValueError:
+                pass
+
+        try:
+            saved = save_custom_persona(
+                id=clean_slug,
+                name=self.name_input.value.strip(),
+                description=self.desc_input.value.strip(),
+                system_prompt=self.prompt_input.value.strip(),
+                icon=self.icon_input.value.strip() or "🎭",
+            )
+        except Exception as exc:
+            await interaction.response.send_message(f"⚠️ Error saving persona: {exc}", ephemeral=True)
+            return
+
+        if was_global:
+            set_global_default_persona(saved.id)
+        if bound_channels:
+            channels = load_dict(_KEY_CHANNEL_PERSONAS)
+            for ch in bound_channels:
+                channels[ch] = saved.id
+            save_dict(_KEY_CHANNEL_PERSONAS, channels)
+
+        self.panel_view.selected_persona = saved.id
+        await self.panel_view.refresh(interaction)
+
+
+async def send_panel(
+    interaction: discord.Interaction,
+    initial_tab: str = "providers",
+    channel_id: int | None = None,
+) -> None:
+    target_channel_id = channel_id if channel_id is not None else interaction.channel_id
+    view = AdminPanelView(
+        interaction.user.id,
+        initial_tab=initial_tab,
+        channel_id=target_channel_id,
+    )
     await interaction.response.send_message(view=view, ephemeral=True)
     view.message = await interaction.original_response()

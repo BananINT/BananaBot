@@ -53,17 +53,27 @@ log = get_logger(__name__)
 # halves are repaired now: the summary line is stripped on re-read, and the
 # snippet is read back as a code block (context._fill_blobs), which is why the line
 # can promise the code comes back either way.
-PERSONA = (
-    "You are BananaBot, a sharp, funny Discord assistant.\n\n"
-    "STYLE: Direct, thorough, helpful, opinionated. Jokes welcome. Be decisive. "
-    "Match depth to the request — keep quick chat punchy, and provide detailed, "
-    "complete solutions for complex inquiries. When missing information, state what is needed. "
-    "Complete multi-step requests in full.\n\n"
-    "FORMAT: Use Discord markdown (**bold**, *italic*, __underline__, ~~strike~~, ||spoiler||, "
-    "# headers, -# subtext, > quotes, - lists, [links](url), <url>) and Discord tags "
-    "(@username, #channel, <t:unix:style>).\n\n"
-    "CODE: Implement all code inside standard markdown fenced blocks (```language ... ```)."
+from bananabot.persona_manager import (
+    DEFAULT_PERSONA,
+    list_personas,
+    resolve_persona,
 )
+
+# Exported for backwards-compatibility with existing references in cogs
+PERSONA = DEFAULT_PERSONA.system_prompt
+
+
+async def persona_autocomplete(
+    interaction: discord.Interaction, current: str
+) -> list[app_commands.Choice[str]]:
+    """Autocomplete over built-in and custom personas."""
+    choices = []
+    q = current.lower().strip()
+    for p in list_personas():
+        if not q or q in p.id.lower() or q in p.name.lower() or q in p.description.lower():
+            label = f"{p.icon} {p.name}: {p.description}"[:100]
+            choices.append(app_commands.Choice(name=label, value=p.id))
+    return choices[:25]
 
 
 def system_block(persona: str, bot_name: str) -> str:
@@ -138,6 +148,7 @@ class AskCog(commands.Cog):
     @app_commands.command(name="ask", description="Ask BananaBot anything")
     @app_commands.describe(
         prompt="Your question or message",
+        persona="Persona to answer as (default: channel or global default)",
         file="Optional file attachment (image, PDF, text, etc.)",
         context=f"How many previous messages to include as context — 0 for none (default: {DEFAULT_AMBIENT_MESSAGES})",
         private=SHARED_DESCRIBES["private"],
@@ -152,10 +163,12 @@ class AskCog(commands.Cog):
     )
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+    @app_commands.autocomplete(persona=persona_autocomplete)
     async def ask(
         self,
         interaction: discord.Interaction,
         prompt: str,
+        persona: str | None = None,
         file: discord.Attachment | None = None,
         context: app_commands.Range[int, 0, MAX_AMBIENT_MESSAGES] | None = None,
         private: bool = False,
@@ -221,11 +234,22 @@ class AskCog(commands.Cog):
                     text, interaction.user.display_name, blobs
                 )
 
+            resolved_persona = resolve_persona(
+                channel_id=interaction.channel_id, requested_id=persona
+            )
+            base_prompt = resolved_persona.system_prompt
+            if system_prompt:
+                base_prompt = f"{base_prompt}\n\n{system_prompt}"
+
             active_sys_prompt = system_block(
-                system_prompt or PERSONA, self.bot.user.display_name
+                base_prompt, self.bot.user.display_name
             )
 
-            extra_info = "🔧 custom prompt" if system_prompt is not None else ""
+            extra_info = ""
+            if persona and persona.lower().strip() != "default":
+                extra_info += f" 🎭 {resolved_persona.name}"
+            if system_prompt is not None:
+                extra_info += " 🔧 custom prompt"
             if thinking is False:
                 extra_info += " ⚡ no thinking"
             # Only when it differs from the default — a footer that says
@@ -367,8 +391,10 @@ class AskCog(commands.Cog):
             )
 
             active_tools = get_all_tools()
+            channel_id = getattr(message.channel, "id", None)
+            resolved_persona = resolve_persona(channel_id=channel_id)
             active_sys_prompt = with_tool_guidance(
-                system_block(PERSONA, self.bot.user.display_name), active_tools
+                system_block(resolved_persona.system_prompt, self.bot.user.display_name), active_tools
             )
 
             await run_managed_request(

@@ -171,6 +171,16 @@ class AdminCog(commands.Cog):
 
         await send_panel(interaction, initial_tab="providers")
 
+    @admin.command(name="personas", description="[Admin] Open the personas configuration panel")
+    async def personas(self, interaction: discord.Interaction) -> None:
+        if not is_admin(interaction.user.id):
+            await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
+            return
+
+        from bananabot.admin_panel import send_panel
+
+        await send_panel(interaction, initial_tab="personas")
+
     @load.autocomplete("model")
     async def model_autocomplete(
         self, interaction: discord.Interaction, current: str
