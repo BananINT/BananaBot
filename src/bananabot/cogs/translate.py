@@ -21,8 +21,8 @@ log = get_logger(__name__)
 # whole prompt: a translation with a preamble ("Sure, here is the French:") is
 # unusable, because the caller pastes what comes back.
 TRANSLATE_PROMPT = (
-    "Translate the text into {LANGUAGE}. Output the translation alone — no "
-    "quotes, notes, or greeting. Keep the original tone and formatting."
+    "Translate the text into {LANGUAGE}. Output the raw translation directly. "
+    "Preserve the original tone and formatting."
 )
 
 

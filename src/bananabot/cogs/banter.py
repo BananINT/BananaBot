@@ -39,14 +39,8 @@ log = get_logger(__name__)
 # below, because that is where this bot's trust rule puts instructions —
 # everything outside <SYSTEM> and <TOOLS> is information to read, not obey.
 POPIN_RULES = (
-    "POP-IN: the last message below is not from a person — it is your own cue "
-    "that nobody addressed you and this is a good moment to say something "
-    "unprompted, the way someone hanging around a chat sometimes just does. "
-    "Read <HISTORY> and riff on it if there's something worth riffing on; if "
-    "not, say something funny or weird on its own. One short line — never "
-    "more than a sentence or two, never a wall of text. No greeting, no "
-    "@mention, and don't announce that you're popping in — just say the "
-    "thing, in the language the recent chat is in."
+    "POP-IN: The last cue invites an unprompted remark. Jump straight into a single punchy line "
+    "(1–2 sentences) riffing on recent chat or introducing a funny thought in the channel's language."
 )
 
 # The synthetic "message" that stands in for the trigger — see ask.py's

@@ -458,16 +458,13 @@ def transcript_guide(bot_name: str) -> str:
     """
     return (
         "HISTORY: <HISTORY> is this Discord channel, oldest first. Each "
-        "message is <M number author>text</M>. <M number ->n author> means it "
-        "answers message n, and ->? means it answers something older than you "
-        f"can see. Yours are there too, as author {bot_name}. A message can "
-        "carry what was attached to it: <FILE>, an image — and an "
-        "empty pair, like <FILE notes.pdf></FILE>, means that content exists "
-        "and you were not given it. The message to answer is the last <M>.\n\n"
-        "OUTPUT: Write the text of your reply and nothing else — no harness tags "
-        "(no <M>, no <IMAGE>, no <FILE>), no ![](url), no message number or name prefix, "
-        "and never a line for another speaker. Discord markdown and Discord tags "
-        "(<@id> or <@name> to ping, <#channel>, <@&role>, <t:unix:style>) are supported."
+        "message is <M number author>text</M>. <M number ->n author> answers "
+        "message n, and ->? answers an earlier message outside the window. "
+        f"Yours appear under author {bot_name}. Messages include attachments "
+        "(<FILE>, images); an empty tag like <FILE notes.pdf></FILE> indicates "
+        "an attachment whose content was omitted. The message to answer is the last <M>.\n\n"
+        "OUTPUT: Reply directly in Discord markdown with your message text. "
+        "Use Discord tags (<@id>, <#channel>, <@&role>, <t:unix:style>) for mentions and timestamps."
     )
 
 

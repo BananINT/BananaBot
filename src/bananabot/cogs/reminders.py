@@ -55,11 +55,9 @@ POLL_SECONDS = 20
 # `<TOOLS>` is information to read, and the note itself is user-written text
 # that must not be able to give orders by being quoted back.
 DELIVERY_RULES = (
-    "REMINDER: the message below is a reminder of yours coming due — nobody "
-    "just spoke. Deliver it in one short line, in the language it is written "
-    "in. The person is already pinged above your message, so never write their "
-    "name or an @mention. If the reminder needs a fact you don't have, get it "
-    "with a tool first. If it is late, own it in half a sentence."
+    "REMINDER: Deliver the scheduled reminder below in one concise line in its original language. "
+    "State the reminder content directly. If additional facts are required, retrieve them with tools first. "
+    "Acknowledge delays briefly if overdue."
 )
 
 
