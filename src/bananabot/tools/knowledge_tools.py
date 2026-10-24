@@ -300,9 +300,12 @@ async def recall(query: str, collection: str = "general", max_results: int = MAX
             from bananabot.tools.discord_context import current
             ctx = current()
             if ctx.channel:
-                clean_q = query.strip().strip("\"'").strip("<>")
-                if clean_q.startswith("FILE ") or clean_q.startswith("IMAGE "):
-                    clean_q = clean_q.split(None, 1)[1].strip()
+                clean_q = query.strip().strip("\"'").strip("<>").strip()
+                if clean_q in ("FILE", "IMAGE"):
+                    clean_q = ""
+                elif clean_q.startswith("FILE ") or clean_q.startswith("IMAGE "):
+                    parts = clean_q.split(None, 1)
+                    clean_q = parts[1].strip() if len(parts) > 1 else ""
                 if "." in clean_q:
                     tip = f" If you are trying to read or inspect a Discord attachment, use recall_attachment('{clean_q}')."
             return (

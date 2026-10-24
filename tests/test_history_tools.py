@@ -165,3 +165,16 @@ def test_schema_generation():
     assert "offset" in schema.parameters["properties"]
     assert "max_chars" in schema.parameters["properties"]
     assert "Args:" not in schema.description
+
+
+def test_normalize_name_edge_cases():
+    from bananabot.tools.history_tools import _normalize_name
+
+    assert _normalize_name("FILE ") == ""
+    assert _normalize_name("IMAGE ") == ""
+    assert _normalize_name("<FILE >") == ""
+    assert _normalize_name("FILE document.pdf") == "document.pdf"
+    assert _normalize_name("IMAGE picture.png") == "picture.png"
+    assert _normalize_name('name="test.txt"') == "test.txt"
+    assert _normalize_name("") == ""
+    assert _normalize_name(None) == ""

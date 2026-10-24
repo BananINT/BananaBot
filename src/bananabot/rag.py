@@ -330,6 +330,9 @@ async def embed_text(text: str) -> list[float]:
         response = await client.embeddings.create(
             model=config.embedding_model, input=text
         )
+        if not response.data or not getattr(response.data[0], "embedding", None):
+            raise ValueError(f"Empty embedding vector received from endpoint: {response}")
+        return response.data[0].embedding
     except Exception as exc:
         raise EmbeddingUnavailable(
             f"Could not embed text with '{config.embedding_model}' at "
@@ -341,7 +344,6 @@ async def embed_text(text: str) -> list[float]:
                 "EMBEDDING_HOST at one that does (LM Studio, Ollama, …)."
             )
         ) from exc
-    return response.data[0].embedding
 
 
 async def _resolve_dim() -> Optional[int]:

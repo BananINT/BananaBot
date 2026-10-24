@@ -74,9 +74,12 @@ def _is_pdf(attachment: discord.Attachment) -> bool:
 
 
 def _normalize_name(name: str) -> str:
-    cleaned = (name or "").strip().strip("\"'").strip("<>")
+    cleaned = (name or "").strip().strip("\"'").strip("<>").strip()
+    if cleaned in ("FILE", "IMAGE"):
+        return ""
     if cleaned.startswith("FILE ") or cleaned.startswith("IMAGE "):
-        cleaned = cleaned.split(None, 1)[1].strip()
+        parts = cleaned.split(None, 1)
+        cleaned = parts[1].strip() if len(parts) > 1 else ""
     if cleaned.startswith("name="):
         cleaned = cleaned[5:].strip("\"'")
     return cleaned

@@ -457,3 +457,28 @@ def test_admin_panel_mermaid_and_math_text_toggles():
         set_math_text_enabled(True)
 
 
+@pytest.mark.asyncio
+async def test_render_mermaid_handles_empty_exception_safely(monkeypatch):
+    import httpx
+
+    def mock_get(*args, **kwargs):
+        raise httpx.ConnectError("")
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    result = await render_mermaid("graph TD\n  A --> B")
+    assert result is None
+
+
+@pytest.mark.asyncio
+async def test_render_latex_handles_empty_exception_safely(monkeypatch):
+    import httpx
+
+    def mock_get(*args, **kwargs):
+        raise httpx.ConnectError("")
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    result = await render_latex("x^2 + y^2 = z^2")
+    assert result is None
+
+
+

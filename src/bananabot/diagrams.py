@@ -101,7 +101,8 @@ async def render_mermaid(source: str) -> bytes | None:
     except Exception as exc:
         # `except Exception` lets asyncio.CancelledError through — it is a
         # BaseException — so /ftg still stops a request waiting on a render.
-        log.info(f"Mermaid wouldn't render a diagram: {str(exc).splitlines()[0]}")
+        first_line = str(exc).splitlines()[0] if str(exc).splitlines() else (type(exc).__name__ or "unknown error")
+        log.info(f"Mermaid wouldn't render a diagram: {first_line}")
         return None
 
     if not data.startswith(b"\x89PNG") and not data.startswith(b"\xff\xd8\xff"):

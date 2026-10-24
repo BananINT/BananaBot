@@ -90,7 +90,8 @@ async def render_latex(source: str) -> bytes | None:
     except Exception as exc:
         # `except Exception` lets asyncio.CancelledError through — it is a
         # BaseException — so /ftg still stops a request waiting on a render.
-        log.info(f"CodeCogs wouldn't render a formula: {str(exc).splitlines()[0]}")
+        first_line = str(exc).splitlines()[0] if str(exc).splitlines() else (type(exc).__name__ or "unknown error")
+        log.info(f"CodeCogs wouldn't render a formula: {first_line}")
         return None
 
     if not data.startswith(b"\x89PNG"):
