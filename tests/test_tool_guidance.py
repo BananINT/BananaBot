@@ -1,5 +1,5 @@
 """
-Tests for dynamic tool guidance filtering in ask.py.
+Tests for lean tool guidance in ask.py.
 """
 from __future__ import annotations
 
@@ -7,8 +7,8 @@ import os
 os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")
 
-from bananabot.cogs.ask import build_tool_guidance, with_tool_guidance
-from bananabot.tools import ALL_TOOLS, TOOL_FAMILIES
+from bananabot.cogs.ask import TOOL_GUIDANCE, build_tool_guidance, with_tool_guidance
+from bananabot.tools import ALL_TOOLS
 from bananabot.tools.music_tools import list_music_tracks, play_music
 from bananabot.tools.reminder_tools import set_reminder
 from bananabot.tools.web_tools import fetch_webpage, web_search
@@ -19,84 +19,88 @@ def test_empty_tools_returns_prompt_unmodified():
     assert with_tool_guidance(prompt, []) == prompt
 
 
-def test_only_mcp_tools_returns_prompt_unmodified():
-    """When only external MCP tools are present and no built-in tool families are present,
-    tools explanations should be empty."""
-    def fake_mcp_tool():
-        pass
-    fake_mcp_tool.__name__ = "custom_mcp_query"
-
-    prompt = "System instructions"
-    assert with_tool_guidance(prompt, [fake_mcp_tool]) == prompt
-
-
-def test_build_tool_guidance_empty_families():
+def test_empty_families_returns_empty_guidance():
     assert build_tool_guidance(set()) == ""
+    assert build_tool_guidance([]) == ""
 
 
-def test_single_family_web_contains_only_web_instructions():
+def test_tools_injects_resilience_guidance():
     prompt = "Base system prompt"
     tools = [web_search, fetch_webpage]
     result = with_tool_guidance(prompt, tools)
 
     assert "<TOOLS>" in result
     assert "</TOOLS>" in result
-    # General rules are included
-    assert "Call a tool immediately instead of offering to." in result
-    assert "Synthesize tool results thoroughly" in result
-    # Web instructions are included
-    assert "Searching the web, use category=" in result
-    assert "fetch_webpage" in result
-
-    # Absent families MUST NOT be present
-    assert "set_reminder" not in result
-    assert "generate_image" not in result
-    assert "list_music_tracks" not in result
-    assert "play_music" not in result
-    assert "sandbox" not in result
-    assert "sandbox_run_bash" not in result
-    assert "knowledge base" not in result
-    assert "recall_attachment" not in result
+    assert "Try alternative tool combinations when a direct approach stalls." in result
+    assert "explain what was attempted and what is missing." in result
 
 
-def test_reminders_and_music_instructions():
+def test_mcp_tools_receive_tool_guidance():
+    def fake_mcp_tool():
+        pass
+    fake_mcp_tool.__name__ = "custom_mcp_query"
+
+    prompt = "System instructions"
+    result = with_tool_guidance(prompt, [fake_mcp_tool])
+
+    assert "<TOOLS>" in result
+    assert "</TOOLS>" in result
+    assert "Try alternative tool combinations when a direct approach stalls." in result
+
+
+def test_tools_guidance_contains_no_individual_tool_descriptions_or_harness_tags():
     prompt = "Base"
-    tools = [set_reminder, list_music_tracks, play_music]
+    tools = [set_reminder, list_music_tracks, play_music, web_search, fetch_webpage]
     result = with_tool_guidance(prompt, tools)
 
-    assert "set_reminder" in result
-    assert "play_music" in result
-    assert "generate_image" not in result
-    assert "sandbox" not in result
-    assert "fetch_webpage" not in result
+    # Tool execution guidance is present
+    assert TOOL_GUIDANCE in result
+
+    # Absent individual tool descriptions and context formatting
+    forbidden_terms = [
+        "knowledge base",
+        "recall",
+        "set_reminder",
+        "generate_image",
+        "attach_image",
+        "list_music_tracks",
+        "play_music",
+        "sandbox",
+        "sandbox_run_bash",
+        "sandbox_write_file",
+        "fetch_webpage",
+        'category="it"',
+        'category="news"',
+        "search_messages",
+        "find_member",
+        "find_channel",
+        "find_role",
+        "get_timestamp",
+        "recall_attachment",
+        "<FILE",
+        "<IMAGE",
+    ]
+    for term in forbidden_terms:
+        assert term not in result, f"Forbidden term '{term}' leaked into tool guidance"
 
 
-def test_disabled_sandbox_removes_sandbox_instructions():
-    prompt = "Base"
-    # All tools excluding sandbox
-    tools = [t for name, fam in TOOL_FAMILIES.items() if name != "sandbox" for t in fam]
-    result = with_tool_guidance(prompt, tools)
-
-    assert "sandbox" not in result
-    assert "sandbox_run_bash" not in result
-    assert "sandbox_write_file" not in result
-    assert "generate_image" in result
-    assert "set_reminder" in result
-    assert "fetch_webpage" in result
-
-
-def test_all_families_enabled_includes_all_instructions():
+def test_all_tools_still_retains_lean_guidance():
     prompt = "Base"
     result = with_tool_guidance(prompt, ALL_TOOLS)
 
-    assert "knowledge base" in result
-    assert "set_reminder" in result
-    assert "generate_image" in result
-    assert "attach_image" in result
-    assert "list_music_tracks" in result
-    assert "play_music" in result
-    assert "recall_attachment" in result
-    assert "search_messages" in result
-    assert "get_timestamp" in result
-    assert "fetch_webpage" in result
-    assert "sandbox_run_bash" in result
+    assert "<TOOLS>" in result
+    assert TOOL_GUIDANCE in result
+
+    forbidden_terms = [
+        "knowledge base",
+        "set_reminder",
+        "generate_image",
+        "attach_image",
+        "list_music_tracks",
+        "play_music",
+        "sandbox_run_bash",
+        "fetch_webpage",
+        "recall_attachment",
+    ]
+    for term in forbidden_terms:
+        assert term not in result
