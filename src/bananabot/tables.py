@@ -14,7 +14,9 @@ import io
 import re
 from typing import NamedTuple
 
+import httpx
 from PIL import Image, ImageDraw, ImageFont
+import regex
 
 from bananabot.log import get_logger
 
@@ -33,6 +35,89 @@ class TableData(NamedTuple):
     headers: list[str]
     rows: list[list[str]]
     alignments: list[str]  # "left", "center", "right"
+
+
+class Segment(NamedTuple):
+    text: str | None = None
+    is_bold: bool = False
+    emoji_img: Image.Image | None = None
+    width: int = 0
+
+
+class FormattedLine(NamedTuple):
+    segments: list[Segment]
+    width: int
+
+
+# Unicode Emoji pattern matching all emoji sequences, modifiers, flags, keycaps, and Discord custom emojis
+EMOJI_PATTERN = regex.compile(
+    r"(?:<a?:(?P<custom_name>[a-zA-Z0-9_]+):(?P<custom_id>[0-9]+)>)|"
+    r"(?:[\U0001F1E6-\U0001F1FF]{2})|"
+    r"(?:[0-9#*]\uFE0F?\u20E3)|"
+    r"(?:\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?(?:[\U0001F3FB-\U0001F3FF])?(?:\u200D\p{Extended_Pictographic}(?:\uFE0F|\uFE0E)?(?:[\U0001F3FB-\U0001F3FF])?)*)"
+)
+
+# Markdown and HTML bold / italic patterns
+BOLD_PATTERN = re.compile(
+    r"(?:\*\*\*(?P<bi>[^*]+?)\*\*\*)|"
+    r"(?:\*\*(?P<b>[^*]*?)\*\*)|"
+    r"(?:__(?P<u_b>[^_]*?)__)|"
+    r"(?:<b>(?P<h_b>.*?)</b>)|"
+    r"(?:<strong>(?P<s_b>.*?)</strong>)|"
+    r"(?:\\textbf\{(?P<tex_b>[^}]+)\})|"
+    r"(?:\*(?P<i>[^*]+?)\*)|"
+    r"(?:_(?P<u_i>[^_]+?)_)"
+)
+
+# Common shortcodes to unicode emoji
+SHORTCODE_TO_EMOJI: dict[str, str] = {
+    ":check:": "✅",
+    ":white_check_mark:": "✅",
+    ":heavy_check_mark:": "✔️",
+    ":x:": "❌",
+    ":cross_mark:": "❌",
+    ":warning:": "⚠️",
+    ":rocket:": "🚀",
+    ":banana:": "🍌",
+    ":star:": "⭐",
+    ":sparkles:": "✨",
+    ":fire:": "🔥",
+    ":bulb:": "💡",
+    ":tada:": "🎉",
+    ":100:": "💯",
+    ":thumbsup:": "👍",
+    ":+1:": "👍",
+    ":thumbsdown:": "👎",
+    ":-1:": "👎",
+    ":heart:": "❤️",
+    ":smile:": "😄",
+    ":grin:": "😁",
+    ":gear:": "⚙️",
+    ":wrench:": "🔧",
+    ":chart_with_upwards_trend:": "📈",
+    ":chart_with_downwards_trend:": "📉",
+    ":bar_chart:": "📊",
+    ":lock:": "🔒",
+    ":unlock:": "🔓",
+    ":key:": "🔑",
+    ":memo:": "📝",
+    ":hourglass:": "⌛",
+    ":clock:": "🕒",
+    ":bell:": "🔔",
+    ":zap:": "⚡",
+    ":information_source:": "ℹ️",
+    ":question:": "❓",
+    ":exclamation:": "❗",
+    ":package:": "📦",
+    ":link:": "🔗",
+    ":green_circle:": "🟢",
+    ":red_circle:": "🔴",
+    ":yellow_circle:": "🟡",
+    ":white_circle:": "⚪",
+    ":black_circle:": "⚫",
+    ":blue_circle:": "🔵",
+    ":purple_circle:": "🟣",
+}
 
 
 def _parse_alignments(sep_line: str) -> list[str]:
@@ -146,25 +231,174 @@ def parse_latex_tabular(text: str) -> TableData | None:
     return TableData(headers=headers[:num_cols], rows=rows, alignments=alignments[:num_cols])
 
 
-def _load_font(size: int = 14) -> ImageFont.ImageFont:
+def _load_font(size: int = 14, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
     """Load a clean system TrueType font if available, falling back to default."""
-    font_candidates = [
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
-        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
-        "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
-    ]
+    if bold:
+        font_candidates = [
+            "DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+            "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
+            "/usr/share/fonts/gnu-free/FreeSansBold.otf",
+            "/usr/share/fonts/truetype/freefont/FreeSansBold.ttf",
+        ]
+    else:
+        font_candidates = [
+            "DejaVuSans.ttf",
+            "/usr/share/fonts/TTF/DejaVuSans.ttf",
+            "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+            "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+            "/usr/share/fonts/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf",
+            "/usr/share/fonts/gnu-free/FreeSans.otf",
+            "/usr/share/fonts/truetype/freefont/FreeSans.ttf",
+        ]
+
     for candidate in font_candidates:
         try:
             return ImageFont.truetype(candidate, size)
         except Exception:
             continue
-    return ImageFont.load_default()
+
+    if bold:
+        # Fall back to regular font if bold candidates fail
+        return _load_font(size, bold=False)
+
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def _load_emoji_font() -> ImageFont.FreeTypeFont | None:
+    """Load a system color emoji font if available."""
+    candidates = [
+        "NotoColorEmoji.ttf",
+        "/usr/share/fonts/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+        "/usr/share/fonts/google-noto-color-emoji/NotoColorEmoji.ttf",
+        "/System/Library/Fonts/Apple Color Emoji.ttc",
+        "C:\\Windows\\Fonts\\seguiemj.ttf",
+        "Apple Color Emoji",
+        "Segoe UI Emoji",
+    ]
+    for c in candidates:
+        for sz in [109, 128, 96, 64]:
+            try:
+                return ImageFont.truetype(c, sz)
+            except Exception:
+                continue
+    return None
+
+
+_emoji_font_instance: ImageFont.FreeTypeFont | None | bool = False
+_emoji_cache: dict[tuple[str, int], Image.Image | None] = {}
+
+
+def get_emoji_font() -> ImageFont.FreeTypeFont | None:
+    global _emoji_font_instance
+    if _emoji_font_instance is False:
+        _emoji_font_instance = _load_emoji_font()
+    return _emoji_font_instance
+
+
+async def _get_emoji_image(
+    emoji_key: str,
+    target_size: int,
+    emoji_font: ImageFont.ImageFont | None,
+    is_custom: bool = False,
+    custom_id: str | None = None,
+) -> Image.Image | None:
+    """Get a rendered and scaled PIL Image for a Unicode or Discord emoji."""
+    cache_key = (emoji_key, target_size)
+    if cache_key in _emoji_cache:
+        return _emoji_cache[cache_key]
+
+    # 1. Discord custom emoji
+    if is_custom and custom_id:
+        url = f"https://cdn.discordapp.com/emojis/{custom_id}.png"
+        try:
+            async with httpx.AsyncClient(timeout=2.0) as client:
+                resp = await client.get(url)
+                if resp.status_code == 200:
+                    raw_img = Image.open(io.BytesIO(resp.content)).convert("RGBA")
+                    w, h = raw_img.size
+                    if w > 0 and h > 0:
+                        scale = target_size / max(w, h)
+                        new_w = max(1, int(w * scale))
+                        new_h = max(1, int(h * scale))
+                        res = raw_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                        _emoji_cache[cache_key] = res
+                        return res
+        except Exception as exc:
+            log.debug("Failed to fetch Discord custom emoji %s: %s", custom_id, exc)
+        _emoji_cache[cache_key] = None
+        return None
+
+    # 2. Unicode emoji: Try local system emoji font
+    if emoji_font is not None:
+        try:
+            canvas = Image.new("RGBA", (180, 180), (0, 0, 0, 0))
+            d = ImageDraw.Draw(canvas)
+            d.text((10, 10), emoji_key, font=emoji_font, embedded_color=True)
+            bbox = canvas.getbbox()
+            if bbox:
+                cropped = canvas.crop(bbox)
+                w, h = cropped.size
+                if w > 0 and h > 0:
+                    scale = target_size / max(w, h)
+                    new_w = max(1, int(w * scale))
+                    new_h = max(1, int(h * scale))
+                    res = cropped.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                    _emoji_cache[cache_key] = res
+                    return res
+        except Exception as exc:
+            log.debug("Local emoji rendering failed for %s: %s", emoji_key, exc)
+
+    # 3. Unicode emoji: Twemoji CDN fallback
+    try:
+        has_keycap = "\u20e3" in emoji_key
+        codes = []
+        for c in emoji_key:
+            if c == "\ufe0f" and not has_keycap:
+                continue
+            codes.append(f"{ord(c):x}")
+        code_str = "-".join(codes)
+        if has_keycap and code_str.endswith("-fe0f-20e3"):
+            code_str = code_str.replace("-fe0f-20e3", "-20e3")
+
+        url = f"https://cdnjs.cloudflare.com/ajax/libs/twemoji/14.0.2/72x72/{code_str}.png"
+        async with httpx.AsyncClient(timeout=2.0) as client:
+            resp = await client.get(url)
+            if resp.status_code == 200:
+                raw_img = Image.open(io.BytesIO(resp.content)).convert("RGBA")
+                w, h = raw_img.size
+                if w > 0 and h > 0:
+                    scale = target_size / max(w, h)
+                    new_w = max(1, int(w * scale))
+                    new_h = max(1, int(h * scale))
+                    res = raw_img.resize((new_w, new_h), Image.Resampling.LANCZOS)
+                    _emoji_cache[cache_key] = res
+                    return res
+    except Exception as exc:
+        log.debug("Twemoji CDN fetch failed for %s: %s", emoji_key, exc)
+
+    _emoji_cache[cache_key] = None
+    return None
 
 
 def _get_text_size(draw: ImageDraw.ImageDraw, text: str, font: ImageFont.ImageFont) -> tuple[int, int]:
+    if not text:
+        return 0, 0
     bbox = draw.textbbox((0, 0), text, font=font)
-    width = bbox[2] - bbox[0]
+    try:
+        width = int(draw.textlength(text, font=font))
+    except Exception:
+        width = bbox[2] - bbox[0]
     height = bbox[3] - bbox[1]
     return max(width, 0), max(height, 0)
 
@@ -183,10 +417,9 @@ def _wrap_cell_text(
     font: ImageFont.ImageFont,
     max_width: int,
 ) -> list[str]:
-    """Wrap cell text into lines so it fits within max_width."""
+    """Wrap plain cell text into lines so it fits within max_width (backward compatibility)."""
     if not text:
         return [""]
-    # Check if already fits in a single line
     bbox = draw.textbbox((0, 0), text, font=font)
     if (bbox[2] - bbox[0]) <= max_width:
         return [text]
@@ -206,8 +439,181 @@ def _wrap_cell_text(
     return lines
 
 
+async def _wrap_rich_cell(
+    draw: ImageDraw.ImageDraw,
+    raw_text: str,
+    is_header: bool,
+    font_regular: ImageFont.ImageFont,
+    font_bold: ImageFont.ImageFont,
+    emoji_target_size: int,
+    emoji_font: ImageFont.ImageFont | None,
+    max_width: int,
+) -> list[FormattedLine]:
+    """Parse rich cell text (bold formatting, emojis, shortcodes) and wrap into FormattedLines."""
+    text = raw_text.strip()
+    if not text:
+        return [FormattedLine(segments=[], width=0)]
+
+    # Support <br> or <br/> for explicit multiline breaks
+    sub_lines = re.split(r"<br\s*/?>", text, flags=re.IGNORECASE)
+    all_formatted_lines: list[FormattedLine] = []
+
+    for sub_line in sub_lines:
+        line_text = sub_line.strip()
+        # Replace emoji shortcodes with unicode emoji
+        for sc, em in SHORTCODE_TO_EMOJI.items():
+            if sc in line_text:
+                line_text = line_text.replace(sc, em)
+
+        if not line_text:
+            all_formatted_lines.append(FormattedLine(segments=[], width=0))
+            continue
+
+        # 1. Parse bold formatting spans
+        formatting_spans: list[tuple[str, bool]] = []
+        last_idx = 0
+        for m in BOLD_PATTERN.finditer(line_text):
+            start, end = m.span()
+            if start > last_idx:
+                formatting_spans.append((line_text[last_idx:start], is_header))
+            groups = m.groupdict()
+            bold_txt = (
+                groups.get("bi")
+                or groups.get("b")
+                or groups.get("u_b")
+                or groups.get("h_b")
+                or groups.get("s_b")
+                or groups.get("tex_b")
+            )
+            italic_txt = groups.get("i") or groups.get("u_i")
+            if bold_txt is not None:
+                if bold_txt:
+                    formatting_spans.append((bold_txt, True))
+            elif italic_txt is not None:
+                if italic_txt:
+                    formatting_spans.append((italic_txt, is_header))
+            last_idx = end
+        if last_idx < len(line_text):
+            formatting_spans.append((line_text[last_idx:], is_header))
+
+        # 2. Within each span, parse emojis and build atomic word chunks
+        word_chunks: list[list[Segment]] = []
+        current_chunk: list[Segment] = []
+
+        for span_text, is_bold in formatting_spans:
+            font = font_bold if is_bold else font_regular
+            tokens: list[tuple[str, str, dict]] = []
+            last_e_idx = 0
+            for em_match in EMOJI_PATTERN.finditer(span_text):
+                s_idx, e_idx = em_match.span()
+                if s_idx > last_e_idx:
+                    tokens.append(("text", span_text[last_e_idx:s_idx], {}))
+                m_dict = em_match.groupdict()
+                if m_dict.get("custom_id"):
+                    tokens.append(("custom_emoji", span_text[s_idx:e_idx], m_dict))
+                else:
+                    tokens.append(("emoji", span_text[s_idx:e_idx], {}))
+                last_e_idx = e_idx
+            if last_e_idx < len(span_text):
+                tokens.append(("text", span_text[last_e_idx:], {}))
+
+            for tok_kind, tok_val, meta in tokens:
+                if tok_kind == "custom_emoji":
+                    c_id = meta.get("custom_id")
+                    c_name = meta.get("custom_name") or "emoji"
+                    em_img = await _get_emoji_image(c_name, emoji_target_size, emoji_font, is_custom=True, custom_id=c_id)
+                    if em_img is not None:
+                        em_w = em_img.size[0] + 4
+                        current_chunk.append(Segment(text=None, is_bold=is_bold, emoji_img=em_img, width=em_w))
+                    else:
+                        w, _ = _get_text_size(draw, f":{c_name}:", font)
+                        current_chunk.append(Segment(text=f":{c_name}:", is_bold=is_bold, emoji_img=None, width=w))
+                elif tok_kind == "emoji":
+                    em_img = await _get_emoji_image(tok_val, emoji_target_size, emoji_font)
+                    if em_img is not None:
+                        em_w = em_img.size[0] + 4
+                        current_chunk.append(Segment(text=None, is_bold=is_bold, emoji_img=em_img, width=em_w))
+                    else:
+                        w, _ = _get_text_size(draw, tok_val, font)
+                        current_chunk.append(Segment(text=tok_val, is_bold=is_bold, emoji_img=None, width=w))
+                else:
+                    parts = re.split(r"(\s+)", tok_val)
+                    for part in parts:
+                        if not part:
+                            continue
+                        if part.isspace():
+                            if current_chunk:
+                                word_chunks.append(current_chunk)
+                                current_chunk = []
+                        else:
+                            w, _ = _get_text_size(draw, part, font)
+                            current_chunk.append(Segment(text=part, is_bold=is_bold, emoji_img=None, width=w))
+
+        if current_chunk:
+            word_chunks.append(current_chunk)
+
+        if not word_chunks:
+            all_formatted_lines.append(FormattedLine(segments=[], width=0))
+            continue
+
+        space_font = font_bold if is_header else font_regular
+        space_w, _ = _get_text_size(draw, " ", space_font)
+        space_seg = Segment(text=" ", is_bold=is_header, emoji_img=None, width=space_w)
+
+        cur_line_segs: list[Segment] = []
+        cur_line_w = 0
+
+        for chunk in word_chunks:
+            chunk_w = sum(s.width for s in chunk)
+            needed_w = chunk_w if not cur_line_segs else (space_w + chunk_w)
+            if not cur_line_segs:
+                if chunk_w > max_width:
+                    for seg in chunk:
+                        if seg.text and seg.width > max_width:
+                            sub_cur = ""
+                            f = font_bold if seg.is_bold else font_regular
+                            for ch in seg.text:
+                                cand = sub_cur + ch
+                                cand_w, _ = _get_text_size(draw, cand, f)
+                                if cand_w <= max_width:
+                                    sub_cur = cand
+                                else:
+                                    if sub_cur:
+                                        sw, _ = _get_text_size(draw, sub_cur, f)
+                                        all_formatted_lines.append(
+                                            FormattedLine(
+                                                segments=[Segment(text=sub_cur, is_bold=seg.is_bold, emoji_img=None, width=sw)],
+                                                width=sw,
+                                            )
+                                        )
+                                    sub_cur = ch
+                            if sub_cur:
+                                sw, _ = _get_text_size(draw, sub_cur, f)
+                                cur_line_segs.append(Segment(text=sub_cur, is_bold=seg.is_bold, emoji_img=None, width=sw))
+                                cur_line_w += sw
+                        else:
+                            cur_line_segs.append(seg)
+                            cur_line_w += seg.width
+                else:
+                    cur_line_segs.extend(chunk)
+                    cur_line_w += chunk_w
+            elif cur_line_w + needed_w <= max_width:
+                cur_line_segs.append(space_seg)
+                cur_line_segs.extend(chunk)
+                cur_line_w += needed_w
+            else:
+                all_formatted_lines.append(FormattedLine(segments=cur_line_segs, width=cur_line_w))
+                cur_line_segs = list(chunk)
+                cur_line_w = chunk_w
+
+        if cur_line_segs:
+            all_formatted_lines.append(FormattedLine(segments=cur_line_segs, width=cur_line_w))
+
+    return all_formatted_lines or [FormattedLine(segments=[], width=0)]
+
+
 async def render_table(source: str) -> bytes | None:
-    """Render a Markdown or LaTeX table into PNG image bytes with Discord palette and adaptive 2x/3x scaling."""
+    """Render a Markdown or LaTeX table into PNG image bytes with Discord palette, bold formatting, and emojis."""
     source = source.strip()
     if not source:
         return None
@@ -236,8 +642,12 @@ async def render_table(source: str) -> bytes | None:
         # Scale fonts and dimensions
         base_font_size = 15
         scaled_font_size = base_font_size * scale
-        font_regular = _load_font(scaled_font_size)
-        font_bold = _load_font(scaled_font_size)
+        font_regular = _load_font(scaled_font_size, bold=False)
+        font_bold = _load_font(scaled_font_size, bold=True)
+        emoji_font = get_emoji_font()
+
+        font_ascent, _ = font_regular.getmetrics()
+        emoji_target_size = max(int(font_ascent * 0.95), 16)
 
         # Temporary draw to measure bounding boxes
         temp_img = Image.new("RGB", (1, 1))
@@ -252,15 +662,21 @@ async def render_table(source: str) -> bytes | None:
         min_table_width = 450 * scale
 
         # 1. Wrap headers and data cells to determine column widths and row heights
-        wrapped_headers: list[list[str]] = []
+        wrapped_headers: list[list[FormattedLine]] = []
         for h in data.headers:
-            wrapped_headers.append(_wrap_cell_text(temp_draw, h, font_bold, max_col_width))
+            lines = await _wrap_rich_cell(
+                temp_draw, h, True, font_regular, font_bold, emoji_target_size, emoji_font, max_col_width
+            )
+            wrapped_headers.append(lines)
 
-        wrapped_rows: list[list[list[str]]] = []
+        wrapped_rows: list[list[list[FormattedLine]]] = []
         for row in data.rows:
-            wrapped_row: list[list[str]] = []
+            wrapped_row: list[list[FormattedLine]] = []
             for cell in row:
-                wrapped_row.append(_wrap_cell_text(temp_draw, cell, font_regular, max_col_width))
+                lines = await _wrap_rich_cell(
+                    temp_draw, cell, False, font_regular, font_bold, emoji_target_size, emoji_font, max_col_width
+                )
+                wrapped_row.append(lines)
             wrapped_rows.append(wrapped_row)
 
         # 2. Compute column widths based on wrapped lines
@@ -268,15 +684,13 @@ async def render_table(source: str) -> bytes | None:
 
         for i, lines in enumerate(wrapped_headers):
             for ln in lines:
-                w, _ = _get_text_size(temp_draw, ln, font_bold)
-                col_widths[i] = max(col_widths[i], w + pad_x * 2)
+                col_widths[i] = max(col_widths[i], ln.width + pad_x * 2)
 
         for w_row in wrapped_rows:
             for i, lines in enumerate(w_row):
                 if i < num_cols:
                     for ln in lines:
-                        w, _ = _get_text_size(temp_draw, ln, font_regular)
-                        col_widths[i] = max(col_widths[i], w + pad_x * 2)
+                        col_widths[i] = max(col_widths[i], ln.width + pad_x * 2)
 
         # Distribute extra width if table width < min_table_width
         current_table_width = sum(col_widths)
@@ -303,7 +717,7 @@ async def render_table(source: str) -> bytes | None:
         img_width = table_width + margin * 2
         img_height = table_height + margin * 2
 
-        img = Image.new("RGB", (img_width, img_height), color=DISCORD_BG)
+        img = Image.new("RGBA", (img_width, img_height), color=DISCORD_BG)
         draw = ImageDraw.Draw(img)
 
         start_x = margin
@@ -348,6 +762,20 @@ async def render_table(source: str) -> bytes | None:
             x_line += w + border_width
             draw.line([(x_line, start_y), (x_line, start_y + table_height)], fill=DISCORD_BORDER, width=border_width)
 
+        def draw_formatted_line(line: FormattedLine, line_x: int, line_y: int, default_color: str) -> None:
+            pos_x = line_x
+            for seg in line.segments:
+                if seg.emoji_img is not None:
+                    em_h = seg.emoji_img.size[1]
+                    em_y = line_y + (font_ascent - em_h)
+                    img.paste(seg.emoji_img, (pos_x + 2, em_y), seg.emoji_img)
+                    pos_x += seg.width
+                elif seg.text:
+                    f = font_bold if seg.is_bold else font_regular
+                    col = DISCORD_HEADER_TEXT if seg.is_bold else default_color
+                    draw.text((pos_x, line_y), seg.text, fill=col, font=f)
+                    pos_x += seg.width
+
         # Draw Header text
         curr_x = start_x + border_width
         header_text_y = start_y + border_width + pad_y
@@ -355,8 +783,8 @@ async def render_table(source: str) -> bytes | None:
             col_w = col_widths[i]
             align = data.alignments[i] if i < len(data.alignments) else "left"
 
-            for line_idx, line_text in enumerate(lines):
-                tw, _ = _get_text_size(draw, line_text, font_bold)
+            for line_idx, line in enumerate(lines):
+                tw = line.width
                 if align == "center":
                     tx = curr_x + (col_w - tw) // 2
                 elif align == "right":
@@ -365,7 +793,7 @@ async def render_table(source: str) -> bytes | None:
                     tx = curr_x + pad_x
 
                 ty = header_text_y + line_idx * line_spacing
-                draw.text((tx, ty), line_text, fill=DISCORD_HEADER_TEXT, font=font_bold)
+                draw_formatted_line(line, tx, ty, DISCORD_HEADER_TEXT)
 
             curr_x += col_w + border_width
 
@@ -379,8 +807,8 @@ async def render_table(source: str) -> bytes | None:
                 col_w = col_widths[i]
                 align = data.alignments[i] if i < len(data.alignments) else "left"
 
-                for line_idx, line_text in enumerate(lines):
-                    tw, _ = _get_text_size(draw, line_text, font_regular)
+                for line_idx, line in enumerate(lines):
+                    tw = line.width
                     if align == "center":
                         tx = curr_x + (col_w - tw) // 2
                     elif align == "right":
@@ -389,14 +817,15 @@ async def render_table(source: str) -> bytes | None:
                         tx = curr_x + pad_x
 
                     ty = row_y + line_idx * line_spacing
-                    draw.text((tx, ty), line_text, fill=DISCORD_TEXT, font=font_regular)
+                    draw_formatted_line(line, tx, ty, DISCORD_TEXT)
 
                 curr_x += col_w + border_width
 
             row_y += row_h + border_width
 
         buf = io.BytesIO()
-        img.save(buf, format="PNG")
+        final_img = img.convert("RGB")
+        final_img.save(buf, format="PNG")
         data_bytes = buf.getvalue()
         if not data_bytes.startswith(b"\x89PNG"):
             return None

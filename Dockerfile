@@ -29,12 +29,14 @@ COPY README.md /app/
 ENV PATH="/app/.venv/bin:$PATH"
 ENV PYTHONUNBUFFERED=1
 
-# Install optional system dependencies (tesseract for OCR, playwright OS dependencies for headless chromium, gosu for privileges)
+# Install optional system dependencies (tesseract for OCR, playwright OS dependencies for headless chromium, gosu for privileges, fonts for table rendering)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr \
     tesseract-ocr-eng \
     ca-certificates \
     gosu \
+    fonts-dejavu-core \
+    fonts-noto-color-emoji \
     && python -m playwright install-deps chromium \
     && rm -rf /var/lib/apt/lists/*
 

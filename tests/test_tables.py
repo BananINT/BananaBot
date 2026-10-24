@@ -120,6 +120,92 @@ async def test_empty_table_renders_none():
     assert await render_table("   \n  ") is None
 
 
+@pytest.mark.asyncio
+async def test_render_table_with_bold_formatting():
+    table_src = """
+| Item | Status | Notes |
+| :--- | :---: | --- |
+| **Banana** | **Active** | In stock |
+| <b>Apple</b> | Regular | Normal text |
+| __Orange__ | **** | Empty bold test |
+"""
+    data = await render_table(table_src)
+    assert data is not None
+    assert data.startswith(b"\x89PNG")
+    import io
+    from PIL import Image
+    img = Image.open(io.BytesIO(data))
+    assert img.width >= 450
+    assert img.height >= 100
+
+
+@pytest.mark.asyncio
+async def test_render_table_with_emojis():
+    table_src = """
+| Feature | Status | Details |
+| :--- | :---: | --- |
+| Search | ✅ **Working** | Fast & reliable 🚀 |
+| Export | ❌ **Broken** | Under maintenance ⚠️ |
+| Banana Storage | 🍌 **100%** | Star item ⭐ |
+"""
+    data = await render_table(table_src)
+    assert data is not None
+    assert data.startswith(b"\x89PNG")
+    import io
+    from PIL import Image
+    img = Image.open(io.BytesIO(data))
+    # Verify non-grayscale / colored pixels exist for emojis
+    colors = img.getcolors(maxcolors=100000)
+    vibrant_count = 0
+    for count, rgb in colors:
+        r, g, b = rgb[:3]
+        if max(abs(r - g), abs(r - b), abs(g - b)) > 30:
+            vibrant_count += count
+    assert vibrant_count > 50, "Emojis should produce colorful pixels in the rendered image"
+
+
+@pytest.mark.asyncio
+async def test_render_table_with_emoji_shortcodes():
+    table_src = """
+| Item | Status | Icon |
+| :--- | :--- | :--- |
+| Check | :white_check_mark: | :rocket: |
+| Warning | :warning: | :star: |
+"""
+    data = await render_table(table_src)
+    assert data is not None
+    assert data.startswith(b"\x89PNG")
+
+
+@pytest.mark.asyncio
+async def test_render_latex_table_with_bold_and_emoji():
+    latex_src = r"""
+\begin{tabular}{|l|c|}
+\hline
+\textbf{Item} & \textbf{Status} \\
+\hline
+\textbf{Banana} & ✅ Active \\
+Apple & ❌ Inactive \\
+\hline
+\end{tabular}
+"""
+    data = await render_table(latex_src)
+    assert data is not None
+    assert data.startswith(b"\x89PNG")
+
+
+@pytest.mark.asyncio
+async def test_render_table_with_multiline_br():
+    table_src = """
+| Col A | Col B |
+| :--- | :--- |
+| Top<br>**Bottom** | 🍌 Banana<br>✅ Ready |
+"""
+    data = await render_table(table_src)
+    assert data is not None
+    assert data.startswith(b"\x89PNG")
+
+
 # ── Detection ─────────────────────────────────────────────────────────────────
 
 @pytest.mark.parametrize(
