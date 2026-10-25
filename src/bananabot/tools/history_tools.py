@@ -249,8 +249,76 @@ async def recall_attachment(
     return tag("FILE", body, name=target_attachment.filename)
 
 
+async def recall_history(limit: int = 20) -> str:
+    """Recall earlier messages from this channel before your current conversation window.
+
+    Returns older messages ordered chronologically with negative numbering (<M -N> to <M -1>)
+    preceding message <M 1> of your current prompt.
+
+    Args:
+        limit: Number of older messages to recall (default: 20, max: 50).
+    """
+    from bananabot.context import tag, truncate
+    from bananabot.tools.discord_context import current, update_anchor_message_id
+
+    ctx = current()
+    if ctx.channel is None:
+        return "Error: no channel to recall history from here."
+
+    try:
+        want = max(1, min(int(limit), 50))
+    except (TypeError, ValueError):
+        want = 20
+
+    before_obj = discord.Object(id=ctx.anchor_message_id) if ctx.anchor_message_id else None
+
+    try:
+        messages: list[discord.Message] = []
+        async for msg in ctx.channel.history(limit=want, before=before_obj):
+            messages.append(msg)
+    except discord.Forbidden:
+        return f"Error: no permission to read history in {getattr(ctx.channel, 'name', 'this channel')}."
+    except Exception as exc:
+        log.warning(f"recall_history failed: {exc}")
+        return f"Error recalling history: {exc}"
+
+    if not messages:
+        return "No older messages found before the current context window."
+
+    # Update anchor_message_id to the oldest fetched message ID so subsequent calls page further backwards
+    oldest_msg = messages[-1]
+    update_anchor_message_id(oldest_msg.id)
+
+    # Sort chronologically (oldest first)
+    messages.reverse()
+    total = len(messages)
+
+    lines: list[str] = []
+    # Ordinals run from -total to -1 (e.g. -5, -4, -3, -2, -1)
+    for idx, msg in enumerate(messages):
+        ordinal = -(total - idx)
+        author = getattr(getattr(msg, "author", None), "display_name", "Unknown")
+        raw_text = getattr(msg, "clean_content", None) or getattr(msg, "content", "")
+        body = truncate(raw_text.strip() or "(no text)", 500)
+
+        # Note attachments so the model can inspect them with recall_attachment
+        att_tags = []
+        for a in msg.attachments:
+            if _is_image(a):
+                att_tags.append(f'<IMAGE name="{a.filename}"></IMAGE>')
+            else:
+                att_tags.append(f'<FILE name="{a.filename}"></FILE>')
+        att_str = (" " + " ".join(att_tags)) if att_tags else ""
+
+        lines.append(f"<M {ordinal} {author}>{body}{att_str}</M>")
+
+    channel_name = getattr(ctx.channel, "name", "chat")
+    return tag("OLDER_HISTORY", "\n".join(lines), channel=channel_name)
+
+
 # Aliases for compatibility and alternate tool invocation shapes
 reload_image = recall_attachment
 read_file = recall_attachment
 reload_file = recall_attachment
 read_attachment = recall_attachment
+recall_messages = recall_history

@@ -45,23 +45,25 @@ MAX_RESULTS = 20
 MAX_SNIPPET_CHARS = 500
 
 
-async def search_messages(
-    query: str = "", author: str = "", channel: str = "", limit: int = MAX_RESULTS
+async def search_discord(
+    query: str = "",
+    channel: str = "",
+    author: str = "",
+    has: str = "",
+    pinned_only: bool = False,
+    limit: int = MAX_RESULTS,
 ) -> str:
-    """
-    Search this server's recent message history — for "what did X say about
-    Y", or checking whether something was already discussed, instead of
-    asking the room. Searches the channel this conversation is happening in
-    unless another is named. At least one of query or author is required.
+    """Search Discord messages using Discord's search tool filters.
+
+    Passive search tool to locate messages across channels, authors, attachments, and pinned messages.
 
     Args:
-        query: Text to search for in the message, case-insensitive. Empty
-            matches on author alone.
-        author: A display name (or part of one) to filter by. Empty matches
-            any author.
-        channel: A channel name to search instead of this one. Empty means
-            the current channel.
-        limit: Max matches to return, most recent first. Defaults to 20.
+        query: Text or keywords to search for in messages.
+        channel: Specific channel name or ID to search in (defaults to the current channel).
+        author: Filter by author display name or username.
+        has: Filter for messages containing specific media: 'file', 'image', or 'link'.
+        pinned_only: If True, only search among pinned messages in the channel (Discord pins).
+        limit: Max matches to return (default: 20, max: 50).
     """
     from bananabot.tools.discord_context import current
 
@@ -69,11 +71,6 @@ async def search_messages(
     guild = ctx.guild
     if ctx.channel is None:
         return "Error: no channel to search from here."
-
-    query = (query or "").strip()
-    author = (author or "").strip()
-    if not query and not author:
-        return "Error: give text to search for, an author, or both."
 
     target = ctx.channel
     if channel:
@@ -84,48 +81,86 @@ async def search_messages(
             lambda c: c.name.lower() == needle, guild.text_channels
         ) or discord.utils.find(
             lambda c: needle in c.name.lower(), guild.text_channels
+        ) or (
+            guild.get_channel(int(needle)) if needle.isdigit() else None
         )
         if found is None:
             return f"No channel matching '{channel}' in {guild.name}."
         target = found
 
     try:
-        want = max(1, min(int(limit), MAX_RESULTS))
+        want = max(1, min(int(limit), 50))
     except (TypeError, ValueError):
         want = MAX_RESULTS
 
-    query_l, author_l = query.lower(), author.lower()
+    query_l = (query or "").strip().lower()
+    author_l = (author or "").strip().lower()
+    has_l = (has or "").strip().lower()
+
     matches: list[str] = []
+
     try:
-        async for message in target.history(limit=MESSAGE_SCAN_LIMIT):
-            if author_l and author_l not in message.author.display_name.lower():
-                continue
-            body = message.clean_content
-            if query_l and query_l not in body.lower():
-                continue
-            if not body and not message.attachments:
-                continue
-            snippet = truncate(body, MAX_SNIPPET_CHARS) or "(no text — attachment only)"
-            matches.append(f"{message.author.display_name}: {snippet}")
-            if len(matches) >= want:
-                break
+        if pinned_only:
+            raw_messages = await target.pins()
+        else:
+            raw_messages = [m async for m in target.history(limit=MESSAGE_SCAN_LIMIT)]
     except discord.Forbidden:
-        return f"Error: no permission to read history in {getattr(target, 'name', 'that channel')}."
+        return f"Error: no permission to read messages in {getattr(target, 'name', 'that channel')}."
     except Exception as exc:
-        log.warning(f"search_messages failed: {exc}")
-        return f"Error searching messages: {exc}"
+        log.warning(f"search_discord failed reading messages: {exc}")
+        return f"Error searching Discord messages: {exc}"
+
+    for message in raw_messages:
+        if author_l and author_l not in message.author.display_name.lower() and author_l not in message.author.name.lower():
+            continue
+
+        body = message.clean_content or ""
+        if query_l and query_l not in body.lower():
+            continue
+
+        # Check `has` filter
+        if has_l:
+            if has_l in ("image", "picture", "photo"):
+                if not any((a.content_type or "").startswith("image/") or a.filename.lower().endswith((".png", ".jpg", ".jpeg", ".gif", ".webp")) for a in message.attachments):
+                    continue
+            elif has_l in ("file", "attachment", "doc", "pdf"):
+                if not message.attachments:
+                    continue
+            elif has_l in ("link", "url"):
+                if "http://" not in body and "https://" not in body:
+                    continue
+
+        if not body and not message.attachments:
+            continue
+
+        snippet = truncate(body, MAX_SNIPPET_CHARS) or "(no text — attachment only)"
+        att_names = [f"<{a.filename}>" for a in message.attachments]
+        extra = f" [{', '.join(att_names)}]" if att_names else ""
+        pin_tag = " 📌" if message.pinned else ""
+        matches.append(f"<M {message.id} {message.author.display_name}{pin_tag}>{snippet}{extra}</M>")
+        if len(matches) >= want:
+            break
 
     if not matches:
         where = f"#{target.name}" if getattr(target, "name", None) else "this channel"
-        return f"No messages found in {where} matching that search."
+        filter_desc = []
+        if query: filter_desc.append(f"query '{query}'")
+        if author: filter_desc.append(f"author '{author}'")
+        if has: filter_desc.append(f"has '{has}'")
+        if pinned_only: filter_desc.append("pinned only")
+        desc_str = f" matching {', '.join(filter_desc)}" if filter_desc else ""
+        return f"No messages found in {where}{desc_str}."
 
     return tag(
         "MESSAGES",
         "\n".join(matches),
         channel=getattr(target, "name", ""),
-        q=query,
-        author=author,
+        count=str(len(matches)),
     )
+
+
+# Alias for backwards compatibility
+search_messages = search_discord
 
 
 def _describe_member(member: discord.abc.User) -> str:

@@ -27,13 +27,14 @@ class DiscordContext(NamedTuple):
     channel: Optional[discord.abc.Messageable]
     requester_id: int = 0
     requester_name: str = ""
+    anchor_message_id: int = 0
 
     @property
     def guild(self) -> Optional[discord.Guild]:
         return getattr(self.channel, "guild", None)
 
 
-_NONE = DiscordContext(None, None, 0, "")
+_NONE = DiscordContext(None, None, 0, "", 0)
 _CONTEXT: ContextVar[DiscordContext] = ContextVar(
     "bananabot_discord_context", default=_NONE
 )
@@ -45,8 +46,11 @@ def bind(
     channel: Optional[discord.abc.Messageable],
     requester_id: int = 0,
     requester_name: str = "",
+    anchor_message_id: int = 0,
 ) -> Iterator[None]:
-    token = _CONTEXT.set(DiscordContext(bot, channel, requester_id, requester_name))
+    token = _CONTEXT.set(
+        DiscordContext(bot, channel, requester_id, requester_name, anchor_message_id)
+    )
     try:
         yield
     finally:
@@ -55,3 +59,17 @@ def bind(
 
 def current() -> DiscordContext:
     return _CONTEXT.get()
+
+
+def update_anchor_message_id(new_anchor_id: int) -> None:
+    """Update anchor_message_id in current context (e.g. after paging history backwards)."""
+    curr = _CONTEXT.get()
+    _CONTEXT.set(
+        DiscordContext(
+            curr.bot,
+            curr.channel,
+            curr.requester_id,
+            curr.requester_name,
+            new_anchor_id,
+        )
+    )

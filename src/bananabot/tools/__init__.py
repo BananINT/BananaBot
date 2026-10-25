@@ -12,9 +12,10 @@ from .funny_tools import FUNNY_TOOLS
 from .image_tools import attach_image, generate_image
 from .music_tools import list_music_tracks, play_music
 from .knowledge_tools import edit, forget, list_knowledge_collections, recall, remember
-from .history_tools import recall_attachment, reload_image as reload_image
-from .search_tools import find_channel, find_member, find_role, search_messages
+from .history_tools import recall_attachment, recall_history, reload_image as reload_image
+from .search_tools import find_channel, find_member, find_role, search_discord, search_messages
 from .sandbox_tools import SANDBOX_TOOLS, sandbox_attach_file as sandbox_attach_file
+from .poll_tools import create_poll
 from .families import enabled_tools
 from bananabot.mcp_client import get_mcp_tools
 
@@ -46,9 +47,10 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     # A title has to come from the library before it can be played, so list
     # goes right before play — the pairing recall/remember use too.
     "music": [list_music_tracks, play_music],
-    # recall_attachment retrieves files, PDFs, and images from channel history.
-    "history": [recall_attachment],
-    "search": [search_messages, find_member, find_channel, find_role],
+    "polls": [create_poll],
+    # recall_attachment and recall_history inspect past channel history.
+    "history": [recall_attachment, recall_history],
+    "search": [search_discord, find_member, find_channel, find_role],
     # Persistent workspace and code execution sandbox
     "sandbox": list(SANDBOX_TOOLS),
     # The funny tools are a family like any other now, not a mode. They used

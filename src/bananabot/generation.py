@@ -515,10 +515,20 @@ async def run_managed_request(
             # credit someone (the knowledge store) or address someone later
             # (a reminder) reads who and where from here instead of trusting
             # the model to pass them.
+            anchor_msg_id = 0
+            if messages and getattr(messages[0], "window", None):
+                win = messages[0].window
+                if win.history and win.history[0].id:
+                    anchor_msg_id = win.history[0].id
+                elif getattr(win, "current", None) and win.current.id:
+                    anchor_msg_id = win.current.id
+            if not anchor_msg_id and isinstance(target, discord.Message):
+                anchor_msg_id = target.id
+
             with (
                 attribution(requester_name, bot_name),
                 reminder_origin(channel_id, requester_id, requester_name),
-                discord_context.bind(bot, channel, requester_id, requester_name),
+                discord_context.bind(bot, channel, requester_id, requester_name, anchor_message_id=anchor_msg_id),
             ):
                 result = await generate_response(
                     client=bot.client,

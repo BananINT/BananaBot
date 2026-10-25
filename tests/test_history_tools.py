@@ -15,6 +15,7 @@ from bananabot.tools.history_tools import (
     read_attachment,
     read_file,
     recall_attachment,
+    recall_history,
     reload_file,
     reload_image,
     start_collecting,
@@ -49,9 +50,12 @@ class FakeChannel:
         self.messages = messages
         self.name = "general"
 
-    def history(self, limit: int = 200):
+    def history(self, limit: int = 200, before: discord.Object | None = None):
         async def gen():
-            for m in reversed(self.messages[-limit:]):
+            msgs = self.messages
+            if before is not None:
+                msgs = [m for m in msgs if m.id < before.id]
+            for m in reversed(msgs[-limit:]):
                 yield m
         return gen()
 
@@ -196,3 +200,28 @@ def test_normalize_name_edge_cases():
     assert _normalize_name('name="test.txt"') == "test.txt"
     assert _normalize_name("") == ""
     assert _normalize_name(None) == ""
+
+
+async def test_recall_history_negative_ordinals():
+    messages = [
+        FakeMessage(10, FakeAuthor(1, "Alice"), "First older message"),
+        FakeMessage(20, FakeAuthor(2, "Bob"), "Second older message", [FakeAttachment("chart.png", content_type="image/png")]),
+        FakeMessage(30, FakeAuthor(3, "Charlie"), "Third older message", [FakeAttachment("data.pdf", content_type="application/pdf")]),
+        FakeMessage(40, FakeAuthor(4, "Dave"), "Current window start"),
+    ]
+    channel = FakeChannel(messages)
+
+    # Ambient window starts at message 40, so anchor is message 40
+    with bind(bot=None, channel=channel, anchor_message_id=40):
+        res = await recall_history(limit=3)
+
+    assert "<OLDER_HISTORY" in res
+    assert "<M -3 Alice>First older message</M>" in res
+    assert '<M -2 Bob>Second older message <IMAGE name="chart.png"></IMAGE></M>' in res
+    assert '<M -1 Charlie>Third older message <FILE name="data.pdf"></FILE></M>' in res
+    assert "</OLDER_HISTORY>" in res
+
+
+async def test_recall_history_outside_context():
+    res = await recall_history()
+    assert "Error: no channel" in res
