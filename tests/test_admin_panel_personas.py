@@ -13,8 +13,6 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.admin_panel import (
     AdminPanelView,
-    _PersonaBindChannelButton,
-    _PersonaClearChannelButton,
     _PersonaCreateButton,
     _PersonaDeleteButton,
     _PersonaEditButton,
@@ -27,12 +25,10 @@ from bananabot.persona_manager import (
     BUILTIN_PERSONAS,
     DEFAULT_PERSONA,
     Persona,
-    get_channel_persona_id,
     get_global_default_persona_id,
     get_persona,
     list_personas,
     save_custom_persona,
-    set_channel_persona,
     set_global_default_persona,
 )
 
@@ -81,49 +77,6 @@ async def test_persona_set_global_button(tmp_path, monkeypatch) -> None:
 
     # Reset back to default
     set_global_default_persona("default")
-
-
-@pytest.mark.asyncio
-async def test_persona_bind_and_unbind_channel_button(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("PERSONAS_DIR", str(tmp_path))
-    view = AdminPanelView(admin_id=1, initial_tab="personas", channel_id=98765)
-    view.refresh = AsyncMock()
-    interaction = MagicMock()
-
-    # 1. Bind to channel
-    bind_btn = _PersonaBindChannelButton(persona_id="serious", channel_id=98765, is_bound=False)
-    bind_btn._view = view
-
-    await bind_btn.callback(interaction)
-    assert get_channel_persona_id(98765) == "serious"
-    view.refresh.assert_called_once_with(interaction)
-
-    # 2. Unbind from channel
-    view.refresh.reset_mock()
-    unbind_btn = _PersonaBindChannelButton(persona_id="serious", channel_id=98765, is_bound=True)
-    unbind_btn._view = view
-
-    await unbind_btn.callback(interaction)
-    assert get_channel_persona_id(98765) is None
-    view.refresh.assert_called_once_with(interaction)
-
-
-@pytest.mark.asyncio
-async def test_persona_clear_channel_button(tmp_path, monkeypatch) -> None:
-    monkeypatch.setenv("PERSONAS_DIR", str(tmp_path))
-    set_channel_persona(55555, "dumbass")
-    assert get_channel_persona_id(55555) == "dumbass"
-
-    view = AdminPanelView(admin_id=1, initial_tab="personas", channel_id=55555)
-    view.refresh = AsyncMock()
-    interaction = MagicMock()
-
-    btn = _PersonaClearChannelButton(channel_id=55555)
-    btn._view = view
-
-    await btn.callback(interaction)
-    assert get_channel_persona_id(55555) is None
-    view.refresh.assert_called_once_with(interaction)
 
 
 @pytest.mark.asyncio

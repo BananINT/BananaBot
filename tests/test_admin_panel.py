@@ -121,7 +121,7 @@ async def test_target_engine_select_callback() -> None:
 
         mock_switch.assert_called_once_with(interaction.client, target="image", inherit=True)
         view.refresh.assert_called_once_with(interaction)
-        assert interaction.followup.send.called
+        assert not interaction.followup.send.called
 
 
 @pytest.mark.asyncio

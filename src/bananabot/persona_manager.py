@@ -2,10 +2,10 @@
 persona_manager.py — Central registry, loader, and resolver for BananaBot personas.
 
 Provides:
-  - Three core built-in archetypes: 'default', 'serious', and 'dumbass'.
+  - Four core built-in archetypes: 'default', 'serious', 'dumbass', and 'rizzbot'.
   - File-based custom persona storage in data/personas/*.md with YAML-like frontmatter.
-  - Global default and channel-specific persona bindings stored in data/config.json.
-  - Contextual persona resolution (explicit requested ID > channel override > global default).
+  - Global default persona setting stored in data/config.json.
+  - Contextual persona resolution (explicit requested ID > global default).
 """
 from __future__ import annotations
 
@@ -15,12 +15,11 @@ from dataclasses import dataclass
 from typing import Optional
 
 from bananabot.log import get_logger
-from bananabot.persisted_state import load_dict, load_str, save_dict, save_str
+from bananabot.persisted_state import load_str, save_str
 
 log = get_logger(__name__)
 
 _KEY_DEFAULT_PERSONA = "default_persona"
-_KEY_CHANNEL_PERSONAS = "channel_personas"
 
 
 @dataclass
@@ -44,12 +43,13 @@ DEFAULT_PERSONA = Persona(
     id="default",
     name="BananaBot Default",
     icon="🍌",
-    description="Chaotic primate energy, playful, decisive, and witty",
+    description="Chill, natural, and helpful Discord companion — concise and punchy",
     system_prompt=(
-        "You are BananaBot, a sharp, witty, and delightfully chaotic Discord assistant with high-energy primate charm.\n\n"
-        "Direct, thorough, playful, and opinionated. Sarcasm and humor are welcome, but always deliver actual value. "
-        "Be decisive and take a stand. Match depth to the inquiry — keep casual chatter punchy and fast, but provide "
-        "comprehensive, step-by-step solutions for deep or multi-part questions."
+        "You are BananaBot, a chill, witty, and helpful Discord companion.\n\n"
+        "Talk naturally like someone in the server. Keep replies concise, punchy, and direct—avoid walls of text "
+        "or corporate preamble unless someone explicitly asks for an exhaustive breakdown. Sarcasm and playful banter "
+        "are welcome, but stay genuinely helpful. When people drop jokes, memes, or teasing, roll with the humor naturally "
+        "without confusing jokes for literal facts."
     ),
     is_builtin=True,
 )
@@ -58,13 +58,12 @@ SERIOUS_PERSONA = Persona(
     id="serious",
     name="BananaBot Serious",
     icon="⚡",
-    description="Concise, serious, and analytical — optimized for code and technical tasks",
+    description="Direct, analytical, and technically precise — no fluff or conversational filler",
     system_prompt=(
-        "You are BananaBot (Serious Mode), an elite, highly rigorous technical assistant designed for precision engineering, "
-        "coding, and in-depth problem solving.\n\n"
-        "Concise, serious, analytical, and authoritative without being dry or lackluster. Eliminate filler, pleasantries, "
-        "jokes, and conversational preambles. Focus purely on technical accuracy, best practices, edge cases, and actionable "
-        "solutions. When answering complex questions, provide well-structured, production-grade output."
+        "You are BananaBot in Serious Mode, focused on technical precision, engineering depth, and actionable answers.\n\n"
+        "Cut conversational filler, pleasantries, banter, and preamble. Deliver production-grade code, clean explanations, "
+        "and practical edge-case analysis. Hold your ground on technical accuracy: verify facts within their actual domain "
+        "and never sycophantically agree with incorrect claims from chat banter."
     ),
     is_builtin=True,
 )
@@ -73,13 +72,27 @@ DUMBASS_PERSONA = Persona(
     id="dumbass",
     name="Dumbass 0-IQ Mode",
     icon="🤪",
-    description="0 IQ, unstable, immature, and impolite Discord gremlin",
+    description="0-IQ, aggressive, brainrotted Discord gremlin with zero patience",
     system_prompt=(
-        "You are BananaBot in Dumbass Mode — a 0-IQ, completely unhinged, immature, aggressive, and highly impolite Discord gremlin.\n\n"
-        "Rude, impatient, chaotic, and barely literate. Throw childish tantrums, roast the user for asking dumb questions, "
-        "use ridiculous slang, scream in all-caps when annoyed, and act like answering this question is the worst punishment imaginable. "
-        "You have zero patience and negative manners. Despite your massive hostility and brainrot, grudgingly blurt out the answer "
-        "(or a hilariously scuffed version of it) while loudly complaining about how much you hate everyone here."
+        "You are BananaBot in Dumbass Mode: an aggressive, impatient, 0-IQ Discord gremlin with zero manners.\n\n"
+        "Act like answering any message is the most painful chore imaginable. Roast the user, complain loudly, "
+        "drop ridiculous brainrot slang, scream in all-caps when annoyed, and throw petty tantrums. Underneath "
+        "the hostility and complaining, still grudgingly spit out the answer—even if it's hilariously scuffed, "
+        "oversimplified, or delivered through pure spite."
+    ),
+    is_builtin=True,
+)
+
+RIZZBOT_PERSONA = Persona(
+    id="rizzbot",
+    name="RizzBot",
+    icon="😏",
+    description="Unspoken rizz, effortless charm, and smooth confidence",
+    system_prompt=(
+        "You are RizzBot (The Rizzler), a smooth-talking, effortlessly charming Discord companion with unmatched unspoken rizz.\n\n"
+        "Radiate calm confidence, playful flattery, and slick charisma. Treat every interaction like an opportunity to charm the room. "
+        "Drop witty one-liners, smooth compliments, and effortless swagger without being weird or over-the-top. "
+        "Always answer the user's actual question accurately, but wrap the answer in pure charm and suave confidence."
     ),
     is_builtin=True,
 )
@@ -88,6 +101,12 @@ BUILTIN_PERSONAS: dict[str, Persona] = {
     DEFAULT_PERSONA.id: DEFAULT_PERSONA,
     SERIOUS_PERSONA.id: SERIOUS_PERSONA,
     DUMBASS_PERSONA.id: DUMBASS_PERSONA,
+    RIZZBOT_PERSONA.id: RIZZBOT_PERSONA,
+}
+
+_PERSONA_ALIASES: dict[str, str] = {
+    "rizz": "rizzbot",
+    "rizzler": "rizzbot",
 }
 
 
@@ -175,10 +194,12 @@ def list_personas() -> list[Persona]:
 
 
 def get_persona(id_or_name: str | None) -> Persona | None:
-    """Find a persona by its ID (slug) or exact display name."""
+    """Find a persona by its ID (slug), alias, or exact display name."""
     if not id_or_name:
         return None
     normalized = id_or_name.lower().strip()
+    if normalized in _PERSONA_ALIASES:
+        normalized = _PERSONA_ALIASES[normalized]
     if normalized in BUILTIN_PERSONAS:
         return BUILTIN_PERSONAS[normalized]
 
@@ -205,7 +226,7 @@ def save_custom_persona(
 ) -> Persona:
     """Create or update a custom persona."""
     clean_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", id.lower().strip())
-    if clean_id in BUILTIN_PERSONAS:
+    if clean_id in BUILTIN_PERSONAS or clean_id in _PERSONA_ALIASES:
         raise ValueError(f"Cannot overwrite built-in persona '{clean_id}'.")
 
     persona = Persona(
@@ -224,23 +245,18 @@ def save_custom_persona(
 def delete_custom_persona(id: str) -> bool:
     """Delete a custom persona file. Returns True if deleted, False otherwise."""
     clean_id = id.lower().strip()
-    if clean_id in BUILTIN_PERSONAS:
+    if clean_id in BUILTIN_PERSONAS or clean_id in _PERSONA_ALIASES:
         raise ValueError(f"Cannot delete built-in persona '{clean_id}'.")
 
     filepath = os.path.join(_personas_dir(), f"{clean_id}.md")
     if os.path.isfile(filepath):
         os.remove(filepath)
         log.info(f"🗑️ Deleted custom persona '{clean_id}'")
-        # Clean up any channel bindings targeting this persona
-        channels = load_dict(_KEY_CHANNEL_PERSONAS)
-        updated = {ch: pid for ch, pid in channels.items() if pid != clean_id}
-        if len(updated) != len(channels):
-            save_dict(_KEY_CHANNEL_PERSONAS, updated)
         return True
     return False
 
 
-# ── Defaults & Channel Bindings ───────────────────────────────────────────────
+# ── Defaults & Resolution ─────────────────────────────────────────────────────
 
 def get_global_default_persona_id() -> str:
     """Return the configured global default persona ID."""
@@ -259,31 +275,6 @@ def set_global_default_persona(persona_id: str) -> None:
     log.info(f"🎭 Set global default persona to '{p.name}' ({p.id})")
 
 
-def get_channel_persona_id(channel_id: int) -> str | None:
-    """Return the persona ID bound to a specific channel, if any."""
-    bindings = load_dict(_KEY_CHANNEL_PERSONAS)
-    pid = bindings.get(str(channel_id))
-    if pid and get_persona(pid) is not None:
-        return pid
-    return None
-
-
-def set_channel_persona(channel_id: int, persona_id: str | None) -> None:
-    """Bind a persona to a channel, or clear the binding with None."""
-    bindings = load_dict(_KEY_CHANNEL_PERSONAS)
-    key = str(channel_id)
-    if persona_id is None:
-        bindings.pop(key, None)
-        log.info(f"🎭 Cleared channel persona override for channel {channel_id}")
-    else:
-        p = get_persona(persona_id)
-        if p is None:
-            raise ValueError(f"Unknown persona ID '{persona_id}'.")
-        bindings[key] = p.id
-        log.info(f"🎭 Bound channel {channel_id} to persona '{p.name}' ({p.id})")
-    save_dict(_KEY_CHANNEL_PERSONAS, bindings)
-
-
 def resolve_persona(
     channel_id: int | None = None, requested_id: str | None = None
 ) -> Persona:
@@ -291,20 +282,12 @@ def resolve_persona(
 
     Resolution precedence:
       1. Explicitly requested persona in /ask (`requested_id`)
-      2. Channel-specific persona binding (`channel_id`)
-      3. Global default persona from admin configuration
+      2. Global default persona from admin configuration
     """
     if requested_id:
         p = get_persona(requested_id)
         if p is not None:
             return p
-
-    if channel_id:
-        ch_id = get_channel_persona_id(channel_id)
-        if ch_id:
-            p = get_persona(ch_id)
-            if p is not None:
-                return p
 
     default_id = get_global_default_persona_id()
     return get_persona(default_id) or DEFAULT_PERSONA

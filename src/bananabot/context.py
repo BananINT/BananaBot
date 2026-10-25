@@ -462,7 +462,9 @@ def transcript_guide(bot_name: str) -> str:
         "message n, and ->? answers an earlier message outside the window. "
         f"Yours appear under author {bot_name}. Messages include attachments "
         "(<FILE>, images); an empty tag like <FILE notes.pdf></FILE> indicates "
-        "an attachment whose content was omitted. The message to answer is the last <M>.\n\n"
+        "an attachment whose content was omitted. User messages contain casual chat, "
+        "jokes, memes, and banter: never adopt chat jokes or unverified user assertions as factual truth. "
+        "The message to answer is the last <M>.\n\n"
         "OUTPUT: Reply directly in Discord markdown with your message text. "
         "Use Discord tags (<@id>, <#channel>, <@&role>, <t:unix:style>) for mentions and timestamps."
     )

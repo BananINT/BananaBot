@@ -14,39 +14,49 @@ from bananabot.persona_manager import (
     BUILTIN_PERSONAS,
     DEFAULT_PERSONA,
     DUMBASS_PERSONA,
+    RIZZBOT_PERSONA,
     SERIOUS_PERSONA,
     delete_custom_persona,
-    get_channel_persona_id,
     get_global_default_persona_id,
     get_persona,
     list_personas,
     resolve_persona,
     save_custom_persona,
-    set_channel_persona,
     set_global_default_persona,
 )
 
 
 def test_builtin_personas_loaded():
-    assert len(BUILTIN_PERSONAS) == 3
+    assert len(BUILTIN_PERSONAS) == 4
     assert DEFAULT_PERSONA.id in BUILTIN_PERSONAS
     assert SERIOUS_PERSONA.id in BUILTIN_PERSONAS
     assert DUMBASS_PERSONA.id in BUILTIN_PERSONAS
+    assert RIZZBOT_PERSONA.id in BUILTIN_PERSONAS
 
     p_default = get_persona("default")
     assert p_default is not None
     assert p_default.icon == "🍌"
-    assert "chaotic" in p_default.system_prompt.lower()
+    assert "chill" in p_default.system_prompt.lower()
 
     p_serious = get_persona("serious")
     assert p_serious is not None
     assert p_serious.icon == "⚡"
-    assert "rigorous" in p_serious.system_prompt.lower()
+    assert "precision" in p_serious.system_prompt.lower()
 
     p_dumbass = get_persona("dumbass")
     assert p_dumbass is not None
     assert p_dumbass.icon == "🤪"
     assert "0-iq" in p_dumbass.system_prompt.lower()
+
+    p_rizz = get_persona("rizzbot")
+    assert p_rizz is not None
+    assert p_rizz.icon == "😏"
+    assert "rizz" in p_rizz.system_prompt.lower()
+
+    # Test alias resolution
+    assert get_persona("rizz") == p_rizz
+    assert get_persona("rizzler") == p_rizz
+    assert get_persona("RizzBot") == p_rizz
 
 
 def test_save_and_delete_custom_persona(tmp_path, monkeypatch):
@@ -89,8 +99,14 @@ def test_cannot_delete_or_overwrite_builtins():
     with pytest.raises(ValueError, match="Cannot overwrite built-in"):
         save_custom_persona("default", "Fake Default", "desc", "prompt")
 
+    with pytest.raises(ValueError, match="Cannot overwrite built-in"):
+        save_custom_persona("rizz", "Fake Rizz", "desc", "prompt")
+
     with pytest.raises(ValueError, match="Cannot delete built-in"):
         delete_custom_persona("serious")
+
+    with pytest.raises(ValueError, match="Cannot delete built-in"):
+        delete_custom_persona("rizzler")
 
 
 def test_resolution_precedence(tmp_path, monkeypatch):
@@ -102,27 +118,21 @@ def test_resolution_precedence(tmp_path, monkeypatch):
     orig_global = get_global_default_persona_id()
     try:
         set_global_default_persona("default")
-        set_channel_persona(12345, "serious")
 
         # 1. Global default fallback
         resolved_global = resolve_persona(channel_id=99999)
         assert resolved_global.id == "default"
 
-        # 2. Channel override
-        resolved_channel = resolve_persona(channel_id=12345)
-        assert resolved_channel.id == "serious"
+        # 2. Changed global default
+        set_global_default_persona("serious")
+        resolved_new_global = resolve_persona()
+        assert resolved_new_global.id == "serious"
 
-        # 3. Explicit requested ID supersedes channel override
-        resolved_explicit = resolve_persona(channel_id=12345, requested_id="dumbass")
+        # 3. Explicit requested ID supersedes global default
+        resolved_explicit = resolve_persona(requested_id="dumbass")
         assert resolved_explicit.id == "dumbass"
 
-        resolved_custom = resolve_persona(channel_id=12345, requested_id="coder_custom")
+        resolved_custom = resolve_persona(requested_id="coder_custom")
         assert resolved_custom.id == "coder_custom"
-
-        # 4. Clear channel binding
-        set_channel_persona(12345, None)
-        assert get_channel_persona_id(12345) is None
-        assert resolve_persona(channel_id=12345).id == "default"
     finally:
         set_global_default_persona(orig_global)
-        set_channel_persona(12345, None)
