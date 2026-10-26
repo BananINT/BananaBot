@@ -201,6 +201,31 @@ class SandboxClient:
         except Exception as exc:
             return {"error": f"Failed to write file in sandbox: {exc}"}
 
+    async def upload_file(
+        self,
+        path: str,
+        data: bytes,
+        workspace: str = "default",
+    ) -> dict[str, Any]:
+        """Upload raw binary or text bytes directly to a file in the workspace."""
+        import base64
+
+        b64_content = base64.b64encode(data).decode("ascii")
+        url = f"{self.base_url}/files/write"
+        payload = {
+            "path": path,
+            "content": b64_content,
+            "encoding": "base64",
+            "workspace": workspace,
+            "append": False,
+        }
+        try:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20.0)) as session:
+                async with session.post(url, json=payload) as resp:
+                    return await resp.json()
+        except Exception as exc:
+            return {"error": f"Failed to upload file to sandbox: {exc}"}
+
     async def list_files(
         self,
         path: str = ".",

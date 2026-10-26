@@ -17,7 +17,11 @@ from .music_tools import list_music_tracks, play_music
 from .knowledge_tools import edit, forget, list_knowledge_collections, recall, remember
 from .history_tools import recall_attachment, recall_history, reload_image as reload_image
 from .search_tools import find_channel, find_member, find_role, search_discord, search_messages
-from .sandbox_tools import SANDBOX_TOOLS, sandbox_attach_file as sandbox_attach_file
+from .sandbox_tools import (
+    SANDBOX_TOOLS,
+    sandbox_attach_file as sandbox_attach_file,
+    sandbox_load_discord_file as sandbox_load_discord_file,
+)
 from .poll_tools import create_poll
 from .families import enabled_tools
 from bananabot.mcp_client import get_mcp_tools

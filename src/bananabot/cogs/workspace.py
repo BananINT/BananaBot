@@ -214,6 +214,48 @@ class WorkspaceCog(commands.GroupCog, name="workspace"):
             file=file,
         )
 
+    @app_commands.command(
+        name="upload",
+        description="Upload a file directly into a persistent sandbox workspace."
+    )
+    @app_commands.describe(
+        file="File to upload into the workspace",
+        destination="Optional destination path/filename inside workspace (defaults to original filename)",
+        workspace="Workspace folder name (defaults to 'default')",
+    )
+    async def upload_file_cmd(
+        self,
+        interaction: discord.Interaction,
+        file: discord.Attachment,
+        destination: str = "",
+        workspace: str = "default",
+    ) -> None:
+        await interaction.response.defer(ephemeral=False)
+        dest_path = destination.strip() or file.filename
+
+        try:
+            data = await file.read()
+            res = await sandbox_client.upload_file(path=dest_path, data=data, workspace=workspace)
+            if "error" in res:
+                await interaction.followup.send(f"❌ Failed to upload `{file.filename}`: {res['error']}")
+                return
+
+            size_kb = len(data) / 1024
+            embed = discord.Embed(
+                title="📥 File Uploaded to Sandbox",
+                color=BOT_IDENTITY_COLOR,
+                timestamp=discord.utils.utcnow(),
+            )
+            embed.description = (
+                f"File **`{file.filename}`** ({size_kb:.1f} KB) saved to workspace **`{workspace}`**\n"
+                f"Path: `{dest_path}`"
+            )
+            bot_identity_footer(embed)
+            await interaction.followup.send(embed=embed)
+        except Exception as exc:
+            log.error(f"Failed to upload file to workspace: {exc}", exc_info=True)
+            await interaction.followup.send(f"❌ Error uploading file: {exc}")
+
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(WorkspaceCog(bot))

@@ -20,6 +20,7 @@ Provides:
 from __future__ import annotations
 
 import asyncio
+import base64
 import fnmatch
 import io
 import json
@@ -693,20 +694,29 @@ async def handle_write_file(request: web.Request) -> web.Response:
 
     workspace = data.get("workspace", "default")
     append = bool(data.get("append", False))
+    encoding = str(data.get("encoding", "utf-8")).lower().strip()
     ws_dir = _get_workspace_dir(workspace)
     target = _resolve_safe_file_path(ws_dir, path_str)
 
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        mode = "a" if append else "w"
-        with open(target, mode, encoding="utf-8") as f:
-            f.write(content)
+        if encoding == "base64":
+            raw_bytes = base64.b64decode(content)
+            mode = "ab" if append else "wb"
+            with open(target, mode) as f:
+                f.write(raw_bytes)
+            bytes_written = len(raw_bytes)
+        else:
+            mode = "a" if append else "w"
+            with open(target, mode, encoding="utf-8") as f:
+                f.write(content)
+            bytes_written = len(content.encode("utf-8"))
 
         return web.json_response({
             "status": "ok",
             "path": path_str,
             "workspace": workspace,
-            "bytes_written": len(content.encode("utf-8")),
+            "bytes_written": bytes_written,
             "size": target.stat().st_size,
         })
     except Exception as exc:

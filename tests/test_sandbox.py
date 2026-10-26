@@ -177,3 +177,51 @@ async def test_sandbox_client_download_file_fallback() -> None:
             data = await client.download_file(path="script.js", workspace="default")
             assert data == b"const x = 42;"
 
+
+@pytest.mark.asyncio
+async def test_server_handle_write_file_base64_binary(tmp_path: Path) -> None:
+    """Verify docker/sandbox/server.py handle_write_file decodes base64 and writes binary bytes."""
+    import base64
+    from aiohttp.test_utils import make_mocked_request
+
+    binary_data = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDRbinarypayload"
+    b64_str = base64.b64encode(binary_data).decode("ascii")
+
+    with patch.object(server_module, "WORKSPACES_ROOT", tmp_path):
+        payload = {
+            "path": "images/test.png",
+            "content": b64_str,
+            "encoding": "base64",
+            "workspace": "my_ws",
+        }
+        req = make_mocked_request("POST", "/files/write")
+        req.json = AsyncMock(return_value=payload)
+
+        resp = await server_module.handle_write_file(req)
+        assert resp.status == 200
+
+        written_file = tmp_path / "my_ws" / "images" / "test.png"
+        assert written_file.exists()
+        assert written_file.read_bytes() == binary_data
+
+
+@pytest.mark.asyncio
+async def test_sandbox_client_upload_file() -> None:
+    client = SandboxClient(base_url="http://mock:8000")
+    binary_data = b"ZIP_ARCHIVE_DATA_12345"
+
+    with patch("aiohttp.ClientSession.post") as mock_post:
+        mock_resp = AsyncMock()
+        mock_resp.json = AsyncMock(return_value={"status": "ok", "bytes_written": len(binary_data)})
+        mock_post.return_value.__aenter__.return_value = mock_resp
+
+        res = await client.upload_file("data.zip", binary_data, workspace="datasets")
+        assert res["status"] == "ok"
+        assert res["bytes_written"] == len(binary_data)
+        assert mock_post.called
+        call_kwargs = mock_post.call_args[1]
+        assert call_kwargs["json"]["encoding"] == "base64"
+        assert call_kwargs["json"]["path"] == "data.zip"
+        assert call_kwargs["json"]["workspace"] == "datasets"
+
+

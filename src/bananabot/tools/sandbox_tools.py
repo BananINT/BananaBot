@@ -303,10 +303,113 @@ async def sandbox_attach_file(
     return f"[File '{display_name}' attached to your reply]"
 
 
+async def sandbox_load_discord_file(
+    filename: str,
+    destination_path: str = "",
+    workspace: str = "default",
+) -> str:
+    """
+    Download an attachment provided in Discord (current message or recent chat history)
+    and load it directly into the sandbox workspace.
+
+    Supports any file type: code files, CSVs, JSON, datasets, ZIP archives, images, binaries, etc.
+
+    Args:
+        filename: Name or partial name of the attached Discord file (e.g. 'dataset.csv', 'model.py', 'archive.zip').
+        destination_path: Optional relative path/name inside the sandbox (defaults to original filename).
+        workspace: Sandbox workspace to load the file into. Defaults to 'default'.
+    """
+    from bananabot.attachments import download_attachment_bytes
+    from bananabot.tools.discord_context import current as current_discord_context
+
+    clean_name = filename.strip().strip("'\"`")
+    if not clean_name:
+        return "Error: no filename provided to load into sandbox."
+
+    ctx = current_discord_context()
+    if ctx.channel is None:
+        return "Error: no active Discord channel found to locate attachments."
+
+    target_attachment = None
+    recent_names: list[str] = []
+    clean_lower = clean_name.lower()
+    clean_stem = Path(clean_lower).stem
+
+    # 1. First check if the anchor trigger message has attachments
+    if ctx.anchor_message_id and hasattr(ctx.channel, "fetch_message"):
+        try:
+            target_msg = await ctx.channel.fetch_message(ctx.anchor_message_id)
+            for att in getattr(target_msg, "attachments", []):
+                if att.filename not in recent_names and len(recent_names) < 10:
+                    recent_names.append(att.filename)
+                if att.filename.lower() == clean_lower:
+                    target_attachment = att
+                    break
+        except Exception:
+            pass
+
+    # 2. If not found yet, scan recent channel history (up to 50 messages)
+    if target_attachment is None and hasattr(ctx.channel, "history"):
+        try:
+            candidates: list[tuple[int, Any]] = []
+            async for message in ctx.channel.history(limit=50):
+                for att in message.attachments:
+                    att_name = att.filename
+                    if att_name not in recent_names and len(recent_names) < 10:
+                        recent_names.append(att_name)
+
+                    att_lower = att_name.lower()
+                    att_stem = Path(att_lower).stem
+
+                    if att_name == clean_name:
+                        candidates.append((4, att))
+                    elif att_lower == clean_lower:
+                        candidates.append((3, att))
+                    elif clean_stem and (att_stem == clean_stem or att_lower.startswith(clean_lower)):
+                        candidates.append((2, att))
+                    elif clean_lower in att_lower:
+                        candidates.append((1, att))
+
+                if candidates and any(score >= 3 for score, _ in candidates):
+                    break
+
+            if candidates:
+                candidates.sort(key=lambda x: x[0], reverse=True)
+                target_attachment = candidates[0][1]
+        except Exception as exc:
+            log.warning(f"sandbox_load_discord_file failed searching history: {exc}")
+
+    if target_attachment is None:
+        if recent_names:
+            formatted = ", ".join(f"'{n}'" for n in recent_names)
+            return (
+                f"Error: no attachment matching '{clean_name}' found in recent Discord messages. "
+                f"Available recent files: {formatted}."
+            )
+        return f"Error: no attachment named '{clean_name}' found in recent Discord messages."
+
+    data = await download_attachment_bytes(target_attachment)
+    if data is None:
+        return f"Error: could not download attachment '{target_attachment.filename}'."
+
+    dest = destination_path.strip() or target_attachment.filename
+    res = await sandbox_client.upload_file(path=dest, data=data, workspace=workspace)
+    if "error" in res:
+        return f"Error writing file into workspace '{workspace}': {res['error']}"
+
+    size_kb = len(data) / 1024
+    log.info(f"Loaded Discord file '{target_attachment.filename}' ({len(data)} bytes) into workspace '{workspace}' at '{dest}'")
+    return (
+        f"[File '{target_attachment.filename}' ({size_kb:.1f} KB) loaded successfully "
+        f"into sandbox workspace '{workspace}' at '{dest}']"
+    )
+
+
 SANDBOX_TOOLS = [
     sandbox_run_bash,
     sandbox_read_file,
     sandbox_write_file,
+    sandbox_load_discord_file,
     sandbox_list_files,
     sandbox_list_workspaces,
     sandbox_create_project,
