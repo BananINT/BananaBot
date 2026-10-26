@@ -228,6 +228,14 @@ SUPPORTED_TEMPLATES: dict[str, dict[str, Any]] = {
     "buff_doge": {"file": "buff_doge.png", "w": 937, "h": 720, "mime": "image/png"},
     "expanding_brain": {"file": "expanding_brain.jpg", "w": 857, "h": 1202, "mime": "image/jpeg"},
     "clown_makeup": {"file": "clown_makeup.jpg", "w": 750, "h": 798, "mime": "image/jpeg"},
+    "woman_yelling_at_cat": {"file": "woman_yelling_at_cat.jpg", "w": 931, "h": 600, "mime": "image/jpeg"},
+    "change_my_mind": {"file": "change_my_mind.jpg", "w": 754, "h": 600, "mime": "image/jpeg"},
+    "panik_kalm_panik": {"file": "panik_kalm_panik.jpg", "w": 600, "h": 839, "mime": "image/jpeg"},
+    "always_has_been": {"file": "always_has_been.jpg", "w": 1066, "h": 600, "mime": "image/jpeg"},
+    "spiderman_pointing": {"file": "spiderman_pointing.jpg", "w": 838, "h": 600, "mime": "image/jpeg"},
+    "this_is_fine": {"file": "this_is_fine.jpg", "w": 617, "h": 600, "mime": "image/jpeg"},
+    "disaster_girl": {"file": "disaster_girl.jpg", "w": 800, "h": 600, "mime": "image/jpeg"},
+    "tuxedo_pooh": {"file": "tuxedo_pooh.jpg", "w": 1000, "h": 600, "mime": "image/jpeg"},
 }
 
 
@@ -297,6 +305,70 @@ def _build_meme_html(
         <div class="box" style="top: 50%; left: 0; width: 50%; height: 25%; font-size: 26px; padding: 20px; color: #111;">{t3}</div>
         <div class="box" style="top: 75%; left: 0; width: 50%; height: 25%; font-size: 26px; padding: 20px; color: #111;">{t4}</div>
         """
+    elif template == "woman_yelling_at_cat":
+        # t1: yelling woman (left), t2: confused cat (right)
+        content = f"""
+        <div class="box outline" style="left: 3%; top: 25px; width: 44%; font-size: 32px; padding: 10px;">{t1}</div>
+        <div class="box outline" style="right: 3%; top: 25px; width: 44%; font-size: 32px; padding: 10px;">{t2}</div>
+        """
+    elif template == "change_my_mind":
+        # t1 on desk sign; if t2 provided, t1 is top caption and t2 is sign text
+        if t2:
+            sign_text = t2
+            header_html = f'<div class="box outline" style="left: 5%; top: 25px; width: 90%; font-size: 32px;">{t1}</div>'
+        else:
+            sign_text = t1
+            header_html = ""
+        content = f"""
+        {header_html}
+        <div class="box" style="left: 235px; top: 290px; width: 310px; height: 140px; transform: rotate(-5deg); font-size: 24px; color: #1a1a1a; padding: 10px;">{sign_text}</div>
+        """
+    elif template == "panik_kalm_panik":
+        # t1: panik (top), t2: kalm (middle), t3: panik (bottom)
+        # If t3 is omitted, use t2 for bottom panik and default "KALM" for middle
+        p1 = t1
+        p2 = t2 if t3 else "KALM"
+        p3 = t3 if t3 else t2
+        content = f"""
+        <div class="box" style="top: 0; left: 0; width: 50%; height: 33.3%; font-size: 24px; padding: 18px; color: #111;">{p1}</div>
+        <div class="box" style="top: 33.3%; left: 0; width: 50%; height: 33.3%; font-size: 24px; padding: 18px; color: #111;">{p2}</div>
+        <div class="box" style="top: 66.6%; left: 0; width: 50%; height: 33.3%; font-size: 24px; padding: 18px; color: #111;">{p3}</div>
+        """
+    elif template == "always_has_been":
+        # t1: astronaut 1 (middle), t2: astronaut 2 with gun (right), t3: optional earth label
+        earth_html = f'<div class="box outline" style="left: 2%; top: 38%; width: 26%; font-size: 28px;">{t3}</div>' if t3 else ""
+        content = f"""
+        {earth_html}
+        <div class="box outline" style="left: 18%; top: 50px; width: 44%; font-size: 32px; padding: 10px;">{t1}</div>
+        <div class="box outline" style="right: 4%; top: 65px; width: 36%; font-size: 32px; padding: 10px;">{t2}</div>
+        """
+    elif template == "spiderman_pointing":
+        # t1: left Spiderman, t2: right Spiderman, t3: optional bottom caption
+        caption_html = f'<div class="box outline" style="bottom: 25px; left: 5%; width: 90%; font-size: 28px;">{t3}</div>' if t3 else ""
+        content = f"""
+        <div class="box outline" style="left: 4%; top: 20%; width: 38%; font-size: 32px; padding: 10px;">{t1}</div>
+        <div class="box outline" style="right: 4%; top: 15%; width: 38%; font-size: 32px; padding: 10px;">{t2}</div>
+        {caption_html}
+        """
+    elif template == "this_is_fine":
+        # t1: disaster circumstance (top), t2: reaction (bottom, default THIS IS FINE)
+        sub_text = t2 or "THIS IS FINE"
+        content = f"""
+        <div class="box outline" style="left: 5%; top: 25px; width: 90%; font-size: 32px; padding: 10px;">{t1}</div>
+        <div class="box outline" style="left: 5%; bottom: 25px; width: 90%; font-size: 34px; padding: 10px;">{sub_text}</div>
+        """
+    elif template == "disaster_girl":
+        # t1: fire / situation (top left), t2: girl / smirk (bottom right)
+        content = f"""
+        <div class="box outline" style="left: 4%; top: 30px; width: 55%; font-size: 32px; padding: 10px;">{t1}</div>
+        <div class="box outline" style="right: 4%; bottom: 40px; width: 50%; font-size: 32px; padding: 10px;">{t2}</div>
+        """
+    elif template == "tuxedo_pooh":
+        # t1: regular/pleb version (top right), t2: fancy/sophisticated version (bottom right)
+        content = f"""
+        <div class="box" style="top: 0; right: 0; width: 56%; height: 50%; padding: 35px; font-size: 36px; color: #111;">{t1}</div>
+        <div class="box" style="top: 50%; right: 0; width: 56%; height: 50%; padding: 35px; font-size: 36px; color: #111;">{t2}</div>
+        """
     else:
         content = ""
 
@@ -360,6 +432,14 @@ async def create_meme(
     - "buff_doge": Buff Doge vs Cheems comparison (top_text: Buff Doge / past / strong, bottom_text: Crying Cheems / present / weak).
     - "expanding_brain": 4-stage Expanding Brain (top_text: small brain, bottom_text: glowing brain, extra_text: cosmic brain, fourth_text: transcendent omniverse).
     - "clown_makeup": 4-stage Clown Makeup (top_text: normal thought, bottom_text: rationalization, extra_text: silly step, fourth_text: full clown).
+    - "woman_yelling_at_cat": Woman Yelling at Confused Cat (top_text: screaming woman accusation, bottom_text: smug/confused cat response).
+    - "change_my_mind": Steven Crowder desk sign (top_text: bold controversial take on sign, bottom_text: optional top caption).
+    - "panik_kalm_panik": 3-stage Meme Man (top_text: first panik, bottom_text: kalm relief, extra_text: worse panik realization).
+    - "always_has_been": Astronaut with gun looking at Earth (top_text: "Wait, it's all X?", bottom_text: "Always has been.", extra_text: optional Earth label).
+    - "spiderman_pointing": Two Spider-Men pointing at each other (top_text: left Spiderman, bottom_text: right Spiderman, extra_text: optional bottom caption).
+    - "this_is_fine": Dog in burning room sipping coffee (top_text: chaotic disaster situation, bottom_text: nonchalant "THIS IS FINE" or quote).
+    - "disaster_girl": Smirking girl in front of burning house (top_text: burning catastrophe, bottom_text: culprit smirk / inner thought).
+    - "tuxedo_pooh": Winnie the Pooh casual vs tuxedo (top_text: ordinary/pleb phrasing, bottom_text: fancy/sophisticated phrasing).
 
     The generated meme attaches directly to your Discord reply as a high-DPI image.
     """

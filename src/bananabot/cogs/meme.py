@@ -4,6 +4,7 @@ cogs/meme.py — /meme slash command to fetch and share memes directly.
 from __future__ import annotations
 
 import io
+import random
 from typing import Optional
 
 import discord
@@ -14,6 +15,7 @@ import httpx
 from bananabot.log import get_logger
 from bananabot.tools.meme_tools import (
     FETCH_TIMEOUT_SECONDS,
+    SUPPORTED_TEMPLATES,
     USER_AGENT,
     download_image_bytes,
     fetch_meme_data,
@@ -21,6 +23,53 @@ from bananabot.tools.meme_tools import (
 )
 
 log = get_logger(__name__)
+
+MEME_CHOICES = [
+    app_commands.Choice(name="Woman Yelling at Cat (Accusation vs Confused Cat)", value="woman_yelling_at_cat"),
+    app_commands.Choice(name="Change My Mind (Bold hot-take on desk sign)", value="change_my_mind"),
+    app_commands.Choice(name="Two Buttons (Sweating dilemma)", value="two_buttons"),
+    app_commands.Choice(name="Distracted Boyfriend (Shiny distraction)", value="distracted_boyfriend"),
+    app_commands.Choice(name="Panik Kalm Panik (Emotional rollercoaster)", value="panik_kalm_panik"),
+    app_commands.Choice(name="Always Has Been (Astronaut conspiracy)", value="always_has_been"),
+    app_commands.Choice(name="Spider-Man Pointing (Mutual accusation/twins)", value="spiderman_pointing"),
+    app_commands.Choice(name="This Is Fine (Dog in burning room)", value="this_is_fine"),
+    app_commands.Choice(name="Disaster Girl (Smirking at chaos)", value="disaster_girl"),
+    app_commands.Choice(name="Tuxedo Pooh (Casual vs Sophisticated)", value="tuxedo_pooh"),
+    app_commands.Choice(name="Buff Doge vs Cheems (Past glory vs Present weak)", value="buff_doge"),
+    app_commands.Choice(name="Drake (Disapproval vs Approval)", value="drake"),
+    app_commands.Choice(name="Expanding Brain (4-stage galaxy brain)", value="expanding_brain"),
+    app_commands.Choice(name="Clown Makeup (4-stage delusion)", value="clown_makeup"),
+]
+
+TEMPLATE_GUIDES = [
+    ("woman_yelling_at_cat", "someone complaining, accusing, or yelling vs a confused or smug reaction"),
+    ("change_my_mind", "a bold controversial opinion, stubborn hot-take, or hill to die on"),
+    ("two_buttons", "a difficult dilemma, two tough choices, or sweating over an indecision"),
+    ("distracted_boyfriend", "abandoning work/plans or getting distracted by something new and shiny"),
+    ("panik_kalm_panik", "a sudden crisis, a false sense of relief, followed by an even worse realization"),
+    ("always_has_been", "a shocking revelation, conspiracy theory, or discovering the hidden truth"),
+    ("spiderman_pointing", "two members doing or saying the exact same thing, hypocrisy, or twin accusations"),
+    ("this_is_fine", "everything crashing down or in flames while someone stays completely nonchalant"),
+    ("disaster_girl", "someone happily causing chaos, trolling, or enjoying a catastrophe"),
+    ("tuxedo_pooh", "comparing an ordinary/crude way of saying something vs an overly fancy/sophisticated way"),
+    ("buff_doge", "comparing legendary/competent past vs weak/clueless present"),
+    ("drake", "rejecting one option and passionately approving another"),
+    ("expanding_brain", "escalating 4-stage galaxy brain logic, from basic to transcendent"),
+    ("clown_makeup", "gradual 4-stage self-delusion, bad decisions, or clown behavior"),
+]
+
+
+async def meme_template_autocomplete(
+    interaction: discord.Interaction,
+    current: str,
+) -> list[app_commands.Choice[str]]:
+    cur = current.strip().lower()
+    if not cur:
+        return MEME_CHOICES[:25]
+    return [
+        c for c in MEME_CHOICES
+        if cur in c.name.lower() or cur in c.value.lower()
+    ][:25]
 
 
 class MemeCog(commands.Cog):
@@ -117,12 +166,15 @@ class MemeCog(commands.Cog):
         description="Turn recent chat moments into a hilarious captioned meme.",
     )
     @app_commands.describe(
+        template="Optional meme template to use. Leave empty for automatic selection.",
         ambient="How many recent chat messages to examine (default: 15)",
         private="Only you can see the response (default: false)",
     )
+    @app_commands.autocomplete(template=meme_template_autocomplete)
     async def automeme(
         self,
         interaction: discord.Interaction,
+        template: Optional[str] = None,
         ambient: app_commands.Range[int, 3, 30] = 15,
         private: bool = False,
     ) -> None:
@@ -147,12 +199,33 @@ class MemeCog(commands.Cog):
         )
 
         resolved_persona = resolve_persona(channel_id=interaction.channel_id)
+
+        clean_template = None
+        if template:
+            key = template.strip().lower().replace(" ", "_").replace("-", "_")
+            if key in SUPPORTED_TEMPLATES:
+                clean_template = key
+
+        if clean_template:
+            template_section = (
+                f"The user explicitly selected the '{clean_template}' template. "
+                f"You MUST call the `create_meme` tool using template='{clean_template}'."
+            )
+        else:
+            shuffled_guide = random.sample(TEMPLATE_GUIDES, len(TEMPLATE_GUIDES))
+            guide_lines = "\n".join(f"- '{k}': Best for {desc}" for k, desc in shuffled_guide)
+            template_section = (
+                "Choose the template whose comedic tone best matches what happened in the chat. "
+                "Vary your selections based on the context:\n"
+                f"{guide_lines}\n"
+                "You MUST call the `create_meme` tool with your chosen template."
+            )
+
         sys_prompt = (
             f"{resolved_persona.system_prompt}\n\n"
             "You are the server's Meme Lord. Carefully examine the recent conversation history in this channel. "
-            "Identify the funniest quote, contradiction, obsession, or absurd exchange between members.\n"
-            "You MUST call the `create_meme` tool with one of the classic templates: "
-            "'drake', 'distracted_boyfriend', 'two_buttons', 'buff_doge', 'expanding_brain', or 'clown_makeup'.\n"
+            "Identify the funniest quote, contradiction, obsession, or absurd exchange between members.\n\n"
+            f"{template_section}\n\n"
             "Craft punchy, hilarious uppercase captions reflecting the real chat context and members' usernames. "
             "Accompany the meme with a short, witty one-sentence commentary."
         )
@@ -165,7 +238,7 @@ class MemeCog(commands.Cog):
             extra_info="",
             tools=[create_meme],
             show_tools=False,
-            enable_thinking=False,
+            enable_thinking=True,
             show_thinking=False,
             show_artifacts=False,
         )

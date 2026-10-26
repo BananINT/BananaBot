@@ -48,6 +48,24 @@ async def test_create_meme_drake():
 
 @pytest.mark.asyncio
 async def test_create_meme_all_supported_templates():
+    expected_templates = {
+        "drake",
+        "distracted_boyfriend",
+        "two_buttons",
+        "buff_doge",
+        "expanding_brain",
+        "clown_makeup",
+        "woman_yelling_at_cat",
+        "change_my_mind",
+        "panik_kalm_panik",
+        "always_has_been",
+        "spiderman_pointing",
+        "this_is_fine",
+        "disaster_girl",
+        "tuxedo_pooh",
+    }
+    assert expected_templates.issubset(SUPPORTED_TEMPLATES.keys())
+
     for tpl in SUPPORTED_TEMPLATES:
         res = await create_meme(tpl, "Left / Top Text", "Right / Bottom Text", "Extra", "Fourth")
         assert f"[Meme '{tpl}' created and attached to reply]" in res
@@ -55,3 +73,24 @@ async def test_create_meme_all_supported_templates():
         assert len(pending) == 1
         assert pending[0].filename == f"meme_{tpl}.png"
         assert pending[0].data.startswith(b"\x89PNG")
+
+
+@pytest.mark.asyncio
+async def test_meme_template_autocomplete():
+    from unittest.mock import MagicMock
+    from bananabot.cogs.meme import meme_template_autocomplete
+
+    mock_interaction = MagicMock()
+    # Empty query should return all choices up to 25
+    all_choices = await meme_template_autocomplete(mock_interaction, "")
+    assert len(all_choices) >= 14
+    choice_values = [c.value for c in all_choices]
+    assert "woman_yelling_at_cat" in choice_values
+    assert "this_is_fine" in choice_values
+    assert "change_my_mind" in choice_values
+
+    # Query matching specific term
+    filtered = await meme_template_autocomplete(mock_interaction, "cat")
+    assert any("cat" in c.value.lower() or "cat" in c.name.lower() for c in filtered)
+    assert not any("drake" == c.value for c in filtered)
+
