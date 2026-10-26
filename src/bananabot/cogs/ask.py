@@ -248,8 +248,6 @@ class AskCog(commands.Cog):
             )
 
             extra_info = ""
-            if persona and persona.lower().strip() != "default":
-                extra_info += f" 🎭 {resolved_persona.name}"
             if system_prompt is not None:
                 extra_info += " 🔧 custom prompt"
             if thinking is False:
@@ -276,6 +274,7 @@ class AskCog(commands.Cog):
                 system_prompt=active_sys_prompt,
                 messages=user_messages,
                 extra_info=extra_info,
+                persona=resolved_persona,
                 tools=active_tools,
                 show_tools=show_tools,
                 enable_thinking=thinking,
@@ -405,6 +404,7 @@ class AskCog(commands.Cog):
                 system_prompt=active_sys_prompt,
                 messages=user_messages,
                 extra_info="",
+                persona=resolved_persona,
                 tools=active_tools,
                 show_tools=None,
                 enable_thinking=None,

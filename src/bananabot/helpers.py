@@ -169,11 +169,19 @@ def resolve_discord_mentions(
             return None
 
         if clean.isdigit():
+            uid = int(clean)
             if is_role_hint:
                 return f"<@&{clean}>"
-            if guild and guild.get_role(int(clean)):
+            if guild and guild.get_role(uid):
                 return f"<@&{clean}>"
-            return f"<@{clean}>"
+            is_known = (
+                (guild and guild.get_member(uid) is not None)
+                or any(getattr(u, "id", None) == uid for u in candidates)
+            )
+            if is_known or len(clean) < 17:
+                return f"<@{clean}>"
+            # Unrecognized snowflake (17+ digits): avoid leaving a broken Discord mention tag
+            return f"@{clean}"
 
         needle = clean.lower()
         if needle in ("everyone", "here"):
@@ -711,6 +719,7 @@ def get_footer_text(
     tps: float | None = None,
     reasoning: str = "",
     tool_events: list | None = None,
+    persona: Any = None,
 ) -> str:
     if not is_footer_enabled():
         return ""
@@ -718,6 +727,10 @@ def get_footer_text(
     tag = capability_badges(used_vision, reasoning, tool_events)
 
     parts = [f"{tag} {model}"]
+    if persona:
+        persona_label = getattr(persona, "display_label", None) or str(persona).strip()
+        if persona_label:
+            parts.append(persona_label)
     if tokens is not None:
         parts.append(f"{tokens} tok")
     if tps is not None and tps > 0:
@@ -739,8 +752,11 @@ def get_message_footer(
     tps: float | None = None,
     reasoning: str = "",
     tool_events: list | None = None,
+    persona: Any = None,
 ) -> str:
-    text = get_footer_text(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
+    text = get_footer_text(
+        model, used_vision, extra_info, tokens, tps, reasoning, tool_events, persona=persona
+    )
     return f"\n-# {FOOTER_DELIMITER}{text}" if text else ""
 
 

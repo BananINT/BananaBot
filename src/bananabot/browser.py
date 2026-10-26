@@ -15,6 +15,14 @@ log = get_logger(__name__)
 VENDOR_DIR = Path(__file__).parent / "vendor"
 
 
+CHROMIUM_ARGS = [
+    "--no-sandbox",
+    "--disable-setuid-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+]
+
+
 async def launch_browser(p: Any) -> Any:
     """Launch headless Chromium, preferring the configured PLAYWRIGHT_BROWSERS_PATH
     or falling back to system-installed Chrome/Chromium binaries.
@@ -25,7 +33,7 @@ async def launch_browser(p: Any) -> Any:
 
     # 1. Try launching default Playwright chromium from PLAYWRIGHT_BROWSERS_PATH
     try:
-        return await p.chromium.launch(headless=True)
+        return await p.chromium.launch(headless=True, args=CHROMIUM_ARGS)
     except Exception as exc:
         log.debug(f"Default Playwright chromium launch failed: {exc}")
 
@@ -39,7 +47,7 @@ async def launch_browser(p: Any) -> Any:
     for exe in system_candidates:
         if os.path.exists(exe):
             try:
-                return await p.chromium.launch(executable_path=exe, headless=True)
+                return await p.chromium.launch(executable_path=exe, headless=True, args=CHROMIUM_ARGS)
             except Exception as exc:
                 log.debug(f"System chromium at {exe} launch failed: {exc}")
 

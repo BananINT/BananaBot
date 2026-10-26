@@ -9,6 +9,7 @@ from bananabot.context import clean_bot_message
 from bananabot.helpers import (
     FOOTER_DELIMITER,
     ensure_closed_markdown,
+    get_footer_text,
     get_message_footer,
     resolve_discord_mentions,
     strip_horizontal_rules,
@@ -95,6 +96,18 @@ def test_resolve_mentions_users():
     assert "<@1003>" in resolved
     assert "<@unknown_person>" in resolved
     assert "<@9999>" in resolved
+
+
+def test_resolve_mentions_unrecognized_snowflake():
+    guild = FakeGuild()
+    # 18-digit hallucinated snowflake not in guild
+    text = "Hello <@1439955148280565785> and <@1001>!"
+    resolved = resolve_discord_mentions(text, guild)
+    # The real member (1001) resolves to <@1001>
+    assert "<@1001>" in resolved
+    # The hallucinated ID becomes plain text @1439955148280565785 instead of a broken mention tag
+    assert "<@1439955148280565785>" not in resolved
+    assert "@1439955148280565785" in resolved
 
 
 def test_resolve_mentions_channels_and_roles():
@@ -277,6 +290,29 @@ def test_clean_bot_message_strips_harness_footer():
     assert "-# Subtext footnote" in cleaned
     assert "gpt-4o" not in cleaned
     assert "120 tok" not in cleaned
+
+
+def test_get_footer_text_with_persona():
+    from bananabot.persona_manager import DEFAULT_PERSONA, SERIOUS_PERSONA
+
+    # 1. With Persona dataclass
+    footer_default = get_footer_text("gpt-4o", tokens=120, persona=DEFAULT_PERSONA)
+    assert "gpt-4o" in footer_default
+    assert "🍌 BananaBot Default" in footer_default
+    assert "120 tok" in footer_default
+
+    footer_serious = get_footer_text("claude-3-5", tokens=250, persona=SERIOUS_PERSONA)
+    assert "⚡ BananaBot Serious" in footer_serious
+
+    # 2. With string persona label
+    footer_str = get_footer_text("gpt-4o", persona="🎭 Custom Persona")
+    assert "🎭 Custom Persona" in footer_str
+
+    # 3. Without persona (None)
+    footer_none = get_footer_text("gpt-4o", tokens=50, persona=None)
+    assert "gpt-4o" in footer_none
+    assert "BananaBot" not in footer_none
+    assert "50 tok" in footer_none
 
 
 # ── 5. time_tools ─────────────────────────────────────────────────────────────

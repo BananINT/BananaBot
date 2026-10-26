@@ -163,6 +163,7 @@ async def run_managed_request(
     requester_id: int | None = None,
     requester_name: str | None = None,
     continuation_from: str = "",
+    persona: Any = None,
     # Hooks for customization
     on_update_callback: Optional[Callable[[str, str, str, Optional[discord.Message]], Awaitable[Optional[discord.Message]]]] = None,
     on_finalize_callback: Optional[Callable[[str, str, bool, int, float, str, Optional[discord.Message], Optional[list[dict]]], Awaitable[None]]] = None,
@@ -242,6 +243,17 @@ async def run_managed_request(
     if show_thinking is None:
         show_thinking = is_show_thinking_enabled()
     enable_thinking = resolve_enable_thinking(enable_thinking)
+
+    if persona is None:
+        try:
+            from bananabot.persona_manager import resolve_persona
+
+            target_channel = getattr(target, "channel", target)
+            channel_id = getattr(target, "channel_id", None) or getattr(target_channel, "id", None)
+            persona = resolve_persona(channel_id=channel_id)
+        except Exception as exc:
+            log.debug(f"Could not auto-resolve persona for footer: {exc}")
+            persona = None
 
     # Refused before anything else — the queue, a tool's start_collecting,
     # even resolve_model's own round trip — so a locked-down bot costs a
@@ -593,7 +605,9 @@ async def run_managed_request(
                 if formatted_tools.strip():
                     extra_blocks = split_message(formatted_tools.strip(), CHUNK_LIMIT)
 
-            footer = get_message_footer(model, used_vision, extra_info, tokens, tps, reasoning, tool_events)
+            footer = get_message_footer(
+                model, used_vision, extra_info, tokens, tps, reasoning, tool_events, persona=persona
+            )
             finish_reason = getattr(result, "finish_reason", None)
             if finish_reason in ("length", "max_tokens"):
                 footer += "\n-# ✂️ *Response reached token limit. React with ▶️ to continue.*"
