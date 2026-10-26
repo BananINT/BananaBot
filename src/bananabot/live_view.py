@@ -337,6 +337,12 @@ class LiveView:
         for block in extra_blocks or []:
             await self._append_block(block)
 
+        # If nothing was generated across all pages and no files were attached,
+        # provide a clear notice instead of leaving empty content.
+        if not any(p.text.strip() for p in self._pages) and not self._files:
+            self._last().text = "⚠️ The model returned an empty response."
+            await self._flush(self._last())
+
         if footer:
             page = self._last()
             if page.text and len(page.text) + len(footer) > HARD_LIMIT - 20:
@@ -757,7 +763,8 @@ class LiveView:
 
     async def _flush(self, page: _Page) -> None:
         """Write a page's final content — no status line, no provisional tail."""
-        await self._show(page, page.text or "...")
+        text = (page.text or "").strip()
+        await self._show(page, text or "...")
 
     async def _show(self, page: _Page, content: str, files: list[discord.File] | None = None) -> None:
         guild = self._guild
@@ -776,6 +783,10 @@ class LiveView:
         prepared = transform_text(prepared)
         prepared = prepared[:HARD_LIMIT]
 
+        # Guard against empty content (prevents Discord error 50006)
+        if not prepared.strip():
+            prepared = "\u200b" if files else "..."
+
         if prepared == page.displayed and not files:
             return
 
@@ -785,7 +796,13 @@ class LiveView:
             # followup. An empty leading page (nothing was ever committed to
             # it) never gets sent, so "first" means "first one actually sent".
             sender = self._send_next if self.started else self._send_first
-            page.message = await sender(prepared, files)
+            try:
+                page.message = await sender(prepared, files)
+            except discord.HTTPException as err:
+                if err.code == 50006:
+                    page.message = await sender("\u200b", files)
+                else:
+                    raise
         else:
             kwargs: dict = {"content": prepared}
             if files:
@@ -799,6 +816,25 @@ class LiveView:
             except TypeError:
                 kwargs.pop("suppress", None)
                 await page.message.edit(**kwargs)
+            except discord.NotFound:
+                # Target message was deleted during generation; recover by creating a new message
+                log.debug("LiveView page message was deleted (10008); creating a new message.")
+                page.message = None
+                sender = self._send_next if self.started else self._send_first
+                page.message = await sender(prepared, files)
+            except discord.RateLimited as rl:
+                log.debug(f"Discord rate limited live edit: {rl.retry_after}s")
+            except discord.HTTPException as err:
+                if err.code == 50006:
+                    kwargs["content"] = "\u200b"
+                    try:
+                        await page.message.edit(**kwargs)
+                    except Exception:
+                        pass
+                elif err.status == 429:
+                    log.debug(f"Discord 429 rate limit on edit: {err}")
+                else:
+                    raise
         page.displayed = prepared
 
     # ── Pages ─────────────────────────────────────────────────────────────
@@ -901,7 +937,7 @@ class LiveView:
             batch = pairs[:MAX_ATTACHMENTS_PER_MESSAGE]
             overflow += pairs[MAX_ATTACHMENTS_PER_MESSAGE:]
             try:
-                await self._show(page, page.text or ("..." if not batch else ""), files=_build(batch))
+                await self._show(page, (page.text or "").strip() or ("\u200b" if batch else "..."), files=_build(batch))
                 continue
             except Exception as exc:
                 log.warning(
@@ -911,7 +947,7 @@ class LiveView:
 
             last = self._last()
             try:
-                await self._show(last, last.text or ("..." if not batch else ""), files=_build(batch))
+                await self._show(last, (last.text or "").strip() or ("\u200b" if batch else "..."), files=_build(batch))
             except Exception as exc:
                 log.warning(f"Could not attach snippet files to the last message either: {exc}")
 
@@ -922,8 +958,8 @@ class LiveView:
             batch = overflow[start : start + MAX_ATTACHMENTS_PER_MESSAGE]
             try:
                 page = self._new_page()
-                page.message = await self._send_next("", files=_build(batch))
-                page.displayed = ""
+                page.message = await self._send_next("\u200b", files=_build(batch))
+                page.displayed = "\u200b"
             except Exception as exc:
                 log.warning(
                     f"Could not send overflow attachments {[a.filename for a in batch]}: {exc}"

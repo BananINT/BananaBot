@@ -17,6 +17,7 @@ it fails quietly:
 from __future__ import annotations
 
 import os
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -464,8 +465,8 @@ async def test_render_mermaid_handles_empty_exception_safely(monkeypatch):
     def mock_err(*args, **kwargs):
         raise httpx.ConnectError("")
 
+    monkeypatch.setattr("bananabot.diagrams._render_via_playwright", AsyncMock(return_value=None))
     monkeypatch.setattr(httpx.AsyncClient, "get", mock_err)
-    monkeypatch.setattr(httpx.AsyncClient, "post", mock_err)
     result = await render_mermaid("graph TD\n  A --> B")
     assert result is None
 
@@ -492,7 +493,7 @@ def test_sanitize_mermaid_source():
 
 
 @pytest.mark.asyncio
-async def test_render_mermaid_kroki_fallback(monkeypatch):
+async def test_render_mermaid_local_and_fallback(monkeypatch):
     import httpx
 
     # Create a tiny 1x1 valid PNG in bytes
@@ -501,20 +502,30 @@ async def test_render_mermaid_kroki_fallback(monkeypatch):
         b"\x00\x00\x00\rIDATx\x9cc\xf8\xff\xff?\x00\x05\xfe\x02\xfe\xdc\xccY\xe7\x00\x00\x00\x00IEND\xaeB`\x82"
     )
 
-    async def mock_get(*args, **kwargs):
-        # mermaid.ink fails with 400
-        return httpx.Response(status_code=400)
+    # 1. When local Playwright succeeds
+    async def mock_pw_success(source):
+        return tiny_png
 
-    async def mock_post(*args, **kwargs):
-        # kroki succeeds with valid png
-        return httpx.Response(status_code=200, content=tiny_png)
-
-    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
-    monkeypatch.setattr(httpx.AsyncClient, "post", mock_post)
-
-    result = await render_mermaid("graph TD\n  A --> B")
+    monkeypatch.setattr("bananabot.diagrams._render_via_playwright", mock_pw_success)
+    result = await render_mermaid("graph TD\n  A[🚀 Start] --> B[🎉 Done]")
     assert result is not None
     assert result.startswith(b"\x89PNG")
+
+    # 2. When local Playwright fails, fallback to mermaid.ink
+    async def mock_pw_fail(source):
+        return None
+
+    async def mock_get(self, url, *args, **kwargs):
+        # mermaid.ink succeeds with pako URL
+        assert "pako:" in str(url)
+        return httpx.Response(status_code=200, content=tiny_png)
+
+    monkeypatch.setattr("bananabot.diagrams._render_via_playwright", mock_pw_fail)
+    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+
+    result_fallback = await render_mermaid("graph TD\n  A --> B")
+    assert result_fallback is not None
+    assert result_fallback.startswith(b"\x89PNG")
 
 
 @pytest.mark.asyncio
@@ -524,6 +535,7 @@ async def test_render_latex_handles_empty_exception_safely(monkeypatch):
     def mock_get(*args, **kwargs):
         raise httpx.ConnectError("")
 
+    monkeypatch.setattr("bananabot.latex._render_via_playwright", AsyncMock(return_value=None))
     monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
     result = await render_latex("x^2 + y^2 = z^2")
     assert result is None

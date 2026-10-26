@@ -770,6 +770,7 @@ async def send_private_error(
     raised itself (generation.ChannelTarget — a reminder coming due) has no
     message behind it, and `.reply` on the channel would only fail into the
     same silence this function exists to avoid."""
+    error_text = (error_text or "").strip() or "⚠️ An unexpected error occurred."
     try:
         user = bot.get_user(user_id) or await bot.fetch_user(user_id)
         kwargs: dict[str, Any] = {"content": error_text}

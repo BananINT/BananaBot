@@ -95,6 +95,11 @@ def _hold(image: GeneratedImage) -> None:
     images.append(image)
 
 
+def hold_image(filename: str, data: bytes, prompt: str = "") -> None:
+    """Queue an image to be attached to the outgoing Discord reply."""
+    _hold(GeneratedImage(filename, data, prompt))
+
+
 def _filename(prompt: str) -> str:
     """A readable filename from the prompt, so a channel full of them can be
     told apart without opening each one."""

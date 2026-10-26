@@ -17,6 +17,7 @@ from bananabot.tools.families import (
     set_family_enabled,
 )
 from bananabot.tools.image_tools import attach_image, generate_image
+from bananabot.tools.meme_tools import fetch_meme
 from bananabot.tools.knowledge_tools import (
     edit,
     forget,
@@ -34,6 +35,9 @@ def test_tool_families_structure():
 
     assert "media" in TOOL_FAMILIES
     assert TOOL_FAMILIES["media"] == [attach_image]
+
+    assert "memes" in TOOL_FAMILIES
+    assert TOOL_FAMILIES["memes"] == [fetch_meme]
 
     assert "web_search" in TOOL_FAMILIES
     assert TOOL_FAMILIES["web_search"] == [web_search]

@@ -334,6 +334,7 @@ async def run_managed_request(
             anim_task = None
 
     async def _send_first(content: str, files: list[discord.File] | None = None) -> discord.Message:
+        content = (content or "").strip() or ("\u200b" if files else "...")
         if is_interaction:
             kwargs: dict = {"content": content}
             if files:
@@ -345,6 +346,7 @@ async def run_managed_request(
         return await target.reply(content, files=files or None, suppress_embeds=True)
 
     async def _send_next(content: str, files: list[discord.File] | None = None) -> discord.Message:
+        content = (content or "").strip() or ("\u200b" if files else "...")
         if is_interaction:
             kwargs: dict = {"content": content, "wait": True, "suppress_embeds": True}
             if files:
@@ -851,16 +853,23 @@ async def run_managed_request(
             _stop_animating()
             if live is not None:
                 # Leave whatever streamed successfully on screen as final
-                # content rather than frozen mid-animation.
+                # content with an interruption marker rather than frozen mid-animation.
                 try:
                     async with send_lock:
-                        await live.close()
+                        if live.started:
+                            err_brief = str(err).splitlines()[0] if str(err).splitlines() else "generation error"
+                            await live.mark_cancelled(f"⚠️ *(Response interrupted: {err_brief})*")
+                        else:
+                            await live.close()
                 except Exception:
                     pass
             error_text = lms_error_msg(err)
             try:
                 if is_interaction:
-                    await target.followup.send(error_text, ephemeral=True)
+                    if live is None or not live.started:
+                        await target.edit_original_response(content=error_text)
+                    else:
+                        await target.followup.send(error_text, ephemeral=True)
                 else:
                     await send_private_error(
                         bot, requester_id, error_text,

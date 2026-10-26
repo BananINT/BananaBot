@@ -1,0 +1,216 @@
+"""
+tools/meme_tools.py — Fetch and attach Reddit memes using Meme-Api (meme-api.com).
+
+Integrates https://github.com/D3vd/Meme_Api to allow BananaBot and the AI model
+to retrieve random or topic-specific memes, download their image/GIF bytes, and
+queue them for direct Discord attachment.
+"""
+from __future__ import annotations
+
+import os
+import re
+from typing import Annotated, Any
+
+import httpx
+
+from bananabot.log import get_logger
+from bananabot.tools.image_tools import MAX_UPLOAD_BYTES, hold_image
+
+log = get_logger(__name__)
+
+MEME_API_BASE_URL = os.getenv("MEME_API_BASE_URL", "https://meme-api.com").rstrip("/")
+FETCH_TIMEOUT_SECONDS = 12.0
+USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
+
+# Friendly aliases mapping common keywords/topics to popular subreddits
+TOPIC_ALIASES: dict[str, str] = {
+    "programming": "ProgrammerHumor",
+    "programmer": "ProgrammerHumor",
+    "coding": "ProgrammerHumor",
+    "code": "ProgrammerHumor",
+    "dev": "ProgrammerHumor",
+    "developer": "ProgrammerHumor",
+    "wholesome": "wholesomememes",
+    "history": "historymemes",
+    "historical": "historymemes",
+    "anime": "animemes",
+    "gaming": "gamingmemes",
+    "games": "gamingmemes",
+    "game": "gamingmemes",
+    "science": "sciencememes",
+    "math": "mathmemes",
+    "maths": "mathmemes",
+    "linux": "linuxmemes",
+    "cat": "catmemes",
+    "cats": "catmemes",
+    "dog": "dogmemes",
+    "dogs": "dogmemes",
+    "dank": "dankmemes",
+    "me_irl": "me_irl",
+    "meirl": "me_irl",
+}
+
+
+def sanitize_subreddit(raw: str) -> str:
+    """Normalize and map topic aliases or strip prefixes from subreddit names."""
+    cleaned = raw.strip().lstrip("/")
+    if cleaned.lower().startswith("r/"):
+        cleaned = cleaned[2:]
+    key = cleaned.lower()
+    if key in TOPIC_ALIASES:
+        return TOPIC_ALIASES[key]
+    return re.sub(r"[^a-zA-Z0-9_]", "", cleaned)
+
+
+def is_current_channel_nsfw() -> bool:
+    """Check if the current Discord context channel allows NSFW content."""
+    try:
+        from bananabot.tools.discord_context import current as current_discord_context
+
+        ctx = current_discord_context()
+        channel = ctx.channel
+        if channel is None:
+            return False
+        if hasattr(channel, "is_nsfw") and callable(channel.is_nsfw):
+            return bool(channel.is_nsfw())
+        return bool(getattr(channel, "nsfw", False))
+    except Exception:
+        return False
+
+
+async def fetch_meme_data(
+    client: httpx.AsyncClient, subreddit: str = "", count: int = 1
+) -> list[dict[str, Any]] | None:
+    """Fetch raw meme metadata from Meme-Api endpoint."""
+    sub = sanitize_subreddit(subreddit)
+    if sub and count > 1:
+        url = f"{MEME_API_BASE_URL}/gimme/{sub}/{count}"
+    elif sub:
+        url = f"{MEME_API_BASE_URL}/gimme/{sub}"
+    elif count > 1:
+        url = f"{MEME_API_BASE_URL}/gimme/{count}"
+    else:
+        url = f"{MEME_API_BASE_URL}/gimme"
+
+    resp = await client.get(url)
+    if resp.status_code == 404:
+        return None
+    resp.raise_for_status()
+    payload = resp.json()
+    if "memes" in payload:
+        return payload["memes"]
+    if isinstance(payload, dict) and "url" in payload:
+        return [payload]
+    return None
+
+
+async def download_image_bytes(
+    client: httpx.AsyncClient, url: str
+) -> tuple[bytes, str] | None:
+    """Download image/gif bytes and return (data, extension) or None if invalid/oversized."""
+    try:
+        resp = await client.get(url)
+        if resp.status_code != 200:
+            return None
+        content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+        if not content_type.startswith("image/"):
+            return None
+
+        data = resp.content
+        if len(data) > MAX_UPLOAD_BYTES:
+            log.warning(f"Meme from {url} is {len(data)} bytes, exceeding upload limit.")
+            return None
+
+        ext = content_type.split("/")[-1].lower() or "png"
+        if ext == "jpeg":
+            ext = "jpg"
+        return data, ext
+    except Exception as exc:
+        log.warning(f"Failed to download meme image from {url}: {exc}")
+        return None
+
+
+async def fetch_meme(
+    subreddit: Annotated[
+        str,
+        "Optional subreddit name or topic (e.g. 'wholesomememes', 'ProgrammerHumor', 'me_irl', 'dankmemes', 'historymemes'). "
+        "Leave empty to fetch from popular default meme subreddits.",
+    ] = "",
+) -> str:
+    """
+    Fetch a random meme from Reddit (via Meme-Api) and attach it directly to your Discord reply.
+
+    Downloads the meme image and attaches it to the response. Accompany the meme with your commentary.
+
+    Args:
+        subreddit: Optional subreddit name to fetch from. Leave empty to fetch from default meme subreddits.
+    """
+    clean_sub = sanitize_subreddit(subreddit)
+    channel_nsfw = is_current_channel_nsfw()
+
+    headers = {"User-Agent": USER_AGENT}
+    try:
+        async with httpx.AsyncClient(headers=headers, timeout=FETCH_TIMEOUT_SECONDS, follow_redirects=True) as client:
+            # We request up to 3 candidates in case of NSFW filtering or download failure
+            candidates = await fetch_meme_data(client, clean_sub, count=3)
+            if not candidates:
+                sub_label = f"r/{clean_sub}" if clean_sub else "default subreddits"
+                return f"Error: No memes found for {sub_label}."
+
+            for candidate in candidates:
+                is_nsfw = bool(candidate.get("nsfw", False))
+                if is_nsfw and not channel_nsfw:
+                    log.info(f"Skipping NSFW meme from r/{candidate.get('subreddit')} in SFW channel.")
+                    continue
+
+                media_url = candidate.get("url", "")
+                if not media_url:
+                    continue
+
+                download_res = await download_image_bytes(client, media_url)
+                if download_res is None:
+                    continue
+
+                data, ext = download_res
+                post_id = candidate.get("postLink", "").rsplit("/", 1)[-1] or "img"
+                sub_name = candidate.get("subreddit", "memes")
+                is_spoiler = bool(candidate.get("spoiler", False))
+                spoiler_prefix = "SPOILER_" if is_spoiler else ""
+                filename = f"{spoiler_prefix}meme_{sub_name}_{post_id}.{ext}"
+
+                title = candidate.get("title", "Meme").strip()
+                author = candidate.get("author", "unknown").strip()
+                ups = candidate.get("ups", 0)
+                post_link = candidate.get("postLink", media_url)
+
+                hold_image(filename, data, f"Meme: {title}")
+                log.info(f"Attached meme '{title}' from r/{sub_name} by u/{author} ({len(data) // 1024}KB)")
+
+                return (
+                    f"[Meme attached to reply]\n"
+                    f"Title: {title}\n"
+                    f"Subreddit: r/{sub_name}\n"
+                    f"Author: u/{author}\n"
+                    f"Score: {ups:,} upvotes\n"
+                    f"Post URL: {post_link}"
+                )
+
+            # If all candidates were filtered due to NSFW
+            if all(c.get("nsfw", False) for c in candidates) and not channel_nsfw:
+                return "Notice: The requested subreddit or meme contains NSFW content, which cannot be displayed in a non-NSFW channel."
+
+            return "Error: Could not download a suitable meme image at this time."
+
+    except httpx.HTTPStatusError as err:
+        log.warning(f"Meme-Api returned HTTP error: {err}")
+        return f"Error: Meme API returned status {err.response.status_code}."
+    except Exception as exc:
+        log.warning(f"Meme fetch failed: {exc}")
+        return f"Error fetching meme: {exc}"
+
+
+# Alias for model convenience
+get_meme = fetch_meme

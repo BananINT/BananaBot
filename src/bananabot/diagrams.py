@@ -15,10 +15,12 @@ import base64
 import io
 import os
 import re
+import zlib
 
 import httpx
 from PIL import Image
 
+from bananabot.browser import VENDOR_DIR, launch_browser
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -145,34 +147,84 @@ def _post_process_diagram(data: bytes, source: str) -> bytes:
     return data
 
 
-async def _try_mermaid_ink(client: httpx.AsyncClient, url: str) -> bytes | None:
-    try:
-        response = await client.get(url)
-        if response.status_code == 200:
-            return response.content
-        log.debug(f"mermaid.ink returned status {response.status_code}")
-    except Exception as exc:
-        log.debug(f"mermaid.ink fetch failed: {exc}")
-    return None
+async def _render_via_playwright(source: str) -> bytes | None:
+    """Render diagram locally via Playwright Chromium and vendored mermaid.min.js.
+    100% private, 0 network requests, native 2x scale, full color emojis.
+    """
+    vendor_js = VENDOR_DIR / "mermaid.min.js"
+    if not vendor_js.exists():
+        log.debug(f"Vendored mermaid.min.js not found at {vendor_js}")
+        return None
 
-
-async def _try_kroki(client: httpx.AsyncClient, url: str, source: str) -> bytes | None:
     try:
-        response = await client.post(
-            url,
-            content=source.encode("utf-8"),
-            headers={"Content-Type": "text/plain; charset=utf-8"},
+        from playwright.async_api import async_playwright
+
+        js_code = vendor_js.read_text(encoding="utf-8")
+        html = (
+            '<!DOCTYPE html><html><head><meta charset="utf-8">'
+            '<style>body{margin:0;padding:24px;background-color:#313338;display:inline-block;}</style>'
+            '</head><body><div id="container"></div></body></html>'
         )
-        if response.status_code == 200:
-            return response.content
-        log.debug(f"kroki returned status {response.status_code}")
+
+        async with async_playwright() as p:
+            browser = await launch_browser(p)
+            try:
+                page = await browser.new_page(device_scale_factor=2)
+                await page.set_content(html)
+                await page.add_script_tag(content=js_code)
+                await page.evaluate(
+                    """async (graph) => {
+                        mermaid.initialize({
+                            startOnLoad: false,
+                            theme: "dark",
+                            themeVariables: {
+                                darkMode: true,
+                                background: "#313338",
+                                primaryColor: "#2b2d31",
+                                primaryTextColor: "#dbdee1",
+                                lineColor: "#949ba4"
+                            }
+                        });
+                        const { svg } = await mermaid.render("mermaid-svg", graph);
+                        const container = document.getElementById("container");
+                        container.innerHTML = svg;
+                        return true;
+                    }""",
+                    source,
+                )
+                elem = await page.query_selector("#container")
+                if elem is None:
+                    return None
+                png_bytes = await elem.screenshot(type="png")
+                return png_bytes
+            finally:
+                await browser.close()
     except Exception as exc:
-        log.debug(f"kroki fetch failed: {exc}")
+        log.debug(f"Local Playwright Mermaid rendering failed: {exc}")
+        return None
+
+
+async def _render_via_mermaid_ink(source: str) -> bytes | None:
+    """Fallback remote rendering via mermaid.ink using zlib pako compression."""
+    mermaid_server = os.getenv("MERMAID_INK_SERVER", "https://mermaid.ink").rstrip("/")
+    try:
+        compressed = zlib.compress(source.encode("utf-8"), level=9)
+        encoded = base64.urlsafe_b64encode(compressed).decode("ascii")
+        url = f"{mermaid_server}/img/pako:{encoded}?type=png&bgColor=313338"
+        async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
+            resp = await client.get(url)
+            if resp.status_code == 200 and resp.content.startswith(b"\x89PNG"):
+                return resp.content
+            log.debug(f"mermaid.ink returned status {resp.status_code}")
+    except Exception as exc:
+        log.debug(f"mermaid.ink fallback failed: {exc}")
     return None
 
 
 async def render_mermaid(source: str) -> bytes | None:
-    """A mermaid diagram as image bytes, or None if it wouldn't render."""
+    """A mermaid diagram as image bytes, or None if it wouldn't render.
+    Prioritizes 100% private local Playwright rendering, falling back to mermaid.ink.
+    """
     source = source.strip()
     if not source:
         return None
@@ -182,28 +234,13 @@ async def render_mermaid(source: str) -> bytes | None:
     if not source.lstrip().startswith("%%{init"):
         source = _DARK_DIRECTIVE + source
 
-    mermaid_server = os.getenv("MERMAID_INK_SERVER", "https://mermaid.ink")
-    kroki_server = os.getenv("KROKI_SERVER", "https://kroki.io")
+    # 1. Primary: Local Playwright Chromium (100% private, native full emojis, 0 network requests)
+    data = await _render_via_playwright(source)
 
-    encoded = base64.urlsafe_b64encode(source.encode("utf-8")).decode("ascii")
-    mermaid_url = f"{mermaid_server}/img/{encoded}?type=png&bgColor=313338"
-    kroki_url = f"{kroki_server.rstrip('/')}/mermaid/png"
-
-    data = None
-    try:
-        async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
-            if len(source) > 1200:
-                data = await _try_kroki(client, kroki_url, source)
-                if not data:
-                    data = await _try_mermaid_ink(client, mermaid_url)
-            else:
-                data = await _try_mermaid_ink(client, mermaid_url)
-                if not data:
-                    data = await _try_kroki(client, kroki_url, source)
-    except Exception as exc:
-        first_line = str(exc).splitlines()[0] if str(exc).splitlines() else (type(exc).__name__ or "unknown error")
-        log.info(f"Mermaid wouldn't render a diagram: {first_line}")
-        return None
+    # 2. Fallback: mermaid.ink with pako zlib compression (strictly if local fails)
+    if not data:
+        log.info("Local Playwright Mermaid render unavailable; trying mermaid.ink fallback.")
+        data = await _render_via_mermaid_ink(source)
 
     if not data:
         log.info("Mermaid rendering returned no data from all providers.")

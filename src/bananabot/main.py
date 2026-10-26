@@ -33,6 +33,7 @@ COGS = [
     "bananabot.cogs.banter",
     "bananabot.cogs.admin",
     "bananabot.cogs.workspace",
+    "bananabot.cogs.meme",
 ]
 
 
