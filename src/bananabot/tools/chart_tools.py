@@ -21,8 +21,10 @@ log = get_logger(__name__)
 
 VENDOR_DIR = Path(__file__).parent.parent / "vendor"
 CHART_JS_PATH = VENDOR_DIR / "chart.min.js"
+PLOTLY_JS_PATH = VENDOR_DIR / "plotly-gl3d.min.js"
 
 DISCORD_DARK_BG = "#313338"
+DISCORD_PANEL_BG = "#2b2d31"
 DISCORD_PALETTE = [
     "#5865F2",  # Blurple
     "#57F287",  # Green
@@ -33,6 +35,162 @@ DISCORD_PALETTE = [
     "#9B59B6",  # Purple
     "#E67E22",  # Orange
 ]
+
+SURFACE_PRESETS: dict[str, str] = {
+    "sombrero": "sin(sqrt(x**2 + y**2) + 1e-6) / (sqrt(x**2 + y**2) + 1e-6)",
+    "sinc": "sin(sqrt(x**2 + y**2) + 1e-6) / (sqrt(x**2 + y**2) + 1e-6)",
+    "saddle": "x**2 - y**2",
+    "paraboloid": "x**2 + y**2",
+    "ripple": "cos(x) * sin(y)",
+    "peaks": "3*(1-x)**2 * exp(-(x**2) - (y+1)**2) - 10*(x/5 - x**3 - y**5)*exp(-x**2 - y**2) - (1/3)*exp(-(x+1)**2 - y**2)",
+    "gaussian": "exp(-(x**2 + y**2) / 4)",
+    "wave": "sin(x) * cos(y)",
+}
+
+
+def _eval_surface_formula(
+    expr: str,
+    x_range: tuple[float, float] = (-5.0, 5.0),
+    y_range: tuple[float, float] = (-5.0, 5.0),
+    resolution: int = 35,
+) -> tuple[list[float], list[float], list[list[float]]]:
+    """Safely evaluate a mathematical surface expression z = f(x, y)."""
+    import numpy as np
+
+    clean_expr = expr.strip()
+    if clean_expr.lower().startswith("z="):
+        clean_expr = clean_expr[2:].strip()
+    clean_expr = clean_expr.replace("^", "**")
+
+    low = clean_expr.lower().strip()
+    if low in SURFACE_PRESETS:
+        clean_expr = SURFACE_PRESETS[low]
+
+    x = np.linspace(x_range[0], x_range[1], resolution)
+    y = np.linspace(y_range[0], y_range[1], resolution)
+    X, Y = np.meshgrid(x, y)
+    r = np.sqrt(X**2 + Y**2)
+
+    safe_dict = {
+        "x": X,
+        "y": Y,
+        "X": X,
+        "Y": Y,
+        "r": r,
+        "R": r,
+        "sin": np.sin,
+        "cos": np.cos,
+        "tan": np.tan,
+        "sqrt": np.sqrt,
+        "exp": np.exp,
+        "log": np.log,
+        "abs": np.abs,
+        "pi": np.pi,
+        "e": np.e,
+        "sinh": np.sinh,
+        "cosh": np.cosh,
+        "tanh": np.tanh,
+        "sinc": np.sinc,
+    }
+
+    try:
+        Z = eval(clean_expr, {"__builtins__": {}}, safe_dict)
+        if isinstance(Z, (int, float)):
+            Z = np.full_like(X, float(Z))
+        Z = np.nan_to_num(Z, nan=0.0, posinf=0.0, neginf=0.0)
+        return x.round(2).tolist(), y.round(2).tolist(), Z.round(4).tolist()
+    except Exception as exc:
+        log.warning(f"Failed to evaluate surface formula '{expr}': {exc}; falling back to sombrero.")
+        return _eval_surface_formula("sombrero", x_range, y_range, resolution)
+
+
+def _build_surface_config(
+    title: str,
+    labels: list[str] | None = None,
+    data: list[float] | None = None,
+    series_label: str = "Value",
+    datasets_json: str = "",
+) -> tuple[list[float], list[float], list[list[float]], str, str, str, str]:
+    """Parse 3D surface parameters into coordinate grids and styling."""
+    x: list[float] = []
+    y: list[float] = []
+    z: list[list[float]] = []
+    x_title = "X Axis"
+    y_title = "Y Axis"
+    z_title = series_label or "Z Axis"
+    colorscale = "Viridis"
+
+    parsed_json: Any = None
+    if datasets_json and datasets_json.strip():
+        raw = datasets_json.strip()
+        try:
+            parsed_json = json.loads(raw)
+        except Exception:
+            parsed_json = raw
+
+    if isinstance(parsed_json, dict):
+        if "z" in parsed_json and isinstance(parsed_json["z"], list):
+            z = parsed_json["z"]
+            if "x" in parsed_json and isinstance(parsed_json["x"], list):
+                x = parsed_json["x"]
+            if "y" in parsed_json and isinstance(parsed_json["y"], list):
+                y = parsed_json["y"]
+            colorscale = parsed_json.get("colorscale", colorscale)
+            x_title = parsed_json.get("x_title", x_title)
+            y_title = parsed_json.get("y_title", y_title)
+            z_title = parsed_json.get("z_title", z_title)
+        elif "equation" in parsed_json or "formula" in parsed_json:
+            eq = str(parsed_json.get("equation") or parsed_json.get("formula"))
+            colorscale = parsed_json.get("colorscale", colorscale)
+            x, y, z = _eval_surface_formula(eq)
+    elif isinstance(parsed_json, list) and len(parsed_json) > 0 and isinstance(parsed_json[0], list):
+        z = parsed_json
+    elif isinstance(parsed_json, str) and parsed_json:
+        x, y, z = _eval_surface_formula(parsed_json)
+        z_title = parsed_json
+
+    if not z and series_label:
+        low_label = series_label.lower().strip()
+        if low_label in SURFACE_PRESETS or any(
+            k in low_label for k in ["sin", "cos", "x^", "x**", "sqrt", "exp", "peaks", "saddle"]
+        ):
+            x, y, z = _eval_surface_formula(series_label)
+            z_title = series_label
+
+    if not z and data:
+        n = len(data)
+        import math
+
+        side = int(math.isqrt(n))
+        if side * side == n and side >= 2:
+            z = [data[i * side : (i + 1) * side] for i in range(side)]
+        elif labels and len(labels) > 0 and n % len(labels) == 0:
+            cols = len(labels)
+            rows = n // cols
+            z = [data[r * cols : (r + 1) * cols] for r in range(rows)]
+        else:
+            z = [data]
+
+    if not z:
+        x, y, z = _eval_surface_formula("sombrero")
+        z_title = "f(x, y)"
+
+    rows = len(z)
+    cols = len(z[0]) if rows > 0 and isinstance(z[0], list) else 1
+
+    if not x:
+        if labels and len(labels) == cols:
+            try:
+                x = [float(lbl) for lbl in labels]
+            except ValueError:
+                x = list(range(cols))
+        else:
+            x = [round(v, 2) for v in [i - (cols - 1) / 2 for i in range(cols)]]
+
+    if not y:
+        y = [round(v, 2) for v in [i - (rows - 1) / 2 for i in range(rows)]]
+
+    return x, y, z, x_title, y_title, z_title, colorscale
 
 
 def _build_chart_config(
@@ -218,29 +376,210 @@ async def _render_via_quickchart(chart_config: dict[str, Any]) -> bytes:
         return resp.content
 
 
-async def render_chart(
-    chart_type: Literal["bar", "line", "pie", "doughnut", "radar"],
+async def _render_surface_via_playwright(
     title: str,
-    labels: list[str],
+    x: list[float],
+    y: list[float],
+    z: list[list[float]],
+    x_title: str = "X Axis",
+    y_title: str = "Y Axis",
+    z_title: str = "Z Axis",
+    colorscale: str = "Viridis",
+) -> bytes:
+    """Render 3D surface plot using Playwright + vendored plotly-gl3d with Discord dark styling."""
+    from playwright.async_api import async_playwright
+
+    w, h = 900, 600
+
+    html = f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
+    background: {DISCORD_DARK_BG};
+    width: {w}px;
+    height: {h}px;
+    display: flex;
+    justify-content: center;
+    align-items: center;
+    overflow: hidden;
+    font-family: Arial, sans-serif;
+  }}
+  #chart {{
+    width: {w}px;
+    height: {h}px;
+  }}
+</style>
+</head>
+<body>
+<div id="chart"></div>
+</body>
+</html>"""
+
+    async with async_playwright() as p:
+        browser = await launch_browser(p)
+        try:
+            page = await browser.new_page(
+                viewport={"width": w, "height": h},
+                device_scale_factor=2,
+            )
+            await page.set_content(html)
+            if PLOTLY_JS_PATH.exists():
+                await page.add_script_tag(path=str(PLOTLY_JS_PATH.resolve()))
+            else:
+                await page.add_script_tag(url="https://cdn.plot.ly/plotly-gl3d-2.35.2.min.js")
+
+            plot_script = f"""async () => {{
+                var data = [{{
+                    type: 'surface',
+                    x: {json.dumps(x)},
+                    y: {json.dumps(y)},
+                    z: {json.dumps(z)},
+                    colorscale: {json.dumps(colorscale)},
+                    contours: {{
+                        z: {{
+                            show: true,
+                            usecolormap: true,
+                            highlightcolor: '#ffffff',
+                            project: {{ z: true }}
+                        }}
+                    }},
+                    lighting: {{
+                        ambient: 0.85,
+                        diffuse: 0.8,
+                        fresnel: 0.25,
+                        roughness: 0.45,
+                        specular: 0.35
+                    }},
+                    colorbar: {{
+                        tickfont: {{ color: '#DBDEE1', family: 'Arial, sans-serif', size: 12 }},
+                        title: {{ text: {json.dumps(z_title)}, font: {{ color: '#F2F3F5', size: 13, family: 'Arial, sans-serif' }} }},
+                        len: 0.8,
+                        thickness: 18,
+                        bgcolor: '{DISCORD_PANEL_BG}',
+                        bordercolor: 'rgba(255, 255, 255, 0.1)'
+                    }}
+                }}];
+
+                var layout = {{
+                    title: {{
+                        text: {json.dumps(title)},
+                        font: {{ color: '#F2F3F5', size: 22, family: 'Arial, sans-serif' }},
+                        pad: {{ t: 12, b: 12 }}
+                    }},
+                    paper_bgcolor: '{DISCORD_DARK_BG}',
+                    plot_bgcolor: '{DISCORD_DARK_BG}',
+                    margin: {{ l: 20, r: 20, b: 20, t: 60 }},
+                    scene: {{
+                        xaxis: {{
+                            title: {{ text: {json.dumps(x_title)}, font: {{ color: '#DBDEE1', size: 13, family: 'Arial, sans-serif' }} }},
+                            tickfont: {{ color: '#949BA4', size: 11, family: 'Arial, sans-serif' }},
+                            backgroundcolor: '{DISCORD_PANEL_BG}',
+                            gridcolor: 'rgba(255, 255, 255, 0.12)',
+                            zerolinecolor: 'rgba(255, 255, 255, 0.25)',
+                            showbackground: true
+                        }},
+                        yaxis: {{
+                            title: {{ text: {json.dumps(y_title)}, font: {{ color: '#DBDEE1', size: 13, family: 'Arial, sans-serif' }} }},
+                            tickfont: {{ color: '#949BA4', size: 11, family: 'Arial, sans-serif' }},
+                            backgroundcolor: '{DISCORD_PANEL_BG}',
+                            gridcolor: 'rgba(255, 255, 255, 0.12)',
+                            zerolinecolor: 'rgba(255, 255, 255, 0.25)',
+                            showbackground: true
+                        }},
+                        zaxis: {{
+                            title: {{ text: {json.dumps(z_title)}, font: {{ color: '#DBDEE1', size: 13, family: 'Arial, sans-serif' }} }},
+                            tickfont: {{ color: '#949BA4', size: 11, family: 'Arial, sans-serif' }},
+                            backgroundcolor: '{DISCORD_PANEL_BG}',
+                            gridcolor: 'rgba(255, 255, 255, 0.12)',
+                            zerolinecolor: 'rgba(255, 255, 255, 0.25)',
+                            showbackground: true
+                        }},
+                        camera: {{
+                            eye: {{ x: 1.5, y: -1.5, z: 1.2 }}
+                        }}
+                    }}
+                }};
+
+                await Plotly.newPlot('chart', data, layout, {{ staticPlot: true, responsive: false }});
+                return true;
+            }}"""
+            await page.evaluate(plot_script)
+            await page.wait_for_timeout(300)
+            png_bytes = await page.screenshot(type="png")
+            return png_bytes
+        finally:
+            await browser.close()
+
+
+async def render_chart(
+    chart_type: Literal["bar", "line", "pie", "doughnut", "radar", "surface"],
+    title: str,
+    labels: list[str] | None = None,
     data: list[float] | None = None,
     series_label: str = "Value",
     datasets_json: str = "",
 ) -> str:
     """
-    Plot and attach a high-DPI dark-mode chart to your Discord reply.
+    Plot and attach a high-DPI dark-mode chart (2D or 3D surface) to your Discord reply.
+
+    Supported chart types:
+    - 'bar': Categorical comparisons with rounded bar corners.
+    - 'line': Multi-point trend lines with smooth curves and area fill.
+    - 'pie' / 'doughnut': Proportional circular distribution charts.
+    - 'radar': Multi-axis spider chart comparing multivariate data.
+    - 'surface': 3D surface plot with Discord dark-theme styling, realistic lighting, and contours.
+
+    3D Surface inputs:
+    - Mathematical equation in 'datasets_json' or 'series_label' (e.g. 'sin(sqrt(x^2 + y^2))', 'x^2 - y^2', 'peaks', 'sombrero', 'saddle').
+    - 2D grid matrix of Z numbers in 'datasets_json' (e.g. '[[1, 2], [3, 4]]').
+    - Optional JSON object: '{"z": [[...]], "x": [...], "y": [...], "colorscale": "Viridis"}'.
 
     Args:
-        chart_type: The type of chart: 'bar', 'line', 'pie', 'doughnut', or 'radar'.
+        chart_type: The type of chart: 'bar', 'line', 'pie', 'doughnut', 'radar', or 'surface'.
         title: Title shown at the top of the chart.
-        labels: Category labels for the X-axis or slices (e.g. ['Q1', 'Q2', 'Q3', 'Q4'] or ['Rust', 'Python', 'Go']).
-        data: Numeric data points for a single series (e.g. [12.5, 45.0, 78.2]).
-        series_label: Name for the data series (e.g. 'Revenue ($k)' or 'Popularity (%)').
-        datasets_json: Optional JSON string for multiple series, e.g. '[{"label": "2024", "data": [1, 2]}, {"label": "2025", "data": [3, 4]}]'.
+        labels: Category labels for the X-axis (required for 2D charts, optional for surface).
+        data: Numeric data points for a single series.
+        series_label: Name for the data series or formula name.
+        datasets_json: Optional JSON string for multiple series, 2D surface matrix, or formula.
     """
     cleaned_type = chart_type.strip().lower()
-    if cleaned_type not in ("bar", "line", "pie", "doughnut", "radar"):
-        return f"Error: Unsupported chart type '{chart_type}'. Choose from 'bar', 'line', 'pie', 'doughnut', 'radar'."
+    if cleaned_type not in ("bar", "line", "pie", "doughnut", "radar", "surface", "surface3d", "3d_surface"):
+        return f"Error: Unsupported chart type '{chart_type}'. Choose from 'bar', 'line', 'pie', 'doughnut', 'radar', 'surface'."
 
+    # 3D Surface branch
+    if cleaned_type in ("surface", "surface3d", "3d_surface"):
+        cleaned_type = "surface"
+        x, y, z, x_title, y_title, z_title, colorscale = _build_surface_config(
+            title=title,
+            labels=labels,
+            data=data,
+            series_label=series_label,
+            datasets_json=datasets_json,
+        )
+        try:
+            png_bytes = await _render_surface_via_playwright(
+                title=title,
+                x=x,
+                y=y,
+                z=z,
+                x_title=x_title,
+                y_title=y_title,
+                z_title=z_title,
+                colorscale=colorscale,
+            )
+            slug = re.sub(r"[^a-z0-9]+", "_", title.lower()).strip("_")[:30] or "surface"
+            filename = f"{slug}_surface.png"
+            hold_image(filename, png_bytes, f"3D Surface: {title}")
+            log.info(f"Rendered 3D surface chart '{title}' ({len(png_bytes) // 1024}KB)")
+            return f"[Chart '{title}' (surface) rendered and attached to reply]"
+        except Exception as exc:
+            log.error(f"Failed to render 3D surface chart '{title}': {exc}", exc_info=True)
+            return f"Error creating 3D surface chart: {exc}"
+
+    # 2D Charts branch
     if not labels:
         return "Error: At least one label is required in 'labels'."
 

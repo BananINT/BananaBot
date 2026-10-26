@@ -112,3 +112,53 @@ async def test_render_chart_quickchart_fallback_when_playwright_fails():
         pending = take_pending()
         assert len(pending) == 1
         assert pending[0].data == fake_png
+
+
+@pytest.mark.asyncio
+async def test_render_chart_surface_formula():
+    res = await render_chart(
+        chart_type="surface",
+        title="Sombrero Wave",
+        datasets_json="sin(sqrt(x^2 + y^2))",
+    )
+    assert "[Chart 'Sombrero Wave' (surface) rendered and attached to reply]" in res
+    pending = take_pending()
+    assert len(pending) == 1
+    assert pending[0].filename == "sombrero_wave_surface.png"
+    assert pending[0].data.startswith(b"\x89PNG")
+    assert len(pending[0].data) > 10000
+
+
+@pytest.mark.asyncio
+async def test_render_chart_surface_2d_matrix():
+    import json
+
+    grid = [
+        [1.0, 2.0, 3.0],
+        [2.0, 4.0, 6.0],
+        [3.0, 6.0, 9.0],
+    ]
+    res = await render_chart(
+        chart_type="surface",
+        title="Custom Matrix Surface",
+        datasets_json=json.dumps(grid),
+    )
+    assert "[Chart 'Custom Matrix Surface' (surface) rendered and attached to reply]" in res
+    pending = take_pending()
+    assert len(pending) == 1
+    assert pending[0].filename == "custom_matrix_surface_surface.png"
+    assert pending[0].data.startswith(b"\x89PNG")
+
+
+@pytest.mark.asyncio
+async def test_render_chart_surface_preset():
+    res = await render_chart(
+        chart_type="surface",
+        title="Peaks Surface",
+        series_label="peaks",
+    )
+    assert "surface" in res
+    pending = take_pending()
+    assert len(pending) == 1
+    assert pending[0].data.startswith(b"\x89PNG")
+

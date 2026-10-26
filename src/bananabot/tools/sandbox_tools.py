@@ -63,6 +63,13 @@ async def sandbox_run_bash(
     Any newly created or updated image/plot files (e.g. matplotlib or seaborn plots saved to .png, .jpg, .svg)
     are automatically extracted and attached directly to your Discord reply.
 
+    Plot Styling (Discord Dark Theme):
+    - Match Discord dark mode: figure background '#313338', axes background '#2b2d31', text/labels '#DBDEE1', ticks '#949BA4'.
+    - For 3D plots (`projection='3d'`), style axes panes to eliminate white glare:
+      `fig.patch.set_facecolor('#313338'); ax.set_facecolor('#313338')`
+      `for p in (ax.xaxis.pane, ax.yaxis.pane, ax.zaxis.pane): p.set_facecolor('#2b2d31'); p.set_edgecolor('#4e5058')`
+      `ax.tick_params(colors='#DBDEE1')`
+
     Args:
         command: The shell command to run (e.g. 'python3 main.py', 'pip install requests', 'git status').
         workspace: Workspace folder name (e.g. 'default', 'my-project', 'scraper'). Defaults to 'default'.
