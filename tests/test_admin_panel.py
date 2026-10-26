@@ -296,3 +296,31 @@ def test_target_engine_select_embedding_options() -> None:
     assert "llamacpp" in values
     assert "openai" in values
 
+
+def test_default_context_messages_setting_validation() -> None:
+    """Test validation and persistence of default_context_messages in runtime_settings."""
+    from bananabot import runtime_settings
+    orig = runtime_settings.current("default_context_messages")
+    try:
+        with patch("bananabot.runtime_settings.save_dict"):
+            # Valid values: 0 to 50
+            assert runtime_settings.set_setting("default_context_messages", "0") == ""
+            assert config.default_context_messages == 0
+
+            assert runtime_settings.set_setting("default_context_messages", "25") == ""
+            assert config.default_context_messages == 25
+
+            # Out of bounds
+            err_low = runtime_settings.set_setting("default_context_messages", "-1")
+            assert "must be between 0 and 50" in err_low
+
+            err_high = runtime_settings.set_setting("default_context_messages", "51")
+            assert "must be between 0 and 50" in err_high
+
+            # Unset reverts to default (12)
+            assert runtime_settings.set_setting("default_context_messages", "unset") == ""
+            assert config.default_context_messages == 12
+    finally:
+        config.default_context_messages = orig
+
+

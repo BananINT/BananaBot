@@ -12,6 +12,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot.attachments import attachment_blobs
+from bananabot.config import config
 from bananabot.context import (
     DEFAULT_AMBIENT_MESSAGES,
     MAX_AMBIENT_MESSAGES,
@@ -151,7 +152,7 @@ class AskCog(commands.Cog):
         prompt="Your question or message",
         persona="Persona to answer as (default: channel or global default)",
         file="Optional file attachment (image, PDF, text, etc.)",
-        context=f"How many previous messages to include as context — 0 for none (default: {DEFAULT_AMBIENT_MESSAGES})",
+        context="How many previous messages to include as context — 0 for none (default from config)",
         private=SHARED_DESCRIBES["private"],
         thinking="Allow the model to reason before answering? (default: model's own setting)",
         show_thinking="Show reasoning trace in a thread? (default: from admin panel)",
@@ -204,7 +205,7 @@ class AskCog(commands.Cog):
 
         try:
             # Unset means the usual depth; an explicit 0 turns history off.
-            take = DEFAULT_AMBIENT_MESSAGES if context is None else context
+            take = config.default_context_messages if context is None else context
 
             # Neutralised here rather than in build_conversation: this text
             # never was a Discord message, so it never passes through

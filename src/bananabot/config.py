@@ -254,6 +254,11 @@ class Config:
     # anything can read this config (which logs while loading), so log.py
     # reads that one variable straight from the environment.
 
+    # ── Context window ───────────────────────────────────────────────────
+    # Default number of chat messages imported into context. Strictly > 0 keeps
+    # the rolling window active; 0 disables history import and rolling window.
+    default_context_messages: int
+
     # ── Scroll-back attachments ───────────────────────────────────────────
     # How many of the newest history messages get their attachments read in
     # full, like the message being answered does. Zero — the default — is
@@ -351,6 +356,7 @@ def load_config() -> Config:
         max_attachment_bytes=_get_int("MAX_ATTACHMENT_BYTES", 8 * 1024 * 1024),
         rate_limit_requests=_get_int("RATE_LIMIT_REQUESTS", 5),
         rate_limit_window_seconds=_get_int("RATE_LIMIT_WINDOW_SECONDS", 60),
+        default_context_messages=_get_int("DEFAULT_CONTEXT_MESSAGES", 12),
         scrollback_blob_messages=_get_int("SCROLLBACK_BLOB_MESSAGES", 0),
         squeeze_code_chars=_get_int("SQUEEZE_CODE_CHARS", 1500),
         music_manifest_url=_get("MUSIC_MANIFEST_URL", "http://localhost/audio/manifest.json"),

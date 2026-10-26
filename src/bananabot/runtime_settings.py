@@ -47,6 +47,10 @@ class Setting:
 
 
 SETTINGS: dict[str, Setting] = {
+    "default_context_messages": Setting(
+        "default_context_messages", "Default context messages", int, 0, 50,
+        "DEFAULT_CONTEXT_MESSAGES",
+    ),
     "context_length": Setting(
         "context_length", "Context length (tokens)", int, 512, 1_000_000, "CONTEXT_LENGTH"
     ),
@@ -101,6 +105,20 @@ def _apply_persisted() -> None:
             log.warning(f"Ignoring bad persisted value for '{name}': {value!r}")
 
 
+_DEFAULTS_BY_ATTR: dict[str, Union[int, float]] = {
+    "default_context_messages": 12,
+    "stream_idle_timeout_seconds": 180,
+    "tool_timeout_seconds": 30,
+    "rate_limit_requests": 5,
+    "rate_limit_window_seconds": 60,
+    "scrollback_blob_messages": 0,
+    "squeeze_code_chars": 1500,
+    "banter_chance": 0.015,
+    "banter_min_messages": 8,
+    "banter_cooldown_seconds": 1800,
+}
+
+
 def current(name: str) -> Union[int, float, None]:
     return getattr(config, SETTINGS[name].attr)
 
@@ -121,10 +139,11 @@ def clear_setting(name: str) -> None:
         setattr(config, setting.attr, val)
     else:
         from bananabot.config import _get_float, _get_int
+        default_val = _DEFAULTS_BY_ATTR.get(setting.attr, setting.minimum)
         if setting.kind is int:
-            val = _get_int(setting.env_var, int(setting.minimum))
+            val = _get_int(setting.env_var, int(default_val))
         else:
-            val = _get_float(setting.env_var, float(setting.minimum))
+            val = _get_float(setting.env_var, float(default_val))
         setattr(config, setting.attr, val)
     log.info(f"Runtime setting '{name}' cleared (reverted to {getattr(config, setting.attr)}).")
 

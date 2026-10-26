@@ -231,6 +231,9 @@ data/reminders/
 # Local Playwright browser binaries
 data/playwright/
 
+# Local Piper TTS voices
+data/piper/
+
 # Local SearXNG data
 data/searxng/*
 !data/searxng/settings.yml

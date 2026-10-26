@@ -60,6 +60,9 @@ async def sandbox_run_bash(
     Data in the workspace persists across restarts. Private LAN access is blocked.
     Outbound connections to uncommon hosts require real-time Discord authorization.
 
+    Any newly created or updated image/plot files (e.g. matplotlib or seaborn plots saved to .png, .jpg, .svg)
+    are automatically extracted and attached directly to your Discord reply.
+
     Args:
         command: The shell command to run (e.g. 'python3 main.py', 'pip install requests', 'git status').
         workspace: Workspace folder name (e.g. 'default', 'my-project', 'scraper'). Defaults to 'default'.
@@ -67,6 +70,19 @@ async def sandbox_run_bash(
     """
     from bananabot.authorization import AuthorizableAction, authorization_manager
     from bananabot.tools.discord_context import current as current_discord_context
+
+    IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".svg", ".webp"}
+    pre_files: dict[str, int] = {}
+    try:
+        pre_res = await sandbox_client.list_files(path=".", workspace=workspace, recursive=False)
+        if isinstance(pre_res, dict) and "entries" in pre_res:
+            for entry in pre_res["entries"]:
+                if entry.get("type") != "directory":
+                    file_path = entry.get("path") or entry.get("name")
+                    if file_path:
+                        pre_files[file_path] = entry.get("size", 0)
+    except Exception as exc:
+        log.debug(f"Pre-exec sandbox file snapshot failed: {exc}")
 
     async def _on_auth_request(auth_id: str, host: str) -> bool:
         ctx = current_discord_context()
@@ -99,11 +115,41 @@ async def sandbox_run_bash(
     duration = res.get("duration", 0.0)
     timed_out = res.get("timed_out", False)
 
+    auto_attached: list[str] = []
+    try:
+        post_res = await sandbox_client.list_files(path=".", workspace=workspace, recursive=False)
+        if isinstance(post_res, dict) and "entries" in post_res:
+            for entry in post_res["entries"]:
+                if entry.get("type") != "directory":
+                    file_path = entry.get("path") or entry.get("name")
+                    if not file_path:
+                        continue
+                    ext = Path(file_path).suffix.lower()
+                    if ext in IMAGE_EXTS:
+                        sz = entry.get("size", 0)
+                        if file_path not in pre_files or pre_files[file_path] != sz:
+                            dl_bytes = await sandbox_client.download_file(path=file_path, workspace=workspace)
+                            if dl_bytes:
+                                filename = Path(file_path).name
+                                _hold_file(
+                                    AttachedSandboxFile(
+                                        filename=filename,
+                                        data=dl_bytes,
+                                        workspace=workspace,
+                                        path=file_path,
+                                    )
+                                )
+                                auto_attached.append(filename)
+    except Exception as exc:
+        log.debug(f"Sandbox plot auto-attachment check failed: {exc}")
+
     status_line = f"[Workspace: '{workspace}' | Exit Code: {exit_code} | Duration: {duration:.2f}s]"
     if timed_out:
         status_line += " [TIMED OUT]"
 
     output_parts = [status_line]
+    if auto_attached:
+        output_parts.append(f"[Auto-attached plot(s): {', '.join(f'`{f}`' for f in auto_attached)}]")
     if stdout:
         output_parts.append(f"STDOUT:\n{stdout}")
     if stderr:

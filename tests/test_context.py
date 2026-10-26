@@ -968,4 +968,43 @@ def test_fit_messages_to_context_when_unbounded():
     assert fitted == msgs
 
 
+async def test_build_conversation_ambient_zero_disables_rolling_window():
+    """When ambient is 0, channel history is not fetched, rolling window is disabled, and only current turn is returned."""
+    channel = FakeChannel([
+        FakeMessage(1, user("Alice", 1), "hello", order=1),
+        FakeMessage(2, bot(), "hi Alice", order=2),
+    ])
+
+    # Explicit ambient=0
+    rendered = await window_for(channel, text="new question", ambient=0)
+    assert "<HISTORY>" not in rendered
+    assert "hello" not in rendered
+    assert "<M 1 Alice>new question</M>" in rendered
+
+
+async def test_build_conversation_default_context_messages_setting():
+    """build_conversation without ambient inherits config.default_context_messages."""
+    from bananabot.config import config
+    orig = config.default_context_messages
+    try:
+        channel = FakeChannel([
+            FakeMessage(1, user("Alice", 1), "earlier message", order=1),
+        ])
+
+        # When set to 0, history is empty
+        config.default_context_messages = 0
+        rendered_zero = await window_for(channel, text="prompt")
+        assert "<HISTORY>" not in rendered_zero
+        assert "earlier message" not in rendered_zero
+
+        # When set to 5, history is imported
+        config.default_context_messages = 5
+        rendered_five = await window_for(channel, text="prompt")
+        assert "<HISTORY>" in rendered_five
+        assert "earlier message" in rendered_five
+    finally:
+        config.default_context_messages = orig
+
+
+
 

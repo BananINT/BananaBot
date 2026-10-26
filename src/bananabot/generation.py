@@ -206,6 +206,10 @@ async def run_managed_request(
         start_collecting as start_collecting_sandbox_files,
         take_pending as take_pending_sandbox_files,
     )
+    from bananabot.tools.speech_tools import (
+        start_collecting as start_collecting_speech,
+        take_pending as take_pending_speech,
+    )
     from bananabot.tools.reminder_tools import origin as reminder_origin
     from bananabot.tools import discord_context
 
@@ -265,6 +269,7 @@ async def run_managed_request(
     start_collecting_reloads()
     start_collecting_media()
     start_collecting_sandbox_files()
+    start_collecting_speech()
 
     # Checked here, before any of the streaming machinery is set up, so that
     # "nothing is loaded" is one ephemeral line rather than a failed
@@ -651,6 +656,16 @@ async def run_managed_request(
                 else:
                     log.warning(
                         f"Sent the track '{track.title[:40]}' but this request "
+                        "renders without a LiveView; it can't be attached."
+                    )
+
+            # Anything speak produced during the tool rounds, attached as audio.
+            for speech in take_pending_speech():
+                if live:
+                    live.attach(speech.filename, speech.data)
+                else:
+                    log.warning(
+                        f"Spoke aloud for '{speech.text[:40]}' but this request "
                         "renders without a LiveView; it can't be attached."
                     )
 

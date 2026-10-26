@@ -102,6 +102,9 @@ class BanterCog(commands.Cog):
         task.add_done_callback(self._popins.discard)
 
     async def _popin(self, message: discord.Message) -> None:
+        if config.default_context_messages <= 0:
+            return
+
         if not await resolve_model(self.bot.client):
             # No admin-visible failure here, unlike reminders: nobody is
             # owed this message, so a quiet skip is the whole of the

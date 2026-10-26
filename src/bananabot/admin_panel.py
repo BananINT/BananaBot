@@ -244,20 +244,26 @@ def _build_container(
         container.add_item(
             discord.ui.ActionRow(
                 _SettingsButton(
+                    "Context & limits",
+                    [
+                        "default_context_messages",
+                        "context_length",
+                        "scrollback_blob_messages",
+                    ],
+                ),
+                _SettingsButton(
                     "Timeouts & limits",
                     [
                         "stream_idle_timeout_seconds",
                         "tool_timeout_seconds",
                         "rate_limit_requests",
                         "rate_limit_window_seconds",
-                        "context_length",
                     ],
                 ),
                 _SettingsButton(
                     "Behaviour",
                     [
                         "squeeze_code_chars",
-                        "scrollback_blob_messages",
                         "banter_chance",
                         "banter_min_messages",
                         "banter_cooldown_seconds",

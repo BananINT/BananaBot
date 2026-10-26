@@ -803,6 +803,8 @@ def _anchor_window(
     Re-anchoring on a missing anchor covers the rest: a deleted message, a
     channel that moved further than one fetch can see, a restart.
     """
+    if take <= 0:
+        return []
     high_water = take * ANCHOR_GROWTH
     anchor = _anchors.get(key)
 
@@ -895,7 +897,7 @@ async def build_conversation(
     blobs: list[Blob] | None = None,
     speaker: str,
     trigger: discord.Message | None = None,
-    ambient: int = DEFAULT_AMBIENT_MESSAGES,
+    ambient: int | None = None,
 ) -> list[ChatMessage]:
     """Everything the model sees, as one `user` turn ending with the message
     being answered.
@@ -915,20 +917,27 @@ async def build_conversation(
     One turn, not one per message: see this module's docstring for what the
     per-message roles were teaching the model to write.
     """
-    # Only the trigger is held out, because the current entry is its cleaned
-    # form. Everything else in the window renders, reply chain or not.
-    exclude = {trigger.id} if trigger else set()
-    recent = await _recent_messages(
-        channel,
-        take=ambient,
-        exclude=exclude,
-        bot_id=bot_id,
-        bot_name=bot_name,
-        anchored=True,
-    )
+    from bananabot.config import config
 
-    history = [_entry(m, bot_id, bot_name) for m in recent]
-    await _fill_blobs(recent, history, bot_id=bot_id)
+    take = config.default_context_messages if ambient is None else ambient
+
+    if take > 0:
+        # Only the trigger is held out, because the current entry is its cleaned
+        # form. Everything else in the window renders, reply chain or not.
+        exclude = {trigger.id} if trigger else set()
+        recent = await _recent_messages(
+            channel,
+            take=take,
+            exclude=exclude,
+            bot_id=bot_id,
+            bot_name=bot_name,
+            anchored=True,
+        )
+        history = [_entry(m, bot_id, bot_name) for m in recent]
+        await _fill_blobs(recent, history, bot_id=bot_id)
+    else:
+        recent = []
+        history = []
 
     # The current message gets the same shape as every entry above it, and
     # the next ordinal in sequence whether or not it exists as a channel

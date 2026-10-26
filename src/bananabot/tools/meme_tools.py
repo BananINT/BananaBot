@@ -8,6 +8,7 @@ queue them for direct Discord attachment.
 from __future__ import annotations
 
 import os
+from pathlib import Path
 import re
 from typing import Annotated, Any
 
@@ -214,3 +215,186 @@ async def fetch_meme(
 
 # Alias for model convenience
 get_meme = fetch_meme
+
+
+# ── Generative Meme Studio ───────────────────────────────────────────────────
+
+MEME_TEMPLATES_DIR = Path(__file__).parent.parent / "vendor" / "meme_templates"
+
+SUPPORTED_TEMPLATES: dict[str, dict[str, Any]] = {
+    "drake": {"file": "drake.jpg", "w": 1200, "h": 1200, "mime": "image/jpeg"},
+    "distracted_boyfriend": {"file": "distracted_boyfriend.jpg", "w": 1200, "h": 800, "mime": "image/jpeg"},
+    "two_buttons": {"file": "two_buttons.jpg", "w": 600, "h": 908, "mime": "image/jpeg"},
+    "buff_doge": {"file": "buff_doge.png", "w": 937, "h": 720, "mime": "image/png"},
+    "expanding_brain": {"file": "expanding_brain.jpg", "w": 857, "h": 1202, "mime": "image/jpeg"},
+    "clown_makeup": {"file": "clown_makeup.jpg", "w": 750, "h": 798, "mime": "image/jpeg"},
+}
+
+
+def _build_meme_html(
+    template: str,
+    top_text: str,
+    bottom_text: str,
+    extra_text: str = "",
+    fourth_text: str = "",
+) -> str:
+    import base64
+    import html
+
+    info = SUPPORTED_TEMPLATES[template]
+    tpl_path = MEME_TEMPLATES_DIR / info["file"]
+    b64_img = base64.b64encode(tpl_path.read_bytes()).decode("ascii")
+    mime = info["mime"]
+    w, h = info["w"], info["h"]
+
+    t1 = html.escape(top_text.strip().upper())
+    t2 = html.escape(bottom_text.strip().upper())
+    t3 = html.escape(extra_text.strip().upper())
+    t4 = html.escape(fourth_text.strip().upper())
+
+    if template == "drake":
+        content = f"""
+        <div class="box" style="top: 0; right: 0; width: 50%; height: 50%; padding: 40px; font-size: 46px; color: #111;">{t1}</div>
+        <div class="box" style="top: 50%; right: 0; width: 50%; height: 50%; padding: 40px; font-size: 46px; color: #111;">{t2}</div>
+        """
+    elif template == "distracted_boyfriend":
+        # t1: girl in red (left), t2: boyfriend (center) or girlfriend in blue, t3: girlfriend in blue (right)
+        if t3:
+            red_text, bf_text, blue_text = t1, t2, t3
+        else:
+            red_text, bf_text, blue_text = t1, "", t2
+        content = f"""
+        <div class="box outline" style="left: 4%; top: 58%; width: 34%; font-size: 38px;">{red_text}</div>
+        <div class="box outline" style="left: 44%; top: 35%; width: 26%; font-size: 34px;">{bf_text}</div>
+        <div class="box outline" style="left: 70%; top: 56%; width: 28%; font-size: 38px;">{blue_text}</div>
+        """
+    elif template == "two_buttons":
+        # t1: left button, t2: right button, t3: sweating guy caption
+        content = f"""
+        <div class="box button-text" style="left: 60px; top: 110px; width: 180px; height: 110px; transform: rotate(-10deg); font-size: 22px;">{t1}</div>
+        <div class="box button-text" style="left: 275px; top: 75px; width: 190px; height: 110px; transform: rotate(-10deg); font-size: 22px;">{t2}</div>
+        <div class="box outline" style="left: 5%; bottom: 25px; width: 90%; font-size: 28px;">{t3}</div>
+        """
+    elif template == "buff_doge":
+        # t1: Buff Doge (left), t2: Cheems (right)
+        content = f"""
+        <div class="box outline" style="left: 2%; top: 50px; width: 48%; font-size: 38px; padding: 15px;">{t1}</div>
+        <div class="box outline" style="right: 2%; top: 110px; width: 48%; font-size: 34px; padding: 15px;">{t2}</div>
+        """
+    elif template == "expanding_brain":
+        # 4 stages on left side
+        content = f"""
+        <div class="box" style="top: 0; left: 0; width: 49%; height: 25%; font-size: 28px; padding: 25px; color: #111;">{t1}</div>
+        <div class="box" style="top: 25%; left: 0; width: 49%; height: 25%; font-size: 28px; padding: 25px; color: #111;">{t2}</div>
+        <div class="box" style="top: 50%; left: 0; width: 49%; height: 25%; font-size: 28px; padding: 25px; color: #111;">{t3}</div>
+        <div class="box" style="top: 75%; left: 0; width: 49%; height: 25%; font-size: 28px; padding: 25px; color: #111;">{t4}</div>
+        """
+    elif template == "clown_makeup":
+        # 4 stages on left side
+        content = f"""
+        <div class="box" style="top: 0; left: 0; width: 50%; height: 25%; font-size: 26px; padding: 20px; color: #111;">{t1}</div>
+        <div class="box" style="top: 25%; left: 0; width: 50%; height: 25%; font-size: 26px; padding: 20px; color: #111;">{t2}</div>
+        <div class="box" style="top: 50%; left: 0; width: 50%; height: 25%; font-size: 26px; padding: 20px; color: #111;">{t3}</div>
+        <div class="box" style="top: 75%; left: 0; width: 50%; height: 25%; font-size: 26px; padding: 20px; color: #111;">{t4}</div>
+        """
+    else:
+        content = ""
+
+    return f"""<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  body {{
+    width: {w}px;
+    height: {h}px;
+    background-image: url('data:{mime};base64,{b64_img}');
+    background-size: cover;
+    background-position: center;
+    font-family: Impact, "Arial Black", sans-serif;
+    position: relative;
+    overflow: hidden;
+  }}
+  .box {{
+    position: absolute;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    line-height: 1.25;
+    word-break: break-word;
+  }}
+  .outline {{
+    color: white;
+    -webkit-text-stroke: 2px black;
+    text-shadow: 2px 2px 4px rgba(0, 0, 0, 0.85);
+  }}
+  .button-text {{
+    color: #111;
+    overflow: hidden;
+    padding: 8px;
+  }}
+</style>
+</head>
+<body>
+  {content}
+</body>
+</html>"""
+
+
+async def create_meme(
+    template: str,
+    top_text: str,
+    bottom_text: str,
+    extra_text: str = "",
+    fourth_text: str = "",
+) -> str:
+    """
+    Generate an original captioned meme from a classic meme template.
+
+    Available templates:
+    - "drake": Drake Hotline Bling (top_text: dislike/rejection, bottom_text: approval/preference).
+    - "distracted_boyfriend": Distracted Boyfriend (top_text: new shiny distraction, bottom_text: current thing/ignored girlfriend, extra_text: optional boyfriend label).
+    - "two_buttons": Two Buttons choice (top_text: left button, bottom_text: right button, extra_text: optional sweating character caption).
+    - "buff_doge": Buff Doge vs Cheems comparison (top_text: Buff Doge / past / strong, bottom_text: Crying Cheems / present / weak).
+    - "expanding_brain": 4-stage Expanding Brain (top_text: small brain, bottom_text: glowing brain, extra_text: cosmic brain, fourth_text: transcendent omniverse).
+    - "clown_makeup": 4-stage Clown Makeup (top_text: normal thought, bottom_text: rationalization, extra_text: silly step, fourth_text: full clown).
+
+    The generated meme attaches directly to your Discord reply as a high-DPI image.
+    """
+    from pathlib import Path
+    from playwright.async_api import async_playwright
+    from bananabot.browser import launch_browser
+
+    tpl_key = template.strip().lower().replace(" ", "_").replace("-", "_")
+    if tpl_key not in SUPPORTED_TEMPLATES:
+        options = ", ".join(f"'{k}'" for k in SUPPORTED_TEMPLATES)
+        return f"Error: Unknown meme template '{template}'. Supported templates: {options}"
+
+    if not top_text.strip() and not bottom_text.strip():
+        return "Error: Please provide at least top_text or bottom_text for the meme."
+
+    try:
+        html_content = _build_meme_html(tpl_key, top_text, bottom_text, extra_text, fourth_text)
+        info = SUPPORTED_TEMPLATES[tpl_key]
+        w, h = info["w"], info["h"]
+
+        async with async_playwright() as p:
+            browser = await launch_browser(p)
+            page = await browser.new_page(
+                viewport={"width": w, "height": h},
+                device_scale_factor=1,
+            )
+            await page.set_content(html_content)
+            png_bytes = await page.screenshot(type="png")
+            await browser.close()
+
+        filename = f"meme_{tpl_key}.png"
+        hold_image(filename, png_bytes, f"Custom meme: {tpl_key}")
+        log.info(f"Generated custom meme '{tpl_key}' ({len(png_bytes) // 1024}KB)")
+        return f"[Meme '{tpl_key}' created and attached to reply]"
+    except Exception as exc:
+        log.error(f"Failed to create meme '{template}': {exc}", exc_info=True)
+        return f"Error creating meme: {exc}"
+

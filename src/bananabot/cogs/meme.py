@@ -112,6 +112,64 @@ class MemeCog(commands.Cog):
             log.warning(f"Error in /meme command: {exc}")
             await interaction.followup.send(f"⚠️ Failed to fetch meme: {exc}", ephemeral=True)
 
+    @app_commands.command(
+        name="automeme",
+        description="Turn recent chat moments into a hilarious captioned meme.",
+    )
+    @app_commands.describe(
+        ambient="How many recent chat messages to examine (default: 15)",
+        private="Only you can see the response (default: false)",
+    )
+    async def automeme(
+        self,
+        interaction: discord.Interaction,
+        ambient: app_commands.Range[int, 3, 30] = 15,
+        private: bool = False,
+    ) -> None:
+        if not interaction.channel:
+            await interaction.response.send_message("⚠️ This command can only be run in a channel.", ephemeral=True)
+            return
+
+        await interaction.response.defer(thinking=True, ephemeral=private)
+
+        from bananabot.context import build_conversation
+        from bananabot.generation import run_managed_request
+        from bananabot.persona_manager import resolve_persona
+        from bananabot.tools.meme_tools import create_meme
+
+        user_messages = await build_conversation(
+            interaction.channel,
+            bot_id=self.bot.user.id,
+            bot_name=self.bot.user.display_name,
+            text="(Please generate an auto-meme summarizing the funny moments in the chat history above)",
+            speaker=interaction.user.display_name,
+            ambient=ambient,
+        )
+
+        resolved_persona = resolve_persona(channel_id=interaction.channel_id)
+        sys_prompt = (
+            f"{resolved_persona.system_prompt}\n\n"
+            "You are the server's Meme Lord. Carefully examine the recent conversation history in this channel. "
+            "Identify the funniest quote, contradiction, obsession, or absurd exchange between members.\n"
+            "You MUST call the `create_meme` tool with one of the classic templates: "
+            "'drake', 'distracted_boyfriend', 'two_buttons', 'buff_doge', 'expanding_brain', or 'clown_makeup'.\n"
+            "Craft punchy, hilarious uppercase captions reflecting the real chat context and members' usernames. "
+            "Accompany the meme with a short, witty one-sentence commentary."
+        )
+
+        await run_managed_request(
+            bot=self.bot,
+            target=interaction,
+            system_prompt=sys_prompt,
+            messages=user_messages,
+            extra_info="",
+            tools=[create_meme],
+            show_tools=False,
+            enable_thinking=False,
+            show_thinking=False,
+            show_artifacts=False,
+        )
+
 
 async def setup(bot: commands.Bot) -> None:
     await bot.add_cog(MemeCog(bot))

@@ -10,7 +10,9 @@ from .reminder_tools import set_reminder
 from .web_tools import web_search, fetch_webpage
 from .funny_tools import FUNNY_TOOLS
 from .image_tools import attach_image, generate_image
-from .meme_tools import fetch_meme
+from .meme_tools import create_meme, fetch_meme
+from .chart_tools import render_chart
+from .speech_tools import speak
 from .music_tools import list_music_tracks, play_music
 from .knowledge_tools import edit, forget, list_knowledge_collections, recall, remember
 from .history_tools import recall_attachment, recall_history, reload_image as reload_image
@@ -51,8 +53,10 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     # ── Visual & Media ──
     "image_generation": [generate_image],
     "media": [attach_image],
-    "memes": [fetch_meme],
+    "memes": [fetch_meme, create_meme],
+    "charts": [render_chart],
     "music": [list_music_tracks, play_music],
+    "speech": [speak],
 
     # ── Discord Navigation & History ──
     "polls": [create_poll],
