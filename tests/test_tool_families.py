@@ -21,6 +21,7 @@ from bananabot.tools.meme_tools import create_meme, fetch_meme
 from bananabot.tools.chart_tools import render_chart
 from bananabot.tools.speech_tools import speak
 from bananabot.tools.knowledge_tools import (
+    create_knowledge_collection,
     edit,
     forget,
     list_knowledge_collections,
@@ -57,7 +58,7 @@ def test_tool_families_structure():
     assert set(TOOL_FAMILIES["knowledge_recall"]) == {list_knowledge_collections, recall}
 
     assert "knowledge_manage" in TOOL_FAMILIES
-    assert set(TOOL_FAMILIES["knowledge_manage"]) == {remember, edit, forget}
+    assert set(TOOL_FAMILIES["knowledge_manage"]) == {remember, edit, forget, create_knowledge_collection}
 
 
 def test_legacy_family_aliases_migration():

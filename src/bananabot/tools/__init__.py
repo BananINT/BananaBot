@@ -14,7 +14,14 @@ from .meme_tools import create_meme, fetch_meme
 from .chart_tools import render_chart
 from .speech_tools import speak
 from .music_tools import list_music_tracks, play_music
-from .knowledge_tools import edit, forget, list_knowledge_collections, recall, remember
+from .knowledge_tools import (
+    create_knowledge_collection,
+    edit,
+    forget,
+    list_knowledge_collections,
+    recall,
+    remember,
+)
 from .history_tools import recall_attachment, recall_history, reload_image as reload_image
 from .search_tools import find_channel, find_member, find_role, search_discord, search_messages
 from .sandbox_tools import (
@@ -43,6 +50,7 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
         remember,
         edit,
         forget,
+        create_knowledge_collection,
     ],
 
     # ── Calculations & Time ──

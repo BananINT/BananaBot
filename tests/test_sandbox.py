@@ -225,3 +225,71 @@ async def test_sandbox_client_upload_file() -> None:
         assert call_kwargs["json"]["workspace"] == "datasets"
 
 
+@pytest.mark.asyncio
+async def test_server_handle_list_files_prunes_ignored_dirs(tmp_path: Path) -> None:
+    """Verify recursive directory listing ignores node_modules, .venv, etc."""
+    from aiohttp.test_utils import make_mocked_request
+    import json
+
+    ws_dir = tmp_path / "default"
+    ws_dir.mkdir(parents=True, exist_ok=True)
+
+    # Legitimate project files
+    (ws_dir / "src").mkdir()
+    (ws_dir / "src" / "index.js").write_text("console.log(1);")
+    (ws_dir / "package.json").write_text("{}")
+
+    # Ignored directory with deep noise files
+    (ws_dir / "node_modules").mkdir()
+    (ws_dir / "node_modules" / "express").mkdir()
+    (ws_dir / "node_modules" / "express" / "package.json").write_text("{}")
+
+    # Ignored venv directory
+    (ws_dir / ".venv").mkdir()
+    (ws_dir / ".venv" / "lib").mkdir()
+    (ws_dir / ".venv" / "lib" / "python.py").write_text("x=1")
+
+    with patch.object(server_module, "WORKSPACES_ROOT", tmp_path):
+        payload = {"path": ".", "workspace": "default", "recursive": True}
+        req = make_mocked_request("POST", "/files/list")
+        req.json = AsyncMock(return_value=payload)
+
+        resp = await server_module.handle_list_files(req)
+        assert resp.status == 200
+        body = json.loads(resp.text)
+        paths = [e["path"] for e in body["entries"]]
+
+        # Valid files must be included
+        assert "package.json" in paths
+        assert "src/index.js" in paths or "src" in paths
+
+        # Node modules and venv must be completely pruned
+        assert not any("node_modules" in p for p in paths)
+        assert not any(".venv" in p for p in paths)
+
+
+@pytest.mark.asyncio
+async def test_server_handle_list_files_max_entries_cap(tmp_path: Path) -> None:
+    """Verify recursive directory listing is capped at 300 entries."""
+    from aiohttp.test_utils import make_mocked_request
+    import json
+
+    ws_dir = tmp_path / "default"
+    ws_dir.mkdir(parents=True, exist_ok=True)
+
+    # Create 350 files
+    for i in range(350):
+        (ws_dir / f"file_{i}.txt").write_text("ok")
+
+    with patch.object(server_module, "WORKSPACES_ROOT", tmp_path):
+        payload = {"path": ".", "workspace": "default", "recursive": True}
+        req = make_mocked_request("POST", "/files/list")
+        req.json = AsyncMock(return_value=payload)
+
+        resp = await server_module.handle_list_files(req)
+        assert resp.status == 200
+        body = json.loads(resp.text)
+        assert len(body["entries"]) <= 300
+
+
+

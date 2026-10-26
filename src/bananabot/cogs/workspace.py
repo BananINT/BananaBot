@@ -17,6 +17,7 @@ from discord.ext import commands
 
 from bananabot.helpers import BOT_IDENTITY_COLOR, bot_identity_footer
 from bananabot.log import get_logger
+from bananabot.permissions import deny_non_admin
 from bananabot.sandbox_client import sandbox_client
 
 log = get_logger(__name__)
@@ -29,9 +30,11 @@ class WorkspaceCog(commands.GroupCog, name="workspace"):
 
     @app_commands.command(
         name="list",
-        description="List all persistent sandbox workspaces."
+        description="[Admin] List all persistent sandbox workspaces."
     )
     async def list_workspaces(self, interaction: discord.Interaction) -> None:
+        if await deny_non_admin(interaction):
+            return
         await interaction.response.defer(ephemeral=False)
         workspaces = await sandbox_client.list_workspaces()
 
@@ -58,7 +61,7 @@ class WorkspaceCog(commands.GroupCog, name="workspace"):
 
     @app_commands.command(
         name="create",
-        description="Create a new persistent project workspace."
+        description="[Admin] Create a new persistent project workspace."
     )
     @app_commands.describe(
         name="Name for the project workspace (alphanumeric, dashes, underscores)",
@@ -70,6 +73,8 @@ class WorkspaceCog(commands.GroupCog, name="workspace"):
         name: str,
         description: str = "",
     ) -> None:
+        if await deny_non_admin(interaction):
+            return
         await interaction.response.defer(ephemeral=False)
         res = await sandbox_client.create_workspace(
             name=name,
@@ -92,7 +97,7 @@ class WorkspaceCog(commands.GroupCog, name="workspace"):
 
     @app_commands.command(
         name="exec",
-        description="Execute a shell command inside a persistent workspace."
+        description="[Admin] Execute a shell command inside a persistent workspace."
     )
     @app_commands.describe(
         command="The shell command to run (e.g. 'python3 -c \"print(2+2)\"', 'ls -la')",
@@ -106,6 +111,8 @@ class WorkspaceCog(commands.GroupCog, name="workspace"):
         workspace: str = "default",
         timeout: int = 30,
     ) -> None:
+        if await deny_non_admin(interaction):
+            return
         await interaction.response.defer(ephemeral=False)
         res = await sandbox_client.execute(command=command, workspace=workspace, timeout=timeout)
 
@@ -148,7 +155,7 @@ class WorkspaceCog(commands.GroupCog, name="workspace"):
 
     @app_commands.command(
         name="files",
-        description="List files in a persistent workspace."
+        description="[Admin] List files in a persistent workspace."
     )
     @app_commands.describe(
         workspace="Workspace folder name (defaults to 'default')",
@@ -160,6 +167,8 @@ class WorkspaceCog(commands.GroupCog, name="workspace"):
         workspace: str = "default",
         path: str = ".",
     ) -> None:
+        if await deny_non_admin(interaction):
+            return
         await interaction.response.defer(ephemeral=False)
         res = await sandbox_client.list_files(path=path, workspace=workspace)
 
@@ -191,7 +200,7 @@ class WorkspaceCog(commands.GroupCog, name="workspace"):
 
     @app_commands.command(
         name="export",
-        description="Download a workspace as a zip archive."
+        description="[Admin] Download a workspace as a zip archive."
     )
     @app_commands.describe(
         workspace="Workspace folder name to export (defaults to 'default')"
@@ -201,6 +210,8 @@ class WorkspaceCog(commands.GroupCog, name="workspace"):
         interaction: discord.Interaction,
         workspace: str = "default",
     ) -> None:
+        if await deny_non_admin(interaction):
+            return
         await interaction.response.defer(ephemeral=False)
         zip_bytes = await sandbox_client.archive_workspace(workspace=workspace)
 
@@ -216,7 +227,7 @@ class WorkspaceCog(commands.GroupCog, name="workspace"):
 
     @app_commands.command(
         name="upload",
-        description="Upload a file directly into a persistent sandbox workspace."
+        description="[Admin] Upload a file directly into a persistent sandbox workspace."
     )
     @app_commands.describe(
         file="File to upload into the workspace",
@@ -230,6 +241,8 @@ class WorkspaceCog(commands.GroupCog, name="workspace"):
         destination: str = "",
         workspace: str = "default",
     ) -> None:
+        if await deny_non_admin(interaction):
+            return
         await interaction.response.defer(ephemeral=False)
         dest_path = destination.strip() or file.filename
 

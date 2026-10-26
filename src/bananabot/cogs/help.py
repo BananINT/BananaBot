@@ -29,6 +29,7 @@ def _build_help_embed(show_admin: bool = False) -> discord.Embed:
         commands_list.append("`/admin load` / `/admin unload` — Load/unload a model (admin only).")
         commands_list.append("`/admin panel` — Interactive settings panel: toggles, tools, MCP, timeouts (admin only).")
         commands_list.append("`/knowledge` — Curate the long-term knowledge base (admin only).")
+        commands_list.append("`/workspace` — Manage persistent code workspaces and files (admin only).")
 
     return (
         discord.Embed(

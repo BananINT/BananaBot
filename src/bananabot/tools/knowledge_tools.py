@@ -47,6 +47,7 @@ from bananabot.log import get_logger
 from bananabot.rag import (
     ALL_RESULTS,
     add_knowledge,
+    create_collection,
     edit_knowledge,
     forget_knowledge,
     list_collections,
@@ -200,7 +201,8 @@ async def remember(
     Args:
         content: What to store, or a caption for attachment_name.
         collection: Which collection to store it in. Defaults to "general" —
-            call list_knowledge_collections if a more specific one might fit.
+            call list_knowledge_collections to see existing collections, or
+            create_knowledge_collection to create a new one.
         attachment_name: Exact filename from an <IMAGE name> or <FILE name>
             tag, to store that file alongside the caption. Omit for text only.
         unprompted: True when storing this was your own idea, False when
@@ -360,7 +362,7 @@ async def list_knowledge_collections() -> str:
     """
     List every collection you can remember to or recall from, with what each
     one is for and how many entries it holds. Check this before guessing at
-    a collection name.
+    a collection name, or call create_knowledge_collection to create a new one.
     """
     try:
         collections = await list_collections()
@@ -372,3 +374,40 @@ async def list_knowledge_collections() -> str:
         for c in collections
     ]
     return "Available collections:\n" + "\n".join(lines)
+
+
+async def create_knowledge_collection(name: str, description: str = "") -> str:
+    """
+    Create a new named knowledge collection to organize long-term memories and stored information.
+
+    Use when starting a new project, topic, or domain that warrants its own isolated memory space. Once created, use remember(..., collection=name) to store entries in it.
+
+    Args:
+        name: Short name for the collection (alphanumeric, dashes, underscores). Cannot be 'all' or 'general'.
+        description: Brief description explaining what kind of information this collection holds.
+    """
+    clean_name = name.strip()
+    if not clean_name:
+        return "Error: collection name cannot be empty."
+    if clean_name.lower() in ("all", "general"):
+        return f"Error: '{clean_name}' is reserved and cannot be created."
+    if len(clean_name) > 64:
+        return "Error: collection name cannot exceed 64 characters."
+
+    try:
+        actor = _source(unprompted=False)
+        created = await create_collection(
+            name=clean_name,
+            description=description.strip() or None,
+            actor=actor,
+        )
+        if not created:
+            return f"Collection '{clean_name}' already exists."
+        log.info(f"Created knowledge collection '{clean_name}' at {actor}'s request")
+        desc_str = f" ('{description.strip()}')" if description.strip() else ""
+        return (
+            f"Created knowledge collection '{clean_name}'{desc_str}. "
+            f"You can now remember entries to it using collection='{clean_name}'."
+        )
+    except Exception as exc:
+        return f"Error creating collection: {exc}"

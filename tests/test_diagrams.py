@@ -510,6 +510,8 @@ async def test_render_mermaid_local_and_fallback(monkeypatch):
     result = await render_mermaid("graph TD\n  A[🚀 Start] --> B[🎉 Done]")
     assert result is not None
     assert result.startswith(b"\x89PNG")
+    # Verify local Playwright output is returned directly without post-processing
+    assert result == tiny_png
 
     # 2. When local Playwright fails, fallback to mermaid.ink
     async def mock_pw_fail(source):

@@ -176,6 +176,7 @@ async def _render_via_playwright(source: str) -> bytes | None:
                     """async (graph) => {
                         mermaid.initialize({
                             startOnLoad: false,
+                            securityLevel: 'loose',
                             theme: "dark",
                             themeVariables: {
                                 darkMode: true,
@@ -234,13 +235,16 @@ async def render_mermaid(source: str) -> bytes | None:
     if not source.lstrip().startswith("%%{init"):
         source = _DARK_DIRECTIVE + source
 
-    # 1. Primary: Local Playwright Chromium (100% private, native full emojis, 0 network requests)
+    # 1. Primary: Local Playwright Chromium (100% private, native 2x scale, full color emojis)
     data = await _render_via_playwright(source)
+    if data:
+        # Local Playwright already renders at native 2x scale with Discord dark background.
+        # Returning directly preserves crisp vector text without blurry Lanczos resampling or double padding.
+        return data
 
     # 2. Fallback: mermaid.ink with pako zlib compression (strictly if local fails)
-    if not data:
-        log.info("Local Playwright Mermaid render unavailable; trying mermaid.ink fallback.")
-        data = await _render_via_mermaid_ink(source)
+    log.info("Local Playwright Mermaid render unavailable; trying mermaid.ink fallback.")
+    data = await _render_via_mermaid_ink(source)
 
     if not data:
         log.info("Mermaid rendering returned no data from all providers.")
@@ -250,6 +254,7 @@ async def render_mermaid(source: str) -> bytes | None:
         log.info(f"Mermaid answered a diagram with {len(data)} bytes that aren't an image.")
         return None
 
+    # Post-process only the 1x remote fallback image
     return _post_process_diagram(data, source)
 
 

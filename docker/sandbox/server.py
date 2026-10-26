@@ -723,6 +723,21 @@ async def handle_write_file(request: web.Request) -> web.Response:
         return web.json_response({"error": f"Failed to write file: {exc}"}, status=500)
 
 
+IGNORED_DIR_NAMES: set[str] = {
+    "node_modules",
+    ".git",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "env",
+    ".cache",
+    ".npm",
+    ".cargo",
+    "dist",
+    "build",
+}
+
+
 async def handle_list_files(request: web.Request) -> web.Response:
     try:
         data = await request.json()
@@ -732,6 +747,7 @@ async def handle_list_files(request: web.Request) -> web.Response:
     rel_dir = data.get("path", ".").strip()
     workspace = data.get("workspace", "default")
     recursive = bool(data.get("recursive", False))
+    max_entries = 300
 
     ws_dir = _get_workspace_dir(workspace)
     target = _resolve_safe_file_path(ws_dir, rel_dir)
@@ -743,18 +759,62 @@ async def handle_list_files(request: web.Request) -> web.Response:
 
     entries = []
     try:
-        iterator = target.rglob("*") if recursive else target.iterdir()
-        for item in iterator:
-            if item.name.startswith(".") and not rel_dir.startswith("."):
-                continue
-            stat = item.stat()
-            entries.append({
-                "name": item.name,
-                "path": str(item.relative_to(ws_dir)),
-                "type": "directory" if item.is_dir() else "file",
-                "size": stat.st_size if item.is_file() else 0,
-                "modified": stat.st_mtime,
-            })
+        if recursive:
+            for root, dirs, files in os.walk(target):
+                # In-place directory pruning so ignored directories are never traversed
+                dirs[:] = [
+                    d for d in dirs
+                    if d not in IGNORED_DIR_NAMES and not (d.startswith(".") and not rel_dir.startswith("."))
+                ]
+                root_path = Path(root)
+                for d in dirs:
+                    d_path = root_path / d
+                    entries.append({
+                        "name": d,
+                        "path": str(d_path.relative_to(ws_dir)),
+                        "type": "directory",
+                        "size": 0,
+                        "modified": d_path.stat().st_mtime if d_path.exists() else 0,
+                    })
+                    if len(entries) >= max_entries:
+                        break
+                if len(entries) >= max_entries:
+                    break
+
+                for f in files:
+                    if f.startswith(".") and not rel_dir.startswith("."):
+                        continue
+                    f_path = root_path / f
+                    try:
+                        st = f_path.stat()
+                        sz, mt = st.st_size, st.st_mtime
+                    except Exception:
+                        sz, mt = 0, 0
+                    entries.append({
+                        "name": f,
+                        "path": str(f_path.relative_to(ws_dir)),
+                        "type": "file",
+                        "size": sz,
+                        "modified": mt,
+                    })
+                    if len(entries) >= max_entries:
+                        break
+                if len(entries) >= max_entries:
+                    break
+        else:
+            for item in target.iterdir():
+                if item.name.startswith(".") and not rel_dir.startswith("."):
+                    continue
+                stat = item.stat()
+                entries.append({
+                    "name": item.name,
+                    "path": str(item.relative_to(ws_dir)),
+                    "type": "directory" if item.is_dir() else "file",
+                    "size": stat.st_size if item.is_file() else 0,
+                    "modified": stat.st_mtime,
+                })
+                if len(entries) >= max_entries:
+                    break
     except Exception as exc:
         return web.json_response({"error": f"Failed to list directory: {exc}"}, status=500)
 
