@@ -22,6 +22,7 @@ from bananabot.tools.web_tools import (
     _segment_by_headings,
     _structure_document,
     fetch_webpage,
+    normalize_url,
     web_search,
 )
 
@@ -313,7 +314,7 @@ async def test_fetch_webpage_plain_text():
 async def test_fetch_webpage_unsupported_type():
     mock_resp = AsyncMock()
     mock_resp.status = 200
-    mock_resp.headers = {"Content-Type": "application/pdf"}
+    mock_resp.headers = {"Content-Type": "application/octet-stream"}
 
     mock_get = MagicMock()
     mock_get.__aenter__ = AsyncMock(return_value=mock_resp)
@@ -326,6 +327,98 @@ async def test_fetch_webpage_unsupported_type():
     mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=None)
 
     with patch("aiohttp.ClientSession", mock_session_cls):
-        result = await fetch_webpage("https://example.com/document.pdf")
+        result = await fetch_webpage("https://example.com/binary.bin")
 
-    assert "Error: Cannot read this type of file (application/pdf)" in result
+    assert "Error: Cannot read this type of file (application/octet-stream)" in result
+
+
+def test_normalize_url_github():
+    gh_url = "https://github.com/pallets/flask/blob/main/src/flask/app.py"
+    raw_url = normalize_url(gh_url)
+    assert raw_url == "https://raw.githubusercontent.com/pallets/flask/main/src/flask/app.py"
+
+    plain = "https://example.com/index.html"
+    assert normalize_url(plain) == plain
+
+
+@pytest.mark.asyncio
+async def test_fetch_webpage_pdf(monkeypatch):
+    mock_resp = AsyncMock()
+    mock_resp.status = 200
+    mock_resp.headers = {"Content-Type": "application/pdf"}
+    mock_resp.read = AsyncMock(return_value=b"%PDF-fake-bytes")
+
+    mock_get = MagicMock()
+    mock_get.__aenter__ = AsyncMock(return_value=mock_resp)
+    mock_get.__aexit__ = AsyncMock(return_value=None)
+
+    mock_session = MagicMock()
+    mock_session.get.return_value = mock_get
+    mock_session_cls = MagicMock()
+    mock_session_cls.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+
+    def mock_extract(data: bytes):
+        return "Page 1 Content\nImportant Research Results", 1
+
+    monkeypatch.setattr("bananabot.tools.web_tools._extract_pdf_text", mock_extract)
+
+    with patch("aiohttp.ClientSession", mock_session_cls):
+        result = await fetch_webpage("https://example.com/report.pdf")
+
+    assert '<WEB url="https://example.com/report.pdf" type="pdf"' in result
+    assert "Important Research Results" in result
+    assert "Type: PDF Document (1 pages)" in result
+
+
+@pytest.mark.asyncio
+async def test_fetch_webpage_403_fallback(monkeypatch):
+    mock_resp = AsyncMock()
+    mock_resp.status = 403
+    mock_resp.headers = {}
+
+    mock_get = MagicMock()
+    mock_get.__aenter__ = AsyncMock(return_value=mock_resp)
+    mock_get.__aexit__ = AsyncMock(return_value=None)
+
+    mock_session = MagicMock()
+    mock_session.get.return_value = mock_get
+    mock_session_cls = MagicMock()
+    mock_session_cls.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+
+    async def mock_playwright(url, **kwargs):
+        return "Cloudflare bypassed text content"
+
+    monkeypatch.setattr("bananabot.tools.web_tools._fetch_via_playwright", mock_playwright)
+
+    with patch("aiohttp.ClientSession", mock_session_cls):
+        result = await fetch_webpage("https://cloudflare-protected.com/")
+
+    assert "Cloudflare bypassed text content" in result
+
+
+@pytest.mark.asyncio
+async def test_fetch_webpage_offset_pagination():
+    text = "A" * 6000
+    mock_resp = AsyncMock()
+    mock_resp.status = 200
+    mock_resp.headers = {"Content-Type": "text/plain"}
+    mock_resp.text = AsyncMock(return_value=text)
+
+    mock_get = MagicMock()
+    mock_get.__aenter__ = AsyncMock(return_value=mock_resp)
+    mock_get.__aexit__ = AsyncMock(return_value=None)
+
+    mock_session = MagicMock()
+    mock_session.get.return_value = mock_get
+    mock_session_cls = MagicMock()
+    mock_session_cls.return_value.__aenter__ = AsyncMock(return_value=mock_session)
+    mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=None)
+
+    with patch("aiohttp.ClientSession", mock_session_cls):
+        # Read second page
+        result = await fetch_webpage("https://example.com/long.txt", offset=3000, max_chars=2000)
+
+    assert "Showing characters 3,000 to" in result
+

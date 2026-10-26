@@ -318,3 +318,107 @@ async def test_collections_scoping():
     assert len(conf_hits) == 1
     assert "Top secret mission" in conf_hits[0].content
 
+
+def test_embedding_gemma_formatting(monkeypatch):
+    """EmbeddingGemma models use task prefixes for asymmetric retrieval."""
+    monkeypatch.setattr(config, "embedding_model", "embeddinggemma-2-27b")
+
+    q = rag._format_embedding_input("how to bake bread", is_query=True)
+    assert q == "task: search result | query: how to bake bread"
+
+    doc = rag._format_embedding_input("Baking bread requires flour and yeast.", is_query=False, title="Bread Recipe")
+    assert doc == "title: Bread Recipe | text: Baking bread requires flour and yeast."
+
+    doc_no_title = rag._format_embedding_input("Simple plain text.", is_query=False, title=None)
+    assert doc_no_title == "title: none | text: Simple plain text."
+
+    # Standard models are untouched
+    monkeypatch.setattr(config, "embedding_model", "text-embedding-3-small")
+    standard_q = rag._format_embedding_input("how to bake bread", is_query=True)
+    assert standard_q == "how to bake bread"
+
+
+def test_l2_normalization():
+    import math
+    vec = [3.0, 4.0]
+    norm_vec = rag._l2_normalize(vec)
+    length = math.sqrt(sum(x * x for x in norm_vec))
+    assert math.isclose(length, 1.0, rel_tol=1e-5)
+
+
+async def test_document_chunk_hierarchy_and_forget():
+    """Large documents are split into multiple chunks linked to a document row."""
+    # Create 3 distinct paragraphs totalling > 1500 chars
+    p1 = "Paragraph Alpha. " * 40
+    p2 = "Paragraph Beta. " * 40
+    p3 = "Paragraph Gamma. " * 40
+    long_doc = f"{p1}\n\n{p2}\n\n{p3}"
+
+    primary_id = await rag.add_knowledge(long_doc, title="Large Document")
+    assert primary_id > 0
+
+    conn = sqlite3.connect(config.rag_db_path)
+    conn.row_factory = sqlite3.Row
+    try:
+        # Verify documents table row
+        doc_rows = conn.execute("SELECT * FROM documents").fetchall()
+        assert len(doc_rows) == 1
+        doc_id = doc_rows[0]["id"]
+        assert doc_rows[0]["title"] == "Large Document"
+        assert len(doc_rows[0]["raw_content"]) == len(long_doc)
+
+        # Verify multiple chunks linked to doc_id
+        chunk_rows = conn.execute("SELECT * FROM chunks WHERE document_id = ? ORDER BY chunk_index", (doc_id,)).fetchall()
+        assert len(chunk_rows) >= 3
+        assert chunk_rows[0]["chunk_index"] == 0
+        assert chunk_rows[1]["chunk_index"] == 1
+    finally:
+        conn.close()
+
+    # Forgetting the primary chunk forgets the entire document and all chunks
+    deleted = await rag.forget_knowledge(primary_id)
+    assert deleted is not None
+
+    conn = sqlite3.connect(config.rag_db_path)
+    try:
+        assert conn.execute("SELECT COUNT(*) FROM documents").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+async def test_cross_collection_search():
+    """Searching with collection='all' returns results across all partitions."""
+    await rag.create_collection("dev")
+    await rag.create_collection("ops")
+
+    await rag.add_knowledge("Python backend flask architecture", collection="dev")
+    await rag.add_knowledge("Kubernetes container orchestration cluster", collection="ops")
+
+    all_hits = await rag.search_knowledge("architecture OR cluster", collection="all", mode="keyword")
+    assert len(all_hits) == 2
+    collections = {h.collection for h in all_hits}
+    assert collections == {"dev", "ops"}
+
+    # Test recall with collection='all' displays collection badges
+    recalled = await recall("Kubernetes", collection="all")
+    assert "[ops]" in recalled
+
+
+async def test_media_attachment_text_indexing():
+    """Text files attached to remember are extracted and chunked."""
+    text_data = b"def secret_algorithm():\n    return 42 * 1337\n"
+    cid = await rag.add_knowledge(
+        content="Caption for helper script",
+        kind="file",
+        media_data=text_data,
+        media_filename="algorithm.py",
+        media_mime="text/x-python",
+    )
+    assert cid > 0
+
+    hits = await rag.search_knowledge("secret_algorithm", collection="general", mode="keyword")
+    assert len(hits) >= 1
+    assert any("secret_algorithm" in h.content for h in hits)
+
+

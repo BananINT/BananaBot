@@ -227,22 +227,38 @@ async def find_channel(query: str) -> str:
     if not query:
         return "Error: no channel name or id given."
 
+    def _format_channel(c: Any) -> str:
+        ctype = str(getattr(c, "type", "")).lower()
+        type_label = ""
+        if "voice" in ctype:
+            type_label = " [Voice]"
+        elif "stage" in ctype:
+            type_label = " [Stage]"
+        elif "forum" in ctype:
+            type_label = " [Forum]"
+        elif "news" in ctype or "announcement" in ctype:
+            type_label = " [Announcements]"
+        elif "thread" in ctype:
+            type_label = " [Thread]"
+        return f"#{getattr(c, 'name', '')}{type_label} (<#{getattr(c, 'id', '')}>)"
+
     if query.isdigit():
-        channel = guild.get_channel(int(query))
+        channel = guild.get_channel(int(query)) or getattr(guild, "get_thread", lambda _: None)(int(query))
         if channel is not None:
-            return tag("CHANNEL", f"#{channel.name} (<#{channel.id}>)")
+            return tag("CHANNEL", _format_channel(channel))
 
     query_lower = query.lower()
+    pool = list(guild.channels) + list(getattr(guild, "threads", []))
     matches = [
         c
-        for c in guild.channels
+        for c in pool
         if query_lower in getattr(c, "name", "").lower()
         and not isinstance(c, getattr(discord, "CategoryChannel", ()))
     ]
     if not matches:
         return f"No channel matching '{query}' in {guild.name}."
 
-    results = [f"#{c.name} (<#{c.id}>)" for c in matches[:MAX_RESULTS]]
+    results = [_format_channel(c) for c in matches[:MAX_RESULTS]]
     return tag("CHANNELS", "\n".join(results))
 
 

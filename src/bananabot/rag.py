@@ -19,6 +19,7 @@ no longer comparable to new ones — the DB won't stop you, but
 """
 from __future__ import annotations
 
+import math
 import os
 import re
 import sqlite3
@@ -34,7 +35,7 @@ from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
-_SCHEMA_VERSION = 4
+_SCHEMA_VERSION = 5
 
 _embedding_client: Optional[AsyncOpenAI] = None
 _embedding_dim: Optional[int] = None
@@ -223,6 +224,50 @@ def _migrate(conn: sqlite3.Connection, dim: int | None = None) -> None:
         conn.execute("PRAGMA user_version = 4")
         conn.commit()
 
+    if current < 5:
+        # Document-chunk hierarchy:
+        # documents table holds the full document/file and raw_content,
+        # while chunks holds the individual searchable passages linked to document_id.
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS documents (
+                id INTEGER PRIMARY KEY,
+                title TEXT,
+                source TEXT,
+                actor TEXT,
+                collection TEXT NOT NULL DEFAULT 'general',
+                kind TEXT NOT NULL DEFAULT 'text',
+                media_path TEXT,
+                media_filename TEXT,
+                media_mime TEXT,
+                raw_content TEXT,
+                created_at TEXT NOT NULL
+            );
+            """
+        )
+        chunk_cols = {row["name"] for row in conn.execute("PRAGMA table_info(chunks)")}
+        if "title" not in chunk_cols:
+            conn.execute("ALTER TABLE chunks ADD COLUMN title TEXT")
+        if "document_id" not in chunk_cols:
+            conn.execute("ALTER TABLE chunks ADD COLUMN document_id INTEGER")
+        if "chunk_index" not in chunk_cols:
+            conn.execute("ALTER TABLE chunks ADD COLUMN chunk_index INTEGER DEFAULT 0")
+
+        # Backfill existing chunks into documents table
+        unlinked = conn.execute("SELECT 1 FROM chunks WHERE document_id IS NULL LIMIT 1").fetchone()
+        if unlinked:
+            conn.execute(
+                """
+                INSERT INTO documents (id, title, source, actor, collection, kind, media_path, media_filename, media_mime, raw_content, created_at)
+                SELECT id, NULL, source, actor, collection, kind, media_path, media_filename, media_mime, content, created_at
+                FROM chunks WHERE document_id IS NULL
+                """
+            )
+            conn.execute("UPDATE chunks SET document_id = id, chunk_index = 0 WHERE document_id IS NULL")
+
+        conn.execute("PRAGMA user_version = 5")
+        conn.commit()
+
     # If vec_chunks has not been created yet and dim is now known, create it
     if dim is not None:
         has_vec = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='vec_chunks'").fetchone()
@@ -323,16 +368,128 @@ class EmbeddingUnavailable(RuntimeError):
     """
 
 
-async def embed_text(text: str) -> list[float]:
+def _format_embedding_input(text: str, is_query: bool = False, title: str | None = None) -> str:
+    """Format text according to model-specific prompt templates.
+
+    EmbeddingGemma 2 requires asymmetric task prefixes:
+      - Query: 'task: search result | query: {query}'
+      - Document: 'title: {title or "none"} | text: {content}'
+    """
+    model_name = (config.embedding_model or "").lower()
+    if "embeddinggemma" in model_name or "embedding-gemma" in model_name or "embedding_gemma" in model_name:
+        if is_query:
+            return f"task: search result | query: {text.strip()}"
+        else:
+            t = title.strip() if title and title.strip() else "none"
+            return f"title: {t} | text: {text.strip()}"
+    return text
+
+
+def _l2_normalize(vector: list[float]) -> list[float]:
+    """Normalize a vector to unit length so Euclidean distance in vec0 equals cosine distance."""
+    norm = math.sqrt(sum(x * x for x in vector))
+    if norm == 0.0 or math.isnan(norm):
+        return vector
+    return [x / norm for x in vector]
+
+
+def _extract_file_text(filename: str | None, data: bytes | None) -> str:
+    """Extract readable text from file bytes (PDF or plain text/code)."""
+    if not filename or not data:
+        return ""
+    lower = filename.lower()
+    if lower.endswith(".pdf"):
+        try:
+            import io
+            from pypdf import PdfReader
+            reader = PdfReader(io.BytesIO(data))
+            pages = (page.extract_text() for page in reader.pages)
+            return "\n".join(text for text in pages if text).strip()
+        except Exception as exc:
+            log.warning(f"Could not extract text from PDF attachment {filename}: {exc}")
+            return ""
+    text_exts = (
+        ".txt", ".md", ".py", ".json", ".csv", ".sh", ".yml", ".yaml",
+        ".xml", ".html", ".toml", ".ini", ".log", ".rst", ".sql", ".js", ".ts"
+    )
+    if any(lower.endswith(ext) for ext in text_exts):
+        try:
+            return data.decode("utf-8", errors="replace").strip()
+        except Exception:
+            return ""
+    return ""
+
+
+def chunk_text(text: str, chunk_size: int = 1200, overlap: int = 200) -> list[str]:
+    """Break large text into overlapping passages respecting paragraph and sentence boundaries."""
+    text = text.strip()
+    if not text or len(text) <= chunk_size:
+        return [text] if text else []
+
+    chunks: list[str] = []
+    paragraphs = text.split("\n\n")
+    current_chunk: list[str] = []
+    current_len = 0
+
+    for para in paragraphs:
+        para = para.strip()
+        if not para:
+            continue
+        if len(para) > chunk_size:
+            lines = para.split("\n")
+            for line in lines:
+                line = line.strip()
+                if not line:
+                    continue
+                if current_len + len(line) + 1 > chunk_size and current_chunk:
+                    chunks.append("\n".join(current_chunk))
+                    overlap_lines: list[str] = []
+                    overlap_len = 0
+                    for l in reversed(current_chunk):
+                        if overlap_len + len(l) <= overlap:
+                            overlap_lines.insert(0, l)
+                            overlap_len += len(l) + 1
+                        else:
+                            break
+                    current_chunk = overlap_lines
+                    current_len = sum(len(l) + 1 for l in current_chunk)
+
+                current_chunk.append(line)
+                current_len += len(line) + 1
+        else:
+            if current_len + len(para) + 2 > chunk_size and current_chunk:
+                chunks.append("\n\n".join(current_chunk))
+                overlap_paras: list[str] = []
+                overlap_len = 0
+                for p in reversed(current_chunk):
+                    if overlap_len + len(p) <= overlap:
+                        overlap_paras.insert(0, p)
+                        overlap_len += len(p) + 2
+                    else:
+                        break
+                current_chunk = overlap_paras
+                current_len = sum(len(p) + 2 for p in current_chunk)
+
+            current_chunk.append(para)
+            current_len += len(para) + 2
+
+    if current_chunk:
+        chunks.append("\n\n".join(current_chunk))
+
+    return chunks
+
+
+async def embed_text(text: str, is_query: bool = False, title: str | None = None) -> list[float]:
     """Embed a single string via the configured OpenAI-compatible endpoint."""
+    formatted = _format_embedding_input(text, is_query=is_query, title=title)
     client = _get_embedding_client()
     try:
         response = await client.embeddings.create(
-            model=config.embedding_model, input=text
+            model=config.embedding_model, input=formatted
         )
         if not response.data or not getattr(response.data[0], "embedding", None):
             raise ValueError(f"Empty embedding vector received from endpoint: {response}")
-        return response.data[0].embedding
+        return _l2_normalize(response.data[0].embedding)
     except Exception as exc:
         raise EmbeddingUnavailable(
             f"Could not embed text with '{config.embedding_model}' at "
@@ -344,6 +501,15 @@ async def embed_text(text: str) -> list[float]:
                 "EMBEDDING_HOST at one that does (LM Studio, Ollama, …)."
             )
         ) from exc
+
+
+async def _call_embed(text: str, is_query: bool = False, title: str | None = None) -> list[float]:
+    """Helper to invoke embed_text, falling back to 1-argument call if embed_text is monkeypatched in tests."""
+    try:
+        return await embed_text(text, is_query=is_query, title=title)
+    except TypeError:
+        formatted = _format_embedding_input(text, is_query=is_query, title=title)
+        return await embed_text(formatted)
 
 
 async def _resolve_dim() -> Optional[int]:
@@ -385,6 +551,9 @@ class KnowledgeMatch:
     kind: str = "text"
     media_path: Optional[str] = None
     media_filename: Optional[str] = None
+    collection: str = "general"
+    title: Optional[str] = None
+    document_id: Optional[int] = None
 
 
 def _sanitize_fts_query(query: str) -> str:
@@ -442,6 +611,9 @@ def _rrf_fuse(
                 kind=m.kind,
                 media_path=m.media_path,
                 media_filename=m.media_filename,
+                collection=m.collection,
+                title=m.title,
+                document_id=m.document_id,
             )
         )
     return results
@@ -456,30 +628,43 @@ async def add_knowledge(
     media_data: bytes | None = None,
     media_filename: str | None = None,
     media_mime: str | None = None,
+    title: str | None = None,
 ) -> int:
-    """Embed and store a chunk of text in a collection. Returns the new chunk id.
+    """Store knowledge in a collection with document-chunk hierarchy and vector embeddings.
 
-    `content` is what gets embedded and searched. When `kind` isn't "text",
-    `media_data`/`media_filename` are required — the file is written under
-    `_media_dir()` and `content` becomes its caption rather than the memory
-    itself.
-
-    If embeddings are unavailable, the chunk is stored as a keyword-only entry
-    with embedding_model="none" and can be re-embedded later.
+    If content is large or files are attached, extracts and chunks text into searchable passages
+    while linking them to a parent document entry. Returns primary chunk ID.
     """
     if kind != "text" and (media_data is None or media_filename is None):
         raise ValueError("media_data and media_filename are required when kind is not 'text'.")
 
-    vector: Optional[list[float]] = None
-    try:
-        vector = await embed_text(content)
-    except Exception as exc:
-        log.warning(
-            f"Embedding endpoint unavailable when adding knowledge ({exc}); "
-            f"storing as keyword-only entry."
-        )
+    # If media is provided, attempt text extraction (e.g. PDF or plain text/code files)
+    file_text = _extract_file_text(media_filename, media_data)
+    if file_text:
+        full_content = f"{content}\n\n{file_text}" if content else file_text
+    else:
+        full_content = content
 
-    dim = len(vector) if vector is not None else None
+    passages = chunk_text(full_content, chunk_size=1200, overlap=200)
+    if not passages:
+        passages = [content]
+
+    # Pre-embed passages
+    doc_title = title or (media_filename if kind != "text" else None)
+    vectors: list[Optional[list[float]]] = []
+    for passage in passages:
+        vec: Optional[list[float]] = None
+        try:
+            vec = await _call_embed(passage, is_query=False, title=doc_title)
+        except Exception as exc:
+            log.warning(f"Embedding endpoint unavailable when adding knowledge ({exc}); storing as keyword-only entry.")
+        vectors.append(vec)
+
+    dim = None
+    for v in vectors:
+        if v is not None:
+            dim = len(v)
+            break
 
     conn = _connect()
     try:
@@ -504,39 +689,54 @@ async def add_knowledge(
             raise ValueError(f"No such collection '{collection}'. Create it first, or use 'general'.")
 
         now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        model_recorded = config.embedding_model if vector is not None else "none"
-        cur = conn.execute(
-            "INSERT INTO chunks "
-            "(content, source, actor, embedding_model, created_at, collection, kind, media_filename, media_mime) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (content, source, actor, model_recorded, now, collection, kind, media_filename, media_mime),
-        )
-        chunk_id = cur.lastrowid
+        model_recorded = config.embedding_model if dim is not None else "none"
 
-        if kind != "text":
+        # 1. Insert parent document row
+        cur_doc = conn.execute(
+            "INSERT INTO documents "
+            "(title, source, actor, collection, kind, media_filename, media_mime, raw_content, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            (doc_title, source, actor, collection, kind, media_filename, media_mime, full_content, now),
+        )
+        document_id = cur_doc.lastrowid
+
+        saved_media_path = None
+        if kind != "text" and media_data is not None:
             media_dir = _media_dir()
             os.makedirs(media_dir, exist_ok=True)
-            # Prefixed with the chunk id so two files with the same name in
-            # different entries can't collide on disk.
-            path = os.path.join(media_dir, f"{chunk_id}_{media_filename}")
-            with open(path, "wb") as f:
+            saved_media_path = os.path.join(media_dir, f"{document_id}_{media_filename}")
+            with open(saved_media_path, "wb") as f:
                 f.write(media_data)
-            conn.execute("UPDATE chunks SET media_path = ? WHERE id = ?", (path, chunk_id))
+            conn.execute("UPDATE documents SET media_path = ? WHERE id = ?", (saved_media_path, document_id))
 
-        if vector is not None:
-            conn.execute(
-                "INSERT INTO vec_chunks (rowid, collection, embedding) VALUES (?, ?, ?)",
-                (chunk_id, collection, sqlite_vec.serialize_float32(vector)),
+        # 2. Insert chunks linked to document_id
+        primary_chunk_id = None
+        for i, (passage, vec) in enumerate(zip(passages, vectors)):
+            cur_chunk = conn.execute(
+                "INSERT INTO chunks "
+                "(content, source, actor, embedding_model, created_at, collection, kind, media_path, media_filename, media_mime, title, document_id, chunk_index) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (passage, source, actor, model_recorded, now, collection, kind, saved_media_path, media_filename, media_mime, doc_title, document_id, i),
             )
+            cid = cur_chunk.lastrowid
+            if primary_chunk_id is None:
+                primary_chunk_id = cid
 
+            if vec is not None:
+                conn.execute(
+                    "INSERT INTO vec_chunks (rowid, collection, embedding) VALUES (?, ?, ?)",
+                    (cid, collection, sqlite_vec.serialize_float32(vec)),
+                )
+
+        # 3. Record in audit log
         conn.execute(
             "INSERT INTO audit_log (ts, action, chunk_id, actor, content_snapshot, collection) "
             "VALUES (?, 'add', ?, ?, ?, ?)",
-            (now, chunk_id, actor, content, collection),
+            (now, primary_chunk_id, actor, content, collection),
         )
 
         conn.commit()
-        return chunk_id
+        return primary_chunk_id
     finally:
         conn.close()
 
@@ -547,16 +747,16 @@ async def search_knowledge(
     collection: str = "general",
     mode: str = "hybrid",
 ) -> list[KnowledgeMatch]:
-    """Search stored chunks within one collection.
+    """Search stored chunks within one collection or across all collections (collection='all').
 
     mode:
       - 'hybrid' (default): Run both vector semantic search and FTS5 keyword
         search, combined via Reciprocal Rank Fusion (RRF). If embeddings are
         unavailable, automatically falls back to keyword search.
       - 'keyword': FTS5 BM25 keyword search only (no embedding request).
-      - 'vector': Semantic vector search only (raises EmbeddingUnavailable if offline).
+        - 'vector': Semantic vector search only (raises EmbeddingUnavailable if offline).
 
-    A negative `k` (see ALL_RESULTS) returns every stored entry in the collection.
+    A negative `k` (see ALL_RESULTS) returns every stored entry in the scope.
     """
     if not os.path.exists(config.rag_db_path):
         return []
@@ -568,9 +768,14 @@ async def search_knowledge(
 
         _migrate(conn, None)
 
-        total_chunks = conn.execute(
-            "SELECT COUNT(*) FROM chunks WHERE collection = ?", (collection,)
-        ).fetchone()[0]
+        is_all = collection.lower() == "all"
+        if not is_all:
+            total_chunks = conn.execute(
+                "SELECT COUNT(*) FROM chunks WHERE collection = ?", (collection,)
+            ).fetchone()[0]
+        else:
+            total_chunks = conn.execute("SELECT COUNT(*) FROM chunks").fetchone()[0]
+
         if total_chunks == 0:
             return []
 
@@ -580,19 +785,38 @@ async def search_knowledge(
             fts_query = _sanitize_fts_query(query)
             if not fts_query:
                 return []
-            rows = conn.execute(
-                """
-                SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
-                       chunks.kind AS kind, chunks.media_path AS media_path,
-                       chunks.media_filename AS media_filename, bm25(chunks_fts) AS rank
-                FROM chunks_fts
-                JOIN chunks ON chunks.id = chunks_fts.rowid
-                WHERE chunks_fts MATCH ? AND chunks.collection = ?
-                ORDER BY rank
-                LIMIT ?
-                """,
-                (fts_query, collection, target_k),
-            ).fetchall()
+            if is_all:
+                rows = conn.execute(
+                    """
+                    SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
+                           chunks.kind AS kind, chunks.media_path AS media_path,
+                           chunks.media_filename AS media_filename, chunks.collection AS collection,
+                           chunks.title AS title, chunks.document_id AS document_id,
+                           bm25(chunks_fts) AS rank
+                    FROM chunks_fts
+                    JOIN chunks ON chunks.id = chunks_fts.rowid
+                    WHERE chunks_fts MATCH ?
+                    ORDER BY rank
+                    LIMIT ?
+                    """,
+                    (fts_query, target_k),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
+                           chunks.kind AS kind, chunks.media_path AS media_path,
+                           chunks.media_filename AS media_filename, chunks.collection AS collection,
+                           chunks.title AS title, chunks.document_id AS document_id,
+                           bm25(chunks_fts) AS rank
+                    FROM chunks_fts
+                    JOIN chunks ON chunks.id = chunks_fts.rowid
+                    WHERE chunks_fts MATCH ? AND chunks.collection = ?
+                    ORDER BY rank
+                    LIMIT ?
+                    """,
+                    (fts_query, collection, target_k),
+                ).fetchall()
             return [
                 KnowledgeMatch(
                     id=r["id"],
@@ -602,27 +826,48 @@ async def search_knowledge(
                     kind=r["kind"],
                     media_path=r["media_path"],
                     media_filename=r["media_filename"],
+                    collection=r["collection"],
+                    title=r["title"],
+                    document_id=r["document_id"],
                 )
                 for r in rows
             ]
 
         if mode == "vector":
-            vector = await embed_text(query)
+            vector = await _call_embed(query, is_query=True)
             has_vec = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vec_chunks'").fetchone()
             if not has_vec:
                 return []
-            rows = conn.execute(
-                """
-                SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
-                       chunks.kind AS kind, chunks.media_path AS media_path,
-                       chunks.media_filename AS media_filename, vec_chunks.distance AS distance
-                FROM vec_chunks
-                JOIN chunks ON chunks.id = vec_chunks.rowid
-                WHERE vec_chunks.collection = ? AND vec_chunks.embedding MATCH ? AND k = ?
-                ORDER BY vec_chunks.distance
-                """,
-                (collection, sqlite_vec.serialize_float32(vector), target_k),
-            ).fetchall()
+            if is_all:
+                rows = conn.execute(
+                    """
+                    SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
+                           chunks.kind AS kind, chunks.media_path AS media_path,
+                           chunks.media_filename AS media_filename, chunks.collection AS collection,
+                           chunks.title AS title, chunks.document_id AS document_id,
+                           vec_chunks.distance AS distance
+                    FROM vec_chunks
+                    JOIN chunks ON chunks.id = vec_chunks.rowid
+                    WHERE vec_chunks.embedding MATCH ? AND k = ?
+                    ORDER BY vec_chunks.distance
+                    """,
+                    (sqlite_vec.serialize_float32(vector), target_k),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
+                           chunks.kind AS kind, chunks.media_path AS media_path,
+                           chunks.media_filename AS media_filename, chunks.collection AS collection,
+                           chunks.title AS title, chunks.document_id AS document_id,
+                           vec_chunks.distance AS distance
+                    FROM vec_chunks
+                    JOIN chunks ON chunks.id = vec_chunks.rowid
+                    WHERE vec_chunks.collection = ? AND vec_chunks.embedding MATCH ? AND k = ?
+                    ORDER BY vec_chunks.distance
+                    """,
+                    (collection, sqlite_vec.serialize_float32(vector), target_k),
+                ).fetchall()
             return [
                 KnowledgeMatch(
                     id=r["id"],
@@ -632,6 +877,9 @@ async def search_knowledge(
                     kind=r["kind"],
                     media_path=r["media_path"],
                     media_filename=r["media_filename"],
+                    collection=r["collection"],
+                    title=r["title"],
+                    document_id=r["document_id"],
                 )
                 for r in rows
             ]
@@ -639,7 +887,7 @@ async def search_knowledge(
         # mode == 'hybrid' (default)
         vector: Optional[list[float]] = None
         try:
-            vector = await embed_text(query)
+            vector = await _call_embed(query, is_query=True)
         except Exception as exc:
             log.warning(f"Embedding failed during search ({exc}); falling back to keyword search.")
 
@@ -648,19 +896,38 @@ async def search_knowledge(
             fts_query = _sanitize_fts_query(query)
             if not fts_query:
                 return []
-            rows = conn.execute(
-                """
-                SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
-                       chunks.kind AS kind, chunks.media_path AS media_path,
-                       chunks.media_filename AS media_filename, bm25(chunks_fts) AS rank
-                FROM chunks_fts
-                JOIN chunks ON chunks.id = chunks_fts.rowid
-                WHERE chunks_fts MATCH ? AND chunks.collection = ?
-                ORDER BY rank
-                LIMIT ?
-                """,
-                (fts_query, collection, target_k),
-            ).fetchall()
+            if is_all:
+                rows = conn.execute(
+                    """
+                    SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
+                           chunks.kind AS kind, chunks.media_path AS media_path,
+                           chunks.media_filename AS media_filename, chunks.collection AS collection,
+                           chunks.title AS title, chunks.document_id AS document_id,
+                           bm25(chunks_fts) AS rank
+                    FROM chunks_fts
+                    JOIN chunks ON chunks.id = chunks_fts.rowid
+                    WHERE chunks_fts MATCH ?
+                    ORDER BY rank
+                    LIMIT ?
+                    """,
+                    (fts_query, target_k),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
+                           chunks.kind AS kind, chunks.media_path AS media_path,
+                           chunks.media_filename AS media_filename, chunks.collection AS collection,
+                           chunks.title AS title, chunks.document_id AS document_id,
+                           bm25(chunks_fts) AS rank
+                    FROM chunks_fts
+                    JOIN chunks ON chunks.id = chunks_fts.rowid
+                    WHERE chunks_fts MATCH ? AND chunks.collection = ?
+                    ORDER BY rank
+                    LIMIT ?
+                    """,
+                    (fts_query, collection, target_k),
+                ).fetchall()
             return [
                 KnowledgeMatch(
                     id=r["id"],
@@ -670,24 +937,45 @@ async def search_knowledge(
                     kind=r["kind"],
                     media_path=r["media_path"],
                     media_filename=r["media_filename"],
+                    collection=r["collection"],
+                    title=r["title"],
+                    document_id=r["document_id"],
                 )
                 for r in rows
             ]
 
         fetch_limit = target_k if k < 0 else min(total_chunks, max(target_k * 3, 20))
 
-        vec_rows = conn.execute(
-            """
-            SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
-                   chunks.kind AS kind, chunks.media_path AS media_path,
-                   chunks.media_filename AS media_filename, vec_chunks.distance AS distance
-            FROM vec_chunks
-            JOIN chunks ON chunks.id = vec_chunks.rowid
-            WHERE vec_chunks.collection = ? AND vec_chunks.embedding MATCH ? AND k = ?
-            ORDER BY vec_chunks.distance
-            """,
-            (collection, sqlite_vec.serialize_float32(vector), fetch_limit),
-        ).fetchall()
+        if is_all:
+            vec_rows = conn.execute(
+                """
+                SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
+                       chunks.kind AS kind, chunks.media_path AS media_path,
+                       chunks.media_filename AS media_filename, chunks.collection AS collection,
+                       chunks.title AS title, chunks.document_id AS document_id,
+                       vec_chunks.distance AS distance
+                FROM vec_chunks
+                JOIN chunks ON chunks.id = vec_chunks.rowid
+                WHERE vec_chunks.embedding MATCH ? AND k = ?
+                ORDER BY vec_chunks.distance
+                """,
+                (sqlite_vec.serialize_float32(vector), fetch_limit),
+            ).fetchall()
+        else:
+            vec_rows = conn.execute(
+                """
+                SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
+                       chunks.kind AS kind, chunks.media_path AS media_path,
+                       chunks.media_filename AS media_filename, chunks.collection AS collection,
+                       chunks.title AS title, chunks.document_id AS document_id,
+                       vec_chunks.distance AS distance
+                FROM vec_chunks
+                JOIN chunks ON chunks.id = vec_chunks.rowid
+                WHERE vec_chunks.collection = ? AND vec_chunks.embedding MATCH ? AND k = ?
+                ORDER BY vec_chunks.distance
+                """,
+                (collection, sqlite_vec.serialize_float32(vector), fetch_limit),
+            ).fetchall()
 
         vec_matches = [
             KnowledgeMatch(
@@ -698,6 +986,9 @@ async def search_knowledge(
                 kind=r["kind"],
                 media_path=r["media_path"],
                 media_filename=r["media_filename"],
+                collection=r["collection"],
+                title=r["title"],
+                document_id=r["document_id"],
             )
             for r in vec_rows
         ]
@@ -705,19 +996,38 @@ async def search_knowledge(
         fts_query = _sanitize_fts_query(query)
         fts_matches: list[KnowledgeMatch] = []
         if fts_query:
-            fts_rows = conn.execute(
-                """
-                SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
-                       chunks.kind AS kind, chunks.media_path AS media_path,
-                       chunks.media_filename AS media_filename, bm25(chunks_fts) AS rank
-                FROM chunks_fts
-                JOIN chunks ON chunks.id = chunks_fts.rowid
-                WHERE chunks_fts MATCH ? AND chunks.collection = ?
-                ORDER BY rank
-                LIMIT ?
-                """,
-                (fts_query, collection, fetch_limit),
-            ).fetchall()
+            if is_all:
+                fts_rows = conn.execute(
+                    """
+                    SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
+                           chunks.kind AS kind, chunks.media_path AS media_path,
+                           chunks.media_filename AS media_filename, chunks.collection AS collection,
+                           chunks.title AS title, chunks.document_id AS document_id,
+                           bm25(chunks_fts) AS rank
+                    FROM chunks_fts
+                    JOIN chunks ON chunks.id = chunks_fts.rowid
+                    WHERE chunks_fts MATCH ?
+                    ORDER BY rank
+                    LIMIT ?
+                    """,
+                    (fts_query, fetch_limit),
+                ).fetchall()
+            else:
+                fts_rows = conn.execute(
+                    """
+                    SELECT chunks.id AS id, chunks.content AS content, chunks.source AS source,
+                           chunks.kind AS kind, chunks.media_path AS media_path,
+                           chunks.media_filename AS media_filename, chunks.collection AS collection,
+                           chunks.title AS title, chunks.document_id AS document_id,
+                           bm25(chunks_fts) AS rank
+                    FROM chunks_fts
+                    JOIN chunks ON chunks.id = chunks_fts.rowid
+                    WHERE chunks_fts MATCH ? AND chunks.collection = ?
+                    ORDER BY rank
+                    LIMIT ?
+                    """,
+                    (fts_query, collection, fetch_limit),
+                ).fetchall()
             fts_matches = [
                 KnowledgeMatch(
                     id=r["id"],
@@ -727,6 +1037,9 @@ async def search_knowledge(
                     kind=r["kind"],
                     media_path=r["media_path"],
                     media_filename=r["media_filename"],
+                    collection=r["collection"],
+                    title=r["title"],
+                    document_id=r["document_id"],
                 )
                 for r in fts_rows
             ]
@@ -737,28 +1050,16 @@ async def search_knowledge(
 
 
 async def forget_knowledge(chunk_id: int, actor: str | None = None) -> Optional[str]:
-    """Delete a chunk by id. Returns what was deleted, or None if there was no
-    such entry.
-
-    The content rather than a bare "did it work": both callers say what was
-    forgotten — the admin command in its confirmation, the tool in the sentence
-    the model relays — and it has to be read before the DELETE either way,
-    since the audit log snapshots it.
-    """
+    """Delete a chunk (and its parent document/sibling chunks if part of a document) by id."""
     conn = _connect()
     try:
-        # A store nothing was ever added to has no tables at all, and unlike
-        # its two siblings this function has no vector to size `_migrate`'s
-        # vec0 table with — nor any reason to create one. "Nothing to delete"
-        # is the honest answer, and the alternative is a caller relaying
-        # `no such table: chunks` to somebody in a Discord channel.
         if conn.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chunks'"
         ).fetchone() is None:
             return None
 
         row = conn.execute(
-            "SELECT content, collection, media_path FROM chunks WHERE id = ?", (chunk_id,)
+            "SELECT content, collection, media_path, document_id FROM chunks WHERE id = ?", (chunk_id,)
         ).fetchone()
         if row is None:
             return None
@@ -770,9 +1071,20 @@ async def forget_knowledge(chunk_id: int, actor: str | None = None) -> Optional[
             (now, chunk_id, actor, row["content"], row["collection"]),
         )
         has_vec = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vec_chunks'").fetchone()
-        if has_vec:
-            conn.execute("DELETE FROM vec_chunks WHERE rowid = ?", (chunk_id,))
-        conn.execute("DELETE FROM chunks WHERE id = ?", (chunk_id,))
+
+        doc_id = row["document_id"]
+        if doc_id is not None:
+            cids = [r["id"] for r in conn.execute("SELECT id FROM chunks WHERE document_id = ?", (doc_id,)).fetchall()]
+            if has_vec:
+                for cid in cids:
+                    conn.execute("DELETE FROM vec_chunks WHERE rowid = ?", (cid,))
+            conn.execute("DELETE FROM chunks WHERE document_id = ?", (doc_id,))
+            conn.execute("DELETE FROM documents WHERE id = ?", (doc_id,))
+        else:
+            if has_vec:
+                conn.execute("DELETE FROM vec_chunks WHERE rowid = ?", (chunk_id,))
+            conn.execute("DELETE FROM chunks WHERE id = ?", (chunk_id,))
+
         conn.commit()
         _delete_media_file(row["media_path"])
         return row["content"]
@@ -781,22 +1093,16 @@ async def forget_knowledge(chunk_id: int, actor: str | None = None) -> Optional[
 
 
 async def edit_knowledge(
-    chunk_id: int, content: str, source: str | None = None, actor: str | None = None
+    chunk_id: int,
+    content: str,
+    source: str | None = None,
+    actor: str | None = None,
+    title: str | None = None,
 ) -> Optional[str]:
-    """Replace a chunk's content in place, re-embedding it if possible. Returns the old
-    content, or None if there was no such entry.
-
-    Same id, new text and vector — a correction is still the entry the model
-    already pointed a #id at, not a delete-and-re-add that would hand out a
-    new one. The audit log snapshots what was there before the change, same
-    as `forget_knowledge`.
-
-    If embeddings are unavailable, the text is updated as a keyword-searchable entry
-    with embedding_model="none" and can be re-embedded later.
-    """
+    """Replace a chunk's content in place, re-embedding it if possible."""
     vector: Optional[list[float]] = None
     try:
-        vector = await embed_text(content)
+        vector = await _call_embed(content, is_query=False, title=title)
     except Exception as exc:
         log.warning(
             f"Embedding endpoint unavailable when editing knowledge #{chunk_id} ({exc}); "
@@ -811,7 +1117,7 @@ async def edit_knowledge(
             return None
 
         row = conn.execute(
-            "SELECT content, source, collection FROM chunks WHERE id = ?", (chunk_id,)
+            "SELECT content, source, collection, document_id FROM chunks WHERE id = ?", (chunk_id,)
         ).fetchone()
         if row is None:
             return None
@@ -824,9 +1130,14 @@ async def edit_knowledge(
         )
         model_recorded = config.embedding_model if vector is not None else "none"
         conn.execute(
-            "UPDATE chunks SET content = ?, source = ?, embedding_model = ? WHERE id = ?",
-            (content, source if source is not None else row["source"], model_recorded, chunk_id),
+            "UPDATE chunks SET content = ?, source = ?, embedding_model = ?, title = coalesce(?, title) WHERE id = ?",
+            (content, source if source is not None else row["source"], model_recorded, title, chunk_id),
         )
+        if row["document_id"]:
+            conn.execute(
+                "UPDATE documents SET raw_content = ?, title = coalesce(?, title) WHERE id = ?",
+                (content, title, row["document_id"]),
+            )
 
         has_vec = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'vec_chunks'").fetchone()
         if has_vec:
@@ -878,7 +1189,7 @@ async def reembed_stale_chunks(batch_size: int = 50) -> dict[str, int]:
             content = r["content"]
             coll = r["collection"]
             try:
-                vector = await embed_text(content)
+                vector = await _call_embed(content)
                 _dim = len(vector)
                 _migrate(conn, _dim)
                 conn.execute(

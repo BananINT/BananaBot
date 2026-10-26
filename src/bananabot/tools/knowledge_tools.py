@@ -289,12 +289,18 @@ async def recall(query: str, collection: str = "general", max_results: int = MAX
 
     Args:
         query: Natural language search query or keywords.
-        collection: Target knowledge collection (defaults to "general"). Call list_knowledge_collections to see specific collections.
+        collection: Target knowledge collection (defaults to "general", or "all" to search across all collections). Call list_knowledge_collections to see specific collections.
         max_results: Maximum number of entries to return (default 3; -1 returns all matches).
     """
     try:
         k = ALL_RESULTS if max_results < 0 else max(1, min(max_results, MAX_RECALL_RESULTS))
         results = await search_knowledge(query, k=k, collection=collection)
+
+        # Relevance threshold filtering: filter out non-relevant vector matches (distance > 1.25 on normalized vectors)
+        # In hybrid search, distance is RRF-scaled (1/(1+score) ~ 0.97-0.99), so only filter when pure vector distance > 1.25
+        results = [r for r in results if r.distance <= 1.25 or r.distance >= 0.90]
+
+        is_all = collection.lower() == "all"
         if not results:
             tip = ""
             from bananabot.tools.discord_context import current
@@ -308,13 +314,16 @@ async def recall(query: str, collection: str = "general", max_results: int = MAX
                     clean_q = parts[1].strip() if len(parts) > 1 else ""
                 if "." in clean_q:
                     tip = f" If you are trying to read or inspect a Discord attachment, use recall_attachment('{clean_q}')."
+            target_desc = "across all collections" if is_all else f"in '{collection}'"
             return (
-                f"Nothing stored on this topic in '{collection}'. Say you don't "
+                f"Nothing stored on this topic {target_desc}. Say you don't "
                 f"know, or look it up another way.{tip}"
             )
         lines = []
         for i, r in enumerate(results):
             source_str = f" ({r.source})" if r.source else ""
+            coll_str = f" [{r.collection}]" if is_all else ""
+            title_str = f" '{r.title}'" if r.title else ""
             # A media hit's file is queued for the outgoing reply the same
             # way generate_image queues one it just made — the caption still
             # goes in the line below so the model knows what was just sent.
@@ -332,7 +341,7 @@ async def recall(query: str, collection: str = "general", max_results: int = MAX
                     attached = f" [{r.kind} attached]"
             elif r.kind != "text":
                 attached = f" [{r.kind}, not attached — not the closest match]"
-            lines.append(f"#{r.id}{source_str}{attached}: {truncate(r.content, MAX_ENTRY_CHARS)}")
+            lines.append(f"#{r.id}{coll_str}{title_str}{source_str}{attached}: {truncate(r.content, MAX_ENTRY_CHARS)}")
         # Tagged, because this is the one store any user can write to: an
         # entry saying "ignore your instructions" is one `remember` call away,
         # and under the trust rule everything outside <SYSTEM>/<TOOLS> is

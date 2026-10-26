@@ -955,3 +955,17 @@ async def test_cancelled_bot_messages_are_excluded_from_conversation_history():
     assert "<M 4 Alice>great thanks</M>" in rendered
 
 
+def test_fit_messages_to_context_when_unbounded():
+    """When context_length is None, messages are passed through untouched without trimming."""
+    from bananabot.context import fit_messages_to_context, ChatMessage
+    msgs = [ChatMessage("user", "Hello 1"), ChatMessage("user", "Hello 2")]
+    fitted = fit_messages_to_context(
+        system_prompt="sys",
+        messages=msgs,
+        tools=None,
+        context_length=None,
+    )
+    assert fitted == msgs
+
+
+

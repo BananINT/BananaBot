@@ -59,6 +59,44 @@ def _extract_domain(url: str) -> str:
         return "web"
 
 
+def normalize_url(url: str) -> str:
+    """Rewrite URLs to raw or direct content endpoints where applicable.
+
+    E.g. GitHub file view:
+      https://github.com/user/repo/blob/branch/path/to/file.py
+      -> https://raw.githubusercontent.com/user/repo/branch/path/to/file.py
+    """
+    clean = (url or "").strip()
+    gh_match = re.match(
+        r"^https?://github\.com/([^/]+)/([^/]+)/blob/(.+)$",
+        clean,
+        re.IGNORECASE,
+    )
+    if gh_match:
+        user, repo, rest = gh_match.groups()
+        return f"https://raw.githubusercontent.com/{user}/{repo}/{rest}"
+    return clean
+
+
+def _extract_pdf_text(data: bytes) -> tuple[str, int]:
+    """Extract embedded text and page count from PDF bytes."""
+    try:
+        import io
+        from pypdf import PdfReader
+
+        reader = PdfReader(io.BytesIO(data))
+        num_pages = len(reader.pages)
+        pages_text: list[str] = []
+        for i, page in enumerate(reader.pages, 1):
+            t = page.extract_text()
+            if t and t.strip():
+                pages_text.append(f"--- Page {i} ---\n{t.strip()}")
+        return "\n\n".join(pages_text).strip(), num_pages
+    except Exception as exc:
+        log.warning(f"Failed to parse PDF: {exc}")
+        return "", 0
+
+
 def _format_search_hits(hits: list[dict[str, Any]], query: str, backend: str) -> str:
     """Format search hits into structured, high-density entries for the LLM."""
     if not hits:
@@ -393,23 +431,33 @@ def _structure_document(
     meta_header: str,
     focus: str = "",
     max_chars: int = MAX_PAGE_CHARS,
+    offset: int = 0,
 ) -> str:
     """
     Format extracted webpage markdown:
       1. Prepends metadata header.
-      2. If document exceeds budget, parses Table of Contents.
-      3. If focus query is given, extracts and prioritizes top matching sections.
-      4. Guarantees closed markdown code fences so model prompts aren't corrupted.
+      2. If offset is given, slices text from that point.
+      3. If document exceeds budget, parses Table of Contents.
+      4. If focus query is given, extracts and prioritizes top matching sections.
+      5. Guarantees closed markdown code fences so model prompts aren't corrupted.
+      6. Adds pagination indicator when truncated.
     """
     total_len = len(clean_text)
+    if offset > 0:
+        if offset >= total_len:
+            return f"Error: Requested offset ({offset:,}) is at or beyond total document length ({total_len:,} characters)."
+        clean_text = clean_text[offset:]
+
     headings = _extract_headings(clean_text)
     sections = _segment_by_headings(clean_text)
     focus_clean = (focus or "").strip().lower()
 
     # If no focus query and document fits within budget, return cleanly
     budget_for_body = max(100, max_chars - len(meta_header) - 100)
-    if not focus_clean and total_len <= budget_for_body:
+    if not focus_clean and len(clean_text) <= budget_for_body:
         body = f"{meta_header}\n\n{clean_text}" if meta_header else clean_text
+        if offset > 0:
+            body += f"\n\n[Characters {offset:,} to {total_len:,} of {total_len:,} (end of document).]"
         return _close_code_fences(body)
 
     toc_lines = []
@@ -455,7 +503,7 @@ def _structure_document(
         if omitted_sections:
             parts.append(
                 f"\n[Additional matching sections omitted: {', '.join(omitted_sections[:4])}. "
-                "Call fetch_webpage with a narrower focus to inspect.]"
+                "Call fetch_webpage with a narrower focus or offset to inspect.]"
             )
 
         return _close_code_fences("\n\n".join(parts))
@@ -473,16 +521,18 @@ def _structure_document(
 
     if not lead_sections:
         lead_sections.append(clean_text[:budget_for_body])
+        chars_used += len(lead_sections[0])
 
     parts = [meta_header] if meta_header else []
     if toc_block:
         parts.append(toc_block)
     parts.append("\n\n".join(lead_sections))
 
-    if omitted_count > 0:
+    next_offset = min(total_len, offset + chars_used)
+    if omitted_count > 0 or next_offset < total_len:
         parts.append(
-            f"\n[Document trimmed from {total_len:,} characters ({omitted_count} sections omitted). "
-            "To read specific parts, call fetch_webpage with focus='section name'.]"
+            f"\n[Showing characters {offset:,} to {next_offset:,} of {total_len:,}. "
+            f"Call fetch_webpage(url, offset={next_offset}) to continue reading, or use focus='...'.]"
         )
 
     return _close_code_fences("\n\n".join(parts))
@@ -493,27 +543,36 @@ async def fetch_webpage(
     focus: str = "",
     force_js_fallback: bool = False,
     max_chars: int = MAX_PAGE_CHARS,
+    offset: int = 0,
 ) -> str:
     """
     Read the text and structure of a webpage — a link from a search, or one the user gave you.
     Extracts article content, metadata, and tables while stripping ads, navbars, and cookie modals.
 
     Args:
-        url: The full http(s) URL to read.
+        url: The full http(s) URL to read. Automatically rewrites GitHub blob URLs to raw files.
         focus: Optional topic or keywords to extract the most relevant sections for
             (e.g., "benchmarks", "installation", or a specific function/feature).
         force_js_fallback: Set True to force rendering in a headless browser (Playwright or
             Jina Reader). Use this when a previous read came back empty or suspiciously thin.
         max_chars: Maximum character budget for the returned content. Defaults to 5000.
+        offset: Character index to resume reading from for large documents or pagination. Defaults to 0.
     """
     clean_url = (url or "").strip()
     if not clean_url.startswith(("http://", "https://")):
         return f"Error: Invalid URL '{clean_url}'. Must begin with http:// or https://."
 
+    clean_url = normalize_url(clean_url)
+
     try:
         limit = max(500, min(int(max_chars), 30000))
     except (TypeError, ValueError):
         limit = MAX_PAGE_CHARS
+
+    try:
+        current_offset = max(0, int(offset))
+    except (TypeError, ValueError):
+        current_offset = 0
 
     try:
         headers = {"User-Agent": DEFAULT_USER_AGENT}
@@ -522,21 +581,55 @@ async def fetch_webpage(
         async with aiohttp.ClientSession(headers=headers, timeout=timeout) as session:
             async with session.get(clean_url) as response:
                 if response.status != 200:
+                    # Anti-bot resilience: 403, 401, 429, 503 fallback to Playwright / Jina Reader
+                    pw_text = await _fetch_via_playwright(clean_url)
+                    if not pw_text:
+                        pw_text = await _fetch_via_js_render(clean_url, "body *")
+                    if pw_text:
+                        sitename = _extract_domain(clean_url)
+                        structured = _structure_document(
+                            clean_text=pw_text,
+                            meta_header=f"Site: {sitename}",
+                            focus=focus,
+                            max_chars=limit,
+                            offset=current_offset,
+                        )
+                        return tag("WEB", neutralise_tags(structured), url=clean_url, title=sitename)
                     return f"Error: Failed to fetch page. HTTP Status Code: {response.status}"
 
                 content_type = response.headers.get("Content-Type", "").lower()
+                is_pdf = "application/pdf" in content_type or clean_url.lower().endswith(".pdf")
                 is_json = any(t in content_type for t in ("application/json", "text/json", "application/ld+json"))
                 is_xml = any(t in content_type for t in ("application/xml", "text/xml", "application/rss+xml", "application/atom+xml"))
                 is_html = any(t in content_type for t in ("text/html", "application/xhtml+xml"))
                 is_text = any(t in content_type for t in ("text/plain", "text/markdown", "text/csv", "text/tab-separated-values"))
 
-                if not (is_json or is_xml or is_html or is_text or not content_type):
-                    return (
-                        f"Error: Cannot read this type of file ({content_type}). "
-                        "Only HTML, JSON, XML, or plain text is supported."
-                    )
+                if is_pdf:
+                    pdf_bytes = await response.read()
+                    raw_content = ""
+                else:
+                    if not (is_json or is_xml or is_html or is_text or not content_type):
+                        return (
+                            f"Error: Cannot read this type of file ({content_type}). "
+                            "Only HTML, JSON, XML, PDF, or plain text is supported."
+                        )
+                    raw_content = await response.text()
 
-                raw_content = await response.text()
+        # Handle PDF documents directly
+        if is_pdf:
+            sitename = _extract_domain(clean_url)
+            pdf_text, num_pages = _extract_pdf_text(pdf_bytes)
+            if not pdf_text:
+                return f"Error: Could not extract text from PDF at {clean_url} (file may be empty or scanned images without OCR)."
+            meta_header = f"Type: PDF Document ({num_pages} pages)\nSite: {sitename}"
+            structured = _structure_document(
+                clean_text=pdf_text,
+                meta_header=meta_header,
+                focus=focus,
+                max_chars=limit,
+                offset=current_offset,
+            )
+            return tag("WEB", neutralise_tags(structured), url=clean_url, type="pdf", pages=str(num_pages))
 
         # Handle JSON API responses directly
         if is_json or (not is_html and raw_content.strip().startswith(("{", "["))):
@@ -544,6 +637,8 @@ async def fetch_webpage(
                 parsed = json.loads(raw_content)
                 formatted_json = json.dumps(parsed, indent=2)
                 sitename = _extract_domain(clean_url)
+                if current_offset > 0:
+                    formatted_json = formatted_json[current_offset:]
                 if len(formatted_json) > limit:
                     formatted_json = formatted_json[: limit - 35] + "\n... [truncated]"
                 header = f"Type: JSON API Response\nSite: {sitename}"
@@ -566,6 +661,7 @@ async def fetch_webpage(
                 meta_header=meta_header,
                 focus=focus,
                 max_chars=limit,
+                offset=current_offset,
             )
             return tag("WEB", neutralise_tags(structured), url=clean_url, title=sitename)
 
@@ -634,6 +730,7 @@ async def fetch_webpage(
             meta_header=meta_header,
             focus=focus,
             max_chars=limit,
+            offset=current_offset,
         )
 
         return tag("WEB", neutralise_tags(structured), url=clean_url, title=title or sitename)

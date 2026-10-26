@@ -26,7 +26,7 @@ os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.context import _SNIPPET, _language_for, clean_bot_message  # noqa: E402
-from bananabot.diagrams import image_name, render_mermaid  # noqa: E402
+from bananabot.diagrams import image_name, render_mermaid, sanitize_mermaid_source  # noqa: E402
 from bananabot.helpers import render_math_squeeze  # noqa: E402
 from bananabot.latex import render_latex  # noqa: E402
 from bananabot.live_view import CHUNK_LIMIT, LiveView, render_kind  # noqa: E402
@@ -461,12 +461,60 @@ def test_admin_panel_mermaid_and_math_text_toggles():
 async def test_render_mermaid_handles_empty_exception_safely(monkeypatch):
     import httpx
 
-    def mock_get(*args, **kwargs):
+    def mock_err(*args, **kwargs):
         raise httpx.ConnectError("")
 
-    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    monkeypatch.setattr(httpx.AsyncClient, "get", mock_err)
+    monkeypatch.setattr(httpx.AsyncClient, "post", mock_err)
     result = await render_mermaid("graph TD\n  A --> B")
     assert result is None
+
+
+def test_sanitize_mermaid_source():
+    raw = (
+        "graph TD\n"
+        "  A[User (Input)] --> B([Database (SQL)])\n"
+        "  C[(DB (Main))] --> D((Round (Node)))\n"
+        "  E>Asym (Flag)] --> F{Decision (X: Y)}\n"
+        "  G[\"Already (Quoted)\"] --> H[Plain Text]\n"
+        "  %% A comment with (parentheses) should remain\n"
+    )
+    sanitized = sanitize_mermaid_source(raw)
+    assert 'A["User (Input)"]' in sanitized
+    assert 'B(["Database (SQL)"])' in sanitized
+    assert 'C[("DB (Main)")]' in sanitized
+    assert 'D(("Round (Node)"))' in sanitized
+    assert 'E>"Asym (Flag)"]' in sanitized
+    assert 'F{"Decision (X: Y)"}' in sanitized
+    assert 'G["Already (Quoted)"]' in sanitized
+    assert "H[Plain Text]" in sanitized
+    assert "%% A comment with (parentheses) should remain" in sanitized
+
+
+@pytest.mark.asyncio
+async def test_render_mermaid_kroki_fallback(monkeypatch):
+    import httpx
+
+    # Create a tiny 1x1 valid PNG in bytes
+    tiny_png = (
+        b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15c4"
+        b"\x00\x00\x00\rIDATx\x9cc\xf8\xff\xff?\x00\x05\xfe\x02\xfe\xdc\xccY\xe7\x00\x00\x00\x00IEND\xaeB`\x82"
+    )
+
+    async def mock_get(*args, **kwargs):
+        # mermaid.ink fails with 400
+        return httpx.Response(status_code=400)
+
+    async def mock_post(*args, **kwargs):
+        # kroki succeeds with valid png
+        return httpx.Response(status_code=200, content=tiny_png)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
+    monkeypatch.setattr(httpx.AsyncClient, "post", mock_post)
+
+    result = await render_mermaid("graph TD\n  A --> B")
+    assert result is not None
+    assert result.startswith(b"\x89PNG")
 
 
 @pytest.mark.asyncio
@@ -479,6 +527,7 @@ async def test_render_latex_handles_empty_exception_safely(monkeypatch):
     monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
     result = await render_latex("x^2 + y^2 = z^2")
     assert result is None
+
 
 
 

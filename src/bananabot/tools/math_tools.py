@@ -15,8 +15,16 @@ def calculate(expression: str) -> str:
         allowed_names = {
             k: v for k, v in math.__dict__.items() if not k.startswith("__")
         }
-        # Add basic ops if not present
-        allowed_names.update({"__builtins__": {}})
+        # Add safe mathematical builtins
+        allowed_names.update({
+            "__builtins__": {},
+            "abs": abs,
+            "round": round,
+            "min": min,
+            "max": max,
+            "sum": sum,
+            "pow": pow,
+        })
         
         # Strip potentially dangerous characters just in case
         clean_expr = expression.replace("__", "")

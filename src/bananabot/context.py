@@ -1067,7 +1067,7 @@ def fit_messages_to_context(
     system_prompt: str,
     messages: list[ChatMessage],
     tools: Sequence[Callable] | None,
-    context_length: int,
+    context_length: int | None,
     reserve: int | None = None,
 ) -> list[ChatMessage]:
     """Drop context until the prompt fits the window, oldest first.
@@ -1085,6 +1085,9 @@ def fit_messages_to_context(
     commands, which send a single message — degrades by losing whole turns.
     """
     if not messages:
+        return messages
+
+    if context_length is None or context_length <= 0:
         return messages
 
     if reserve is None:
