@@ -197,6 +197,10 @@ def resolve_discord_mentions(
                     return f"<@&{role.id}>"
             for member in candidates:
                 names = [member.name.lower(), member.display_name.lower()]
+                disp = getattr(member, "display_name", "")
+                base = re.sub(r"\s*[\(\[\{].*?[\)\]\}]\s*$", "", disp).strip().lower()
+                if base and base != disp.lower():
+                    names.append(base)
                 global_name = getattr(member, "global_name", None)
                 if global_name:
                     names.append(global_name.lower())
@@ -206,6 +210,10 @@ def resolve_discord_mentions(
 
         for member in candidates:
             names = [member.name.lower(), member.display_name.lower()]
+            disp = getattr(member, "display_name", "")
+            base = re.sub(r"\s*[\(\[\{].*?[\)\]\}]\s*$", "", disp).strip().lower()
+            if base and base != disp.lower():
+                names.append(base)
             global_name = getattr(member, "global_name", None)
             if global_name:
                 names.append(global_name.lower())
@@ -252,23 +260,48 @@ def resolve_discord_mentions(
         chunk = _CHEVRON_MENTION_RE.sub(_resolve_tag_mention, chunk)
         chunk = _CHEVRON_CHANNEL_RE.sub(_resolve_tag_channel, chunk)
 
-        # 2. Multi-word candidate display names, global names, and role names
-        multi_word: list[tuple[str, str]] = []
+        # 2. Candidate display names, base names, global names, and role names
+        names_to_replace: list[tuple[str, str]] = []
+        first_word_counts: dict[str, int] = {}
         for m in candidates:
             disp = getattr(m, "display_name", "")
-            if " " in disp:
-                multi_word.append((disp, f"<@{m.id}>"))
+            if disp:
+                words = disp.split()
+                if len(words) > 1 and len(words[0]) >= 3:
+                    w = words[0].lower()
+                    first_word_counts[w] = first_word_counts.get(w, 0) + 1
+
+        for m in candidates:
+            disp = getattr(m, "display_name", "")
+            if disp:
+                names_to_replace.append((disp, f"<@{m.id}>"))
+                # Base name without parenthesized or bracketed suffixes (e.g. "Flo vice-primate (VP)" -> "Flo vice-primate")
+                base = re.sub(r"\s*[\(\[\{].*?[\)\]\}]\s*$", "", disp).strip()
+                if base and base.lower() != disp.lower() and len(base) >= 2:
+                    names_to_replace.append((base, f"<@{m.id}>"))
+                # Unique first word if server display name is multi-word
+                words = disp.split()
+                if len(words) > 1 and len(words[0]) >= 3:
+                    w = words[0]
+                    if first_word_counts.get(w.lower()) == 1 and w.lower() != base.lower():
+                        names_to_replace.append((w, f"<@{m.id}>"))
+
             gname = getattr(m, "global_name", None)
-            if gname and " " in gname and gname != disp:
-                multi_word.append((gname, f"<@{m.id}>"))
+            if gname and gname.lower() != disp.lower():
+                names_to_replace.append((gname, f"<@{m.id}>"))
+
+            uname = getattr(m, "name", "")
+            if uname and uname.lower() != disp.lower():
+                names_to_replace.append((uname, f"<@{m.id}>"))
+
         for r in guild_roles:
             rname = getattr(r, "name", "")
-            if " " in rname and rname.lower() not in ("@everyone", "@here"):
-                multi_word.append((rname, f"<@&{r.id}>"))
+            if rname and rname.lower() not in ("@everyone", "@here"):
+                names_to_replace.append((rname, f"<@&{r.id}>"))
 
-        multi_word.sort(key=lambda x: len(x[0]), reverse=True)
-        for name, replacement in multi_word:
-            pattern = rf"(?<![\w<])@&?{re.escape(name)}\b"
+        names_to_replace.sort(key=lambda x: len(x[0]), reverse=True)
+        for name, replacement in names_to_replace:
+            pattern = rf"(?<![\w<])@&?{re.escape(name)}(?!\w)"
             chunk = re.sub(pattern, replacement, chunk, flags=re.IGNORECASE)
 
         # 3. Bare mentions: @username or @role

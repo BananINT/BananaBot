@@ -121,6 +121,25 @@ def test_resolve_mentions_unrecognized_snowflake():
     assert "1439955148280565785" not in resolved_no_extra
 
 
+def test_resolve_mentions_special_characters_and_parentheses():
+    guild = FakeGuild()
+    guild.members.append(FakeMember(5555, "flo_user", "Flo vice-primate (VP)"))
+
+    # 1. Full display name with parentheses and punctuation
+    text = "Amusez-vous bien avec @Flo vice-primate (VP) !"
+    resolved = resolve_discord_mentions(text, guild)
+    assert "<@5555>" in resolved
+    assert "@Flo vice-primate (VP)" not in resolved
+
+    # 2. Base name without parenthesized suffix
+    text_base = "Amusez-vous bien avec @Flo vice-primate !"
+    assert "<@5555>" in resolve_discord_mentions(text_base, guild)
+
+    # 3. Unique first name
+    text_short = "Amusez-vous bien avec @Flo !"
+    assert "<@5555>" in resolve_discord_mentions(text_short, guild)
+
+
 def test_resolve_mentions_channels_and_roles():
     guild = FakeGuild()
     text = "Check <#general> or ask <@&Admin> or <#9999> or <@&8888>."
