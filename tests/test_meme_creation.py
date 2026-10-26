@@ -94,3 +94,41 @@ async def test_meme_template_autocomplete():
     assert any("cat" in c.value.lower() or "cat" in c.name.lower() for c in filtered)
     assert not any("drake" == c.value for c in filtered)
 
+
+def test_resolve_meme_slots():
+    from bananabot.tools.meme_tools import _resolve_meme_slots
+
+    # 1. Indefinite list texts
+    slots = _resolve_meme_slots("drake", texts=["No tests", "All green"])
+    assert slots == ["No tests", "All green"]
+
+    # 2. Template slot kwargs
+    slots = _resolve_meme_slots(
+        "panik_kalm_panik",
+        initial_panik="Server down",
+        kalm_relief="It was staging",
+        realization_panik="Staging is prod",
+    )
+    assert slots == ["Server down", "It was staging", "Staging is prod"]
+
+    # 3. Panik-Kalm-Panik calm protection
+    slots1 = _resolve_meme_slots("panik_kalm_panik", top_text="Deploying", bottom_text="It is safe", extra_text="Database wiped")
+    assert slots1 == ["Deploying", "It is safe", "Database wiped"]
+
+    slots2 = _resolve_meme_slots("panik_kalm_panik", top_text="Deploying", bottom_text="Database wiped", extra_text="It is safe")
+    assert slots2 == ["Deploying", "It is safe", "Database wiped"]
+
+    # 4. Positional with middle_text
+    slots3 = _resolve_meme_slots("panik_kalm_panik", top_text="P1", middle_text="K2", bottom_text="P3")
+    assert slots3 == ["P1", "K2", "P3"]
+
+
+@pytest.mark.asyncio
+async def test_create_meme_with_texts_list():
+    res = await create_meme("expanding_brain", texts=["Brain 1", "Brain 2", "Brain 3", "Brain 4"])
+    assert "[Meme 'expanding_brain' created and attached to reply]" in res
+    pending = take_pending()
+    assert len(pending) == 1
+    assert pending[0].filename == "meme_expanding_brain.png"
+
+
