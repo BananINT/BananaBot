@@ -180,8 +180,12 @@ def resolve_discord_mentions(
             )
             if is_known or len(clean) < 17:
                 return f"<@{clean}>"
-            # Unrecognized snowflake (17+ digits): avoid leaving a broken Discord mention tag
-            return f"@{clean}"
+            # Unrecognized snowflake (17+ digits): resolve to requester if available, else strip
+            if extra_users:
+                for u in extra_users:
+                    if getattr(u, "id", None):
+                        return f"<@{u.id}>"
+            return ""
 
         needle = clean.lower()
         if needle in ("everyone", "here"):
@@ -239,11 +243,11 @@ def resolve_discord_mentions(
         # 1. Structured tags: <@...>, <#...>
         def _resolve_tag_mention(match: re.Match) -> str:
             res = _resolve_mention_target(match.group(1))
-            return res if res else match.group(0)
+            return res if res is not None else match.group(0)
 
         def _resolve_tag_channel(match: re.Match) -> str:
             res = _resolve_channel_val(match.group(1), from_tag=True)
-            return res if res else match.group(0)
+            return res if res is not None else match.group(0)
 
         chunk = _CHEVRON_MENTION_RE.sub(_resolve_tag_mention, chunk)
         chunk = _CHEVRON_CHANNEL_RE.sub(_resolve_tag_channel, chunk)
@@ -270,14 +274,14 @@ def resolve_discord_mentions(
         # 3. Bare mentions: @username or @role
         def _resolve_bare_mention(match: re.Match) -> str:
             res = _resolve_mention_target(match.group(1))
-            return res if res else match.group(0)
+            return res if res is not None else match.group(0)
 
         chunk = _BARE_MENTION_RE.sub(_resolve_bare_mention, chunk)
 
         # 4. Bare channels: #channel-name
         def _resolve_bare_channel(match: re.Match) -> str:
             res = _resolve_channel_val(match.group(1), from_tag=False)
-            return res if res else match.group(0)
+            return res if res is not None else match.group(0)
 
         chunk = _BARE_CHANNEL_RE.sub(_resolve_bare_channel, chunk)
         return chunk

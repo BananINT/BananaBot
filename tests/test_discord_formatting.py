@@ -100,14 +100,25 @@ def test_resolve_mentions_users():
 
 def test_resolve_mentions_unrecognized_snowflake():
     guild = FakeGuild()
-    # 18-digit hallucinated snowflake not in guild
+    requester = FakeMember(296340937758736384, "mixcraftio")
+
+    # 1. Hallucinated snowflake with requester known in extra_users resolves to real requester ping
     text = "Hello <@1439955148280565785> and <@1001>!"
-    resolved = resolve_discord_mentions(text, guild)
-    # The real member (1001) resolves to <@1001>
-    assert "<@1001>" in resolved
-    # The hallucinated ID becomes plain text @1439955148280565785 instead of a broken mention tag
-    assert "<@1439955148280565785>" not in resolved
-    assert "@1439955148280565785" in resolved
+    resolved_with_requester = resolve_discord_mentions(text, guild, extra_users=[requester])
+    assert "<@1001>" in resolved_with_requester
+    assert "<@296340937758736384>" in resolved_with_requester
+    assert "1439955148280565785" not in resolved_with_requester
+
+    # 2. Bare hallucinated snowflake (@1457809263681599498) resolves to real requester ping
+    bare_text = "@1457809263681599498 wemap c'est note"
+    resolved_bare = resolve_discord_mentions(bare_text, guild, extra_users=[requester])
+    assert "<@296340937758736384> wemap c'est note" == resolved_bare.strip()
+    assert "1457809263681599498" not in resolved_bare
+
+    # 3. Without requester/extra_users, hallucinated snowflake is stripped completely
+    resolved_no_extra = resolve_discord_mentions(text, guild, extra_users=None)
+    assert "<@1001>" in resolved_no_extra
+    assert "1439955148280565785" not in resolved_no_extra
 
 
 def test_resolve_mentions_channels_and_roles():

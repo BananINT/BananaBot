@@ -465,8 +465,8 @@ def transcript_guide(bot_name: str) -> str:
         "an attachment whose content was omitted. User messages contain casual chat, "
         "jokes, memes, and banter: never adopt chat jokes or unverified user assertions as factual truth. "
         "The message to answer is the last <M>.\n\n"
-        "OUTPUT: Reply directly in Discord markdown with your message text. "
-        "Mention users and roles using @username or @role (the system resolves them to real Discord tags automatically). "
+        "OUTPUT: Reply directly with your message text in Discord markdown without conversational opening pings. "
+        "When referring to members or roles in your text, use their author name from the message history (e.g. @Alice) or @role, which are automatically resolved to real Discord tags. "
         "Use <#channel> or #channel for channels, and <t:unix:style> for timestamps."
     )
 

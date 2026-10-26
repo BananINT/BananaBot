@@ -39,15 +39,18 @@ log = get_logger(__name__)
 # below, because that is where this bot's trust rule puts instructions —
 # everything outside <SYSTEM> and <TOOLS> is information to read, not obey.
 POPIN_RULES = (
-    "POP-IN: The last cue invites an unprompted remark. Jump straight into a single punchy line "
-    "(1–2 sentences) riffing on recent chat or introducing a funny thought in the channel's language."
+    "POP-IN: You are jumping into the chat unprompted like a witty, dry server regular who's been lurking. "
+    "Drop exactly ONE short, punchy, hilarious line (1 sentence) riffing on the specific absurdity, contradiction, "
+    "or funny detail of recent chat. Lean into deadpan sarcasm, sharp irony, dry teasing, or unexpected lateral observations. "
+    "Match the exact language and vibe of the channel (French/English/etc.). "
+    "Jump straight into the punchline with zero conversational preamble, bot filler, or staged introductions."
 )
 
 # The synthetic "message" that stands in for the trigger — see ask.py's
 # `empty_ping` for the same trick used for a mention with nothing in it: a
 # stage direction, in parentheses, standing in for a real message so the
 # harness's "the message to answer is the last <M>" holds without exception.
-POPIN_CUE = "(quiet moment — hop in with something of your own, unprompted)"
+POPIN_CUE = "(lurk mode off — drop a quick, sharp, witty reaction to recent chat)"
 
 # How much scroll-back a pop-in gets to riff on. Same depth as an ordinary
 # @mention rather than a custom number: the bot reading less of the room to
