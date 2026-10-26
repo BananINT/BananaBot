@@ -242,6 +242,27 @@ class LiveView:
                 )
         self._files.append(_Attachment(filename, data, near, page_index=page_index))
 
+    def attach_tool_file(
+        self,
+        filename: str,
+        data: bytes,
+        *,
+        page_index: int | None = None,
+    ) -> None:
+        """Queue a tool-generated file (image, chart, audio, sandbox file) to be
+        attached to the message page holding the preceding text, and mark that
+        subsequent text must start on a new message."""
+        self._commit_tail()
+        if page_index is None or page_index < 0:
+            target_page = len(self._pages) - 1 if self._pages else 0
+            if target_page < 0:
+                target_page = 0
+        else:
+            target_page = page_index
+
+        self._files.append(_Attachment(filename, data, page_index=target_page))
+        self._pending_split = True
+
     def take_renders(self) -> list[Render]:
         """Hand over the blocks this reply wrote that want drawing, and reset.
 
@@ -503,7 +524,11 @@ class LiveView:
                 text = text.lstrip()
                 if not text:
                     return
-                await self._take_split()
+                page = self._commit_tail()
+                if page.text.strip():
+                    await self._take_split()
+                else:
+                    self._pending_split = False
             self._tail += text
             await self._paginate_text()
 
@@ -866,6 +891,7 @@ class LiveView:
         if not self._pending_split:
             return
         self._pending_split = False
+        self._commit_tail()
         await self._flush(self._last())
         self._new_page()
 
@@ -919,7 +945,12 @@ class LiveView:
             else:
                 marker = f"`{attachment.near or attachment.filename}`"
                 target = next(
-                    (i for i, p in enumerate(self._pages) if marker in p.text),
+                    (
+                        i for i, p in enumerate(self._pages)
+                        if marker in p.text
+                        or attachment.filename in p.text
+                        or (attachment.near and attachment.near in p.text)
+                    ),
                     len(self._pages) - 1,
                 )
             by_page.setdefault(target, []).append(attachment)

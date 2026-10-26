@@ -597,6 +597,7 @@ class OpenAIEngine(InferenceEngine):
                 break
 
             acc.record_calls(calls)
+            await acc.push(force=True)
 
             for call in calls:
                 tool_name = call["name"]
@@ -615,6 +616,12 @@ class OpenAIEngine(InferenceEngine):
                 result = await run_tool(
                     tool_fn, tool_name, call["args"]
                 )
+
+                from bananabot.tools.file_collector import drain_all_pending_files
+
+                tool_files = drain_all_pending_files()
+                if tool_files:
+                    await acc.record_tool_files(tool_files)
 
                 is_failure = is_tool_failure(tool_name, result)
                 if is_failure:

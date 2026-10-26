@@ -250,6 +250,7 @@ class AnthropicEngine(InferenceEngine):
                 break
 
             acc.record_calls(calls)
+            await acc.push(force=True)
 
             results = []
             for call in calls:
@@ -275,6 +276,12 @@ class AnthropicEngine(InferenceEngine):
                 output = await run_tool(
                     tool_fn, tool_name, call["args"]
                 )
+
+                from bananabot.tools.file_collector import drain_all_pending_files
+
+                tool_files = drain_all_pending_files()
+                if tool_files:
+                    await acc.record_tool_files(tool_files)
 
                 is_failure = is_tool_failure(tool_name, output)
                 if is_failure:

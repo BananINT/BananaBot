@@ -546,9 +546,11 @@ class StreamAccumulator:
         show_artifacts: bool = True,
         show_tools: bool = False,
         show_thinking: bool = False,
+        on_file_attachments: Callable[[list[tuple[str, bytes]]], Awaitable[None]] | None = None,
     ) -> None:
         self.model_id = model_id
         self._on_update = on_update
+        self._on_file_attachments = on_file_attachments
         self.show_artifacts = show_artifacts
         self.show_tools = show_tools
         self.show_thinking = show_thinking
@@ -711,6 +713,17 @@ class StreamAccumulator:
         self.tool_events.append(
             {"type": "result", "id": call_id or "unknown", "content": content}
         )
+
+    async def record_tool_files(self, files: list[tuple[str, bytes]]) -> None:
+        """Record file attachments produced by a tool and notify the live view to attach and split."""
+        if not files:
+            return
+        await self.push(force=True)
+        if self._on_file_attachments:
+            try:
+                await self._on_file_attachments(files)
+            except Exception as exc:
+                log.warning(f"Failed delivering file attachments to live view: {exc}")
 
     # ── Live updates ──────────────────────────────────────────────────────
 
@@ -964,6 +977,7 @@ class InferenceEngine(abc.ABC):
         show_artifacts: bool = True,
         show_tools: bool = False,
         show_thinking: bool = False,
+        on_file_attachments: Callable[[list[tuple[str, bytes]]], Awaitable[None]] | None = None,
     ) -> GenerationResult:
         """Stream a chat completion from this engine.
 
@@ -1006,6 +1020,7 @@ class InferenceEngine(abc.ABC):
             show_artifacts=show_artifacts,
             show_tools=show_tools,
             show_thinking=show_thinking,
+            on_file_attachments=on_file_attachments,
         )
 
         try:

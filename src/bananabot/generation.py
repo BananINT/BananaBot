@@ -472,6 +472,14 @@ async def run_managed_request(
                 else:
                     await live.feed(partial)
 
+    attached_filenames: set[str] = set()
+
+    async def handle_tool_files(files: list[tuple[str, bytes]]) -> None:
+        if live is not None:
+            for filename, data in files:
+                live.attach_tool_file(filename, data)
+                attached_filenames.add(filename.lower())
+
     async def _keep_animating() -> None:
         """Keep the waiting animation moving while the generation is silent.
 
@@ -564,6 +572,7 @@ async def run_managed_request(
                     show_artifacts=show_artifacts,
                     show_tools=show_tools,
                     show_thinking=show_thinking,
+                    on_file_attachments=handle_tool_files,
                 )
                 reply, model, used_vision, tokens, tps, reasoning, tool_events = result[:7]
 
@@ -655,55 +664,63 @@ async def run_managed_request(
             # has stopped growing and a message can carry an attachment
             # without being edited again straight after.
             for image in take_pending():
-                if live:
-                    live.attach(image.filename, image.data)
-                else:
-                    log.warning(
-                        f"Generated an image for '{image.prompt[:40]}' but this "
-                        "request renders without a LiveView; it can't be attached."
-                    )
+                if image.filename.lower() not in attached_filenames:
+                    attached_filenames.add(image.filename.lower())
+                    if live:
+                        live.attach(image.filename, image.data)
+                    else:
+                        log.warning(
+                            f"Generated an image for '{image.prompt[:40]}' but this "
+                            "request renders without a LiveView; it can't be attached."
+                        )
 
             # Anything play_music sent during the tool rounds, the same way.
             for track in take_pending_tracks():
-                if live:
-                    live.attach(track.filename, track.data)
-                else:
-                    log.warning(
-                        f"Sent the track '{track.title[:40]}' but this request "
-                        "renders without a LiveView; it can't be attached."
-                    )
+                if track.filename.lower() not in attached_filenames:
+                    attached_filenames.add(track.filename.lower())
+                    if live:
+                        live.attach(track.filename, track.data)
+                    else:
+                        log.warning(
+                            f"Sent the track '{track.title[:40]}' but this request "
+                            "renders without a LiveView; it can't be attached."
+                        )
 
             # Anything speak produced during the tool rounds, attached as audio.
             for speech in take_pending_speech():
-                if live:
-                    live.attach(speech.filename, speech.data)
-                else:
-                    log.warning(
-                        f"Spoke aloud for '{speech.text[:40]}' but this request "
-                        "renders without a LiveView; it can't be attached."
-                    )
+                if speech.filename.lower() not in attached_filenames:
+                    attached_filenames.add(speech.filename.lower())
+                    if live:
+                        live.attach(speech.filename, speech.data)
+                    else:
+                        log.warning(
+                            f"Spoke aloud for '{speech.text[:40]}' but this request "
+                            "renders without a LiveView; it can't be attached."
+                        )
 
             # Anything recall pulled out of the knowledge base, the same way.
             for media in take_pending_media():
-                if live:
-                    live.attach(media.filename, media.data)
-                else:
-                    log.warning(
-                        f"Recalled '{media.filename[:40]}' from the knowledge base "
-                        "but this request renders without a LiveView; it can't be attached."
-                    )
+                if media.filename.lower() not in attached_filenames:
+                    attached_filenames.add(media.filename.lower())
+                    if live:
+                        live.attach(media.filename, media.data)
+                    else:
+                        log.warning(
+                            f"Recalled '{media.filename[:40]}' from the knowledge base "
+                            "but this request renders without a LiveView; it can't be attached."
+                        )
 
             # Anything sandbox_attach_file produced during the tool rounds, the same way.
-            attached_filenames: set[str] = set()
             for sfile in take_pending_sandbox_files():
-                attached_filenames.add(sfile.filename.lower())
-                if live:
-                    live.attach(sfile.filename, sfile.data)
-                else:
-                    log.warning(
-                        f"Attached sandbox file '{sfile.filename}' but this request "
-                        "renders without a LiveView; it can't be attached."
-                    )
+                if sfile.filename.lower() not in attached_filenames:
+                    attached_filenames.add(sfile.filename.lower())
+                    if live:
+                        live.attach(sfile.filename, sfile.data)
+                    else:
+                        log.warning(
+                            f"Attached sandbox file '{sfile.filename}' but this request "
+                            "renders without a LiveView; it can't be attached."
+                        )
 
             # Auto-attach safety net: if the model wrote `<FILE filename></FILE>` in reply text
             # instead of calling sandbox_attach_file, retrieve and attach it from sandbox.
@@ -719,9 +736,13 @@ async def run_managed_request(
                         try:
                             data = await sandbox_client.download_file(path=raw_name)
                             if data:
-                                live.attach(base_name, data)
+                                target_page = next(
+                                    (i for i, p in enumerate(live._pages) if match.group(0) in p.text or base_name in p.text),
+                                    len(live._pages) - 1,
+                                )
+                                live.attach(base_name, data, page_index=target_page)
                                 attached_filenames.add(base_name.lower())
-                                log.info(f"Auto-attached referenced sandbox file '{base_name}' from reply text.")
+                                log.info(f"Auto-attached referenced sandbox file '{base_name}' from reply text to page {target_page}.")
                         except Exception as exc:
                             log.debug(f"Could not auto-attach referenced sandbox file '{raw_name}': {exc}")
 
@@ -1152,6 +1173,7 @@ async def generate_response(
     show_artifacts: bool = True,
     show_tools: bool = False,
     show_thinking: bool = False,
+    on_file_attachments: Any = None,
 ) -> Any:
     """
     Stream a chat completion from the active inference engine.
@@ -1181,4 +1203,5 @@ async def generate_response(
         show_artifacts=show_artifacts,
         show_tools=show_tools,
         show_thinking=show_thinking,
+        on_file_attachments=on_file_attachments,
     )

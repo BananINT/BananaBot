@@ -105,7 +105,7 @@ def _merge_messages(messages: list[Any]) -> list[dict[str, Any]]:
     return merged
 
 
-def _wrap_tool(tool: Callable) -> Callable | None:
+def _wrap_tool(tool: Callable, acc: Any = None) -> Callable | None:
     """Re-expose a tool as an async callable that routes through `run_tool`.
 
     `act()` executes tools itself, which would otherwise be the one place in
@@ -123,7 +123,13 @@ def _wrap_tool(tool: Callable) -> Callable | None:
     name = getattr(tool, "__name__", "tool")
 
     async def invoke(**kwargs: Any) -> str:
-        return await run_tool(tool, name, kwargs)
+        res = await run_tool(tool, name, kwargs)
+        from bananabot.tools.file_collector import drain_all_pending_files
+
+        tool_files = drain_all_pending_files()
+        if tool_files and acc is not None and hasattr(acc, "record_tool_files"):
+            await acc.record_tool_files(tool_files)
+        return res
 
     invoke.__name__ = name
     # from_callable() raises on a tool with no docstring; every tool having
@@ -437,7 +443,7 @@ class LMStudioEngine(InferenceEngine):
         tools = [
             wrapped
             for tool in (request.tools or [])
-            if (wrapped := _wrap_tool(tool)) is not None
+            if (wrapped := _wrap_tool(tool, acc)) is not None
         ]
 
         if tools:
