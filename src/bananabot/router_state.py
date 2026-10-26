@@ -49,6 +49,17 @@ def _resolve_g4f_default() -> tuple[str, str, str]:
     return ("localhost:1337", "http", "g4f")
 
 
+def _resolve_llamacpp_default() -> tuple[str, str, str]:
+    llamacpp_env = os.getenv("LLAMACPP_HOST") or os.getenv("LLAMACPP_URL")
+    if llamacpp_env:
+        p = urlparse(llamacpp_env)
+        host = f"{p.hostname}:{p.port}" if p.port else (p.hostname or "localhost:8081")
+        return (host, p.scheme or "http", "none")
+    if "omniroute" in os.getenv("INFERENCE_HOST", "") or "llamacpp" in os.getenv("EMBEDDING_HOST", ""):
+        return ("llamacpp:8080", "http", "none")
+    return ("localhost:8081", "http", "none")
+
+
 # Sensible out-of-the-box defaults for each engine family
 ENGINE_DEFAULTS: dict[str, tuple[str, str, str]] = {
     "omniroute": ("localhost:20128", "http", "omniroute"),
@@ -60,6 +71,7 @@ ENGINE_DEFAULTS: dict[str, tuple[str, str, str]] = {
     "anthropic": ("api.anthropic.com", "https", ""),
     "gemini": ("generativelanguage.googleapis.com", "https", ""),
     "g4f": _resolve_g4f_default(),
+    "llamacpp": _resolve_llamacpp_default(),
 }
 
 SUPPORTED_TARGETS = ("chat", "image", "embedding")
@@ -560,7 +572,7 @@ async def reset_provider(bot: Any, target: str = "chat") -> tuple[bool, str]:
     if target == "embedding":
         from bananabot.rag import reset_embedding_client
         env_emb = _endpoint("EMBEDDING", config.chat)
-        env_model = _get("EMBEDDING_MODEL", "nomic-embed-text-v1.5")
+        env_model = _get("EMBEDDING_MODEL", "embeddinggemma-2")
         is_inherited = (env_emb == config.chat)
 
         success, msg = await switch_provider(

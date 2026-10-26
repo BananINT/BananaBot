@@ -39,6 +39,10 @@ services:
       PLAYWRIGHT_BROWSERS_PATH: /app/data/playwright
       ROUTER_ADMIN_PASSWORD: ${ROUTER_ADMIN_PASSWORD:-bananabot}
       G4F_HOST: ${G4F_HOST:-http://g4f:8080}
+      EMBEDDING_ENGINE: ${EMBEDDING_ENGINE:-openai}
+      EMBEDDING_HOST: ${EMBEDDING_HOST:-http://llamacpp:8080}
+      EMBEDDING_API_KEY: ${EMBEDDING_API_KEY:-none}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-embeddinggemma-2}
     volumes:
       - type: volume
         source: bananabot_config
@@ -57,12 +61,35 @@ services:
     depends_on:
       omniroute:
         condition: service_started
+      llamacpp:
+        condition: service_started
       searxng:
         condition: service_started
       sandbox:
         condition: service_started
       g4f:
         condition: service_started
+
+  llamacpp:
+    image: ghcr.io/ggml-org/llama.cpp:server
+    container_name: llamacpp
+    restart: unless-stopped
+    command:
+      - "-hf"
+      - "ggml-org/embeddinggemma-2-GGUF:BF16"
+      - "--embeddings"
+      - "--alias"
+      - "embeddinggemma-2,embedding-gemma-2"
+      - "-c"
+      - "8192"
+    volumes:
+      - type: volume
+        source: llamacpp_cache
+        target: /root/.cache/huggingface
+    ports:
+      - "8081:8080"
+    networks:
+      - bananabot_net
 
   g4f:
     image: hlohaus789/g4f:latest
@@ -176,3 +203,4 @@ volumes:
   omniroute_data:
   9router_data:
   bananabot_config:
+  llamacpp_cache:

@@ -14,6 +14,7 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.admin_panel import (
     AdminPanelView,
+    _SettingsModal,
     _TabButton,
     _TargetSelectButton,
     _TargetEngineSelect,
@@ -198,3 +199,100 @@ def test_backward_compatibility_aliases() -> None:
     assert isinstance(_RouterEndpointButton(), _TargetEditButton)
     assert isinstance(_RouterTestButton(), _TargetTestButton)
     assert isinstance(_RouterResetButton(), _TargetResetButton)
+
+
+@pytest.mark.asyncio
+async def test_settings_modal_blank_keeps_unchanged_and_unset_clears() -> None:
+    """Submitting empty fields keeps them unchanged; submitting unset clears."""
+    from bananabot import runtime_settings
+    view = AdminPanelView(admin_id=1, initial_tab="tools")
+    view.refresh = AsyncMock()
+
+    orig_timeout = runtime_settings.current("tool_timeout_seconds")
+    modal = _SettingsModal(["stream_idle_timeout_seconds", "tool_timeout_seconds", "context_length"], view)
+
+    # 1. All blank: nothing changed
+    modal.inputs["stream_idle_timeout_seconds"]._value = ""
+    modal.inputs["tool_timeout_seconds"]._value = ""
+    modal.inputs["context_length"]._value = ""
+
+    interaction = MagicMock()
+    with patch("bananabot.runtime_settings.set_setting") as mock_set:
+        await modal.on_submit(interaction)
+        assert not mock_set.called
+        view.refresh.assert_called_once_with(interaction)
+
+    # 2. Update one field, leave others blank
+    view.refresh.reset_mock()
+    modal.inputs["stream_idle_timeout_seconds"]._value = "240"
+    modal.inputs["tool_timeout_seconds"]._value = ""
+    modal.inputs["context_length"]._value = ""
+
+    with patch("bananabot.runtime_settings.save_dict"):
+        await modal.on_submit(interaction)
+        assert config.stream_idle_timeout_seconds == 240
+        assert runtime_settings.current("tool_timeout_seconds") == orig_timeout
+        view.refresh.assert_called_once_with(interaction)
+
+    # 3. Unset context_length
+    view.refresh.reset_mock()
+    modal.inputs["stream_idle_timeout_seconds"]._value = ""
+    modal.inputs["tool_timeout_seconds"]._value = ""
+    modal.inputs["context_length"]._value = "unset"
+
+    with patch("bananabot.runtime_settings.save_dict"):
+        await modal.on_submit(interaction)
+        assert config.context_length is None
+        assert runtime_settings.current("context_length") is None
+        view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_target_edit_modal_blank_and_unset() -> None:
+    """TargetEditModal: blank key/model preserves existing values; 'unset' clears model."""
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+
+    modal = _TargetEditModal(view, "chat")
+    modal.host_input._value = "http://my-host:1234"
+    modal.key_input._value = ""   # blank -> keep unchanged
+    modal.model_input._value = "" # blank -> keep unchanged
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+    interaction.client = MagicMock()
+
+    with patch("bananabot.router_state.switch_provider", new_callable=AsyncMock) as mock_switch:
+        mock_switch.return_value = (True, "OK")
+        await modal.on_submit(interaction)
+        mock_switch.assert_called_once_with(
+            interaction.client,
+            target="chat",
+            host="http://my-host:1234",
+            api_key=None,
+            model=None,
+        )
+
+    # Now with 'unset'
+    modal.key_input._value = "unset"
+    modal.model_input._value = "unset"
+    with patch("bananabot.router_state.switch_provider", new_callable=AsyncMock) as mock_switch:
+        mock_switch.return_value = (True, "OK")
+        await modal.on_submit(interaction)
+        mock_switch.assert_called_once_with(
+            interaction.client,
+            target="chat",
+            host="http://my-host:1234",
+            api_key="",
+            model="",
+        )
+
+
+def test_target_engine_select_embedding_options() -> None:
+    """Embedding target offers Inherit, Llama.cpp, and OpenAI options."""
+    select = _TargetEngineSelect("embedding")
+    values = [opt.value for opt in select.options]
+    assert "inherit" in values
+    assert "llamacpp" in values
+    assert "openai" in values
+

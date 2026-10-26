@@ -92,14 +92,41 @@ def _apply_persisted() -> None:
         setting = SETTINGS.get(name)
         if setting is None:
             continue
+        if setting.attr == "context_length" and (value is None or str(value).lower() in ("unset", "none", "0", "")):
+            setattr(config, setting.attr, None)
+            continue
         try:
             setattr(config, setting.attr, setting.kind(value))
         except (TypeError, ValueError):
             log.warning(f"Ignoring bad persisted value for '{name}': {value!r}")
 
 
-def current(name: str) -> Union[int, float]:
+def current(name: str) -> Union[int, float, None]:
     return getattr(config, SETTINGS[name].attr)
+
+
+def clear_setting(name: str) -> None:
+    """Clear any runtime override for setting `name`, reverting to environment or default."""
+    setting = SETTINGS.get(name)
+    if setting is None:
+        return
+    overrides = load_dict(_KEY)
+    if name in overrides:
+        overrides.pop(name, None)
+        save_dict(_KEY, overrides)
+
+    if setting.attr == "context_length":
+        from bananabot.config import _get_optional_int
+        val = _get_optional_int(setting.env_var)
+        setattr(config, setting.attr, val)
+    else:
+        from bananabot.config import _get_float, _get_int
+        if setting.kind is int:
+            val = _get_int(setting.env_var, int(setting.minimum))
+        else:
+            val = _get_float(setting.env_var, float(setting.minimum))
+        setattr(config, setting.attr, val)
+    log.info(f"Runtime setting '{name}' cleared (reverted to {getattr(config, setting.attr)}).")
 
 
 def set_setting(name: str, raw_value: str) -> str:
@@ -113,10 +140,15 @@ def set_setting(name: str, raw_value: str) -> str:
     if setting is None:
         return f"Unknown setting '{name}'."
 
+    cleaned = raw_value.strip().lower()
+    if cleaned in ("unset", "none", "clear", "default") or (setting.attr == "context_length" and cleaned in ("0", "auto")):
+        clear_setting(name)
+        return ""
+
     try:
         value = setting.kind(raw_value)
     except (TypeError, ValueError):
-        return f"{setting.label} must be a number."
+        return f"{setting.label} must be a number (or 'unset' to clear)."
 
     if not (setting.minimum <= value <= setting.maximum):
         return f"{setting.label} must be between {setting.minimum} and {setting.maximum}."

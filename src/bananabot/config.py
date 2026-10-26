@@ -67,6 +67,18 @@ def _get_float(key: str, default: float) -> float:
         return default
 
 
+def _get_optional_int(key: str) -> Optional[int]:
+    raw = os.getenv(key, "").strip()
+    if not raw or raw.lower() in ("none", "unset", "null", "auto", "0"):
+        return None
+    try:
+        val = int(raw)
+        return val if val > 0 else None
+    except ValueError:
+        log.warning(f"{key} must be an integer or unset, got '{raw}'.")
+        return None
+
+
 def _require_int(key: str) -> int:
     raw = _require(key)
     try:
@@ -207,8 +219,9 @@ class Config:
     # with (`/admin load`), and the budget the conversation is trimmed to
     # before it goes out. They have to agree — see the note above
     # context.fit_messages_to_context for what claiming more than the backend
-    # serves actually looks like.
-    context_length: int
+    # serves actually looks like. If None, context is left unbounded for the
+    # backend to decide.
+    context_length: Optional[int]
 
     # ── Behaviour ─────────────────────────────────────────────────────────
     # Chat context, tool calling, MCP and the thinking trace are all per-request
@@ -327,10 +340,10 @@ def load_config() -> Config:
         chat=chat,
         embeddings=_endpoint("EMBEDDING", chat),
         images=_endpoint("IMAGE", chat),
-        embedding_model=_get("EMBEDDING_MODEL", "nomic-embed-text-v1.5"),
+        embedding_model=_get("EMBEDDING_MODEL", "embeddinggemma-2"),
         rag_db_path=_get("RAG_DB_PATH", "data/rag/knowledge.db"),
         reminder_db_path=_get("REMINDER_DB_PATH", "data/reminders/reminders.db"),
-        context_length=_get_int("CONTEXT_LENGTH", 32 * 1024),
+        context_length=_get_optional_int("CONTEXT_LENGTH"),
         model=None,
         stream_idle_timeout_seconds=_get_int("STREAM_IDLE_TIMEOUT_SECONDS", 180),
         tool_timeout_seconds=_get_int("TOOL_TIMEOUT_SECONDS", 30),

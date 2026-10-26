@@ -314,6 +314,25 @@ async def test_switch_provider_embedding_dedicated_and_inherit() -> None:
 
 
 @pytest.mark.asyncio
+async def test_switch_provider_embedding_llamacpp() -> None:
+    """Switching embedding target to llamacpp applies defaults and embeddinggemma-2 model."""
+    mock_bot = MagicMock()
+    with patch("bananabot.router_state.save_dict"), \
+         patch("bananabot.router_state.save_persisted_model"), \
+         patch("bananabot.rag.reset_embedding_client"):
+        success, msg = await switch_provider(
+            mock_bot,
+            target="embedding",
+            engine_name="llamacpp",
+            model="embeddinggemma-2",
+        )
+        assert success is True
+        assert config.embeddings.engine == "llamacpp"
+        assert config.embedding_model == "embeddinggemma-2"
+        assert "8080" in config.embeddings.host or "8081" in config.embeddings.host
+
+
+@pytest.mark.asyncio
 async def test_cascading_inheritance_from_chat() -> None:
     """When secondary targets inherit from Chat, updating Chat cascades to them.
     When a target is dedicated, updating Chat does not alter it."""

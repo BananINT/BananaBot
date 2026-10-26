@@ -535,16 +535,18 @@ class _FamilySelect(discord.ui.Select):
         from bananabot.tools.families import list_families
 
         infos = list_families(families)
+        options = []
+        for f in infos:
+            label = f"{f.name} ({f.tool_count})"
+            if not f.available and f.status_note:
+                label += f" — {f.status_note}"
+            options.append(discord.SelectOption(label=label[:100], value=f.name, default=f.enabled))
+
         super().__init__(
             placeholder="Select the enabled families",
             min_values=0,
             max_values=len(infos),
-            options=[
-                discord.SelectOption(
-                    label=f"{f.name} ({f.tool_count})", value=f.name, default=f.enabled
-                )
-                for f in infos
-            ],
+            options=options,
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
@@ -605,21 +607,27 @@ class _SettingsModal(discord.ui.Modal):
         self.inputs: dict[str, discord.ui.TextInput] = {}
         for key in keys:
             setting = runtime_settings.SETTINGS[key]
+            curr = runtime_settings.current(key)
+            curr_str = "unset" if curr is None else str(curr)
             field = discord.ui.TextInput(
                 label=setting.label,
-                default=str(runtime_settings.current(key)),
-                required=True,
-                max_length=20,
+                placeholder=f"Current: {curr_str} (leave blank to keep unchanged)"[:100],
+                required=False,
+                max_length=30,
             )
             self.inputs[key] = field
             self.add_item(field)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        errors = [
-            err
-            for key, field in self.inputs.items()
-            if (err := runtime_settings.set_setting(key, field.value.strip()))
-        ]
+        errors = []
+        for key, field in self.inputs.items():
+            val = field.value.strip()
+            if not val:
+                # Default is keep unchanged
+                continue
+            err = runtime_settings.set_setting(key, val)
+            if err:
+                errors.append(err)
 
         if errors:
             await interaction.response.send_message(
@@ -697,6 +705,7 @@ class _TargetEngineSelect(discord.ui.Select):
         elif target == "embedding":
             inherited = is_target_inherited("embedding")
             current_engine = config.embeddings.engine.lower()
+            is_llamacpp = (not inherited and (current_engine == "llamacpp" or "llamacpp" in config.embeddings.host))
             options = [
                 discord.SelectOption(
                     label="Inherit from Chat",
@@ -705,10 +714,16 @@ class _TargetEngineSelect(discord.ui.Select):
                     default=inherited,
                 ),
                 discord.SelectOption(
+                    label="Llama.cpp Embeddings",
+                    value="llamacpp",
+                    description="Dedicated llama-server (embeddinggemma-2)",
+                    default=is_llamacpp,
+                ),
+                discord.SelectOption(
                     label="OpenAI-compatible Embeddings",
                     value="openai",
                     description="Dedicated embedding server (TEI, Ollama, OpenAI)",
-                    default=(not inherited and current_engine == "openai"),
+                    default=(not inherited and not is_llamacpp),
                 ),
             ]
         super().__init__(
@@ -767,15 +782,13 @@ class _TargetEditModal(discord.ui.Modal):
         )
         self.key_input = discord.ui.TextInput(
             label="API Key / Token",
-            default=current_key,
-            placeholder="Bearer token or placeholder key (optional)",
+            placeholder=f"Current: {current_key or 'none'} (leave blank to keep unchanged)"[:100],
             required=False,
             max_length=150,
         )
         self.model_input = discord.ui.TextInput(
             label="Active Model / Route",
-            default=current_model,
-            placeholder="Model identifier (e.g. gpt-4o, flux-schnell, bge-m3)",
+            placeholder=f"Current: {current_model or 'unset'} (leave blank to keep, 'unset' to clear)"[:100],
             required=False,
             max_length=150,
         )
@@ -788,8 +801,22 @@ class _TargetEditModal(discord.ui.Modal):
 
         await interaction.response.defer()
         host_val = self.host_input.value.strip()
-        key_val = self.key_input.value.strip() if self.key_input.value else None
-        model_val = self.model_input.value.strip() if self.model_input.value else None
+
+        key_raw = self.key_input.value.strip()
+        if not key_raw:
+            key_val = None  # keep unchanged
+        elif key_raw.lower() in ("unset", "none", "clear"):
+            key_val = ""    # explicitly clear
+        else:
+            key_val = key_raw
+
+        model_raw = self.model_input.value.strip()
+        if not model_raw:
+            model_val = None  # keep unchanged
+        elif model_raw.lower() in ("unset", "none", "clear"):
+            model_val = ""    # explicitly unset model
+        else:
+            model_val = model_raw
 
         success, msg = await switch_provider(
             interaction.client,

@@ -118,8 +118,9 @@ See `.env.example` for the full annotated list with defaults. Highlights:
 | `INFERENCE_ENGINE` | | `omniroute` | `omniroute` (OmniRoute AI gateway with RTK and auto-fallback, see `docs/omniroute-guide.md`), `9router` (legacy 9Router gateway, see `docs/9router-guide.md`), `lms` (native LM Studio SDK), `unsloth` (Unsloth Studio), `anthropic` (Claude Messages API), `gemini` (Gemini's OpenAI-compat endpoint), or `openai` (any other OpenAI-compatible REST endpoint). Can also be changed on the fly in `/admin panel` |
 | `INFERENCE_HOST` | | `http://localhost:1234` | Scheme and `host[:port]` of the inference server, e.g. `https://api.anthropic.com`. Same default for every engine — anthropic/gemini need this set to reach the real API. Editable on the fly in `/admin panel` |
 | `INFERENCE_API_KEY` | | `lm-studio` | Bearer token / API key for the backend. Editable on the fly in `/admin panel` |
-| `EMBEDDING_MODEL` | | `nomic-embed-text-v1.5` | Embedding model for `/knowledge` |
-| `EMBEDDING_HOST` / `EMBEDDING_API_KEY` / `EMBEDDING_ENGINE` | | (inference values) | Overrides for the embeddings endpoint, when the chat backend serves no embedding models (Unsloth, Anthropic) |
+| `EMBEDDING_MODEL` | | `embeddinggemma-2` | Default embedding model for `/knowledge` (served by llamacpp service) |
+| `EMBEDDING_HOST` / `EMBEDDING_API_KEY` / `EMBEDDING_ENGINE` | | `http://llamacpp:8080` (Docker) or inference values | Overrides for the embeddings endpoint (supports `llamacpp`, Ollama, OpenAI, TEI) |
+| `CONTEXT_LENGTH` | | (unset) | Optional context token limit. Unset by default so the inference backend chooses |
 | `IMAGE_HOST` / `IMAGE_API_KEY` / `IMAGE_ENGINE` | | (inference values) | Where `generate_image` draws, when it isn't the chat server |
 | `RAG_DB_PATH` | | `data/rag/knowledge.db` | Local sqlite-vec knowledge store path |
 | `REMINDER_DB_PATH` | | `data/reminders/reminders.db` | Reminder queue path |
