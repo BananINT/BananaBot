@@ -285,21 +285,67 @@ def _timestamp(seconds: float) -> str:
 
 # ── Extraction (blocking; always called via asyncio.to_thread) ────────────────
 
-def _ocr_text(data: bytes) -> str:
-    """Transcribe an image. Shells out to tesseract, so never call directly.
+def _preprocess_image_for_ocr(img: Any) -> Any:
+    """Preprocess an image for optimal Tesseract OCR accuracy.
 
-    Returns "" for every failure mode — no tesseract binary, no Pillow, an
-    image nothing can decode — because none of them are worth interrupting a
-    request over. The debug line is what tells them apart; the old version
-    swallowed all three identically and made a broken install look exactly
-    like a picture with no writing in it.
+    Screenshots and Discord images are frequently dark-mode (light text on dark background),
+    low-resolution (72-96 DPI), or contain alpha transparency. This pipeline:
+      1. Flattens alpha transparency onto a solid white background.
+      2. Converts to grayscale.
+      3. Auto-detects dark backgrounds and inverts (Tesseract assumes dark text on light ground).
+      4. Upscales small / screen-resolution images 2x with Lanczos resampling and subtle sharpening.
+      5. Enhances contrast and auto-equalizes boundaries.
+    """
+    from PIL import Image, ImageEnhance, ImageFilter, ImageOps, ImageStat
+
+    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
+        alpha_img = img.convert("RGBA")
+        background = Image.new("RGBA", alpha_img.size, (255, 255, 255, 255))
+        composite = Image.alpha_composite(background, alpha_img)
+        gray = composite.convert("L")
+    else:
+        gray = img.convert("L")
+
+    stat = ImageStat.Stat(gray)
+    mean_brightness = stat.mean[0] if stat.mean else 128
+    if mean_brightness < 128:
+        gray = ImageOps.invert(gray)
+
+    w, h = gray.size
+    if w < 1600 or h < 1600:
+        scale = 2.0
+        new_size = (int(w * scale), int(h * scale))
+        gray = gray.resize(new_size, resample=Image.Resampling.LANCZOS)
+        gray = gray.filter(ImageFilter.UnsharpMask(radius=1.5, percent=130, threshold=3))
+
+    gray = ImageOps.autocontrast(gray, cutoff=2)
+    gray = ImageEnhance.Contrast(gray).enhance(1.6)
+
+    return gray
+
+
+def _ocr_text(data: bytes) -> str:
+    """Transcribe an image using preprocessed Tesseract OCR. Shells out to tesseract.
+
+    Returns "" for every failure mode (missing binary, unreadable bytes, etc.).
     """
     try:
         from PIL import Image
         import pytesseract
 
-        with Image.open(io.BytesIO(data)) as img:
-            return pytesseract.image_to_string(img).strip()
+        with Image.open(io.BytesIO(data)) as raw_img:
+            processed = _preprocess_image_for_ocr(raw_img)
+            text = pytesseract.image_to_string(processed, config="--psm 6").strip()
+            if not text:
+                text = pytesseract.image_to_string(processed, config="--psm 11").strip()
+
+        cleaned_lines = []
+        for line in text.splitlines():
+            l_strip = line.strip()
+            if len(l_strip) == 1 and not l_strip.isalnum():
+                continue
+            cleaned_lines.append(l_strip)
+        return "\n".join(cleaned_lines).strip()
     except Exception as exc:
         log.debug(f"OCR produced nothing ({type(exc).__name__}: {exc})")
         return ""
@@ -315,20 +361,16 @@ def _pdf_text(data: bytes) -> str:
 
 
 def _ocr_would_help() -> bool:
-    """Whether to transcribe an image as well as sending it.
+    """Whether to transcribe an image via OCR.
 
-    A vision model reads the picture better than tesseract does, so the OCR
-    pass is dead weight next to one — and worse than dead weight, since a
-    garbled transcription sits in the prompt contradicting what the model can
-    see. When the answering model is unknown (nothing loaded yet, or a backend
-    that can't report capabilities) assume it's blind and transcribe anyway: a
-    redundant transcription is much cheaper than an image nobody reads.
+    Modern multimodal models see image pixels directly and far more accurately
+    than local OCR. Transcribing an image next to a vision model is dead weight
+    and contradicts what the model can see. OCR is only needed when the active
+    chat model cannot see images (text-only).
     """
-    from bananabot.engines import engine
-    from bananabot.model_state import get_vision_capable_models
+    from bananabot.model_state import model_supports_vision
 
-    active = engine.slots["chat"].active
-    return not (active and active in get_vision_capable_models())
+    return not model_supports_vision()
 
 
 # Extracted text per attachment. A small model cannot use a whole PDF, and
@@ -360,18 +402,32 @@ def _block(kind: str, filename: str, body: str) -> Blob:
 async def _handle_image(
     attachment: discord.Attachment, data: bytes
 ) -> list[Blob]:
-    blobs = [
-        Blob(
-            kind="IMAGE",
-            name=attachment.filename,
-            image=base64.b64encode(data).decode("utf-8"),
+    """Turn an image into prompt material.
+
+    If the active model supports vision, send ONLY the multimodal IMAGE blob.
+    If the active model is text-only, send ONLY the extracted OCR text (never
+    send raw image blobs to a text-only endpoint that cannot read them).
+    """
+    if not _ocr_would_help():
+        return [
+            Blob(
+                kind="IMAGE",
+                name=attachment.filename,
+                image=base64.b64encode(data).decode("utf-8"),
+            )
+        ]
+
+    text = await asyncio.to_thread(_ocr_text, data)
+    if text:
+        return [_block("IMAGE_TEXT", attachment.filename, text)]
+    return [
+        _block(
+            "FILE",
+            attachment.filename,
+            "(image attached, but no readable text detected by OCR)",
         )
     ]
-    if _ocr_would_help():
-        text = await asyncio.to_thread(_ocr_text, data)
-        if text:
-            blobs.append(_block("IMAGE_TEXT", attachment.filename, text))
-    return blobs
+
 
 
 async def _handle_video(

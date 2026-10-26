@@ -113,19 +113,35 @@ async def test_recall_attachment_image():
     fake_b64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
     with bind(bot=None, channel=channel):
         with patch("bananabot.attachments.download_image_as_base64", return_value=fake_b64):
-            with patch("bananabot.attachments.download_attachment_bytes", return_value=b"pngbytes"):
-                with patch("bananabot.attachments._ocr_text", return_value="Chart Title: CPU Usage"):
-                    result = await recall_attachment("diagram.png")
+            # 1. Vision capable (default): attaches directly without OCR
+            result = await recall_attachment("diagram.png")
 
+    assert result == "[Image 'diagram.png' retrieved and attached]"
     assert "is back in view" not in result
     assert "just above" not in result
-    assert '<IMAGE_TEXT name="diagram.png">' in result
-    assert "Chart Title: CPU Usage" in result
 
     pending = take_pending()
     assert len(pending) == 1
     assert pending[0].name == "diagram.png"
     assert pending[0].data == fake_b64
+
+
+async def test_recall_attachment_image_text_only_fallback():
+    start_collecting()
+    img_att = FakeAttachment("diagram.png", content_type="image/png")
+    msg = FakeMessage(1, FakeAuthor(1, "Alice"), "look at this chart", [img_att])
+    channel = FakeChannel([msg])
+
+    fake_b64 = "abc"
+    with bind(bot=None, channel=channel):
+        with patch("bananabot.attachments.download_image_as_base64", return_value=fake_b64):
+            with patch("bananabot.attachments.download_attachment_bytes", return_value=b"pngbytes"):
+                with patch("bananabot.attachments._ocr_text", return_value="Chart Title: CPU Usage"):
+                    with patch("bananabot.model_state.model_supports_vision", return_value=False):
+                        result = await recall_attachment("diagram.png")
+
+    assert '<IMAGE_TEXT name="diagram.png">' in result
+    assert "Chart Title: CPU Usage" in result
 
 
 async def test_recall_attachment_image_no_ocr():

@@ -25,42 +25,87 @@ log = get_logger(__name__)
 
 _KEY = "disabled_tool_families"
 
-_disabled_families: set[str] = load_disabled_set(_KEY)
+_LEGACY_ALIASES: dict[str, list[str]] = {
+    "image": ["image_generation"],
+    "images": ["image_generation"],
+    "web": ["web_search", "web_fetch"],
+    "knowledge": ["knowledge_recall", "knowledge_manage"],
+}
+
+
+def _migrate_disabled(raw_disabled: set[str]) -> set[str]:
+    """Migrate legacy family names in persisted state to decoupled families."""
+    migrated = set(raw_disabled)
+    changed = False
+    for legacy_name, target_families in _LEGACY_ALIASES.items():
+        if legacy_name in migrated:
+            migrated.discard(legacy_name)
+            migrated.update(target_families)
+            changed = True
+    if changed:
+        save_disabled_set(_KEY, migrated)
+        log.info(f"Migrated legacy tool families in persisted state: {migrated}")
+    return migrated
+
+
+_disabled_families: set[str] = _migrate_disabled(load_disabled_set(_KEY))
 
 
 class FamilyInfo(NamedTuple):
     name: str
     enabled: bool
     tool_count: int
+    available: bool = True
+    status_note: str = ""
 
 
 def list_families(families: dict[str, list[Callable]]) -> list[FamilyInfo]:
-    """Every known family, in the order `families` defines, with its state."""
-    return [
-        FamilyInfo(name, name not in _disabled_families, len(tools))
-        for name, tools in families.items()
-    ]
+    """Every known family, in the order `families` defines, with its state and availability."""
+    from bananabot.engines import engine
+
+    engine_supports_gen = engine.supports_image_generation()
+
+    infos = []
+    for name, tools in families.items():
+        is_enabled = name not in _disabled_families
+        is_avail = True
+        status_note = ""
+        if name == "image_generation" and not engine_supports_gen:
+            is_avail = False
+            status_note = "unsupported by backend"
+        infos.append(FamilyInfo(name, is_enabled, len(tools), is_avail, status_note))
+    return infos
 
 
 def is_family_enabled(name: str) -> bool:
+    if name in _LEGACY_ALIASES:
+        return all(t not in _disabled_families for t in _LEGACY_ALIASES[name])
     return name not in _disabled_families
 
 
 def set_family_enabled(name: str, enabled: bool) -> None:
-    if enabled:
-        _disabled_families.discard(name)
-    else:
-        _disabled_families.add(name)
+    targets = _LEGACY_ALIASES.get(name, [name])
+    for target in targets:
+        if enabled:
+            _disabled_families.discard(target)
+        else:
+            _disabled_families.add(target)
     save_disabled_set(_KEY, _disabled_families)
     log.info(f"Tool family '{name}' {'enabled' if enabled else 'disabled'} by admin.")
 
 
 def enabled_tools(families: dict[str, list[Callable]]) -> list[Callable]:
-    """Tools from every family the admin hasn't disabled, families' own order
-    preserved and flattened in the order `families` defines."""
-    return [
-        tool
-        for name, tools in families.items()
-        if name not in _disabled_families
-        for tool in tools
-    ]
+    """Tools from every family the admin hasn't disabled and the active backend supports."""
+    from bananabot.engines import engine
+
+    engine_supports_gen = engine.supports_image_generation()
+
+    active: list[Callable] = []
+    for name, tools in families.items():
+        if name in _disabled_families:
+            continue
+        if name == "image_generation" and not engine_supports_gen:
+            continue
+        active.extend(tools)
+    return active
+

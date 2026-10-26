@@ -27,36 +27,40 @@ from bananabot.mcp_client import get_mcp_tools
 # skipped — "what do you know about X" is answerable by web_search too, just
 # wrongly.
 TOOL_FAMILIES: dict[str, list[Callable]] = {
-    "knowledge": [
-        # Which collections exist comes before searching or storing in one,
-        # since both of those now take a collection name to guess at.
+    # ── Knowledge & Memory ──
+    "knowledge_recall": [
         list_knowledge_collections,
         recall,
+    ],
+    "knowledge_manage": [
         remember,
-        # After the two they depend on: correcting or forgetting an entry is
-        # always a follow-up to a recall that turned something wrong up,
-        # never the first move.
         edit,
         forget,
     ],
+
+    # ── Calculations & Time ──
     "math": list(MATH_TOOLS),
     "time": [get_current_time, get_timestamp],
     "reminders": [set_reminder],
-    "web": [web_search, fetch_webpage],
-    "image": [generate_image, attach_image],
-    # A title has to come from the library before it can be played, so list
-    # goes right before play — the pairing recall/remember use too.
+
+    # ── Web & Network ──
+    "web_search": [web_search],
+    "web_fetch": [fetch_webpage],
+
+    # ── Visual & Media ──
+    "image_generation": [generate_image],
+    "media": [attach_image],
     "music": [list_music_tracks, play_music],
+
+    # ── Discord Navigation & History ──
     "polls": [create_poll],
-    # recall_attachment and recall_history inspect past channel history.
     "history": [recall_attachment, recall_history],
     "search": [search_discord, find_member, find_channel, find_role],
-    # Persistent workspace and code execution sandbox
+
+    # ── Execution Sandbox ──
     "sandbox": list(SANDBOX_TOOLS),
-    # The funny tools are a family like any other now, not a mode. They used
-    # to be gated behind /ask chaos_tools, which also switched the bot's
-    # personality — the personality was the reason nobody turned it on, and
-    # the tools are harmless on their own.
+
+    # ── Chaos & Humor ──
     "chaos": list(FUNNY_TOOLS),
 }
 

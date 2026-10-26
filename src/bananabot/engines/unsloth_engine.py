@@ -216,10 +216,13 @@ class UnslothEngine(OpenAIEngine):
     # else.
 
     async def load_model(self, client: Any, model: str) -> None:
+        payload: dict[str, Any] = {"model_path": model}
+        if config.context_length is not None:
+            payload["max_seq_length"] = config.context_length
         result = await self._request(
             "POST",
             f"{self._v1_root}/load",
-            json={"model_path": model, "max_seq_length": config.context_length},
+            json=payload,
             timeout=LOAD_TIMEOUT_SECONDS,
         )
         status = (result or {}).get("status", "")

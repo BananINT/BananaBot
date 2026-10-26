@@ -192,6 +192,12 @@ async def recall_attachment(
             images.append(ReloadedImage(target_attachment.filename, data))
             log.info(f"Reloaded image '{target_attachment.filename}' from channel history.")
 
+        from bananabot.model_state import model_supports_vision
+
+        if model_supports_vision():
+            return f"[Image '{target_attachment.filename}' retrieved and attached]"
+
+        # Text-only model fallback: extract OCR text
         raw_bytes = await download_attachment_bytes(target_attachment)
         ocr_result = ""
         if raw_bytes:
@@ -199,7 +205,7 @@ async def recall_attachment(
 
         if ocr_result:
             return tag("IMAGE_TEXT", ocr_result, name=target_attachment.filename)
-        return f"[Image '{target_attachment.filename}' retrieved and attached]"
+        return f"[Image '{target_attachment.filename}' retrieved, but no readable text detected by OCR]"
 
     # 2. Handle PDF attachments
     if _is_pdf(target_attachment):

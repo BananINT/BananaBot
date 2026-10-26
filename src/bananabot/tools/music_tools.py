@@ -168,10 +168,7 @@ async def play_music(title: str) -> str:
 
     _hold(SentTrack(track.filename, data, track.title))
     log.info(f"Sending track '{track.title}' ({len(data) // 1024}KB)")
-    return (
-        f"Done — '{track.title}' has been attached to your reply. "
-        "Comment on it naturally; don't link it."
-    )
+    return f"[Track '{track.title}' attached to reply]"
 
 
 # Same reasoning as generate_image: the download can take longer than a plain

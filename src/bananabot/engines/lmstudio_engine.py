@@ -349,7 +349,10 @@ class LMStudioEngine(InferenceEngine):
     async def load_model(self, client: Any, model: str) -> None:
         # contextLength belongs to the *load* config — this is the only place
         # it has any effect (see the module docstring).
-        await client.llm.model(model, config={"contextLength": config.context_length})
+        load_cfg: dict[str, Any] = {}
+        if config.context_length is not None:
+            load_cfg["contextLength"] = config.context_length
+        await client.llm.model(model, config=load_cfg)
 
     async def unload_model(self, client: Any, model: str) -> Optional[str]:
         handle = await client.llm.model(model)

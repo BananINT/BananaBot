@@ -160,7 +160,7 @@ async def sandbox_write_file(
 
     bytes_written = res.get("bytes_written", len(content))
     mode_str = "appended" if append else "written"
-    return f"Successfully {mode_str} {bytes_written} bytes to '{path}' in workspace '{workspace}'."
+    return f"[File '{path}' {mode_str} ({bytes_written} bytes in workspace '{workspace}')]"
 
 
 async def sandbox_list_files(
@@ -182,7 +182,7 @@ async def sandbox_list_files(
 
     entries = res.get("entries", [])
     if not entries:
-        return f"Workspace '{workspace}' directory '{path}' is empty."
+        return f"[Workspace '{workspace}' directory '{path}' is empty]"
 
     lines = [f"[Workspace: '{workspace}' | Directory: '{path}' | Total Entries: {len(entries)}]"]
     for e in entries:
@@ -200,7 +200,7 @@ async def sandbox_list_workspaces() -> str:
     """
     workspaces = await sandbox_client.list_workspaces()
     if not workspaces:
-        return "No workspaces found. The default workspace will be created on first use."
+        return "[No workspaces found]"
 
     lines = [f"Found {len(workspaces)} persistent workspace(s):"]
     for ws in workspaces:
@@ -229,7 +229,7 @@ async def sandbox_create_project(
         return f"Error creating workspace '{name}': {res['error']}"
 
     ws_name = res.get("workspace", name)
-    return f"Created persistent project workspace '{ws_name}'. You can now run commands and create files in it."
+    return f"[Workspace '{ws_name}' created]"
 
 
 async def sandbox_attach_file(
@@ -254,7 +254,7 @@ async def sandbox_attach_file(
     display_name = filename.strip() or Path(path).name
     _hold_file(AttachedSandboxFile(filename=display_name, data=data, workspace=workspace, path=path))
     log.info(f"Attached sandbox file '{display_name}' ({len(data)} bytes) from workspace '{workspace}'")
-    return f"Done — '{display_name}' is attached to your reply. Mention it naturally to the user."
+    return f"[File '{display_name}' attached to your reply]"
 
 
 SANDBOX_TOOLS = [

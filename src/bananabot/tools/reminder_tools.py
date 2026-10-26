@@ -161,8 +161,4 @@ def set_reminder(note: str, in_minutes: float, repeat_every_minutes: float = 0) 
     # got wrong ("5" meaning hours) is visible in the reply, while the person
     # who asked is still reading — not when nothing arrives tonight. It matters
     # more for a repeat, which gets that wrong on a schedule.
-    return (
-        f"Reminder #{reminder.id} set for {_describe_delay(delay)} from now"
-        f"{every}. Confirm it in one line, saying when it will arrive"
-        f"{' and how often' if cycle else ''}."
-    )
+    return f"[Reminder #{reminder.id} scheduled for {_describe_delay(delay)} from now{every}]"

@@ -120,7 +120,7 @@ async def test_sandbox_read_write_file() -> None:
         with patch.object(mock_client, "write_file", new_callable=AsyncMock) as mock_write:
             mock_write.return_value = {"status": "ok", "bytes_written": 14}
             res_write = await sandbox_write_file(path="hello.py", content="print('hello')")
-            assert "Successfully written 14 bytes to 'hello.py'" in res_write
+            assert "[File 'hello.py' written (14 bytes in workspace 'default')]" in res_write
 
         with patch.object(mock_client, "read_file", new_callable=AsyncMock) as mock_read:
             mock_read.return_value = {

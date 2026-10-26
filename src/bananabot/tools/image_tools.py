@@ -115,7 +115,7 @@ async def generate_image(prompt: str, size: str = DEFAULT_SIZE) -> str:
     from bananabot.engines import ImageModelNotLoaded, engine
 
     if not engine.supports_image_generation():
-        return f"Image generation isn't available: {engine.describe()} can't do it."
+        return f"Error: Image generation isn't available: {engine.describe()} can't do it."
 
     if not prompt or not prompt.strip():
         return "Error: no prompt given. Say what should be drawn."
@@ -148,10 +148,7 @@ async def generate_image(prompt: str, size: str = DEFAULT_SIZE) -> str:
 
     _hold(GeneratedImage(_filename(prompt), data, prompt))
     log.info(f"Generated a {size} image ({len(data) // 1024}KB) for: {prompt[:60]}")
-    return (
-        f"Done — a {size} image of '{prompt}' has been generated and is "
-        "attached to your reply. Comment on it naturally; don't link it."
-    )
+    return f"[Image '{prompt[:50]}' generated ({size}) and attached to reply]"
 
 
 # Announced as an attribute rather than an argument because run_tool is
@@ -216,10 +213,7 @@ async def attach_image(url: str, caption: str = "") -> str:
 
     _hold(GeneratedImage(filename, bytes(data), caption or url))
     log.info(f"Attached an external image ({len(data) // 1024}KB) from: {url[:80]}")
-    return (
-        "Done — the image is attached to your reply. Comment on it "
-        "naturally; don't link it or write ![]() for it."
-    )
+    return f"[Image '{filename}' downloaded and attached to reply]"
 
 
 async def _generate_loading_if_needed(client, prompt: str, size: str) -> bytes:

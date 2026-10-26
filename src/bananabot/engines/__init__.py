@@ -1235,6 +1235,7 @@ _ENGINES: dict[str, tuple[str, str]] = {
     "9router": ("bananabot.engines.ninerouter_engine", "NineRouterEngine"),
     "ninerouter": ("bananabot.engines.ninerouter_engine", "NineRouterEngine"),
     "g4f": ("bananabot.engines.openai_engine", "OpenAIEngine"),
+    "llamacpp": ("bananabot.engines.openai_engine", "OpenAIEngine"),
 }
 
 _DEFAULT_ENGINE = "openai"

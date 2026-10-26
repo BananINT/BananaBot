@@ -60,3 +60,13 @@ class GeminiEngine(OpenAIEngine):
         from bananabot.config import config
 
         return f"Gemini API ({config.chat.base_url})"
+
+    async def discover_vision_models(self, client: Any) -> set[str]:
+        from bananabot.engines.openai_engine import list_openai_models
+        models = await list_openai_models(client)
+        if not models:
+            from bananabot.config import config
+            if config.model:
+                return {config.model}
+            return {"gemini-2.0-flash", "gemini-1.5-pro", "gemini-1.5-flash"}
+        return set(models)
