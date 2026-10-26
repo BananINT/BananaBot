@@ -7,7 +7,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from bananabot.config import config
+from bananabot.cogs.admin import AdminCog
+from bananabot.cogs.knowledge import KnowledgeCog
 from bananabot.cogs.workspace import WorkspaceCog
+import discord
 
 
 def _make_mock_interaction(user_id: int) -> MagicMock:
@@ -62,3 +65,22 @@ async def test_workspace_commands_allow_admin() -> None:
         embed = interaction.followup.send.call_args[1]["embed"]
         assert "Persistent Workspaces" in embed.title
         assert "proj" in embed.description
+
+
+def test_admin_slash_command_groups_default_permissions() -> None:
+    bot = MagicMock()
+
+    # WorkspaceCog
+    ws_cog = WorkspaceCog(bot)
+    assert ws_cog.app_command.default_permissions == discord.Permissions(administrator=True)
+    assert ws_cog.app_command.guild_only is True
+
+    # AdminCog
+    admin_cog = AdminCog(bot)
+    assert admin_cog.admin.default_permissions == discord.Permissions(administrator=True)
+    assert admin_cog.admin.guild_only is True
+
+    # KnowledgeCog
+    knowledge_cog = KnowledgeCog(bot)
+    assert knowledge_cog.knowledge.default_permissions == discord.Permissions(administrator=True)
+    assert knowledge_cog.knowledge.guild_only is True

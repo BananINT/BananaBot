@@ -256,7 +256,12 @@ class KnowledgeCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
 
-    knowledge = app_commands.Group(name="knowledge", description="Manage BananaBot's long-term knowledge base")
+    knowledge = app_commands.Group(
+        name="knowledge",
+        description="Manage BananaBot's long-term knowledge base",
+        default_permissions=discord.Permissions(administrator=True),
+        guild_only=True,
+    )
 
     @knowledge.command(name="add", description="[Admin] Store an entry in the knowledge base")
     @app_commands.describe(

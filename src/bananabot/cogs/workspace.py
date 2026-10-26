@@ -23,6 +23,8 @@ from bananabot.sandbox_client import sandbox_client
 log = get_logger(__name__)
 
 
+@app_commands.default_permissions(administrator=True)
+@app_commands.guild_only()
 class WorkspaceCog(commands.GroupCog, name="workspace"):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot

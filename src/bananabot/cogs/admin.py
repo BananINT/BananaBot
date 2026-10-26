@@ -54,7 +54,12 @@ class AdminCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
 
-    admin = app_commands.Group(name="admin", description="Admin-only model control")
+    admin = app_commands.Group(
+        name="admin",
+        description="Admin-only model control",
+        default_permissions=discord.Permissions(administrator=True),
+        guild_only=True,
+    )
 
     @admin.command(name="load", description="[Admin] Load a model into a slot")
     @app_commands.describe(
