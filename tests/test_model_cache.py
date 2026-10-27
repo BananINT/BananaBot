@@ -123,12 +123,14 @@ def test_get_model_groups_router_partitioning(test_cache):
     slot_mock = MagicMock()
     slot_mock.active = "anthropic/claude-3-7-sonnet"
 
-    with patch("bananabot.engines.engine.slots", {"chat": slot_mock}):
+    with patch("bananabot.engines.engine.slots", {"chat": slot_mock}), \
+         patch("bananabot.engines.engine.is_router", return_value=True), \
+         patch("bananabot.engines.engine.reports_loaded_status", return_value=False):
         groups = test_cache.get_model_groups("chat")
 
-        assert "⭐ Active & Loaded" in groups
-        assert "anthropic/claude-3-7-sonnet" in groups["⭐ Active & Loaded"]
-        assert "openai/gpt-4o" in groups["⭐ Active & Loaded"]
+        assert "⭐ Active Route" in groups
+        assert "anthropic/claude-3-7-sonnet" in groups["⭐ Active Route"]
+        assert "openai/gpt-4o" not in groups["⭐ Active Route"]
 
         assert "anthropic" in groups
         assert len(groups["anthropic"]) == 2
@@ -143,6 +145,15 @@ def test_get_model_groups_router_partitioning(test_cache):
 
         assert "combos / custom" in groups
         assert "smart-coder-combo" in groups["combos / custom"]
+
+    # When engine is not a router and reports loaded status:
+    with patch("bananabot.engines.engine.slots", {"chat": slot_mock}), \
+         patch("bananabot.engines.engine.is_router", return_value=False), \
+         patch("bananabot.engines.engine.reports_loaded_status", return_value=True):
+        groups_loaded = test_cache.get_model_groups("chat")
+        assert "⭐ Active & Loaded" in groups_loaded
+        assert "anthropic/claude-3-7-sonnet" in groups_loaded["⭐ Active & Loaded"]
+        assert "openai/gpt-4o" in groups_loaded["⭐ Active & Loaded"]
 
 
 def test_cache_invalidate(test_cache):

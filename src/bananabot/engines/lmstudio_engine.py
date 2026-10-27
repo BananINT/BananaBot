@@ -264,6 +264,9 @@ class _ActBridge:
 class LMStudioEngine(InferenceEngine):
     """Native LM Studio backend via the `lmstudio` async SDK."""
 
+    def reports_loaded_status(self) -> bool:
+        return True
+
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
     def configure(self) -> None:

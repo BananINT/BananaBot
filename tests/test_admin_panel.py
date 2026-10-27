@@ -31,6 +31,18 @@ from bananabot.admin_panel import (
     _RouterEndpointButton,
     _RouterTestButton,
     _RouterResetButton,
+    _ProviderSelect,
+    _ProviderActivateButton,
+    _ProviderAddButton,
+    _ProviderEditButton,
+    _ProviderDeleteButton,
+    _ProviderModal,
+    _McpAddButton,
+    _McpAddModal,
+    _McpDeleteButton,
+    _McpDeleteModal,
+    _AbortAllOpsButton,
+    _DiagnosticsRefreshButton,
     _build_container,
 )
 from bananabot.config import Endpoint, config
@@ -410,6 +422,201 @@ async def test_target_refresh_button_callback() -> None:
         mock_inval.assert_called_once_with("chat")
         mock_fetch.assert_called_once_with("chat", client=getattr(interaction.client, "client", None), force_refresh=True)
         view.refresh.assert_called_once_with(interaction)
+
+
+def test_build_container_all_five_tabs() -> None:
+    """_build_container successfully builds valid containers for all 5 tabs."""
+    for tab in ("providers", "features", "tools", "personas", "diagnostics"):
+        c = _build_container(active_tab=tab)
+        assert isinstance(c, discord.ui.Container)
+
+
+@pytest.mark.asyncio
+async def test_provider_select_callback() -> None:
+    """Selecting a provider in _ProviderSelect updates view.selected_provider_id."""
+    from bananabot.provider_manager import list_providers
+
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+
+    providers = list_providers()
+    select = _ProviderSelect("chat", providers, selected_id="omniroute_local")
+    select._view = view
+    select._values = ["lms_local"]
+
+    interaction = MagicMock()
+    await select.callback(interaction)
+
+    assert view.selected_provider_id == "lms_local"
+    view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_provider_activate_button_callback() -> None:
+    """Clicking activate button assigns provider to target and switches provider."""
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+
+    btn = _ProviderActivateButton("chat", "lms_local", is_active=False)
+    btn._view = view
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+    interaction.client = MagicMock()
+
+    with patch("bananabot.router_state.switch_provider", new_callable=AsyncMock) as mock_switch, \
+         patch("bananabot.provider_manager.set_active_provider_for_target") as mock_set:
+        await btn.callback(interaction)
+
+        mock_set.assert_called_once_with("chat", "lms_local")
+        assert mock_switch.called
+        view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_provider_modal_submission() -> None:
+    """Submitting _ProviderModal saves custom provider and updates selected_provider_id."""
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+
+    modal = _ProviderModal(view, provider=None)
+    modal.slug_input._value = "my_gpu_box"
+    modal.name_input._value = "⚡ Super GPU"
+    modal.engine_input._value = "openai"
+    modal.host_input._value = "http://192.168.1.100:8000"
+    modal.key_input._value = "secret123"
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+
+    with patch("bananabot.provider_manager.save_custom_provider") as mock_save:
+        mock_prov = MagicMock()
+        mock_prov.id = "my_gpu_box"
+        mock_save.return_value = mock_prov
+
+        await modal.on_submit(interaction)
+
+        mock_save.assert_called_once_with(
+            id="my_gpu_box",
+            name="Super GPU",
+            engine="openai",
+            host="http://192.168.1.100:8000",
+            api_key="secret123",
+            icon="⚡",
+        )
+        assert view.selected_provider_id == "my_gpu_box"
+        view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_provider_delete_button_callback() -> None:
+    """Clicking delete button removes custom provider and refreshes."""
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+    view.selected_provider_id = "custom_pod"
+
+    btn = _ProviderDeleteButton("custom_pod", disabled=False)
+    btn._view = view
+
+    interaction = MagicMock()
+    with patch("bananabot.provider_manager.delete_custom_provider") as mock_del:
+        await btn.callback(interaction)
+
+        mock_del.assert_called_once_with("custom_pod")
+        assert view.selected_provider_id is None
+        view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_mcp_add_modal_submission() -> None:
+    """Submitting _McpAddModal parses arguments/env and calls add_or_update_mcp_server."""
+    view = AdminPanelView(admin_id=1, initial_tab="tools")
+    view.refresh = AsyncMock()
+
+    modal = _McpAddModal(view)
+    modal.name_input._value = "test_sqlite"
+    modal.cmd_or_url_input._value = "npx"
+    modal.args_input._value = "-y @modelcontextprotocol/server-sqlite --db /data.db"
+    modal.env_input._value = "DEBUG=1, KEY=abc"
+    modal.admin_only_input._value = "yes"
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+
+    with patch("bananabot.mcp_client.add_or_update_mcp_server", new_callable=AsyncMock) as mock_add:
+        await modal.on_submit(interaction)
+
+        mock_add.assert_called_once()
+        name, cfg = mock_add.call_args[0]
+        assert name == "test_sqlite"
+        assert cfg.command == "npx"
+        assert cfg.args == ["-y", "@modelcontextprotocol/server-sqlite", "--db", "/data.db"]
+        assert cfg.env == {"DEBUG": "1", "KEY": "abc"}
+        assert cfg.admin_only is True
+        view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_mcp_delete_modal_submission() -> None:
+    """Submitting _McpDeleteModal deletes the specified MCP server."""
+    view = AdminPanelView(admin_id=1, initial_tab="tools")
+    view.refresh = AsyncMock()
+
+    modal = _McpDeleteModal(view)
+    modal.name_input._value = "old_server"
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+
+    with patch("bananabot.mcp_client.delete_mcp_server", new_callable=AsyncMock) as mock_del:
+        await modal.on_submit(interaction)
+
+        mock_del.assert_called_once_with("old_server")
+        view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_abort_all_ops_button_callback() -> None:
+    """Clicking abort button cancels in-flight operations and refreshes."""
+    view = AdminPanelView(admin_id=1, initial_tab="diagnostics")
+    view.refresh = AsyncMock()
+
+    btn = _AbortAllOpsButton()
+    btn._view = view
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+    interaction.user.id = 1
+    interaction.user.display_name = "Admin"
+
+    fake_stream = MagicMock()
+    fake_stream.cancel = AsyncMock()
+    fake_op = MagicMock()
+    fake_op.stream = fake_stream
+    fake_op.task = None
+
+    with patch("bananabot.generation.active_ops", {123: fake_op}):
+        await btn.callback(interaction)
+
+        fake_stream.cancel.assert_called_once()
+        assert fake_op.aborted_by_id == 1
+        view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_diagnostics_refresh_button_callback() -> None:
+    """Clicking diagnostics refresh button refreshes view."""
+    view = AdminPanelView(admin_id=1, initial_tab="diagnostics")
+    view.refresh = AsyncMock()
+
+    btn = _DiagnosticsRefreshButton()
+    btn._view = view
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+
+    await btn.callback(interaction)
+    view.refresh.assert_called_once_with(interaction)
 
 
 

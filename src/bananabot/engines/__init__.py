@@ -797,6 +797,18 @@ class InferenceEngine(abc.ABC):
     @abc.abstractmethod
     async def close_client(self, client: Any) -> None: ...
 
+    def reports_loaded_status(self) -> bool:
+        """Whether this engine reliably tracks and reports models resident in GPU VRAM.
+
+        Returns False for routers (OmniRoute, 9Router) and generic APIs (OpenAI, Anthropic)
+        where requests route dynamically on demand rather than keeping models loaded in VRAM.
+        """
+        return False
+
+    def is_router(self) -> bool:
+        """Whether this engine functions as an AI gateway or router across multiple providers."""
+        return hasattr(self, "gateway_name") or type(self).__name__ in ("OmniRouteEngine", "NineRouterEngine")
+
     @abc.abstractmethod
     async def is_reachable(self, client: Any) -> bool: ...
 

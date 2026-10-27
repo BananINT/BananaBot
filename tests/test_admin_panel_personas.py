@@ -141,7 +141,7 @@ async def test_persona_modal_create_and_edit(tmp_path, monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_admin_personas_command() -> None:
+async def test_admin_panel_command() -> None:
     from bananabot.cogs.admin import AdminCog
     from bananabot.main import BananaBot
 
@@ -153,5 +153,5 @@ async def test_admin_personas_command() -> None:
     interaction.channel_id = 42
 
     with patch("bananabot.admin_panel.send_panel", new_callable=AsyncMock) as mock_send:
-        await cog.personas.callback(cog, interaction)
-        mock_send.assert_called_once_with(interaction, initial_tab="personas")
+        await cog.panel.callback(cog, interaction)
+        mock_send.assert_called_once_with(interaction, initial_tab="providers")

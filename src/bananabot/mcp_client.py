@@ -5,7 +5,6 @@ Handles connecting to MCP servers, discovering tools, and executing them.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 from contextlib import AsyncExitStack
@@ -28,11 +27,28 @@ class McpServerConfig:
     env: Dict[str, str] = field(default_factory=dict)
     url: Optional[str] = None
     headers: Dict[str, str] = field(default_factory=dict)
-    # Whether only the admin may decide this server's fate. Set per server in
-    # mcp_servers.json ("adminOnly": true) rather than at runtime: a server is
-    # sensitive because of what it *is* — it spends money, writes to something,
-    # reaches inside the network — and that doesn't change between restarts.
     admin_only: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "command": self.command,
+            "args": self.args,
+            "env": self.env,
+            "url": self.url,
+            "headers": self.headers,
+            "adminOnly": self.admin_only,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> McpServerConfig:
+        return cls(
+            command=data.get("command"),
+            args=data.get("args", []),
+            env=data.get("env", {}),
+            url=data.get("url"),
+            headers=data.get("headers", {}),
+            admin_only=bool(data.get("adminOnly", data.get("admin_only", False))),
+        )
 
 # Per server, appended to each of its tool descriptions. A server's own
 # usage notes are worth having; a small model's whole context window is not
@@ -53,6 +69,18 @@ class McpManager:
         # Store config for possible reconnections
         self.configs[name] = config
         await self._establish_connection(name)
+
+    async def disconnect_server(self, name: str) -> None:
+        """Disconnect an MCP server and clean up its tools."""
+        self.sessions.pop(name, None)
+        self.configs.pop(name, None)
+        self._guidance.pop(name, None)
+        self.tool_map = {
+            t_name: (s_name, tool_obj)
+            for t_name, (s_name, tool_obj) in self.tool_map.items()
+            if s_name != name
+        }
+        log.info(f"Disconnected MCP server: {name}")
 
     async def _establish_connection(self, name: str):
         config = self.configs.get(name)
@@ -303,29 +331,48 @@ def wrap_mcp_tool(
     
     return wrapper
 
-async def init_mcp(config_path: str = "mcp_servers.json"):
-    """Load MCP config and connect to servers."""
-    if not os.path.exists(config_path):
-        log.debug(f"No MCP config found at {config_path}")
-        return
+_MCP_CONFIGS_KEY = "mcp_servers"
 
-    try:
-        with open(config_path, "r") as f:
-            data = json.load(f)
-            servers = data.get("mcpServers", {})
-            
-            for name, srv_data in servers.items():
-                config = McpServerConfig(
-                    command=srv_data.get("command"),
-                    args=srv_data.get("args", []),
-                    env=srv_data.get("env", {}),
-                    url=srv_data.get("url"),
-                    headers=srv_data.get("headers", {}),
-                    admin_only=bool(srv_data.get("adminOnly", False)),
-                )
+
+async def add_or_update_mcp_server(name: str, config: McpServerConfig) -> None:
+    """Save an MCP server configuration in config.json and establish connection."""
+    from bananabot.persisted_state import load_dict, save_dict
+
+    all_servers = load_dict(_MCP_CONFIGS_KEY)
+    all_servers[name] = config.to_dict()
+    save_dict(_MCP_CONFIGS_KEY, all_servers)
+
+    await mcp_manager.disconnect_server(name)
+    await mcp_manager.connect_to_server(name, config)
+    log.info(f"Saved and connected MCP server: {name}")
+
+
+async def delete_mcp_server(name: str) -> None:
+    """Disconnect an MCP server and remove its configuration from config.json."""
+    from bananabot.persisted_state import load_dict, save_dict
+
+    all_servers = load_dict(_MCP_CONFIGS_KEY)
+    if name in all_servers:
+        del all_servers[name]
+        save_dict(_MCP_CONFIGS_KEY, all_servers)
+
+    await mcp_manager.disconnect_server(name)
+    log.info(f"Deleted MCP server: {name}")
+
+
+async def init_mcp():
+    """Load MCP config from persisted state and connect to configured servers."""
+    from bananabot.persisted_state import load_dict
+
+    servers_dict = load_dict(_MCP_CONFIGS_KEY)
+
+    for name, srv_data in servers_dict.items():
+        if isinstance(srv_data, dict):
+            config = McpServerConfig.from_dict(srv_data)
+            try:
                 await mcp_manager.connect_to_server(name, config)
-    except Exception as e:
-        log.error(f"Error initializing MCP: {e}")
+            except Exception as e:
+                log.error(f"Error connecting to MCP server {name}: {e}")
 
 # ── Runtime enable/disable ────────────────────────────────────────────────────
 #
@@ -338,7 +385,7 @@ async def init_mcp(config_path: str = "mcp_servers.json"):
 #     (`resolve_mcp_selection`). Nothing is persisted: the next request starts
 #     from the admin's defaults again.
 #
-# A server marked `adminOnly` in mcp_servers.json is exempt from the second
+# A server marked `adminOnly` in MCP configuration is exempt from the second
 # level: whatever the admin set is what every non-admin request gets, and a
 # selection they send neither adds nor removes it. That's the point of the
 # flag — a server that costs money or writes to something shouldn't be

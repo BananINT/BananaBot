@@ -1,42 +1,51 @@
 """
-admin_panel.py — the interactive replacement for /admin set, /admin mcp set,
-and /admin tools set.
+admin_panel.py — Complete interactive control center for BananaBot.
 
-Built on Components V2 (discord.ui.LayoutView/Container) rather than an
-embed + a View: a classic embed is pure text and a View's buttons/selects
-always render as a separate block below the whole embed, so making each half
-self-explanatory on its own meant writing every piece of state twice — once
-in an embed field, once on the control that changes it. Everything here
-carries its own state instead: the three toggles are one row of buttons
-whose own label and color say what they're set to, the tool-family/MCP
-selects show their state as pre-checked options, and the settings modals
-prefill each field with its current value — nothing is printed twice.
+Built on Components V2 (discord.ui.LayoutView/Container) with a clean 5-tab layout:
+  ⚡ Providers: Named endpoint management (Select, Add, Edit, Delete), Target routing (Chat, Image, Embedding),
+               live status probe, router route selection (no manual GPU model loading for routers), service matrix.
+  🎛️ Features: Grouped visual cards for formatting toggles (Mermaid, Math, Table, Footer), discussion traces
+               (Artifacts, Tools, Thinking trace/cycle), runtime moderation (Lockdown, Banter), guided settings modals.
+  🧰 Tools & MCP: Tool Families multi-select, in-panel MCP Server management (Add, Edit, Delete, Toggle).
+  🎭 Personas: Persona preview, global default assignment, system prompt editor.
+  📊 Diagnostics: Live bot vital signs (WebSocket ping, uptime, active in-flight count), RAG index status,
+                  Docker sandbox proxy status, emergency 🛑 Abort All In-Flight button.
 
-One view, rebuilt fresh after every interaction — the container is just a
-render of whatever footer_state / banter_state / lockdown_state /
-tools.families / mcp_client / runtime_settings currently hold, never state
-carried on the view itself. That way the panel can't drift from what a
-second open panel, or a concurrent request, changed underneath it.
-
-Ephemeral and admin-gated: interaction_check refuses anyone but the admin
-who opened it, the same rule every /admin command already enforces.
+Ephemeral and admin-gated: interaction_check refuses anyone but the admin who opened it.
 """
 from __future__ import annotations
+
+import re
+import shlex
+import time
+from typing import Any, Optional
 
 import discord
 
 from bananabot import runtime_settings
 from bananabot.helpers import BOT_IDENTITY_COLOR
 from bananabot.log import get_logger
+from bananabot.persona_manager import (
+    DEFAULT_PERSONA,
+    Persona,
+    get_global_default_persona_id,
+    get_persona,
+    list_personas,
+)
+from bananabot.provider_manager import (
+    Provider,
+    get_active_provider_for_target,
+    get_provider,
+    list_providers,
+)
 
 log = get_logger(__name__)
 
 PANEL_TIMEOUT = 600.0  # 10 idle minutes — long enough for one admin session
-# Same value as every other bot-identity embed (see helpers.py's "Embed
-# conventions" section) — Components V2's accent_colour instead of a classic
-# Embed's color=, but the same idea.
 ACCENT_COLOUR = discord.Colour(BOT_IDENTITY_COLOR)
 
+
+# ── Navigation Components ───────────────────────────────────────────────────────
 
 class _TabButton(discord.ui.Button):
     def __init__(self, tab_name: str, label: str, active: bool = False) -> None:
@@ -60,8 +69,11 @@ class _TargetSelectButton(discord.ui.Button):
         view: AdminPanelView = self.view  # type: ignore[assignment]
         view.selected_target = self.target
         view.selected_model_group = None
+        view.selected_provider_id = None
         await view.refresh(interaction)
 
+
+# ── Container Builder ─────────────────────────────────────────────────────────
 
 def _build_container(
     active_tab: str = "providers",
@@ -69,25 +81,33 @@ def _build_container(
     selected_persona: str | None = None,
     channel_id: int | None = None,
     selected_model_group: str | None = None,
+    selected_provider_id: str | None = None,
+    bot: Any | None = None,
 ) -> discord.ui.Container:
-    from bananabot.tools import TOOL_FAMILIES
+    from bananabot.engines import engine
     from bananabot.mcp_client import list_mcp_servers
+    from bananabot.router_state import get_provider_info, is_target_inherited
+    from bananabot.tools import TOOL_FAMILIES
 
     container = discord.ui.Container(accent_colour=ACCENT_COLOUR)
-    container.add_item(discord.ui.TextDisplay("## 🍌 BananaBot — Admin Panel"))
+    container.add_item(discord.ui.TextDisplay("## 🍌 BananaBot — Admin Control Center"))
     container.add_item(discord.ui.Separator())
 
-    # Top navigation tabs
+    # Top navigation tabs (5 tabs fit in one 5-item ActionRow)
+    is_prov_active = active_tab in ("providers", "models")
     container.add_item(
         discord.ui.ActionRow(
-            _TabButton("providers", "⚡ Providers & Generation", active=(active_tab == "providers")),
-            _TabButton("tools", "🎛️ Features & Tools", active=(active_tab == "tools")),
+            _TabButton("providers", "⚡ Providers", active=is_prov_active),
+            _TabButton("features", "🎛️ Features", active=(active_tab == "features")),
+            _TabButton("tools", "🧰 Tools & MCP", active=(active_tab == "tools")),
             _TabButton("personas", "🎭 Personas", active=(active_tab == "personas")),
+            _TabButton("diagnostics", "📊 Diagnostics", active=(active_tab == "diagnostics")),
         )
     )
     container.add_item(discord.ui.Separator())
 
-    if active_tab == "providers":
+    # ── TAB 1: PROVIDERS & GENERATION ─────────────────────────────────────────
+    if is_prov_active:
         # Target selector buttons
         container.add_item(
             discord.ui.ActionRow(
@@ -97,41 +117,87 @@ def _build_container(
             )
         )
 
-        from bananabot.router_state import get_provider_info
         info = get_provider_info(selected_target)
-
         target_title = {
             "chat": "💬 Chat & Reasoning",
             "image": "🎨 Image Generation",
-            "embedding": "🧠 Embeddings & RAG",
+            "embedding": "🧠 Embeddings & Knowledge RAG",
         }.get(selected_target, selected_target.title())
 
-        mode_badge = "🟢 Dedicated Endpoint" if not info["is_inherited"] else "🔗 Inheriting from Chat (Zero-Config)"
-        dashboard_str = f" · [Dashboard]({info['dashboard_url']})" if info.get("dashboard_url") else ""
+        mode_badge = "🔗 Inheriting from Chat (Zero-Config)" if info["is_inherited"] else "🟢 Dedicated Provider"
+        dashboard_str = f" · [Gateway Dashboard]({info['dashboard_url']})" if info.get("dashboard_url") else ""
 
         container.add_item(
             discord.ui.TextDisplay(
-                f"**{target_title}** ({mode_badge})\n"
-                f"• **Engine / Provider:** `{info['engine'].upper()}` — {info['describe']}{dashboard_str}\n"
+                f"### {target_title}\n"
+                f"• **Status:** {mode_badge}{dashboard_str}\n"
+                f"• **Active Engine:** `{info['engine'].upper()}` — {info['describe']}\n"
                 f"• **Endpoint URL:** `{info['base_url']}`\n"
-                f"• **Active Model:** `{info['model'] or '(none set)'}`"
+                f"• **Active Model / Route:** `{info['model'] or '(none set)'}`"
             )
         )
 
-        container.add_item(discord.ui.ActionRow(_TargetEngineSelect(selected_target)))
+        all_providers = list_providers()
+        active_prov = get_active_provider_for_target(selected_target)
+        resolved_prov_id = selected_provider_id
+        if not resolved_prov_id:
+            resolved_prov_id = "inherit" if info["is_inherited"] else active_prov.id
 
+        container.add_item(
+            discord.ui.ActionRow(
+                _ProviderSelect(selected_target, all_providers, resolved_prov_id, is_inherited=info["is_inherited"])
+            )
+        )
+
+        # Provider details preview & CRUD row
+        current_prov: Provider | None = None
+        if resolved_prov_id != "inherit":
+            current_prov = get_provider(resolved_prov_id) or active_prov
+
+        if current_prov:
+            prov_badge = "🔒 Built-in" if current_prov.is_builtin else "✏️ Custom"
+            container.add_item(
+                discord.ui.TextDisplay(
+                    f"**{current_prov.icon} {current_prov.name}** (`{current_prov.id}`) — *{prov_badge}*\n"
+                    f"• Protocol: `{current_prov.engine.upper()}` · Host: `{current_prov.scheme}://{current_prov.host}`"
+                )
+            )
+
+        is_current_active = (
+            info["is_inherited"]
+            if resolved_prov_id == "inherit"
+            else (not info["is_inherited"] and active_prov.id == resolved_prov_id)
+        )
+
+        prov_disabled = (current_prov is None or current_prov.is_builtin)
+        container.add_item(
+            discord.ui.ActionRow(
+                _ProviderActivateButton(selected_target, resolved_prov_id, is_active=is_current_active),
+                _ProviderAddButton(),
+                _ProviderEditButton(current_prov.id if current_prov else "", disabled=prov_disabled),
+                _ProviderDeleteButton(current_prov.id if current_prov else "", disabled=prov_disabled),
+                _TargetTestButton(selected_target),
+            )
+        )
+
+        container.add_item(discord.ui.Separator())
+
+        # Model / Route Selection
         from bananabot.model_cache import model_cache
         groups = model_cache.get_model_groups(selected_target)
         all_models = model_cache.get_cached_available_sync(selected_target)
 
+        is_router_engine = engine.is_router()
+        model_sec_title = "#### 🔀 Active Route Selection" if is_router_engine else "#### 🤖 Active Model Slot"
+        container.add_item(discord.ui.TextDisplay(model_sec_title))
+
         if groups:
             current_grp = selected_model_group
             if not current_grp or current_grp not in groups:
-                current_grp = "⭐ Active & Loaded" if "⭐ Active & Loaded" in groups else next(iter(groups))
+                preferred = "⭐ Active Route" if is_router_engine else "⭐ Active & Loaded"
+                current_grp = preferred if preferred in groups else next(iter(groups))
 
             grp_models = groups.get(current_grp, [])
-
-            # For routers with multiple providers or > 25 models, show provider group filter dropdown
             if len(groups) > 1 or len(all_models) > 25:
                 container.add_item(
                     discord.ui.ActionRow(_ModelGroupSelect(selected_target, groups, current_grp))
@@ -145,10 +211,9 @@ def _build_container(
 
         container.add_item(
             discord.ui.ActionRow(
-                _ModelSearchButton(selected_target),
+                _ModelSearchButton(selected_target, is_router=is_router_engine),
                 _TargetRefreshButton(selected_target),
                 _TargetEditButton(selected_target),
-                _TargetTestButton(selected_target),
                 _TargetResetButton(selected_target),
             )
         )
@@ -169,106 +234,40 @@ def _build_container(
             )
         )
 
-    elif active_tab == "personas":
-        from bananabot.persona_manager import (
-            DEFAULT_PERSONA,
-            get_global_default_persona_id,
-            get_persona,
-            list_personas,
-        )
-
-        all_personas = list_personas()
-        global_default_id = get_global_default_persona_id()
-        global_default = get_persona(global_default_id) or DEFAULT_PERSONA
-
-        # Resolve selected persona
-        if not selected_persona or get_persona(selected_persona) is None:
-            selected_persona = global_default_id
-
-        current = get_persona(selected_persona) or DEFAULT_PERSONA
-
-        container.add_item(
-            discord.ui.TextDisplay(
-                f"### 🎭 Persona Manager\n"
-                f"• **Global Default:** {global_default.display_label} (`{global_default.id}`)\n"
-                f"Choose a persona below to preview, set as global default, or edit."
-            )
-        )
-
-        container.add_item(
-            discord.ui.ActionRow(_PersonaSelect(all_personas, current.id))
-        )
-
-        badge = "🔒 Built-in" if current.is_builtin else "✏️ Custom"
-        is_global = "⭐ Global Default" if current.id == global_default_id else ""
-        status_tags = " · ".join(filter(None, [badge, is_global]))
-
-        prompt_snippet = current.system_prompt.strip()
-        if len(prompt_snippet) > 600:
-            prompt_snippet = prompt_snippet[:597] + "..."
-
-        container.add_item(
-            discord.ui.TextDisplay(
-                f"**{current.icon} {current.name}** (`{current.id}`) — *{status_tags}*\n"
-                f"{current.description}\n\n"
-                f"```yaml\n# System Prompt\n{prompt_snippet}\n```"
-            )
-        )
-
-        container.add_item(
-            discord.ui.ActionRow(
-                _PersonaSetGlobalButton(current.id, is_active=(current.id == global_default_id))
-            )
-        )
-
-        container.add_item(
-            discord.ui.ActionRow(
-                _PersonaCreateButton(),
-                _PersonaEditButton(current.id, disabled=current.is_builtin),
-                _PersonaDeleteButton(current.id, disabled=current.is_builtin),
-            )
-        )
-
-        container.add_item(discord.ui.Separator())
-
-    else:
-        # Features & Tools tab
-        container.add_item(discord.ui.TextDisplay("**Toggles**"))
+    # ── TAB 2: FEATURES & TOGGLES ─────────────────────────────────────────────
+    elif active_tab == "features":
+        container.add_item(discord.ui.TextDisplay("### 🎨 Rendering & Formatting"))
         container.add_item(
             discord.ui.ActionRow(
                 _ToggleButton("footer"),
-                _ToggleButton("banter"),
-                _ToggleButton("lockdown"),
-                _ToggleButton("thinking"),
+                _ToggleButton("mermaid"),
+                _ToggleButton("math"),
+                _ToggleButton("table"),
             )
         )
-        container.add_item(
-            discord.ui.ActionRow(
-                _ToggleButton("mermaid"), _ToggleButton("math"), _ToggleButton("table")
-            )
-        )
+
         container.add_item(discord.ui.Separator())
-        container.add_item(discord.ui.TextDisplay("**Discussion traces**"))
+        container.add_item(discord.ui.TextDisplay("### 🧠 Discussion Traces & Thinking"))
         container.add_item(
             discord.ui.ActionRow(
+                _ToggleButton("thinking"),
+                _ToggleButton("show_thinking"),
                 _ToggleButton("show_artifacts"),
                 _ToggleButton("show_tools"),
-                _ToggleButton("show_thinking"),
             )
         )
 
         container.add_item(discord.ui.Separator())
-        container.add_item(discord.ui.TextDisplay("**Tool families**"))
-        container.add_item(discord.ui.ActionRow(_FamilySelect(TOOL_FAMILIES)))
-
-        servers = list_mcp_servers()
-        if servers:
-            container.add_item(discord.ui.Separator())
-            container.add_item(discord.ui.TextDisplay("**MCP servers**"))
-            container.add_item(discord.ui.ActionRow(_McpSelect(servers)))
+        container.add_item(discord.ui.TextDisplay("### 🛡️ Runtime Moderation"))
+        container.add_item(
+            discord.ui.ActionRow(
+                _ToggleButton("lockdown"),
+                _ToggleButton("banter"),
+            )
+        )
 
         container.add_item(discord.ui.Separator())
-        container.add_item(discord.ui.TextDisplay("**Settings**"))
+        container.add_item(discord.ui.TextDisplay("### ⚙️ Runtime Settings & Knobs"))
         container.add_item(
             discord.ui.ActionRow(
                 _SettingsButton(
@@ -300,6 +299,147 @@ def _build_container(
             )
         )
 
+    # ── TAB 3: TOOLS & MCP ────────────────────────────────────────────────────
+    elif active_tab == "tools":
+        container.add_item(discord.ui.TextDisplay("### 🧰 Built-in Tool Families"))
+        container.add_item(discord.ui.ActionRow(_FamilySelect(TOOL_FAMILIES)))
+
+        container.add_item(discord.ui.Separator())
+        container.add_item(discord.ui.TextDisplay("### 🔌 Model Context Protocol (MCP) Servers"))
+
+        servers = list_mcp_servers()
+        if servers:
+            summary_lines = []
+            for s in servers:
+                adm = " · `admin-only`" if s.admin_only else ""
+                en = "🟢 Enabled" if s.enabled else "⚪ Disabled"
+                summary_lines.append(f"• **{s.name}** ({en}{adm}) — {s.tool_count} tools")
+            container.add_item(discord.ui.TextDisplay("\n".join(summary_lines)))
+            container.add_item(discord.ui.ActionRow(_McpSelect(servers)))
+        else:
+            container.add_item(
+                discord.ui.TextDisplay(
+                    "-# No MCP servers configured. Click **➕ Add MCP Server** below to configure one directly in the panel."
+                )
+            )
+
+        container.add_item(
+            discord.ui.ActionRow(
+                _McpAddButton(),
+                _McpDeleteButton(disabled=(len(servers) == 0)),
+            )
+        )
+
+    # ── TAB 4: PERSONAS ───────────────────────────────────────────────────────
+    elif active_tab == "personas":
+        all_personas = list_personas()
+        global_default_id = get_global_default_persona_id()
+        global_default = get_persona(global_default_id) or DEFAULT_PERSONA
+
+        if not selected_persona or get_persona(selected_persona) is None:
+            selected_persona = global_default_id
+
+        current = get_persona(selected_persona) or DEFAULT_PERSONA
+
+        container.add_item(
+            discord.ui.TextDisplay(
+                f"### 🎭 Persona Manager\n"
+                f"• **Global Default:** {global_default.display_label} (`{global_default.id}`)\n"
+                f"Choose a persona below to preview, set as global default, or edit."
+            )
+        )
+
+        container.add_item(discord.ui.ActionRow(_PersonaSelect(all_personas, current.id)))
+
+        badge = "🔒 Built-in" if current.is_builtin else "✏️ Custom"
+        is_global = "⭐ Global Default" if current.id == global_default_id else ""
+        status_tags = " · ".join(filter(None, [badge, is_global]))
+
+        prompt_snippet = current.system_prompt.strip()
+        if len(prompt_snippet) > 600:
+            prompt_snippet = prompt_snippet[:597] + "..."
+
+        container.add_item(
+            discord.ui.TextDisplay(
+                f"**{current.icon} {current.name}** (`{current.id}`) — *{status_tags}*\n"
+                f"{current.description}\n\n"
+                f"```yaml\n# System Prompt\n{prompt_snippet}\n```"
+            )
+        )
+
+        container.add_item(
+            discord.ui.ActionRow(
+                _PersonaSetGlobalButton(current.id, is_active=(current.id == global_default_id))
+            )
+        )
+
+        container.add_item(
+            discord.ui.ActionRow(
+                _PersonaCreateButton(),
+                _PersonaEditButton(current.id, disabled=current.is_builtin),
+                _PersonaDeleteButton(current.id, disabled=current.is_builtin),
+            )
+        )
+
+    # ── TAB 5: DIAGNOSTICS & SYSTEM HEALTH ────────────────────────────────────
+    elif active_tab == "diagnostics":
+        from bananabot.config import config
+        from bananabot.generation import active_ops
+        from bananabot.rag import embedding_status
+
+        container.add_item(discord.ui.TextDisplay("### 📊 Diagnostics & System Health"))
+
+        # WebSocket Ping
+        ws_ping = "N/A"
+        if bot and hasattr(bot, "latency") and bot.latency is not None:
+            ws_ping = f"{bot.latency * 1000:.1f} ms"
+
+        # Process Uptime
+        uptime_str = "N/A"
+        if bot and hasattr(bot, "start_time"):
+            sec = int(time.time() - bot.start_time)
+            mins, s = divmod(sec, 60)
+            hrs, mins = divmod(mins, 60)
+            uptime_str = f"{hrs}h {mins}m {s}s" if hrs else f"{mins}m {s}s"
+
+        # In-Flight Operations
+        op_count = len(active_ops)
+        ops_badge = f"🟡 {op_count} in-flight" if op_count > 0 else "🟢 Idle (0 in-flight)"
+
+        # Knowledge RAG Status
+        rag_info = embedding_status()
+        if rag_info.get("exists"):
+            tot = rag_info.get("total", 0)
+            colls = rag_info.get("collections", 0)
+            stale = rag_info.get("stale", 0)
+            rag_badge = f"🟢 Ready ({tot} chunks across {colls} collections)"
+            if stale > 0:
+                rag_badge += f" · ⚠️ {stale} stale"
+        else:
+            rag_badge = "⚪ Empty / Not Initialized"
+
+        # Docker Sandbox Proxy
+        sandbox_configured = bool(config.sandbox_host)
+        sandbox_badge = f"🟢 Configured (`{config.sandbox_host}`)" if sandbox_configured else "⚪ Not Configured"
+
+        container.add_item(
+            discord.ui.TextDisplay(
+                f"• **WebSocket Ping:** `{ws_ping}`\n"
+                f"• **Process Uptime:** `{uptime_str}`\n"
+                f"• **Active Operations:** {ops_badge}\n"
+                f"• **Knowledge RAG DB:** {rag_badge}\n"
+                f"• **Docker Sandbox:** {sandbox_badge}"
+            )
+        )
+
+        container.add_item(
+            discord.ui.ActionRow(
+                _AbortAllOpsButton(),
+                _DiagnosticsRefreshButton(),
+            )
+        )
+
+    container.add_item(discord.ui.Separator())
     container.add_item(
         discord.ui.TextDisplay(
             "-# Only you can see or use this panel · times out after 10 idle minutes"
@@ -307,6 +447,8 @@ def _build_container(
     )
     return container
 
+
+# ── Panel View Class ──────────────────────────────────────────────────────────
 
 class AdminPanelView(discord.ui.LayoutView):
     def __init__(
@@ -321,7 +463,9 @@ class AdminPanelView(discord.ui.LayoutView):
         self.selected_target = "chat"
         self.selected_persona: str | None = None
         self.selected_model_group: str | None = None
+        self.selected_provider_id: str | None = None
         self.channel_id = channel_id
+        self.bot: Any | None = None
         self.message: discord.Message | discord.InteractionMessage | None = None
         self.add_item(
             _build_container(
@@ -330,10 +474,14 @@ class AdminPanelView(discord.ui.LayoutView):
                 self.selected_persona,
                 self.channel_id,
                 self.selected_model_group,
+                self.selected_provider_id,
+                self.bot,
             )
         )
 
     async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if self.bot is None:
+            self.bot = interaction.client
         if interaction.user.id != self.admin_id:
             await interaction.response.send_message("🚫 This panel isn't yours.", ephemeral=True)
             return False
@@ -350,6 +498,7 @@ class AdminPanelView(discord.ui.LayoutView):
                 pass
 
     async def refresh(self, interaction: discord.Interaction) -> None:
+        self.bot = interaction.client
         self.clear_items()
         self.add_item(
             _build_container(
@@ -358,6 +507,8 @@ class AdminPanelView(discord.ui.LayoutView):
                 self.selected_persona,
                 self.channel_id,
                 self.selected_model_group,
+                self.selected_provider_id,
+                self.bot,
             )
         )
         if interaction.response.is_done():
@@ -366,13 +517,9 @@ class AdminPanelView(discord.ui.LayoutView):
             await interaction.response.edit_message(view=self)
 
 
-class _ToggleButton(discord.ui.Button):
-    """Label spells out the state (color alone isn't reliably readable — not
-    every client renders button colors distinctly), the same way for all
-    three: lit (success) when on, secondary when off. Lockdown is the one
-    exception, danger rather than success when engaged, since that state is
-    the one worth a second glance rather than a reassuring green."""
+# ── Feature Toggle Buttons ────────────────────────────────────────────────────
 
+class _ToggleButton(discord.ui.Button):
     def __init__(self, setting: str):
         self.setting = setting
         label, style = self._state()
@@ -467,57 +614,39 @@ class _ToggleButton(discord.ui.Button):
             from bananabot.footer_state import is_footer_enabled, set_footer_enabled
 
             set_footer_enabled(not is_footer_enabled())
-            log.info(f"📝 Admin {interaction.user} toggled the attribution footer via panel.")
+            log.info(f"📝 Admin {interaction.user} toggled footer via panel.")
         elif self.setting == "banter":
             from bananabot.banter_state import is_banter_enabled, set_banter_enabled
 
             set_banter_enabled(not is_banter_enabled())
-            log.info(f"🎭 Admin {interaction.user} toggled random pop-ins via panel.")
+            log.info(f"🎭 Admin {interaction.user} toggled banter via panel.")
         elif self.setting == "mermaid":
-            from bananabot.render_state import (
-                is_mermaid_text_enabled,
-                set_mermaid_text_enabled,
-            )
+            from bananabot.render_state import is_mermaid_text_enabled, set_mermaid_text_enabled
 
             set_mermaid_text_enabled(not is_mermaid_text_enabled())
             log.info(f"📊 Admin {interaction.user} toggled mermaid text via panel.")
         elif self.setting == "math":
-            from bananabot.render_state import (
-                is_math_text_enabled,
-                set_math_text_enabled,
-            )
+            from bananabot.render_state import is_math_text_enabled, set_math_text_enabled
 
             set_math_text_enabled(not is_math_text_enabled())
             log.info(f"🧮 Admin {interaction.user} toggled math text via panel.")
         elif self.setting == "table":
-            from bananabot.render_state import (
-                is_table_text_enabled,
-                set_table_text_enabled,
-            )
+            from bananabot.render_state import is_table_text_enabled, set_table_text_enabled
 
             set_table_text_enabled(not is_table_text_enabled())
             log.info(f"📋 Admin {interaction.user} toggled table text via panel.")
         elif self.setting == "show_artifacts":
-            from bananabot.discussion_state import (
-                is_show_artifacts_enabled,
-                set_show_artifacts_enabled,
-            )
+            from bananabot.discussion_state import is_show_artifacts_enabled, set_show_artifacts_enabled
 
             set_show_artifacts_enabled(not is_show_artifacts_enabled())
             log.info(f"💭 Admin {interaction.user} toggled discussion artifacts via panel.")
         elif self.setting == "show_tools":
-            from bananabot.discussion_state import (
-                is_show_tools_enabled,
-                set_show_tools_enabled,
-            )
+            from bananabot.discussion_state import is_show_tools_enabled, set_show_tools_enabled
 
             set_show_tools_enabled(not is_show_tools_enabled())
             log.info(f"🔧 Admin {interaction.user} toggled discussion tools via panel.")
         elif self.setting == "show_thinking":
-            from bananabot.discussion_state import (
-                is_show_thinking_enabled,
-                set_show_thinking_enabled,
-            )
+            from bananabot.discussion_state import is_show_thinking_enabled, set_show_thinking_enabled
 
             set_show_thinking_enabled(not is_show_thinking_enabled())
             log.info(f"🧠 Admin {interaction.user} toggled discussion thinking trace via panel.")
@@ -539,15 +668,10 @@ class _ToggleButton(discord.ui.Button):
             log.info(f"🔓 Admin {interaction.user} lifted lockdown via panel.")
             return
 
-        # Engaging has to act on in-flight state too — walk active_ops the
-        # same way /ftg cancels a single one — which can take a moment, so
-        # defer first rather than risk the interaction expiring unanswered.
         await interaction.response.defer()
-
         from bananabot.generation import active_ops
 
         set_locked(True)
-
         cancelled = 0
         for op in list(active_ops.values()):
             op.aborted_by_id = interaction.user.id
@@ -567,6 +691,62 @@ class _ToggleButton(discord.ui.Button):
         )
 
 
+# ── Settings Components ───────────────────────────────────────────────────────
+
+class _SettingsButton(discord.ui.Button):
+    def __init__(self, label: str, keys: list[str]):
+        super().__init__(label=label, style=discord.ButtonStyle.primary)
+        self.keys = keys
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(_SettingsModal(self.keys, self.view))  # type: ignore[arg-type]
+
+
+class _SettingsModal(discord.ui.Modal):
+    def __init__(self, keys: list[str], panel_view: AdminPanelView):
+        super().__init__(title="Edit runtime settings")
+        self.keys = keys
+        self.panel_view = panel_view
+        self.inputs: dict[str, discord.ui.TextInput] = {}
+        for key in keys:
+            setting = runtime_settings.SETTINGS[key]
+            curr = runtime_settings.current(key)
+            curr_str = "unset" if curr is None else str(curr)
+
+            label = f"{setting.label} ({setting.minimum}-{setting.maximum})"
+            if len(label) > 45:
+                label = setting.label[:45]
+
+            field = discord.ui.TextInput(
+                label=label,
+                placeholder=f"Current: {curr_str} (min {setting.minimum}, max {setting.maximum}, blank to keep)"[:100],
+                required=False,
+                max_length=30,
+            )
+            self.inputs[key] = field
+            self.add_item(field)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        errors = []
+        for key, field in self.inputs.items():
+            val = field.value.strip()
+            if not val:
+                continue
+            err = runtime_settings.set_setting(key, val)
+            if err:
+                errors.append(err)
+
+        if errors:
+            await interaction.response.send_message(
+                "\n".join(f"⚠️ {e}" for e in errors), ephemeral=True
+            )
+            return
+
+        await self.panel_view.refresh(interaction)
+
+
+# ── Tools & MCP Components ────────────────────────────────────────────────────
+
 class _FamilySelect(discord.ui.Select):
     def __init__(self, families: dict):
         from bananabot.tools.families import list_families
@@ -580,7 +760,7 @@ class _FamilySelect(discord.ui.Select):
             options.append(discord.SelectOption(label=label[:100], value=f.name, default=f.enabled))
 
         super().__init__(
-            placeholder="Select the enabled families",
+            placeholder="Select enabled tool families...",
             min_values=0,
             max_values=len(infos),
             options=options,
@@ -602,12 +782,12 @@ class _FamilySelect(discord.ui.Select):
 class _McpSelect(discord.ui.Select):
     def __init__(self, servers: list):
         super().__init__(
-            placeholder="Select the servers enabled by default",
+            placeholder="Select MCP servers enabled by default...",
             min_values=0,
             max_values=len(servers),
             options=[
                 discord.SelectOption(
-                    label=f"{s.name}{' (admin-only)' if s.admin_only else ''} ({s.tool_count})",
+                    label=f"{s.name}{' (admin-only)' if s.admin_only else ''} ({s.tool_count} tools)"[:100],
                     value=s.name,
                     default=s.enabled,
                 )
@@ -627,53 +807,374 @@ class _McpSelect(discord.ui.Select):
         await view.refresh(interaction)
 
 
-class _SettingsButton(discord.ui.Button):
-    def __init__(self, label: str, keys: list[str]):
-        super().__init__(label=label, style=discord.ButtonStyle.primary)
-        self.keys = keys
+class _McpAddButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="➕ Add MCP Server", style=discord.ButtonStyle.success)
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_modal(_SettingsModal(self.keys, self.view))  # type: ignore[arg-type]
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await interaction.response.send_modal(_McpAddModal(view))
 
 
-class _SettingsModal(discord.ui.Modal):
-    def __init__(self, keys: list[str], panel_view: AdminPanelView):
-        super().__init__(title="Edit settings")
-        self.keys = keys
+class _McpAddModal(discord.ui.Modal):
+    def __init__(self, panel_view: AdminPanelView) -> None:
+        super().__init__(title="Add MCP Server")
         self.panel_view = panel_view
-        self.inputs: dict[str, discord.ui.TextInput] = {}
-        for key in keys:
-            setting = runtime_settings.SETTINGS[key]
-            curr = runtime_settings.current(key)
-            curr_str = "unset" if curr is None else str(curr)
-            field = discord.ui.TextInput(
-                label=setting.label,
-                placeholder=f"Current: {curr_str} (leave blank to keep unchanged)"[:100],
-                required=False,
-                max_length=30,
-            )
-            self.inputs[key] = field
-            self.add_item(field)
+
+        self.name_input = discord.ui.TextInput(
+            label="Server Identifier / Name",
+            placeholder="e.g. sqlite or filesystem",
+            required=True,
+            max_length=50,
+        )
+        self.cmd_or_url_input = discord.ui.TextInput(
+            label="Command (stdio) or URL (sse)",
+            placeholder="e.g. npx or http://localhost:8000/sse",
+            required=True,
+            max_length=200,
+        )
+        self.args_input = discord.ui.TextInput(
+            label="Arguments (space-separated)",
+            placeholder="e.g. -y @modelcontextprotocol/server-sqlite --db /data.db",
+            required=False,
+            max_length=300,
+        )
+        self.env_input = discord.ui.TextInput(
+            label="Environment Variables (KEY=VAL, ...)",
+            placeholder="e.g. API_KEY=xyz, DEBUG=true",
+            required=False,
+            max_length=300,
+        )
+        self.admin_only_input = discord.ui.TextInput(
+            label="Admin Only? (yes / no)",
+            default="no",
+            placeholder="yes or no",
+            required=False,
+            max_length=10,
+        )
+
+        self.add_item(self.name_input)
+        self.add_item(self.cmd_or_url_input)
+        self.add_item(self.args_input)
+        self.add_item(self.env_input)
+        self.add_item(self.admin_only_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        errors = []
-        for key, field in self.inputs.items():
-            val = field.value.strip()
-            if not val:
-                # Default is keep unchanged
-                continue
-            err = runtime_settings.set_setting(key, val)
-            if err:
-                errors.append(err)
+        from bananabot.mcp_client import McpServerConfig, add_or_update_mcp_server
 
-        if errors:
-            await interaction.response.send_message(
-                "\n".join(f"⚠️ {e}" for e in errors), ephemeral=True
-            )
+        await interaction.response.defer()
+        name = self.name_input.value.strip()
+        cmd_or_url = self.cmd_or_url_input.value.strip()
+        args_raw = self.args_input.value.strip()
+        env_raw = self.env_input.value.strip()
+        admin_only = self.admin_only_input.value.strip().lower() in ("yes", "true", "1", "y")
+
+        args: list[str] = []
+        if args_raw:
+            try:
+                args = shlex.split(args_raw)
+            except Exception:
+                args = args_raw.split()
+
+        env: dict[str, str] = {}
+        if env_raw:
+            for pair in env_raw.split(","):
+                if "=" in pair:
+                    k, v = pair.split("=", 1)
+                    env[k.strip()] = v.strip()
+
+        is_url = cmd_or_url.startswith("http://") or cmd_or_url.startswith("https://")
+        server_cfg = McpServerConfig(
+            command=None if is_url else cmd_or_url,
+            url=cmd_or_url if is_url else None,
+            args=args,
+            env=env,
+            admin_only=admin_only,
+        )
+
+        try:
+            await add_or_update_mcp_server(name, server_cfg)
+        except Exception as exc:
+            await interaction.followup.send(f"⚠️ Error adding MCP server: {exc}", ephemeral=True)
             return
 
         await self.panel_view.refresh(interaction)
 
+
+class _McpDeleteButton(discord.ui.Button):
+    def __init__(self, disabled: bool = False) -> None:
+        super().__init__(label="🗑️ Delete MCP Server", style=discord.ButtonStyle.danger, disabled=disabled)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await interaction.response.send_modal(_McpDeleteModal(view))
+
+
+class _McpDeleteModal(discord.ui.Modal):
+    def __init__(self, panel_view: AdminPanelView) -> None:
+        super().__init__(title="Delete MCP Server")
+        self.panel_view = panel_view
+        self.name_input = discord.ui.TextInput(
+            label="Server Name to Delete",
+            placeholder="e.g. sqlite",
+            required=True,
+            max_length=50,
+        )
+        self.add_item(self.name_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        from bananabot.mcp_client import delete_mcp_server
+
+        await interaction.response.defer()
+        name = self.name_input.value.strip()
+        try:
+            await delete_mcp_server(name)
+        except Exception as exc:
+            await interaction.followup.send(f"⚠️ Error deleting MCP server: {exc}", ephemeral=True)
+            return
+        await self.panel_view.refresh(interaction)
+
+
+# ── Provider Components ───────────────────────────────────────────────────────
+
+class _ProviderSelect(discord.ui.Select):
+    def __init__(
+        self,
+        target: str,
+        providers: list[Provider],
+        selected_id: str | None,
+        is_inherited: bool = False,
+    ) -> None:
+        self.target = target
+        options = []
+        if target in ("image", "embedding"):
+            options.append(
+                discord.SelectOption(
+                    label="🔗 Inherit from Chat",
+                    value="inherit",
+                    description="Zero-config: use same provider and credentials as Chat",
+                    default=(selected_id == "inherit" or is_inherited),
+                )
+            )
+
+        for p in providers:
+            desc = f"{p.engine.upper()} @ {p.host}"[:100]
+            options.append(
+                discord.SelectOption(
+                    label=f"{p.icon} {p.name}"[:100],
+                    value=p.id,
+                    description=desc,
+                    default=(p.id == selected_id and not is_inherited),
+                )
+            )
+
+        super().__init__(
+            placeholder=f"Select provider for {target.title()}...",
+            min_values=1,
+            max_values=1,
+            options=options[:25],
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        selected = self.values[0]
+        view.selected_provider_id = selected
+        if selected == "inherit":
+            from bananabot.router_state import switch_provider
+
+            await interaction.response.defer()
+            await switch_provider(interaction.client, target=self.target, inherit=True)
+        await view.refresh(interaction)
+
+
+class _ProviderActivateButton(discord.ui.Button):
+    def __init__(self, target: str, provider_id: str | None, is_active: bool = False) -> None:
+        self.target = target
+        self.provider_id = provider_id
+        label = "⭐ Active Provider" if is_active else f"🎯 Use for {target.title()}"
+        style = discord.ButtonStyle.success if is_active else discord.ButtonStyle.primary
+        super().__init__(label=label, style=style, disabled=is_active)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        if not self.provider_id or self.provider_id == "inherit":
+            return
+        from bananabot.provider_manager import get_provider, set_active_provider_for_target
+        from bananabot.router_state import switch_provider
+
+        await interaction.response.defer()
+        provider = get_provider(self.provider_id)
+        if provider:
+            set_active_provider_for_target(self.target, provider.id)
+            await switch_provider(
+                interaction.client,
+                target=self.target,
+                engine_name=provider.engine,
+                host=f"{provider.scheme}://{provider.host}",
+                api_key=provider.api_key,
+                model=provider.default_model,
+            )
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await view.refresh(interaction)
+
+
+class _ProviderAddButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="➕ New Provider", style=discord.ButtonStyle.secondary)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await interaction.response.send_modal(_ProviderModal(view, provider=None))
+
+
+class _ProviderEditButton(discord.ui.Button):
+    def __init__(self, provider_id: str, disabled: bool = False) -> None:
+        self.provider_id = provider_id
+        super().__init__(
+            label="✏️ Edit Provider",
+            style=discord.ButtonStyle.secondary,
+            disabled=disabled,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from bananabot.provider_manager import get_provider
+
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        provider = get_provider(self.provider_id)
+        if not provider:
+            await interaction.response.send_message("⚠️ Provider not found.", ephemeral=True)
+            return
+        await interaction.response.send_modal(_ProviderModal(view, provider=provider))
+
+
+class _ProviderDeleteButton(discord.ui.Button):
+    def __init__(self, provider_id: str, disabled: bool = False) -> None:
+        self.provider_id = provider_id
+        super().__init__(
+            label="🗑️ Delete",
+            style=discord.ButtonStyle.danger,
+            disabled=disabled,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from bananabot.provider_manager import delete_custom_provider
+
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        try:
+            delete_custom_provider(self.provider_id)
+            view.selected_provider_id = None
+            await view.refresh(interaction)
+        except Exception as exc:
+            await interaction.response.send_message(f"⚠️ Error deleting provider: {exc}", ephemeral=True)
+
+
+class _ProviderModal(discord.ui.Modal):
+    def __init__(
+        self,
+        panel_view: AdminPanelView,
+        provider: Provider | None = None,
+    ) -> None:
+        title = "Edit Provider" if provider else "Create New Provider"
+        super().__init__(title=title)
+        self.panel_view = panel_view
+        self.original_id = provider.id if provider else None
+
+        self.slug_input = discord.ui.TextInput(
+            label="ID / Slug (a-z, 0-9, _, -)",
+            default=provider.id if provider else "",
+            placeholder="e.g. runpod_vllm",
+            required=True,
+            max_length=32,
+        )
+        self.name_input = discord.ui.TextInput(
+            label="Display Name & Emoji Icon",
+            default=f"{provider.icon} {provider.name}" if provider else "",
+            placeholder="e.g. 🚀 RunPod vLLM",
+            required=True,
+            max_length=50,
+        )
+        self.engine_input = discord.ui.TextInput(
+            label="Engine (omniroute/openai/ollama/anthropic/llamacpp)",
+            default=provider.engine if provider else "openai",
+            placeholder="omniroute, openai, ollama, anthropic, llamacpp",
+            required=True,
+            max_length=25,
+        )
+        self.host_input = discord.ui.TextInput(
+            label="Host or Base URL",
+            default=f"{provider.scheme}://{provider.host}" if provider else "http://localhost:8000",
+            placeholder="e.g. http://localhost:8000 or https://api.openai.com",
+            required=True,
+            max_length=120,
+        )
+        self.key_input = discord.ui.TextInput(
+            label="API Key / Token",
+            default=provider.api_key if provider else "",
+            placeholder="leave blank if none",
+            required=False,
+            max_length=150,
+        )
+
+        self.add_item(self.slug_input)
+        self.add_item(self.name_input)
+        self.add_item(self.engine_input)
+        self.add_item(self.host_input)
+        self.add_item(self.key_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        from bananabot.provider_manager import (
+            BUILTIN_PROVIDERS,
+            delete_custom_provider,
+            save_custom_provider,
+        )
+
+        clean_slug = re.sub(r"[^a-zA-Z0-9_\-]", "_", self.slug_input.value.lower().strip()).strip("_")
+        if not clean_slug:
+            await interaction.response.send_message("⚠️ Provider ID cannot be empty.", ephemeral=True)
+            return
+
+        if clean_slug in BUILTIN_PROVIDERS:
+            await interaction.response.send_message(
+                f"⚠️ '{clean_slug}' is a reserved built-in provider ID.", ephemeral=True
+            )
+            return
+
+        raw_name = self.name_input.value.strip()
+        icon = "🔌"
+        name = raw_name
+        first_char = raw_name[0] if raw_name else ""
+        if ord(first_char) > 127:
+            parts = raw_name.split(maxsplit=1)
+            icon = parts[0]
+            name = parts[1] if len(parts) > 1 else raw_name
+
+        engine_str = self.engine_input.value.strip().lower()
+        host_str = self.host_input.value.strip()
+        api_key = self.key_input.value.strip()
+
+        if self.original_id and self.original_id != clean_slug:
+            try:
+                delete_custom_provider(self.original_id)
+            except ValueError:
+                pass
+
+        try:
+            saved = save_custom_provider(
+                id=clean_slug,
+                name=name,
+                engine=engine_str,
+                host=host_str,
+                api_key=api_key,
+                icon=icon,
+            )
+        except Exception as exc:
+            await interaction.response.send_message(f"⚠️ Error saving provider: {exc}", ephemeral=True)
+            return
+
+        self.panel_view.selected_provider_id = saved.id
+        await self.panel_view.refresh(interaction)
+
+
+# ── Target & Model Configuration Controls ─────────────────────────────────────
 
 class _TargetEngineSelect(discord.ui.Select):
     def __init__(self, target: str) -> None:
@@ -776,9 +1277,9 @@ class _TargetEngineSelect(discord.ui.Select):
         selected = self.values[0]
         await interaction.response.defer()
         if selected == "inherit":
-            success, msg = await switch_provider(interaction.client, target=self.target, inherit=True)
+            await switch_provider(interaction.client, target=self.target, inherit=True)
         else:
-            success, msg = await switch_provider(interaction.client, target=self.target, engine_name=selected)
+            await switch_provider(interaction.client, target=self.target, engine_name=selected)
 
         view: AdminPanelView = self.view  # type: ignore[assignment]
         await view.refresh(interaction)
@@ -841,21 +1342,21 @@ class _TargetEditModal(discord.ui.Modal):
 
         key_raw = self.key_input.value.strip()
         if not key_raw:
-            key_val = None  # keep unchanged
+            key_val = None
         elif key_raw.lower() in ("unset", "none", "clear"):
-            key_val = ""    # explicitly clear
+            key_val = ""
         else:
             key_val = key_raw
 
         model_raw = self.model_input.value.strip()
         if not model_raw:
-            model_val = None  # keep unchanged
+            model_val = None
         elif model_raw.lower() in ("unset", "none", "clear"):
-            model_val = ""    # explicitly unset model
+            model_val = ""
         else:
             model_val = model_raw
 
-        success, msg = await switch_provider(
+        await switch_provider(
             interaction.client,
             target=self.target,
             host=host_val,
@@ -868,7 +1369,7 @@ class _TargetEditModal(discord.ui.Modal):
 class _TargetEditButton(discord.ui.Button):
     def __init__(self, target: str) -> None:
         self.target = target
-        super().__init__(label="Edit Endpoint & Model", style=discord.ButtonStyle.primary)
+        super().__init__(label="Custom Endpoint", style=discord.ButtonStyle.secondary)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_modal(_TargetEditModal(self.view, self.target))  # type: ignore[arg-type]
@@ -877,7 +1378,7 @@ class _TargetEditButton(discord.ui.Button):
 class _TargetTestButton(discord.ui.Button):
     def __init__(self, target: str) -> None:
         self.target = target
-        super().__init__(label="Test Connection", style=discord.ButtonStyle.secondary)
+        super().__init__(label="🔌 Test Connection", style=discord.ButtonStyle.secondary)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         from bananabot.router_state import test_provider
@@ -890,14 +1391,14 @@ class _TargetTestButton(discord.ui.Button):
 class _TargetResetButton(discord.ui.Button):
     def __init__(self, target: str) -> None:
         self.target = target
-        label = "Reset to Default" if target != "chat" else "Reset to .env"
+        label = "Reset to Default" if target != "chat" else "Reset Target"
         super().__init__(label=label, style=discord.ButtonStyle.secondary)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         from bananabot.router_state import reset_provider
 
         await interaction.response.defer()
-        success, msg = await reset_provider(interaction.client, target=self.target)
+        await reset_provider(interaction.client, target=self.target)
         view: AdminPanelView = self.view  # type: ignore[assignment]
         await view.refresh(interaction)
 
@@ -919,7 +1420,7 @@ class _ModelGroupSelect(discord.ui.Select):
                 )
             )
         super().__init__(
-            placeholder="Select provider to filter models...",
+            placeholder="Select provider prefix or group...",
             min_values=1,
             max_values=1,
             options=options,
@@ -958,7 +1459,7 @@ class _ModelSelect(discord.ui.Select):
                 )
             )
         super().__init__(
-            placeholder=f"Select active model for {target.title()}...",
+            placeholder=f"Select active route/model for {target.title()}...",
             min_values=1,
             max_values=1,
             options=options,
@@ -975,9 +1476,10 @@ class _ModelSelect(discord.ui.Select):
 
 
 class _ModelSearchButton(discord.ui.Button):
-    def __init__(self, target: str) -> None:
+    def __init__(self, target: str, is_router: bool = False) -> None:
         self.target = target
-        super().__init__(label="🔍 Custom Model", style=discord.ButtonStyle.secondary)
+        label = "🔍 Custom Route" if is_router else "🔍 Custom Model"
+        super().__init__(label=label, style=discord.ButtonStyle.secondary)
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: AdminPanelView = self.view  # type: ignore[assignment]
@@ -986,7 +1488,7 @@ class _ModelSearchButton(discord.ui.Button):
 
 class _ModelSearchModal(discord.ui.Modal):
     def __init__(self, panel_view: AdminPanelView, target: str) -> None:
-        super().__init__(title=f"Set {target.title()} Model")
+        super().__init__(title=f"Set {target.title()} Model / Route")
         self.panel_view = panel_view
         self.target = target
 
@@ -997,7 +1499,7 @@ class _ModelSearchModal(discord.ui.Modal):
         self.model_input = discord.ui.TextInput(
             label="Model ID or Route Name",
             default=current_model or "",
-            placeholder="e.g. anthropic/claude-3-7-sonnet or hybrid-coder",
+            placeholder="e.g. anthropic/claude-3-7-sonnet or my-custom-model",
             required=True,
             max_length=150,
         )
@@ -1034,6 +1536,8 @@ _RouterEndpointButton = lambda: _TargetEditButton("chat")  # noqa: E731
 _RouterTestButton = lambda: _TargetTestButton("chat")  # noqa: E731
 _RouterResetButton = lambda: _TargetResetButton("chat")  # noqa: E731
 
+
+# ── Persona Components ────────────────────────────────────────────────────────
 
 class _PersonaSelect(discord.ui.Select):
     def __init__(self, personas: list[Persona], selected_id: str) -> None:
@@ -1181,7 +1685,6 @@ class _PersonaModal(discord.ui.Modal):
         self.add_item(self.prompt_input)
 
     async def on_submit(self, interaction: discord.Interaction) -> None:
-        import re
         from bananabot.persona_manager import (
             BUILTIN_PERSONAS,
             delete_custom_persona,
@@ -1228,6 +1731,46 @@ class _PersonaModal(discord.ui.Modal):
         await self.panel_view.refresh(interaction)
 
 
+# ── Diagnostics Components ───────────────────────────────────────────────────
+
+class _AbortAllOpsButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="🛑 Abort All In-Flight", style=discord.ButtonStyle.danger)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+        from bananabot.generation import active_ops
+
+        cancelled = 0
+        for op in list(active_ops.values()):
+            op.aborted_by_id = interaction.user.id
+            op.aborted_by_name = interaction.user.display_name
+            if op.stream:
+                try:
+                    await op.stream.cancel()
+                except Exception:
+                    pass
+            elif op.task:
+                op.task.cancel()
+            cancelled += 1
+
+        log.info(f"🛑 Admin {interaction.user} cancelled {cancelled} in-flight operation(s) via Diagnostics.")
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await view.refresh(interaction)
+
+
+class _DiagnosticsRefreshButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="🔄 Refresh Diagnostics", style=discord.ButtonStyle.secondary)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer()
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await view.refresh(interaction)
+
+
+# ── Entry Point ───────────────────────────────────────────────────────────────
+
 async def send_panel(
     interaction: discord.Interaction,
     initial_tab: str = "providers",
@@ -1239,5 +1782,6 @@ async def send_panel(
         initial_tab=initial_tab,
         channel_id=target_channel_id,
     )
+    view.bot = interaction.client
     await interaction.response.send_message(view=view, ephemeral=True)
     view.message = await interaction.original_response()

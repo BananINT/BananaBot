@@ -96,6 +96,9 @@ class _CancelHandle:
 class UnslothEngine(OpenAIEngine):
     """Unsloth Studio: the OpenAI-compatible API plus its own admin endpoints."""
 
+    def reports_loaded_status(self) -> bool:
+        return True
+
     def __init__(self) -> None:
         # Opened alongside the OpenAI client in create_client(). One per
         # process, same lifetime as the bot.

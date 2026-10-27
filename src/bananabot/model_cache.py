@@ -226,11 +226,14 @@ class ModelCatalogCache:
             if not query_tokens or all(t in target_active.lower() for t in query_tokens):
                 matching_candidates.insert(0, target_active)
 
+        reports_loaded = getattr(engine, "reports_loaded_status", lambda: False)()
+        is_router = getattr(engine, "is_router", lambda: False)()
+
         # Relevance scoring function: lower is better
         def score_candidate(m: str) -> tuple[int, int, str]:
             m_lower = m.lower()
             is_active = (m == target_active)
-            is_loaded = (m in loaded)
+            is_loaded = (m in loaded) if reports_loaded else False
 
             if is_active:
                 rank = 0
@@ -254,8 +257,8 @@ class ModelCatalogCache:
         for m in ranked:
             badges = []
             if m == target_active:
-                badges.append("⭐ active")
-            elif m in loaded:
+                badges.append("⭐ active" if not is_router else "⭐ active route")
+            elif reports_loaded and (m in loaded):
                 badges.append("✅ loaded")
 
             if m in vision_capable or model_supports_vision(m):
@@ -299,18 +302,23 @@ class ModelCatalogCache:
         models = self.get_cached_available_sync(slot_kind, client=client)
         loaded = self.get_cached_loaded_sync(slot_kind, client=client)
 
+        reports_loaded = getattr(engine, "reports_loaded_status", lambda: False)()
+        is_router = getattr(engine, "is_router", lambda: False)()
+
         groups: dict[str, list[str]] = {}
 
-        # 1. Pinned group: Active & Loaded models
+        # 1. Pinned group: Active (and genuinely loaded if supported)
         pinned: list[str] = []
         if active and active not in pinned:
             pinned.append(active)
-        for ld in loaded:
-            if ld not in pinned:
-                pinned.append(ld)
+        if reports_loaded:
+            for ld in loaded:
+                if ld not in pinned:
+                    pinned.append(ld)
 
         if pinned:
-            groups["⭐ Active & Loaded"] = pinned
+            pinned_label = "⭐ Active Route" if is_router else ("⭐ Active & Loaded" if reports_loaded else "⭐ Active Model")
+            groups[pinned_label] = pinned
 
         # 2. Group by provider prefix
         for m in models:
