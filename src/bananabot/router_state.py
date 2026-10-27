@@ -84,6 +84,8 @@ def _apply_persisted() -> None:
     Runs at import time so BananaBot.setup_hook() builds its initial
     clients using the persisted configuration.
     """
+    from bananabot.provider_manager import get_active_provider_for_target
+
     # 1. Resolve persisted model overrides
     persisted_chat_model = load_persisted_model("chat")
     persisted_img_model = load_persisted_model("image")
@@ -92,39 +94,46 @@ def _apply_persisted() -> None:
     if persisted_emb_model:
         config.embedding_model = persisted_emb_model
 
-    # 2. Restore Chat endpoint (from "providers.chat" or legacy "router")
+    # 2. Restore Chat endpoint (from active_providers, "providers.chat", or legacy "router")
     providers = load_dict(_PROVIDERS_KEY)
     chat_saved = providers.get("chat") if isinstance(providers.get("chat"), dict) else load_dict(_KEY)
+    active_providers_dict = load_dict("active_providers")
+    active_chat_id = active_providers_dict.get("chat")
+    active_chat_prov = get_active_provider_for_target("chat") if active_chat_id else None
+
+    prov_engine = active_chat_prov.engine if active_chat_prov else (chat_saved.get("engine") if chat_saved else None)
+    prov_host = active_chat_prov.host if active_chat_prov else (chat_saved.get("host") if chat_saved else None)
+    prov_scheme = active_chat_prov.scheme if active_chat_prov else (chat_saved.get("scheme", "http") if chat_saved else "http")
+    prov_key = active_chat_prov.api_key if active_chat_prov else (chat_saved.get("api_key", "") if chat_saved else "")
 
     active_chat_model = (
         persisted_chat_model
+        or (active_chat_prov.default_model if active_chat_prov else None)
         or (chat_saved.get("model") if isinstance(chat_saved, dict) else None)
         or config.model
     )
 
-    if chat_saved and "engine" in chat_saved and "host" in chat_saved:
-        persisted_engine = str(chat_saved["engine"]).lower()
-        if persisted_engine in _ENGINES:
-            host = str(chat_saved["host"])
-            scheme = str(chat_saved.get("scheme", "http"))
-            api_key = str(chat_saved.get("api_key", ""))
+    if prov_engine and prov_host:
+        persisted_engine = str(prov_engine).lower()
+        if persisted_engine not in _ENGINES:
+            persisted_engine = "openai"
 
-            new_endpoint = Endpoint(
-                engine=persisted_engine,
-                host=host,
-                scheme=scheme,
-                api_key=api_key,
-                model=active_chat_model,
-            )
-            old_chat = config.chat
-            config.chat = new_endpoint
-            if config.images is old_chat or config.images == old_chat:
-                config.images = new_endpoint
-            if config.embeddings is old_chat or config.embeddings == old_chat:
-                config.embeddings = new_endpoint
+        new_endpoint = Endpoint(
+            engine=persisted_engine,
+            host=str(prov_host),
+            scheme=str(prov_scheme),
+            api_key=str(prov_key),
+            model=active_chat_model,
+        )
+        old_chat = config.chat
+        config.chat = new_endpoint
+        if config.images is old_chat or config.images == old_chat:
+            config.images = new_endpoint
+        if config.embeddings is old_chat or config.embeddings == old_chat:
+            config.embeddings = new_endpoint
 
-            set_active_engine(get_engine(persisted_engine))
-            log.info(f"Overlayed persisted chat router: {config.chat.engine} @ {config.chat.base_url}")
+        set_active_engine(get_engine(persisted_engine))
+        log.info(f"Overlayed persisted chat router: {config.chat.engine} @ {config.chat.base_url}")
     elif active_chat_model and config.chat:
         config.chat = replace(config.chat, model=active_chat_model)
 
@@ -133,6 +142,10 @@ def _apply_persisted() -> None:
         config.model = active_chat_model
         if "chat" in engine.slots:
             engine.slots["chat"].set_active(active_chat_model)
+    else:
+        config.model = None
+        if "chat" in engine.slots:
+            engine.slots["chat"].set_active(None)
 
     # 3. Restore Image endpoint
     img_saved = providers.get("image") if isinstance(providers.get("image"), dict) else None
@@ -277,12 +290,17 @@ async def switch_provider(
     try:
         from bananabot.model_cache import model_cache
         model_cache.invalidate(target)
+        if target == "chat":
+            if is_target_inherited("image"):
+                model_cache.invalidate("image")
+            if is_target_inherited("embedding"):
+                model_cache.invalidate("embedding")
     except Exception:
         pass
 
     # ── 1. CHAT TARGET ────────────────────────────────────────────────────────
     if target == "chat":
-        target_engine = (engine_name or config.chat.engine).lower()
+        target_engine = (engine_name or config.chat.engine or "openai").lower()
         if target_engine not in _ENGINES:
             return False, f"Unknown engine '{target_engine}'. Valid: {', '.join(sorted(_ENGINES))}."
 
@@ -316,7 +334,8 @@ async def switch_provider(
         # Determine Model
         if model is not None:
             target_model = model.strip() if model.strip() else None
-        elif engine_name is not None and target_engine != config.chat.engine:
+        elif engine_name is not None:
+            # Explicitly switching engine/provider resets previous active model
             target_model = None
         else:
             target_model = config.model
@@ -352,6 +371,10 @@ async def switch_provider(
             new_client = await new_engine.create_client()
         except Exception as exc:
             config.chat = old_chat
+            if image_inherited:
+                config.images = old_chat
+            if embedding_inherited:
+                config.embeddings = old_chat
             log.error(f"Failed to create client for {target_engine}: {exc}")
             return False, f"Could not create client for `{target_engine}`: {exc}"
 
@@ -384,6 +407,7 @@ async def switch_provider(
         config.model = target_model
         if "chat" in engine.slots:
             engine.slots["chat"].set_active(target_model)
+        save_persisted_model("chat", target_model)
 
         # Persist to data/config.json
         save_payload: dict[str, Any] = {
@@ -395,6 +419,16 @@ async def switch_provider(
         if target_model:
             save_payload["model"] = target_model
         save_dict(_KEY, save_payload)
+
+        try:
+            from bananabot.model_cache import model_cache
+            model_cache.invalidate("chat")
+            if image_inherited:
+                model_cache.invalidate("image")
+            if embedding_inherited:
+                model_cache.invalidate("embedding")
+        except Exception:
+            pass
 
         reachable = False
         try:
@@ -549,11 +583,13 @@ async def reset_provider(bot: Any, target: str = "chat") -> tuple[bool, str]:
             if data:
                 save_dict(_KEY, {})
             save_persisted_model("chat", None)
+            from bananabot.provider_manager import DEFAULT_CHAT_PROVIDER_ID, set_active_provider_for_target
+            set_active_provider_for_target("chat", DEFAULT_CHAT_PROVIDER_ID)
         except Exception as exc:
             log.warning(f"Error clearing persisted chat router override: {exc}")
 
         desc = engine.describe()
-        log.info(f"🔄 Reverted router configuration to .env ({desc})")
+        log.info(f"🔄 Reverted router configuration to default ({desc})")
         return success, f"Reverted router to `.env` default: **{desc}**"
 
     if target == "image":
@@ -578,7 +614,7 @@ async def reset_provider(bot: Any, target: str = "chat") -> tuple[bool, str]:
         except Exception as exc:
             log.warning(f"Error clearing persisted image override: {exc}")
 
-        return success, f"Reverted Image provider to `.env` default: {msg}"
+        return success, f"Reverted Image provider to default: {msg}"
 
     if target == "embedding":
         from bananabot.rag import reset_embedding_client
@@ -605,7 +641,7 @@ async def reset_provider(bot: Any, target: str = "chat") -> tuple[bool, str]:
             log.warning(f"Error clearing persisted embedding override: {exc}")
 
         reset_embedding_client()
-        return success, f"Reverted Embeddings provider to `.env` default: {msg}"
+        return success, f"Reverted Embeddings provider to default: {msg}"
 
     return False, f"Unknown target '{target}'."
 

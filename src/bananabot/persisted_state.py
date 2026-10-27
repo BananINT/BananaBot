@@ -55,7 +55,11 @@ def create_persisted_flag(
     return is_enabled, set_enabled
 
 def _config_path() -> str:
-    return os.getenv("CONFIG_PATH", "data/config.json")
+    if "CONFIG_PATH" in os.environ:
+        return os.environ["CONFIG_PATH"]
+    if os.path.exists("/app/config"):
+        return "/app/config/config.json"
+    return "data/config.json"
 
 
 def _load_all() -> dict:

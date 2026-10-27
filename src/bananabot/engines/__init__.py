@@ -1255,6 +1255,11 @@ _ENGINES: dict[str, tuple[str, str]] = {
     "ninerouter": ("bananabot.engines.ninerouter_engine", "NineRouterEngine"),
     "g4f": ("bananabot.engines.openai_engine", "OpenAIEngine"),
     "llamacpp": ("bananabot.engines.openai_engine", "OpenAIEngine"),
+    "ollama": ("bananabot.engines.openai_engine", "OpenAIEngine"),
+    "openrouter": ("bananabot.engines.openai_engine", "OpenAIEngine"),
+    "groq": ("bananabot.engines.openai_engine", "OpenAIEngine"),
+    "vllm": ("bananabot.engines.openai_engine", "OpenAIEngine"),
+    "aztek": ("bananabot.engines.openai_engine", "OpenAIEngine"),
 }
 
 _DEFAULT_ENGINE = "openai"
@@ -1265,8 +1270,7 @@ def get_engine(name: str | None = None) -> InferenceEngine:
     key = (name or config.chat.engine or "").lower()
     if key not in _ENGINES:
         log.warning(
-            f"Unknown INFERENCE_ENGINE '{key}'; falling back to '{_DEFAULT_ENGINE}'. "
-            f"Valid values: {', '.join(sorted(_ENGINES))}."
+            f"Unknown inference engine '{key}'; falling back to '{_DEFAULT_ENGINE}' (OpenAI-compatible)."
         )
         key = _DEFAULT_ENGINE
 

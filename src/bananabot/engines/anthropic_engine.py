@@ -172,7 +172,7 @@ class AnthropicEngine(InferenceEngine):
     def connection_error_hint(self) -> str:
         return (
             f"⚠️ Can't reach Anthropic at `{config.chat.host}`. Check your "
-            "network and that `INFERENCE_API_KEY` holds a valid API key."
+            "network and verify the provider API key in `/admin` panel."
         )
 
     def describe(self) -> str:

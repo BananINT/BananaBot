@@ -27,22 +27,7 @@ services:
     environment:
       DISCORD_TOKEN: ${DISCORD_TOKEN}
       ADMIN_USER_ID: ${ADMIN_USER_ID}
-      LOG_LEVEL: ${LOG_LEVEL}
-      INFERENCE_ENGINE: omniroute
-      INFERENCE_HOST: http://omniroute:20128
-      INFERENCE_API_KEY: omniroute
-      CONFIG_PATH: /app/config/config.json
-      RAG_DB_PATH: /app/data/rag/knowledge.db
-      REMINDER_DB_PATH: /app/data/reminders/reminders.db
-      SEARXNG_HOST: http://searxng:8080
-      SANDBOX_HOST: http://sandbox:8000
-      PLAYWRIGHT_BROWSERS_PATH: /app/data/playwright
-      ROUTER_ADMIN_PASSWORD: bananabot
-      G4F_HOST: http://g4f:8080
-      EMBEDDING_ENGINE: openai
-      EMBEDDING_HOST: http://llamacpp:8080
-      EMBEDDING_API_KEY: none
-      EMBEDDING_MODEL: embeddinggemma-2
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
     volumes:
       - type: volume
         source: bananabot_config

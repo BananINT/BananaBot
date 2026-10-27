@@ -43,15 +43,22 @@ class ModelCatalogCache:
     # ── Invalidation & Cache Reset ──────────────────────────────────────────
 
     def invalidate(self, slot_kind: str | None = None) -> None:
-        """Clear cached data for a specific slot or all slots."""
+        """Clear cached data and cancel in-flight background refresh tasks."""
         if slot_kind is None:
+            for task in list(self._refresh_tasks.values()):
+                if not task.done():
+                    task.cancel()
+            self._refresh_tasks.clear()
             self._available_cache.clear()
             self._loaded_cache.clear()
-            log.debug("Cleared model cache for all slots.")
+            log.debug("Cleared model cache and cancelled refresh tasks for all slots.")
         else:
+            task = self._refresh_tasks.pop(slot_kind, None)
+            if task and not task.done():
+                task.cancel()
             self._available_cache.pop(slot_kind, None)
             self._loaded_cache.pop(slot_kind, None)
-            log.debug(f"Cleared model cache for slot '{slot_kind}'.")
+            log.debug(f"Cleared model cache and cancelled refresh task for slot '{slot_kind}'.")
 
     # ── Synchronous Access (for instant UI container rendering) ─────────────
 

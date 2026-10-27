@@ -55,9 +55,9 @@ class BaseGatewayEngine(OpenAIEngine):
         cfg = self._get_config()
         return (
             f"⚠️ Can't reach {self.gateway_name} gateway at `{cfg.chat.base_url}`.\n"
-            f"• Ensure {self.gateway_name} is running (`{self.gateway_name.lower()}` command or Docker container).\n"
+            f"• Ensure {self.gateway_name} is running (`{self.gateway_name.lower()}` command or Docker container on port {self.default_port}).\n"
             f"• Access the dashboard at: {self.dashboard_url}\n"
-            f"• Check `INFERENCE_HOST` in `.env` (default: `http://localhost:{self.default_port}`)."
+            f"• Check provider host and credentials in `/admin` panel."
         )
 
     async def load_model(self, client: Any, model: str) -> None:

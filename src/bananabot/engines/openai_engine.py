@@ -312,7 +312,7 @@ class OpenAIEngine(InferenceEngine):
         limits = httpx.Limits(max_connections=100, max_keepalive_connections=0)
 
         return AsyncOpenAI(
-            api_key=config.chat.api_key,
+            api_key=config.chat.api_key or "none",
             base_url=config.chat.base_url,
             http_client=httpx.AsyncClient(timeout=timeout, limits=limits),
         )

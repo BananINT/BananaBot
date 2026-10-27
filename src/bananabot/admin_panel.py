@@ -56,6 +56,17 @@ async def _defer_interaction(interaction: discord.Interaction, ephemeral: bool =
         pass
 
 
+async def _safe_followup_send(interaction: discord.Interaction, content: str, ephemeral: bool = True) -> None:
+    try:
+        followup = getattr(interaction, "followup", None)
+        if followup and hasattr(followup, "send"):
+            res = followup.send(content, ephemeral=ephemeral)
+            if inspect.isawaitable(res):
+                await res
+    except Exception:
+        pass
+
+
 # ── Navigation Components ───────────────────────────────────────────────────────
 
 class _TabButton(discord.ui.Button):
@@ -194,7 +205,7 @@ def _build_container(
 
             if models_to_show:
                 container.add_item(
-                    discord.ui.ActionRow(_ModelSelect(selected_target, models_to_show, info["model"]))
+                    discord.ui.ActionRow(_ModelSelect(selected_target, models_to_show, info.get("model")))
                 )
         elif not all_models:
             container.add_item(
@@ -932,26 +943,46 @@ class _ProviderSelect(discord.ui.Select):
         view: AdminPanelView = self.view  # type: ignore[assignment]
         await _defer_interaction(interaction)
         selected = self.values[0]
-        view.selected_provider_id = selected
         if selected == "inherit":
             from bananabot.router_state import switch_provider
 
-            await switch_provider(interaction.client, target=self.target, inherit=True)
+            res = await switch_provider(interaction.client, target=self.target, inherit=True)
+            success = res[0] if isinstance(res, (tuple, list)) and len(res) >= 2 else bool(res)
+            msg = res[1] if isinstance(res, (tuple, list)) and len(res) >= 2 else ""
+            if success:
+                view.selected_provider_id = "inherit"
+            else:
+                await _safe_followup_send(interaction, f"⚠️ Failed to inherit from Chat: {msg}", ephemeral=True)
+                return
         else:
             from bananabot.provider_manager import get_provider, set_active_provider_for_target
             from bananabot.router_state import switch_provider
 
             provider = get_provider(selected)
-            if provider:
-                set_active_provider_for_target(self.target, provider.id)
-                await switch_provider(
-                    interaction.client,
-                    target=self.target,
-                    engine_name=provider.engine,
-                    host=f"{provider.scheme}://{provider.host}",
-                    api_key=provider.api_key,
-                    model=provider.default_model,
+            if not provider:
+                await _safe_followup_send(interaction, f"⚠️ Provider '{selected}' not found.", ephemeral=True)
+                return
+
+            res = await switch_provider(
+                interaction.client,
+                target=self.target,
+                engine_name=provider.engine,
+                host=f"{provider.scheme}://{provider.host}",
+                api_key=provider.api_key,
+                model=provider.default_model,
+            )
+            success = res[0] if isinstance(res, (tuple, list)) and len(res) >= 2 else bool(res)
+            msg = res[1] if isinstance(res, (tuple, list)) and len(res) >= 2 else ""
+            if success:
+                set_active_provider_for_target(self.target, selected)
+                view.selected_provider_id = selected
+            else:
+                await _safe_followup_send(
+                    interaction,
+                    f"⚠️ Failed to activate provider **{provider.display_label}**: {msg}",
+                    ephemeral=True,
                 )
+                return
         await view.refresh(interaction)
 
 
@@ -972,8 +1003,7 @@ class _ProviderActivateButton(discord.ui.Button):
         await _defer_interaction(interaction)
         provider = get_provider(self.provider_id)
         if provider:
-            set_active_provider_for_target(self.target, self.provider_id)
-            await switch_provider(
+            res = await switch_provider(
                 interaction.client,
                 target=self.target,
                 engine_name=provider.engine,
@@ -981,6 +1011,17 @@ class _ProviderActivateButton(discord.ui.Button):
                 api_key=provider.api_key,
                 model=provider.default_model,
             )
+            success = res[0] if isinstance(res, (tuple, list)) and len(res) >= 2 else bool(res)
+            msg = res[1] if isinstance(res, (tuple, list)) and len(res) >= 2 else ""
+            if success:
+                set_active_provider_for_target(self.target, self.provider_id)
+            else:
+                await _safe_followup_send(
+                    interaction,
+                    f"⚠️ Failed to activate provider: {msg}",
+                    ephemeral=True,
+                )
+                return
         view: AdminPanelView = self.view  # type: ignore[assignment]
         await view.refresh(interaction)
 
@@ -1024,16 +1065,27 @@ class _ProviderDeleteButton(discord.ui.Button):
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        from bananabot.provider_manager import delete_custom_provider
+        from bananabot.provider_manager import delete_custom_provider, get_active_provider_for_target
+        from bananabot.router_state import switch_provider
 
         view: AdminPanelView = self.view  # type: ignore[assignment]
         await _defer_interaction(interaction)
         try:
             delete_custom_provider(self.provider_id)
             view.selected_provider_id = None
+            active_p = get_active_provider_for_target(view.selected_target)
+            if active_p:
+                await switch_provider(
+                    interaction.client,
+                    target=view.selected_target,
+                    engine_name=active_p.engine,
+                    host=f"{active_p.scheme}://{active_p.host}",
+                    api_key=active_p.api_key,
+                    model=active_p.default_model,
+                )
             await view.refresh(interaction)
         except Exception as exc:
-            await interaction.followup.send(f"⚠️ Error deleting provider: {exc}", ephemeral=True)
+            await _safe_followup_send(interaction, f"⚠️ Error deleting provider: {exc}", ephemeral=True)
 
 
 class _ProviderModal(discord.ui.Modal):
@@ -1122,6 +1174,9 @@ class _ProviderModal(discord.ui.Modal):
             name = parts[1] if len(parts) > 1 else raw_name
 
         engine_str = self.engine_input.value.strip().lower()
+        from bananabot.engines import _ENGINES
+        if engine_str not in _ENGINES:
+            engine_str = "openai"
         host_str = self.host_input.value.strip()
         api_key = self.key_input.value.strip()
 
@@ -1144,10 +1199,8 @@ class _ProviderModal(discord.ui.Modal):
             await interaction.followup.send(f"⚠️ Error saving provider: {exc}", ephemeral=True)
             return
 
-        self.panel_view.selected_provider_id = saved.id
         target = self.panel_view.selected_target
-        set_active_provider_for_target(target, saved.id)
-        await switch_provider(
+        res = await switch_provider(
             interaction.client,
             target=target,
             engine_name=saved.engine,
@@ -1155,6 +1208,17 @@ class _ProviderModal(discord.ui.Modal):
             api_key=saved.api_key,
             model=saved.default_model,
         )
+        success = res[0] if isinstance(res, (tuple, list)) and len(res) >= 2 else bool(res)
+        msg = res[1] if isinstance(res, (tuple, list)) and len(res) >= 2 else ""
+        self.panel_view.selected_provider_id = saved.id
+        if success:
+            set_active_provider_for_target(target, saved.id)
+        else:
+            await _safe_followup_send(
+                interaction,
+                f"Saved provider **{saved.name}**, but failed to activate it: {msg}",
+                ephemeral=True,
+            )
         await self.panel_view.refresh(interaction)
 
 
