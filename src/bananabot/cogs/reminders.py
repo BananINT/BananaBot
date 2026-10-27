@@ -35,7 +35,7 @@ from discord import app_commands
 from discord.ext import commands, tasks
 
 from bananabot import reminders
-from bananabot.cogs.ask import PERSONA, with_tool_guidance, system_block
+from bananabot.cogs.ask import with_tool_guidance, system_block
 from bananabot.context import ChatMessage, neutralise_tags, tag
 from bananabot.generation import ChannelTarget, resolve_model, run_managed_request
 from bananabot.log import get_logger

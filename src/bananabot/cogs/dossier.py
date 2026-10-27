@@ -3,9 +3,6 @@ cogs/dossier.py — /dossier @user command to compile playful classified intelli
 """
 from __future__ import annotations
 
-import asyncio
-import datetime
-from typing import Optional
 
 import discord
 from discord import app_commands

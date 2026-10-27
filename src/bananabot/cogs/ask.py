@@ -3,9 +3,8 @@ cogs/ask.py — /ask slash command, @mention handler, and DM handler.
 """
 from __future__ import annotations
 
-import os
 import re
-from typing import TYPE_CHECKING  # noqa: F401
+from typing import TYPE_CHECKING, Any  # noqa: F401
 
 import discord
 from discord import app_commands
@@ -14,7 +13,6 @@ from discord.ext import commands
 from bananabot.attachments import attachment_blobs
 from bananabot.config import config
 from bananabot.context import (
-    DEFAULT_AMBIENT_MESSAGES,
     MAX_AMBIENT_MESSAGES,
     build_conversation,
     message_body,
@@ -38,6 +36,11 @@ from bananabot.tools import get_all_tools
 from bananabot.command_params import SHARED_DESCRIBES
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
+from bananabot.persona_manager import (
+    DEFAULT_PERSONA,
+    list_personas,
+    resolve_persona,
+)
 
 log = get_logger(__name__)
 
@@ -54,11 +57,6 @@ log = get_logger(__name__)
 # halves are repaired now: the summary line is stripped on re-read, and the
 # snippet is read back as a code block (context._fill_blobs), which is why the line
 # can promise the code comes back either way.
-from bananabot.persona_manager import (
-    DEFAULT_PERSONA,
-    list_personas,
-    resolve_persona,
-)
 
 # Exported for backwards-compatibility with existing references in cogs
 PERSONA = DEFAULT_PERSONA.system_prompt

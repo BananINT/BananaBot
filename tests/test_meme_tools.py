@@ -4,7 +4,7 @@ tests/test_meme_tools.py — Unit tests for Meme-Api tool integration.
 from __future__ import annotations
 
 import os
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -14,10 +14,7 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.tools.image_tools import start_collecting, take_pending
 from bananabot.tools.meme_tools import (
-    TOPIC_ALIASES,
-    download_image_bytes,
     fetch_meme,
-    fetch_meme_data,
     sanitize_subreddit,
 )
 

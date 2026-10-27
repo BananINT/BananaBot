@@ -23,7 +23,13 @@ from .knowledge_tools import (
     remember,
 )
 from .history_tools import recall_attachment, recall_history, reload_image as reload_image
-from .search_tools import find_channel, find_member, find_role, search_discord, search_messages
+from .search_tools import (
+    find_channel,
+    find_member,
+    find_role,
+    search_discord,
+    search_messages as search_messages,
+)
 from .sandbox_tools import (
     SANDBOX_TOOLS,
     sandbox_attach_file as sandbox_attach_file,

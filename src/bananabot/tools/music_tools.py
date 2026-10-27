@@ -16,7 +16,6 @@ image_tools' is) that generation.py drains onto the outgoing message.
 from __future__ import annotations
 
 import difflib
-from contextvars import ContextVar
 from typing import NamedTuple
 from urllib.parse import urljoin
 
@@ -25,6 +24,7 @@ import aiohttp
 from bananabot.config import config
 from bananabot.context import tag
 from bananabot.log import get_logger
+from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
 log = get_logger(__name__)
 
@@ -49,29 +49,22 @@ class SentTrack(NamedTuple):
     title: str
 
 
-_pending: ContextVar[list[SentTrack] | None] = ContextVar(
-    "bananabot_pending_tracks", default=None
-)
+_collector = AttachmentCollector[SentTrack]("track")
+register_collector_starter(_collector.start)
 
 
 def start_collecting() -> None:
-    """Open a fresh holding area for this request. See image_tools' twin."""
-    _pending.set([])
+    """Open a fresh holding area for this request."""
+    _collector.start()
 
 
 def take_pending() -> list[SentTrack]:
     """Hand over every track sent during this request, and reset."""
-    tracks = _pending.get() or []
-    _pending.set([])
-    return tracks
+    return _collector.take()
 
 
 def _hold(track: SentTrack) -> None:
-    tracks = _pending.get()
-    if tracks is None:
-        log.warning("A track was sent with nothing collecting it; discarding.")
-        return
-    tracks.append(track)
+    _collector.hold(track)
 
 
 async def _fetch_manifest() -> list[Track]:

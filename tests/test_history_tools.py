@@ -6,6 +6,8 @@ from __future__ import annotations
 import os
 from unittest.mock import patch
 
+import discord
+
 os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")
 

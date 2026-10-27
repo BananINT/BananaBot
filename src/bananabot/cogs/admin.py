@@ -12,8 +12,6 @@ that can't draw simply doesn't offer one.
 """
 from __future__ import annotations
 
-import asyncio
-import time
 
 import discord
 from discord import app_commands

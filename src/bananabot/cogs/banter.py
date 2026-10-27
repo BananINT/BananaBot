@@ -26,7 +26,7 @@ import discord
 from discord.ext import commands
 
 from bananabot.banter_state import is_banter_enabled
-from bananabot.cogs.ask import PERSONA, system_block
+from bananabot.cogs.ask import system_block
 from bananabot.config import config
 from bananabot.context import DEFAULT_AMBIENT_MESSAGES, build_conversation
 from bananabot.generation import ChannelTarget, resolve_model, run_managed_request

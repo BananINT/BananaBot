@@ -3,13 +3,12 @@ tests/test_live_view_tool_splitting.py — Tests for message splitting and in-li
 """
 from __future__ import annotations
 
-import io
 from typing import Any
 import pytest
 
 from bananabot.live_view import LiveView
 from bananabot.tools.file_collector import drain_all_pending_files
-from bananabot.tools.image_tools import hold_image, start_collecting as start_image_collecting, take_pending as take_images
+from bananabot.tools.image_tools import hold_image, start_collecting as start_image_collecting
 from bananabot.tools.sandbox_tools import AttachedSandboxFile, _hold_file, start_collecting as start_sandbox_collecting
 
 

@@ -191,25 +191,13 @@ async def run_managed_request(
     from bananabot.latex import render_latex
     from bananabot.tables import render_table
     from bananabot.live_view import CHUNK_LIMIT, MATH, TABLE, LiveView
-    from bananabot.tools.image_tools import start_collecting, take_pending
-    from bananabot.tools.music_tools import (
-        start_collecting as start_collecting_tracks,
-        take_pending as take_pending_tracks,
+    from bananabot.tools.file_collector import (
+        drain_all_pending_files,
+        start_all_collecting,
     )
-    from bananabot.tools.history_tools import start_collecting as start_collecting_reloads
     from bananabot.tools.knowledge_tools import (
         DEFAULT_ATTRIBUTION,
         attribution,
-        start_collecting as start_collecting_media,
-        take_pending as take_pending_media,
-    )
-    from bananabot.tools.sandbox_tools import (
-        start_collecting as start_collecting_sandbox_files,
-        take_pending as take_pending_sandbox_files,
-    )
-    from bananabot.tools.speech_tools import (
-        start_collecting as start_collecting_speech,
-        take_pending as take_pending_speech,
     )
     from bananabot.tools.reminder_tools import origin as reminder_origin
     from bananabot.tools import discord_context
@@ -274,14 +262,9 @@ async def run_managed_request(
             )
         return
 
-    # Fresh per request, and before any tool can run: generate_image drops
-    # its bytes here and this function attaches them to the reply.
-    start_collecting()
-    start_collecting_tracks()
-    start_collecting_reloads()
-    start_collecting_media()
-    start_collecting_sandbox_files()
-    start_collecting_speech()
+    # Fresh per request, and before any tool can run: tool attachments drop
+    # their bytes into collectors and this function attaches them to the reply.
+    start_all_collecting()
 
     # Checked here, before any of the streaming machinery is set up, so that
     # "nothing is loaded" is one ephemeral line rather than a failed
@@ -658,67 +641,19 @@ async def run_managed_request(
                     except Exception as render_err:
                         log.warning(f"Failed rendering attachment for {block.source_name}: {render_err}")
 
-            # Anything generate_image produced during the tool rounds. Queued
+            # Anything tools produced during the tool rounds. Queued
             # rather than sent: finalize() is the one point where the reply
             # has stopped growing and a message can carry an attachment
             # without being edited again straight after.
-            for image in take_pending():
-                if image.filename.lower() not in attached_filenames:
-                    attached_filenames.add(image.filename.lower())
+            for filename, data in drain_all_pending_files():
+                if filename.lower() not in attached_filenames:
+                    attached_filenames.add(filename.lower())
                     if live:
-                        live.attach(image.filename, image.data)
+                        live.attach(filename, data)
                     else:
                         log.warning(
-                            f"Generated an image for '{image.prompt[:40]}' but this "
+                            f"Generated attachment '{filename[:40]}' but this "
                             "request renders without a LiveView; it can't be attached."
-                        )
-
-            # Anything play_music sent during the tool rounds, the same way.
-            for track in take_pending_tracks():
-                if track.filename.lower() not in attached_filenames:
-                    attached_filenames.add(track.filename.lower())
-                    if live:
-                        live.attach(track.filename, track.data)
-                    else:
-                        log.warning(
-                            f"Sent the track '{track.title[:40]}' but this request "
-                            "renders without a LiveView; it can't be attached."
-                        )
-
-            # Anything speak produced during the tool rounds, attached as audio.
-            for speech in take_pending_speech():
-                if speech.filename.lower() not in attached_filenames:
-                    attached_filenames.add(speech.filename.lower())
-                    if live:
-                        live.attach(speech.filename, speech.data)
-                    else:
-                        log.warning(
-                            f"Spoke aloud for '{speech.text[:40]}' but this request "
-                            "renders without a LiveView; it can't be attached."
-                        )
-
-            # Anything recall pulled out of the knowledge base, the same way.
-            for media in take_pending_media():
-                if media.filename.lower() not in attached_filenames:
-                    attached_filenames.add(media.filename.lower())
-                    if live:
-                        live.attach(media.filename, media.data)
-                    else:
-                        log.warning(
-                            f"Recalled '{media.filename[:40]}' from the knowledge base "
-                            "but this request renders without a LiveView; it can't be attached."
-                        )
-
-            # Anything sandbox_attach_file produced during the tool rounds, the same way.
-            for sfile in take_pending_sandbox_files():
-                if sfile.filename.lower() not in attached_filenames:
-                    attached_filenames.add(sfile.filename.lower())
-                    if live:
-                        live.attach(sfile.filename, sfile.data)
-                    else:
-                        log.warning(
-                            f"Attached sandbox file '{sfile.filename}' but this request "
-                            "renders without a LiveView; it can't be attached."
                         )
 
             # Auto-attach safety net: if the model wrote `<FILE filename></FILE>` in reply text

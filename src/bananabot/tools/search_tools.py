@@ -24,7 +24,7 @@ search from there.
 """
 from __future__ import annotations
 
-from typing import Literal
+from typing import Any, Literal
 
 import discord
 
@@ -148,10 +148,14 @@ async def search_discord(
     if not matches:
         where = f"#{target.name}" if getattr(target, "name", None) else "this channel"
         filter_desc = []
-        if query: filter_desc.append(f"query '{query}'")
-        if author: filter_desc.append(f"author '{author}'")
-        if has: filter_desc.append(f"has '{has}'")
-        if pinned_only: filter_desc.append("pinned only")
+        if query:
+            filter_desc.append(f"query '{query}'")
+        if author:
+            filter_desc.append(f"author '{author}'")
+        if has:
+            filter_desc.append(f"has '{has}'")
+        if pinned_only:
+            filter_desc.append("pinned only")
         desc_str = f" matching {', '.join(filter_desc)}" if filter_desc else ""
         return f"No messages found in {where}{desc_str}."
 

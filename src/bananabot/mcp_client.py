@@ -431,11 +431,6 @@ def is_mcp_server_enabled(name: str) -> bool:
     return name not in _disabled_servers
 
 
-def is_mcp_server_admin_only(name: str) -> bool:
-    config = mcp_manager.configs.get(name)
-    return bool(config and config.admin_only)
-
-
 def set_mcp_server_enabled(name: str, enabled: bool) -> None:
     """Turn one server's tools on or off by default, for every future request.
 

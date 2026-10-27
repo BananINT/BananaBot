@@ -12,7 +12,6 @@ from __future__ import annotations
 import os
 import re
 from dataclasses import dataclass
-from typing import Optional
 
 from bananabot.log import get_logger
 from bananabot.persisted_state import load_str, save_str

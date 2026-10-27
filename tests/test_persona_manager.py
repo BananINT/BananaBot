@@ -4,7 +4,6 @@ tests/test_persona_manager.py — Unit tests for persona_manager registry, stora
 from __future__ import annotations
 
 import os
-import tempfile
 import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "x")

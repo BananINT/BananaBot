@@ -53,6 +53,7 @@ from bananabot.rag import (
     list_collections,
     search_knowledge,
 )
+from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
 log = get_logger(__name__)
 
@@ -111,29 +112,22 @@ class RecalledMedia(NamedTuple):
     data: bytes
 
 
-_pending_media: ContextVar[list[RecalledMedia] | None] = ContextVar(
-    "bananabot_pending_recalled_media", default=None
-)
+_collector = AttachmentCollector[RecalledMedia]("recalled_media")
+register_collector_starter(_collector.start)
 
 
 def start_collecting() -> None:
     """Open a fresh holding area for this request. Called by generation.py."""
-    _pending_media.set([])
+    _collector.start()
 
 
 def take_pending() -> list[RecalledMedia]:
     """Hand over everything recalled during this request, and reset."""
-    media = _pending_media.get() or []
-    _pending_media.set([])
-    return media
+    return _collector.take()
 
 
 def _hold_media(item: RecalledMedia) -> None:
-    media = _pending_media.get()
-    if media is None:
-        log.warning("Recalled media with nothing collecting it; discarding.")
-        return
-    media.append(item)
+    _collector.hold(item)
 
 
 def _read_media(path: str) -> bytes | None:

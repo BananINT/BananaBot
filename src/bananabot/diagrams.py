@@ -1,8 +1,8 @@
 """
 diagrams.py — a ```mermaid block, rendered to a picture.
 
-Mermaid is a JavaScript library, so nothing is drawn here: mermaid-py hands the
-source to mermaid.ink and gives the image bytes back.
+Mermaid is a JavaScript library: diagrams are rendered locally via Playwright
+using vendored mermaid.min.js, falling back to mermaid.ink if headless Chromium fails.
 
 Nothing in here raises. A diagram that won't render — a syntax error the model
 wrote, a server having a bad day — costs the reply its picture and nothing

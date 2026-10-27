@@ -3,8 +3,6 @@ tests/test_knowledge_collection_tool.py — Tests for create_knowledge_collectio
 """
 from __future__ import annotations
 
-import os
-from unittest.mock import AsyncMock, patch
 import pytest
 
 from bananabot.config import config

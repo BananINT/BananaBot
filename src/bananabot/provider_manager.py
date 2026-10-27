@@ -17,10 +17,10 @@ Managed directly via /admin panel (Providers tab) and persisted in data/config.j
 from __future__ import annotations
 
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Any, Optional
 
-from bananabot.config import _split_scheme, config
+from bananabot.config import _split_scheme
 from bananabot.log import get_logger
 from bananabot.persisted_state import load_dict, save_dict
 

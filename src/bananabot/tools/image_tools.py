@@ -30,12 +30,12 @@ generate itself into a reply.
 from __future__ import annotations
 
 import re
-from contextvars import ContextVar
 from typing import Literal, NamedTuple
 
 import aiohttp
 
 from bananabot.log import get_logger
+from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
 log = get_logger(__name__)
 
@@ -84,37 +84,22 @@ class GeneratedImage(NamedTuple):
     prompt: str
 
 
-_pending: ContextVar[list[GeneratedImage] | None] = ContextVar(
-    "bananabot_pending_images", default=None
-)
+_collector = AttachmentCollector[GeneratedImage]("image")
+register_collector_starter(_collector.start)
 
 
 def start_collecting() -> None:
-    """Open a fresh holding area for this request.
-
-    Called by generation.py at the top of a request rather than lazily by the
-    tool, so that a task which inherited a parent's context (and therefore its
-    list) starts empty instead of appending to it.
-    """
-    _pending.set([])
+    """Open a fresh holding area for this request."""
+    _collector.start()
 
 
 def take_pending() -> list[GeneratedImage]:
     """Hand over everything generated during this request, and reset."""
-    images = _pending.get() or []
-    _pending.set([])
-    return images
+    return _collector.take()
 
 
 def _hold(image: GeneratedImage) -> None:
-    images = _pending.get()
-    if images is None:
-        # No collector: a /tldr or a reaction, where the reply is an embed
-        # with nowhere to hang an attachment. Say so rather than dropping it
-        # silently — the model is about to promise the user a picture.
-        log.warning("An image was generated with nothing collecting it; discarding.")
-        return
-    images.append(image)
+    _collector.hold(image)
 
 
 def hold_image(filename: str, data: bytes, prompt: str = "") -> None:

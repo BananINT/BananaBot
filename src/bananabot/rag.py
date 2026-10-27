@@ -445,14 +445,14 @@ def chunk_text(text: str, chunk_size: int = 1200, overlap: int = 200) -> list[st
                     chunks.append("\n".join(current_chunk))
                     overlap_lines: list[str] = []
                     overlap_len = 0
-                    for l in reversed(current_chunk):
-                        if overlap_len + len(l) <= overlap:
-                            overlap_lines.insert(0, l)
-                            overlap_len += len(l) + 1
+                    for chunk_line in reversed(current_chunk):
+                        if overlap_len + len(chunk_line) <= overlap:
+                            overlap_lines.insert(0, chunk_line)
+                            overlap_len += len(chunk_line) + 1
                         else:
                             break
                     current_chunk = overlap_lines
-                    current_len = sum(len(l) + 1 for l in current_chunk)
+                    current_len = sum(len(chunk_line) + 1 for chunk_line in current_chunk)
 
                 current_chunk.append(line)
                 current_len += len(line) + 1

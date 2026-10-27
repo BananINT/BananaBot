@@ -6,12 +6,13 @@ Allows the bot to:
   - Read, write, and inspect project files.
   - Maintain and resume work in persistent workspace folders across restarts.
 """
-from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from bananabot.log import get_logger
 from bananabot.sandbox_client import sandbox_client
+from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
 log = get_logger(__name__)
 
@@ -24,29 +25,22 @@ class AttachedSandboxFile:
     path: str
 
 
-_pending_files: ContextVar[list[AttachedSandboxFile] | None] = ContextVar(
-    "pending_sandbox_files", default=None
-)
+_collector = AttachmentCollector[AttachedSandboxFile]("sandbox")
+register_collector_starter(_collector.start)
 
 
 def start_collecting() -> None:
     """Open a fresh holding area for this request."""
-    _pending_files.set([])
+    _collector.start()
 
 
 def take_pending() -> list[AttachedSandboxFile]:
     """Hand over everything attached during this request, and reset."""
-    files = _pending_files.get() or []
-    _pending_files.set([])
-    return files
+    return _collector.take()
 
 
 def _hold_file(file: AttachedSandboxFile) -> None:
-    files = _pending_files.get()
-    if files is None:
-        log.warning("A sandbox file was attached with nothing collecting it; discarding.")
-        return
-    files.append(file)
+    _collector.hold(file)
 
 
 async def sandbox_run_bash(

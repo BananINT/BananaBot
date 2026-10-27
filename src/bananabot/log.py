@@ -56,6 +56,9 @@ class _ColorFormatter(logging.Formatter):
 
 def _setup_root() -> None:
     """Configure root logger once at import time."""
+    from dotenv import load_dotenv
+
+    load_dotenv()
     level_name = os.getenv("LOG_LEVEL", "INFO").upper()
     level = getattr(logging, level_name, logging.INFO)
 

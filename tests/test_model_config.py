@@ -96,3 +96,18 @@ def test_no_gemini_api_key_autoseed_in_custom_server() -> None:
 
     assert "GEMINI_API_KEY" not in content, "GEMINI_API_KEY auto-seed reference found in custom-server.js"
     assert "providerConnections" not in content, "providerConnections insertion found in custom-server.js"
+
+
+def test_log_level_mandatory(monkeypatch) -> None:
+    """LOG_LEVEL is a mandatory environment variable."""
+    monkeypatch.delenv("LOG_LEVEL", raising=False)
+    with pytest.raises(SystemExit):
+        load_config()
+
+    monkeypatch.setenv("LOG_LEVEL", "INVALID_LEVEL")
+    with pytest.raises(SystemExit):
+        load_config()
+
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    cfg = load_config()
+    assert cfg.log_level == "DEBUG"

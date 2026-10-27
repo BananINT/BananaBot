@@ -13,18 +13,13 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.admin_panel import (
     AdminPanelView,
-    _PersonaCreateButton,
     _PersonaDeleteButton,
-    _PersonaEditButton,
     _PersonaModal,
     _PersonaSelect,
     _PersonaSetGlobalButton,
     _build_container,
 )
 from bananabot.persona_manager import (
-    BUILTIN_PERSONAS,
-    DEFAULT_PERSONA,
-    Persona,
     get_global_default_persona_id,
     get_persona,
     list_personas,
@@ -82,7 +77,7 @@ async def test_persona_set_global_button(tmp_path, monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_persona_delete_button(tmp_path, monkeypatch) -> None:
     monkeypatch.setenv("PERSONAS_DIR", str(tmp_path))
-    custom = save_custom_persona("temp_p", "Temp", "desc", "prompt", "🎭")
+    save_custom_persona("temp_p", "Temp", "desc", "prompt", "🎭")
     assert get_persona("temp_p") is not None
 
     view = AdminPanelView(admin_id=1, initial_tab="personas")

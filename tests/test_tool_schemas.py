@@ -10,10 +10,11 @@ the outside.
 """
 from __future__ import annotations
 
+import enum
 import functools
 import json
 import os
-from typing import Annotated
+from typing import Annotated, Literal
 
 # config.py exits the process on a missing variable, and it's imported
 # transitively by nearly everything. Satisfy it before the first import.
@@ -154,10 +155,6 @@ def test_a_callable_that_cannot_hold_the_cache_still_describes():
     assert describe_tool(tool).parameters["required"] == ["query"]
     assert describe_tool(tool).parameters["required"] == ["query"]
     assert _estimate_tool_tokens([]) == 0
-
-
-import enum
-from typing import Literal
 
 
 class Mode(enum.Enum):

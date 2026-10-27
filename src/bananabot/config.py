@@ -88,6 +88,15 @@ def _require_int(key: str) -> int:
         sys.exit(1)
 
 
+def _require_log_level() -> str:
+    level = _require("LOG_LEVEL").upper()
+    valid_levels = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+    if level not in valid_levels:
+        log.error(f"LOG_LEVEL must be one of {', '.join(valid_levels)}, got '{level}'.")
+        sys.exit(1)
+    return level
+
+
 # ── Endpoints ─────────────────────────────────────────────────────────────────
 #
 # One default for every engine — a local server on localhost, over http,
@@ -189,6 +198,7 @@ class Config:
     # ── Discord ──────────────────────────────────────────────────────────
     discord_token: str
     admin_user_id: int  # only this user can load/unload models
+    log_level: str
 
     # ── Backends ─────────────────────────────────────────────────────────
     # Three endpoints, configured identically (INFERENCE_*, EMBEDDING_*,
@@ -340,6 +350,7 @@ def load_config() -> Config:
         # Required
         discord_token=_require("DISCORD_TOKEN"),
         admin_user_id=_require_int("ADMIN_USER_ID"),
+        log_level=_require_log_level(),
 
         # Optional with safe defaults
         chat=chat,

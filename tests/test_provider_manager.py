@@ -8,7 +8,6 @@ import pytest
 from bananabot.provider_manager import (
     BUILTIN_PROVIDERS,
     DEFAULT_CHAT_PROVIDER_ID,
-    Provider,
     delete_custom_provider,
     get_active_provider_for_target,
     get_provider,

@@ -13,7 +13,6 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.tools.speech_tools import (
     MAX_SPEECH_CHARS,
-    SentSpeech,
     speak,
     start_collecting,
     synthesize_speech,

@@ -353,10 +353,8 @@ def _resolve_meme_slots(
             calm_words = ("kalm", "calm", "relief", "safe", "just", "whew", "phew", "ok", "fine", "fixed", "solved")
             panic_words = ("panik", "panic", "prod", "crash", "broke", "worse", "fired", "fail", "alert", "error", "dead")
             t2, t3 = raw_texts[1], raw_texts[2]
-            t2_calm = any(w in t2.lower() for w in calm_words)
             t3_calm = any(w in t3.lower() for w in calm_words)
             t2_panic = any(w in t2.lower() for w in panic_words)
-            t3_panic = any(w in t3.lower() for w in panic_words)
             if t3_calm or t2_panic:
                 return [raw_texts[0], t3, t2]
             return [raw_texts[0], t2, t3]
@@ -608,7 +606,6 @@ async def create_meme(
         fourth_text: Optional legacy fallback for fourth slot.
         middle_text: Optional legacy fallback for middle slot.
     """
-    from pathlib import Path
     from playwright.async_api import async_playwright
     from bananabot.browser import launch_browser
 

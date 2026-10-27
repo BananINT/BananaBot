@@ -859,7 +859,6 @@ async def render_table(source: str) -> bytes | None:
         base_font_size = 15
         scaled_font_size = base_font_size * scale
         font_regular = _load_font(scaled_font_size, bold=False)
-        font_bold = _load_font(scaled_font_size, bold=True)
         emoji_font = get_emoji_font()
 
         font_ascent, _ = font_regular.getmetrics()

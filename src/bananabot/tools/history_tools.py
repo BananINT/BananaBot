@@ -13,12 +13,12 @@ spliced back into the conversation turn and OCR text extracted.
 """
 from __future__ import annotations
 
-from contextvars import ContextVar
 from typing import NamedTuple
 
 import discord
 
 from bananabot.log import get_logger
+from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
 log = get_logger(__name__)
 
@@ -34,28 +34,18 @@ class ReloadedImage(NamedTuple):
     data: str  # base64
 
 
-_pending: ContextVar[list[ReloadedImage] | None] = ContextVar(
-    "bananabot_pending_reloads", default=None
-)
+_collector = AttachmentCollector[ReloadedImage]("reloads", warn_on_uncollected=False)
+register_collector_starter(_collector.start)
 
 
 def start_collecting() -> None:
-    """Open a fresh holding area for this request. Called by generation.py
-    at the top of a request, same as image_tools.start_collecting."""
-    _pending.set([])
+    """Open a fresh holding area for this request."""
+    _collector.start()
 
 
 def take_pending() -> list[ReloadedImage]:
-    """Hand over everything reloaded since the last call, and reset.
-
-    Called once per tool round by the engines that support splicing (not
-    once per whole request), so an image reloaded early in a multi-round
-    generation is spliced in for the very next round rather than sitting
-    unused until the reply is already written.
-    """
-    images = _pending.get() or []
-    _pending.set([])
-    return images
+    """Hand over everything reloaded since the last call, and reset."""
+    return _collector.take()
 
 
 _IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
@@ -187,9 +177,7 @@ async def recall_attachment(
         if data is None:
             return f"Error: image '{target_attachment.filename}' could not be downloaded."
 
-        images = _pending.get()
-        if images is not None:
-            images.append(ReloadedImage(target_attachment.filename, data))
+        if _collector.hold(ReloadedImage(target_attachment.filename, data)):
             log.info(f"Reloaded image '{target_attachment.filename}' from channel history.")
 
         from bananabot.model_state import model_supports_vision

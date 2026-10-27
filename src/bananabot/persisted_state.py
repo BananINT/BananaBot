@@ -20,10 +20,39 @@ from __future__ import annotations
 
 import json
 import os
+from typing import Callable
 
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
+
+
+def create_persisted_flag(
+    key: str,
+    default: bool = True,
+    *,
+    label: str = "",
+    on_log: str | None = None,
+    off_log: str | None = None,
+) -> tuple[Callable[[], bool], Callable[[bool], None]]:
+    """Create a pair of cached (getter, setter) functions bound to a persisted boolean flag."""
+    cached: bool = load_flag(key, default=default)
+
+    def is_enabled() -> bool:
+        return cached
+
+    def set_enabled(val: bool) -> None:
+        nonlocal cached
+        cached = val
+        save_flag(key, val)
+        if on_log is not None or off_log is not None:
+            msg = on_log if val else off_log
+            if msg:
+                log.info(msg)
+        elif label:
+            log.info(f"{label} {'enabled' if val else 'disabled'} by admin.")
+
+    return is_enabled, set_enabled
 
 def _config_path() -> str:
     return os.getenv("CONFIG_PATH", "data/config.json")

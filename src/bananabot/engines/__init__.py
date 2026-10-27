@@ -36,7 +36,6 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple, Optional
 
 from bananabot.config import config
-from bananabot.engines.payloads import ToolSchema, describe_tool, prepare_image, strip_args_section
 from bananabot.helpers import frame_index
 from bananabot.log import get_logger
 
@@ -220,14 +219,6 @@ def classify_provider_error(exc: Exception) -> ErrorClassification:
         retry_after=retry_after,
         error_message=str(exc),
     )
-
-
-def _retry_after_seconds(exc: Exception) -> float | None:
-    """How long a 429 says to wait before trying again — delegating to classify_provider_error."""
-    classification = classify_provider_error(exc)
-    if classification.is_rate_limit:
-        return classification.retry_after or RATE_LIMIT_BACKOFF_SECONDS
-    return None
 
 
 class ImageModelNotLoaded(RuntimeError):

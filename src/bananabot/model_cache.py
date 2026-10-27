@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any, Optional
+from typing import Any
 
 from bananabot.log import get_logger
 from bananabot.model_state import get_vision_capable_models, model_supports_vision

@@ -18,7 +18,7 @@ from __future__ import annotations
 import re
 import shlex
 import time
-from typing import Any, Optional
+from typing import Any
 
 import discord
 
@@ -86,7 +86,7 @@ def _build_container(
 ) -> discord.ui.Container:
     from bananabot.engines import engine
     from bananabot.mcp_client import list_mcp_servers
-    from bananabot.router_state import get_provider_info, is_target_inherited
+    from bananabot.router_state import get_provider_info
     from bananabot.tools import TOOL_FAMILIES
 
     container = discord.ui.Container(accent_colour=ACCENT_COLOUR)

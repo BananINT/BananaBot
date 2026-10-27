@@ -1,29 +1,10 @@
 """
 footer_state.py — runtime enable/disable for the attribution footer.
-
-Same shape as mcp_client's and tools/families's admin toggles, on top of the
-shared persisted_state helpers: a flag persisted to disk, checked once per
-render in helpers.get_footer_text, so the admin can hide the model/token
-badge line bot-wide without a restart or a code change.
 """
 from __future__ import annotations
 
-from bananabot.log import get_logger
-from bananabot.persisted_state import load_flag, save_flag
+from bananabot.persisted_state import create_persisted_flag
 
-log = get_logger(__name__)
-
-_KEY = "footer_enabled"
-
-_footer_enabled: bool = load_flag(_KEY)
-
-
-def is_footer_enabled() -> bool:
-    return _footer_enabled
-
-
-def set_footer_enabled(enabled: bool) -> None:
-    global _footer_enabled
-    _footer_enabled = enabled
-    save_flag(_KEY, enabled)
-    log.info(f"Attribution footer {'enabled' if enabled else 'disabled'} by admin.")
+is_footer_enabled, set_footer_enabled = create_persisted_flag(
+    "footer_enabled", default=True, label="Attribution footer"
+)

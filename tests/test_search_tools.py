@@ -4,9 +4,7 @@ tests/test_search_tools.py — Unit tests for tools/search_tools.py (search_disc
 from __future__ import annotations
 
 import os
-from unittest.mock import AsyncMock, MagicMock
 import pytest
-import discord
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")

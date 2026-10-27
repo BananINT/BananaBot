@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from bananabot.model_cache import ModelCatalogCache, model_cache
+from bananabot.model_cache import ModelCatalogCache
 
 
 @pytest.fixture

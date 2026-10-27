@@ -11,13 +11,13 @@ import asyncio
 import io
 import threading
 import wave
-from contextvars import ContextVar
 from pathlib import Path
 from typing import NamedTuple
 
 import httpx
 
 from bananabot.log import get_logger
+from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
 log = get_logger(__name__)
 
@@ -41,29 +41,22 @@ class SentSpeech(NamedTuple):
     text: str
 
 
-_pending: ContextVar[list[SentSpeech] | None] = ContextVar(
-    "bananabot_pending_speech", default=None
-)
+_collector = AttachmentCollector[SentSpeech]("speech")
+register_collector_starter(_collector.start)
 
 
 def start_collecting() -> None:
     """Open a fresh holding area for this request."""
-    _pending.set([])
+    _collector.start()
 
 
 def take_pending() -> list[SentSpeech]:
     """Hand over every speech file produced during this request, and reset."""
-    speeches = _pending.get() or []
-    _pending.set([])
-    return speeches
+    return _collector.take()
 
 
 def _hold(speech: SentSpeech) -> None:
-    speeches = _pending.get()
-    if speeches is None:
-        log.warning("Speech generated with nothing collecting it; discarding.")
-        return
-    speeches.append(speech)
+    _collector.hold(speech)
 
 
 def _ensure_voice_downloaded() -> None:
