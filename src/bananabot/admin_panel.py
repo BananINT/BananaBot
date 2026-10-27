@@ -124,17 +124,11 @@ def _build_container(
             "embedding": "🧠 Embeddings & Knowledge RAG",
         }.get(selected_target, selected_target.title())
 
-        mode_badge = "🔗 Inheriting from Chat (Zero-Config)" if info["is_inherited"] else "🟢 Dedicated Provider"
+        mode_badge = " · 🔗 Inheriting from Chat" if info["is_inherited"] else ""
         dashboard_str = f" · [Gateway Dashboard]({info['dashboard_url']})" if info.get("dashboard_url") else ""
 
         container.add_item(
-            discord.ui.TextDisplay(
-                f"### {target_title}\n"
-                f"• **Status:** {mode_badge}{dashboard_str}\n"
-                f"• **Active Engine:** `{info['engine'].upper()}` — {info['describe']}\n"
-                f"• **Endpoint URL:** `{info['base_url']}`\n"
-                f"• **Active Model / Route:** `{info['model'] or '(none set)'}`"
-            )
+            discord.ui.TextDisplay(f"### {target_title}{mode_badge}{dashboard_str}")
         )
 
         all_providers = list_providers()
@@ -154,31 +148,31 @@ def _build_container(
         if resolved_prov_id != "inherit":
             current_prov = get_provider(resolved_prov_id) or active_prov
 
-        if current_prov:
-            prov_badge = "🔒 Built-in" if current_prov.is_builtin else "✏️ Custom"
-            container.add_item(
-                discord.ui.TextDisplay(
-                    f"**{current_prov.icon} {current_prov.name}** (`{current_prov.id}`) — *{prov_badge}*\n"
-                    f"• Protocol: `{current_prov.engine.upper()}` · Host: `{current_prov.scheme}://{current_prov.host}`"
-                )
-            )
-
         is_current_active = (
             info["is_inherited"]
             if resolved_prov_id == "inherit"
             else (not info["is_inherited"] and active_prov.id == resolved_prov_id)
         )
 
-        prov_disabled = (current_prov is None or current_prov.is_builtin)
-        container.add_item(
-            discord.ui.ActionRow(
-                _ProviderActivateButton(selected_target, resolved_prov_id, is_active=is_current_active),
-                _ProviderAddButton(),
-                _ProviderEditButton(current_prov.id if current_prov else "", disabled=prov_disabled),
-                _ProviderDeleteButton(current_prov.id if current_prov else "", disabled=prov_disabled),
-                _TargetTestButton(selected_target),
+        if not is_current_active and current_prov:
+            prov_badge = "🔒 Built-in" if current_prov.is_builtin else "✏️ Custom"
+            container.add_item(
+                discord.ui.TextDisplay(
+                    f"ℹ️ *Selected preview:* **{current_prov.icon} {current_prov.name}** (`{current_prov.id}`) — *{prov_badge}* · `{current_prov.engine.upper()}` @ `{current_prov.scheme}://{current_prov.host}`"
+                )
             )
-        )
+
+        prov_disabled = (current_prov is None or current_prov.is_builtin)
+        prov_buttons: list[discord.ui.Button] = []
+        if not is_current_active and resolved_prov_id != "inherit":
+            prov_buttons.append(_ProviderActivateButton(selected_target, resolved_prov_id, is_active=False))
+        prov_buttons.extend([
+            _ProviderAddButton(),
+            _ProviderEditButton(current_prov.id if current_prov else "", disabled=prov_disabled),
+            _ProviderDeleteButton(current_prov.id if current_prov else "", disabled=prov_disabled),
+            _TargetTestButton(selected_target),
+        ])
+        container.add_item(discord.ui.ActionRow(*prov_buttons))
 
         container.add_item(discord.ui.Separator())
 
@@ -188,7 +182,7 @@ def _build_container(
         all_models = model_cache.get_cached_available_sync(selected_target)
 
         is_router_engine = engine.is_router()
-        model_sec_title = "#### 🔀 Active Route Selection" if is_router_engine else "#### 🤖 Active Model Slot"
+        model_sec_title = "**Active Route**" if is_router_engine else "**Active Model**"
         container.add_item(discord.ui.TextDisplay(model_sec_title))
 
         if groups:
@@ -198,41 +192,22 @@ def _build_container(
                 current_grp = preferred if preferred in groups else next(iter(groups))
 
             grp_models = groups.get(current_grp, [])
-            if len(groups) > 1 or len(all_models) > 25:
+            if len(all_models) > 25 and len(groups) > 1:
                 container.add_item(
                     discord.ui.ActionRow(_ModelGroupSelect(selected_target, groups, current_grp))
                 )
+                models_to_show = grp_models if grp_models else all_models[:25]
+            else:
+                models_to_show = all_models[:25] if all_models else grp_models
 
-            models_to_show = grp_models if grp_models else all_models[:25]
             if models_to_show:
                 container.add_item(
                     discord.ui.ActionRow(_ModelSelect(selected_target, models_to_show, info["model"]))
                 )
-
-        container.add_item(
-            discord.ui.ActionRow(
-                _ModelSearchButton(selected_target, is_router=is_router_engine),
-                _TargetRefreshButton(selected_target),
-                _TargetEditButton(selected_target),
-                _TargetResetButton(selected_target),
+        elif not all_models:
+            container.add_item(
+                discord.ui.TextDisplay("-# No cached models found.")
             )
-        )
-
-        container.add_item(discord.ui.Separator())
-
-        chat_info = get_provider_info("chat")
-        img_info = get_provider_info("image")
-        emb_info = get_provider_info("embedding")
-        img_label = "Inherited" if img_info["is_inherited"] else img_info["engine"].upper()
-        emb_label = "Inherited" if emb_info["is_inherited"] else emb_info["engine"].upper()
-
-        container.add_item(
-            discord.ui.TextDisplay(
-                f"-# **All Services:** 💬 Chat: `{chat_info['engine'].upper()} ({chat_info['model']})` · "
-                f"🎨 Images: `{img_label} ({img_info['model']})` · "
-                f"🧠 Embeddings: `{emb_label} ({emb_info['model']})`"
-            )
-        )
 
     # ── TAB 2: FEATURES & TOGGLES ─────────────────────────────────────────────
     elif active_tab == "features":

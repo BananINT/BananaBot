@@ -83,6 +83,34 @@ def test_build_container_providers_and_tools() -> None:
     assert isinstance(container_tools, discord.ui.Container)
 
 
+def test_build_container_providers_tab_streamlined_layout() -> None:
+    """Remodeled Providers tab has no duplicate texts, no H4, no redundant route buttons or all-services footer."""
+    container = _build_container(active_tab="providers", selected_target="chat")
+    texts = [item.content for item in container.children if isinstance(item, discord.ui.TextDisplay)]
+    combined_text = "\n".join(texts)
+
+    # Clean header present, no redundant endpoint or model lines
+    assert "### 💬 Chat & Reasoning" in combined_text
+    assert "• Endpoint URL:" not in combined_text
+    assert "• Active Model / Route:" not in combined_text
+    assert "#### " not in combined_text
+    assert "**Active Route**" in combined_text or "**Active Model**" in combined_text
+    assert "All Services:" not in combined_text
+
+    # No redundant route buttons row
+    all_buttons = [
+        btn
+        for row in container.children
+        if isinstance(row, discord.ui.ActionRow)
+        for btn in row.children
+        if isinstance(btn, discord.ui.Button)
+    ]
+    button_types = {type(btn) for btn in all_buttons}
+    assert _TargetEditButton not in button_types
+    assert _TargetResetButton not in button_types
+    assert _TargetRefreshButton not in button_types
+
+
 @pytest.mark.asyncio
 async def test_tab_button_callback() -> None:
     """Clicking a tab button updates view.active_tab and refreshes."""
