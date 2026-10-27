@@ -136,7 +136,8 @@ def _build_container(
         }.get(selected_target, selected_target.title())
 
         mode_badge = " · 🔗 Inheriting from Chat" if info["is_inherited"] else ""
-        dashboard_str = f" · [Gateway Dashboard]({info['dashboard_url']})" if info.get("dashboard_url") else ""
+        is_gateway = str(info.get("engine", "")).lower() in ("omniroute", "9router", "ninerouter")
+        dashboard_str = f" · [Gateway Dashboard]({info['dashboard_url']})" if (info.get("dashboard_url") and is_gateway) else ""
 
         container.add_item(
             discord.ui.TextDisplay(f"### {target_title}{mode_badge}{dashboard_str}")
@@ -1055,9 +1056,9 @@ class _ProviderModal(discord.ui.Modal):
             max_length=50,
         )
         self.engine_input = discord.ui.TextInput(
-            label="Engine (omniroute/openai/ollama/anthropic/llamacpp)",
+            label="Engine Family",
             default=provider.engine if provider else "openai",
-            placeholder="omniroute, openai, ollama, anthropic, llamacpp",
+            placeholder="omniroute, openai, anthropic, llamacpp",
             required=True,
             max_length=25,
         )

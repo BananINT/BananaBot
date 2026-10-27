@@ -124,7 +124,9 @@ services:
         source: omniroute_data
         target: /app/data
     networks:
-      - bananabot_net
+      bananabot_net:
+        aliases:
+          - omnirouter
 
   9router:
     profiles:

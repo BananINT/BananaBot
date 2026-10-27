@@ -1250,6 +1250,7 @@ _ENGINES: dict[str, tuple[str, str]] = {
     "anthropic": ("bananabot.engines.anthropic_engine", "AnthropicEngine"),
     "gemini": ("bananabot.engines.gemini_engine", "GeminiEngine"),
     "omniroute": ("bananabot.engines.omniroute_engine", "OmniRouteEngine"),
+    "omnirouter": ("bananabot.engines.omniroute_engine", "OmniRouteEngine"),
     "9router": ("bananabot.engines.ninerouter_engine", "NineRouterEngine"),
     "ninerouter": ("bananabot.engines.ninerouter_engine", "NineRouterEngine"),
     "g4f": ("bananabot.engines.openai_engine", "OpenAIEngine"),

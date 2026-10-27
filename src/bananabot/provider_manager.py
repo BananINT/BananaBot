@@ -90,7 +90,7 @@ BUILTIN_PROVIDERS: dict[str, Provider] = {
         name="OmniRoute Gateway (:20128)",
         icon="🔀",
         engine="omniroute",
-        host="localhost:20128",
+        host="omniroute:20128",
         scheme="http",
         api_key="omniroute",
         default_model=None,
@@ -101,7 +101,7 @@ BUILTIN_PROVIDERS: dict[str, Provider] = {
         name="9Router Gateway (:20128)",
         icon="🔀",
         engine="ninerouter",
-        host="localhost:20128",
+        host="9router:20128",
         scheme="http",
         api_key="9router",
         default_model=None,
@@ -142,10 +142,10 @@ BUILTIN_PROVIDERS: dict[str, Provider] = {
     ),
     "llamacpp": Provider(
         id="llamacpp",
-        name="Llama.cpp (Local :8081)",
+        name="Llama.cpp (:8080)",
         icon="🧠",
         engine="openai",
-        host="localhost:8081",
+        host="llamacpp:8080",
         scheme="http",
         api_key="none",
         default_model=None,
@@ -155,6 +155,7 @@ BUILTIN_PROVIDERS: dict[str, Provider] = {
 
 LEGACY_PROVIDER_ALIASES: dict[str, str] = {
     "omniroute_local": "omniroute",
+    "omnirouter": "omniroute",
     "lms_local": "openai",
     "ollama_local": "llamacpp",
     "anthropic_cloud": "anthropic",

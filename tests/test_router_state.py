@@ -20,6 +20,7 @@ from bananabot.router_state import (
     _KEY,
     _PROVIDERS_KEY,
     _apply_persisted,
+    ENGINE_DEFAULTS,
     get_provider_info,
     is_target_inherited,
     reset_provider,
@@ -190,7 +191,7 @@ async def test_switch_router_engine_defaults() -> None:
 
         assert success is True
         assert config.chat.engine == "9router"
-        assert config.chat.host == "localhost:20128"
+        assert config.chat.host == "9router:20128"
         assert config.chat.api_key == "9router"
 
 
@@ -395,12 +396,32 @@ async def test_reset_provider_image_and_embedding() -> None:
         assert is_target_inherited("embedding") is True
 
 
+def test_engine_defaults_use_container_hosts() -> None:
+    """ENGINE_DEFAULTS point to container service names."""
+    assert ENGINE_DEFAULTS["omniroute"][0] == "omniroute:20128"
+    assert ENGINE_DEFAULTS["omnirouter"][0] == "omniroute:20128"
+    assert ENGINE_DEFAULTS["9router"][0] == "9router:20128"
+    assert ENGINE_DEFAULTS["ninerouter"][0] == "9router:20128"
+    assert ENGINE_DEFAULTS["llamacpp"][0] == "llamacpp:8080"
+
+
 def test_get_provider_info() -> None:
     """get_provider_info returns formatted diagnostics for each target."""
     chat_info = get_provider_info("chat")
     assert chat_info["target"] == "chat"
     assert chat_info["is_inherited"] is False
     assert "host" in chat_info
+
+    # Verify dashboard_url gating
+    with patch("bananabot.router_state.config") as mock_config:
+        mock_config.chat = MagicMock(engine="openai", host="api.openai.com", scheme="https", root_url="https://api.openai.com", base_url="https://api.openai.com/v1", api_key="")
+        mock_config.model = None
+        info_openai = get_provider_info("chat")
+        assert info_openai["dashboard_url"] is None
+
+        mock_config.chat = MagicMock(engine="llamacpp", host="llamacpp:8080", scheme="http", root_url="http://llamacpp:8080", base_url="http://llamacpp:8080/v1", api_key="")
+        info_llamacpp = get_provider_info("chat")
+        assert info_llamacpp["dashboard_url"] is None
 
     img_info = get_provider_info("image")
     assert img_info["target"] == "image"

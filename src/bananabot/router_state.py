@@ -53,18 +53,17 @@ def _resolve_llamacpp_default() -> tuple[str, str, str]:
     llamacpp_env = os.getenv("LLAMACPP_HOST") or os.getenv("LLAMACPP_URL")
     if llamacpp_env:
         p = urlparse(llamacpp_env)
-        host = f"{p.hostname}:{p.port}" if p.port else (p.hostname or "localhost:8081")
+        host = f"{p.hostname}:{p.port}" if p.port else (p.hostname or "llamacpp:8080")
         return (host, p.scheme or "http", "none")
-    if "omniroute" in os.getenv("INFERENCE_HOST", "") or "llamacpp" in os.getenv("EMBEDDING_HOST", ""):
-        return ("llamacpp:8080", "http", "none")
-    return ("localhost:8081", "http", "none")
+    return ("llamacpp:8080", "http", "none")
 
 
 # Sensible out-of-the-box defaults for each engine family
 ENGINE_DEFAULTS: dict[str, tuple[str, str, str]] = {
-    "omniroute": ("localhost:20128", "http", "omniroute"),
-    "9router": ("localhost:20128", "http", "9router"),
-    "ninerouter": ("localhost:20128", "http", "9router"),
+    "omniroute": ("omniroute:20128", "http", "omniroute"),
+    "omnirouter": ("omniroute:20128", "http", "omniroute"),
+    "9router": ("9router:20128", "http", "9router"),
+    "ninerouter": ("9router:20128", "http", "9router"),
     "openai": ("localhost:1234", "http", "lm-studio"),
     "lms": ("localhost:1234", "http", "lm-studio"),
     "unsloth": ("localhost:8000", "http", "unsloth"),
@@ -218,7 +217,8 @@ def get_provider_info(target: str) -> dict[str, Any]:
         active_model = engine.slots["chat"].active or config.model or "(none loaded)"
         is_inherited = False
         desc = engine.describe()
-        dashboard_url = getattr(engine, "dashboard_url", None)
+        is_gateway = endpoint.engine.lower() in ("omniroute", "omnirouter", "9router", "ninerouter") or engine.is_router()
+        dashboard_url = getattr(engine, "dashboard_url", None) if is_gateway else None
     elif target == "image":
         endpoint = config.images
         is_inherited = is_target_inherited("image")
@@ -310,8 +310,8 @@ async def switch_provider(
         else:
             key = config.chat.api_key
 
-        if target_engine in ("omniroute", "9router", "ninerouter") and not key:
-            key = "omniroute" if target_engine == "omniroute" else "9router"
+        if target_engine in ("omniroute", "omnirouter", "9router", "ninerouter") and not key:
+            key = "omniroute" if target_engine in ("omniroute", "omnirouter") else "9router"
 
         # Determine Model
         if model is not None:

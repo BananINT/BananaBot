@@ -642,4 +642,62 @@ async def test_diagnostics_refresh_button_callback() -> None:
     view.refresh.assert_called_once_with(interaction)
 
 
+def test_all_text_inputs_and_modals_under_discord_limit() -> None:
+    """Discord enforces a strict limit of 45 characters for TextInput labels and Modal titles."""
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+
+    # 1. Check _ProviderModal
+    prov_modal = _ProviderModal(view, provider=None)
+    assert len(prov_modal.title) <= 45
+    for item in prov_modal.children:
+        if isinstance(item, discord.ui.TextInput):
+            assert len(str(item.label)) <= 45, f"TextInput label too long: {item.label!r} ({len(item.label)} chars)"
+
+    # 2. Check _McpAddModal & _McpDeleteModal
+    mcp_add_modal = _McpAddModal(view)
+    assert len(mcp_add_modal.title) <= 45
+    for item in mcp_add_modal.children:
+        if isinstance(item, discord.ui.TextInput):
+            assert len(str(item.label)) <= 45, f"TextInput label too long: {item.label!r} ({len(item.label)} chars)"
+
+    mcp_del_modal = _McpDeleteModal(view)
+    assert len(mcp_del_modal.title) <= 45
+    for item in mcp_del_modal.children:
+        if isinstance(item, discord.ui.TextInput):
+            assert len(str(item.label)) <= 45, f"TextInput label too long: {item.label!r} ({len(item.label)} chars)"
+
+
+def test_gateway_dashboard_header_gating() -> None:
+    """'Gateway Dashboard' only displays when active target is a gateway router."""
+    from bananabot.admin_panel import _build_container
+
+    # 1. Non-router provider (e.g. openai): dashboard link must be absent
+    with patch("bananabot.router_state.get_provider_info") as mock_info, \
+         patch("bananabot.provider_manager.list_providers", return_value=[]), \
+         patch("bananabot.provider_manager.get_active_provider_for_target") as mock_active:
+        mock_active.return_value = MagicMock(id="openai", is_builtin=True, engine="openai")
+        mock_info.return_value = {
+            "is_inherited": False,
+            "engine": "openai",
+            "dashboard_url": "http://localhost:20129",  # even if stale URL is present
+        }
+        container = _build_container("providers", "chat")
+        text_displays = [item.content for item in container.children if isinstance(item, discord.ui.TextDisplay)]
+        header_text = text_displays[1] if len(text_displays) > 1 else ""
+        assert "Gateway Dashboard" not in header_text
+
+        # 2. Gateway router provider (omniroute): dashboard link must be present
+        mock_active.return_value = MagicMock(id="omniroute", is_builtin=True, engine="omniroute")
+        mock_info.return_value = {
+            "is_inherited": False,
+            "engine": "omniroute",
+            "dashboard_url": "http://localhost:20129",
+        }
+        container_router = _build_container("providers", "chat")
+        text_displays_router = [item.content for item in container_router.children if isinstance(item, discord.ui.TextDisplay)]
+        header_text_router = text_displays_router[1] if len(text_displays_router) > 1 else ""
+        assert "Gateway Dashboard" in header_text_router
+
+
+
 
