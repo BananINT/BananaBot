@@ -517,9 +517,22 @@ async def test_render_mermaid_local_and_fallback(monkeypatch):
     async def mock_pw_fail(source):
         return None
 
+    import base64
+    import json
+    import zlib
+
     async def mock_get(self, url, *args, **kwargs):
         # mermaid.ink succeeds with pako URL
-        assert "pako:" in str(url)
+        url_str = str(url)
+        assert "pako:" in url_str
+        encoded_part = url_str.split("pako:")[1].split("?")[0]
+        padded = encoded_part + "=" * (-len(encoded_part) % 4)
+        raw = base64.urlsafe_b64decode(padded)
+        decomp = zlib.decompress(raw)
+        data = json.loads(decomp.decode("utf-8"))
+        assert "code" in data
+        assert "graph TD" in data["code"]
+        assert data.get("mermaid", {}).get("theme") == "dark"
         return httpx.Response(status_code=200, content=tiny_png)
 
     monkeypatch.setattr("bananabot.diagrams._render_via_playwright", mock_pw_fail)
@@ -528,6 +541,23 @@ async def test_render_mermaid_local_and_fallback(monkeypatch):
     result_fallback = await render_mermaid("graph TD\n  A --> B")
     assert result_fallback is not None
     assert result_fallback.startswith(b"\x89PNG")
+
+    # 3. When pako returns 400, verify fallback to raw base64
+    attempts = []
+
+    async def mock_get_with_pako_fail(self, url, *args, **kwargs):
+        url_str = str(url)
+        attempts.append(url_str)
+        if "pako:" in url_str:
+            return httpx.Response(status_code=400, text="Bad Request")
+        # raw b64 succeeds
+        return httpx.Response(status_code=200, content=tiny_png)
+
+    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get_with_pako_fail)
+    result_raw = await render_mermaid("graph TD\n  A --> B")
+    assert result_raw is not None
+    assert any("pako:" in a for a in attempts)
+    assert any("pako:" not in a and "/img/" in a for a in attempts)
 
 
 @pytest.mark.asyncio

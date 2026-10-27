@@ -35,7 +35,27 @@ async def launch_browser(p: Any) -> Any:
     try:
         return await p.chromium.launch(headless=True, args=CHROMIUM_ARGS)
     except Exception as exc:
-        log.debug(f"Default Playwright chromium launch failed: {exc}")
+        log.warning(f"Default Playwright chromium launch failed: {exc}")
+        if "Executable doesn't exist" in str(exc) or "playwright install" in str(exc):
+            log.info("Playwright Chromium executable missing; attempting auto-install...")
+            import asyncio
+            import subprocess
+            import sys
+
+            proc = await asyncio.to_thread(
+                subprocess.run,
+                [sys.executable, "-m", "playwright", "install", "chromium"],
+                capture_output=True,
+                text=True,
+            )
+            if proc.returncode == 0:
+                log.info("Successfully installed Playwright Chromium.")
+                try:
+                    return await p.chromium.launch(headless=True, args=CHROMIUM_ARGS)
+                except Exception as launch_exc:
+                    log.warning(f"Failed to launch newly installed Playwright Chromium: {launch_exc}")
+            else:
+                log.warning(f"Failed to auto-install Playwright Chromium: {proc.stderr}")
 
     # 2. Fallback to system chrome/chromium executables if present
     system_candidates = [
