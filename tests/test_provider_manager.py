@@ -19,11 +19,16 @@ from bananabot.provider_manager import (
 
 def test_builtin_providers_loaded() -> None:
     """Core built-in providers are present and marked is_builtin=True."""
-    assert "omniroute_local" in BUILTIN_PROVIDERS
-    assert "lms_local" in BUILTIN_PROVIDERS
-    assert "ollama_local" in BUILTIN_PROVIDERS
-    assert "anthropic_cloud" in BUILTIN_PROVIDERS
-    assert "llamacpp_local" in BUILTIN_PROVIDERS
+    assert "omniroute" in BUILTIN_PROVIDERS
+    assert "9router" in BUILTIN_PROVIDERS
+    assert "openai" in BUILTIN_PROVIDERS
+    assert "anthropic" in BUILTIN_PROVIDERS
+    assert "gemini" in BUILTIN_PROVIDERS
+    assert "llamacpp" in BUILTIN_PROVIDERS
+
+    # Legacy aliases resolve
+    assert get_provider("omniroute_local") is not None
+    assert get_provider("anthropic_cloud") is not None
 
     for p in BUILTIN_PROVIDERS.values():
         assert p.is_builtin is True
@@ -113,8 +118,8 @@ def test_empty_slug_validation() -> None:
 
 def test_target_provider_assignment() -> None:
     """Target provider assignment records and resolves active providers."""
-    set_active_provider_for_target("image", "lms_local")
-    assert get_active_provider_for_target("image").id == "lms_local"
+    set_active_provider_for_target("image", "openai")
+    assert get_active_provider_for_target("image").id == "openai"
 
-    set_active_provider_for_target("embedding", "llamacpp_local")
-    assert get_active_provider_for_target("embedding").id == "llamacpp_local"
+    set_active_provider_for_target("embedding", "llamacpp")
+    assert get_active_provider_for_target("embedding").id == "llamacpp"

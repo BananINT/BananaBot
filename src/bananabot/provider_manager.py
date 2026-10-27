@@ -85,8 +85,8 @@ class Provider:
 # ── Built-in Providers ────────────────────────────────────────────────────────
 
 BUILTIN_PROVIDERS: dict[str, Provider] = {
-    "omniroute_local": Provider(
-        id="omniroute_local",
+    "omniroute": Provider(
+        id="omniroute",
         name="OmniRoute Gateway (:20128)",
         icon="🔀",
         engine="omniroute",
@@ -96,30 +96,30 @@ BUILTIN_PROVIDERS: dict[str, Provider] = {
         default_model=None,
         is_builtin=True,
     ),
-    "lms_local": Provider(
-        id="lms_local",
-        name="LM Studio / Local OpenAI (:1234)",
+    "9router": Provider(
+        id="9router",
+        name="9Router Gateway (:20128)",
+        icon="🔀",
+        engine="ninerouter",
+        host="localhost:20128",
+        scheme="http",
+        api_key="9router",
+        default_model=None,
+        is_builtin=True,
+    ),
+    "openai": Provider(
+        id="openai",
+        name="OpenAI API",
         icon="🤖",
         engine="openai",
-        host="localhost:1234",
-        scheme="http",
-        api_key="lm-studio",
-        default_model=None,
+        host="api.openai.com",
+        scheme="https",
+        api_key="",
+        default_model="gpt-4o",
         is_builtin=True,
     ),
-    "ollama_local": Provider(
-        id="ollama_local",
-        name="Ollama Local (:11434)",
-        icon="🦙",
-        engine="ollama",
-        host="localhost:11434",
-        scheme="http",
-        api_key="ollama",
-        default_model=None,
-        is_builtin=True,
-    ),
-    "anthropic_cloud": Provider(
-        id="anthropic_cloud",
+    "anthropic": Provider(
+        id="anthropic",
         name="Anthropic Claude API",
         icon="⚡",
         engine="anthropic",
@@ -129,20 +129,39 @@ BUILTIN_PROVIDERS: dict[str, Provider] = {
         default_model="claude-3-7-sonnet-20250219",
         is_builtin=True,
     ),
-    "llamacpp_local": Provider(
-        id="llamacpp_local",
-        name="Llama.cpp Server (:8081)",
+    "gemini": Provider(
+        id="gemini",
+        name="Google Gemini API",
+        icon="✨",
+        engine="gemini",
+        host="generativelanguage.googleapis.com",
+        scheme="https",
+        api_key="",
+        default_model="gemini-2.5-flash",
+        is_builtin=True,
+    ),
+    "llamacpp": Provider(
+        id="llamacpp",
+        name="Llama.cpp (Local :8081)",
         icon="🧠",
-        engine="llamacpp",
+        engine="openai",
         host="localhost:8081",
         scheme="http",
         api_key="none",
-        default_model="embeddinggemma-2",
+        default_model=None,
         is_builtin=True,
     ),
 }
 
-DEFAULT_CHAT_PROVIDER_ID = "omniroute_local"
+LEGACY_PROVIDER_ALIASES: dict[str, str] = {
+    "omniroute_local": "omniroute",
+    "lms_local": "openai",
+    "ollama_local": "llamacpp",
+    "anthropic_cloud": "anthropic",
+    "llamacpp_local": "llamacpp",
+}
+
+DEFAULT_CHAT_PROVIDER_ID = "omniroute"
 
 
 # ── Registry Operations ───────────────────────────────────────────────────────
@@ -160,9 +179,11 @@ def list_providers() -> list[Provider]:
 
 
 def get_provider(provider_id: str) -> Optional[Provider]:
-    """Retrieve a provider by ID (built-in or custom)."""
+    """Retrieve a provider by ID (built-in, alias, or custom)."""
     if provider_id in BUILTIN_PROVIDERS:
         return BUILTIN_PROVIDERS[provider_id]
+    if provider_id in LEGACY_PROVIDER_ALIASES:
+        return BUILTIN_PROVIDERS[LEGACY_PROVIDER_ALIASES[provider_id]]
     custom = load_dict(_CUSTOM_PROVIDERS_KEY)
     p_data = custom.get(provider_id)
     if isinstance(p_data, dict):
@@ -186,7 +207,7 @@ def save_custom_provider(
     clean_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", id.lower().strip()).strip("_-")
     if not clean_id:
         raise ValueError("Provider ID cannot be empty.")
-    if clean_id in BUILTIN_PROVIDERS:
+    if clean_id in BUILTIN_PROVIDERS or clean_id in LEGACY_PROVIDER_ALIASES:
         raise ValueError(f"'{clean_id}' is a reserved built-in provider ID.")
 
     clean_scheme, clean_host = _split_scheme(host.strip(), scheme)
@@ -212,7 +233,7 @@ def save_custom_provider(
 
 def delete_custom_provider(provider_id: str) -> None:
     """Delete a custom provider and clear any active references."""
-    if provider_id in BUILTIN_PROVIDERS:
+    if provider_id in BUILTIN_PROVIDERS or provider_id in LEGACY_PROVIDER_ALIASES:
         raise ValueError(f"Cannot delete built-in provider '{provider_id}'.")
 
     custom = load_dict(_CUSTOM_PROVIDERS_KEY)

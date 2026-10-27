@@ -15,6 +15,7 @@ Ephemeral and admin-gated: interaction_check refuses anyone but the admin who op
 """
 from __future__ import annotations
 
+import inspect
 import re
 import shlex
 import time
@@ -35,7 +36,6 @@ from bananabot.persona_manager import (
 from bananabot.provider_manager import (
     Provider,
     get_active_provider_for_target,
-    get_provider,
     list_providers,
 )
 
@@ -43,6 +43,17 @@ log = get_logger(__name__)
 
 PANEL_TIMEOUT = 600.0  # 10 idle minutes — long enough for one admin session
 ACCENT_COLOUR = discord.Colour(BOT_IDENTITY_COLOR)
+
+
+async def _defer_interaction(interaction: discord.Interaction, ephemeral: bool = False) -> None:
+    try:
+        resp = getattr(interaction, "response", None)
+        if resp and hasattr(resp, "defer"):
+            res = resp.defer(ephemeral=ephemeral)
+            if inspect.isawaitable(res):
+                await res
+    except Exception:
+        pass
 
 
 # ── Navigation Components ───────────────────────────────────────────────────────
@@ -143,36 +154,16 @@ def _build_container(
             )
         )
 
-        # Provider details preview & CRUD row
-        current_prov: Provider | None = None
-        if resolved_prov_id != "inherit":
-            current_prov = get_provider(resolved_prov_id) or active_prov
-
-        is_current_active = (
-            info["is_inherited"]
-            if resolved_prov_id == "inherit"
-            else (not info["is_inherited"] and active_prov.id == resolved_prov_id)
-        )
-
-        if not is_current_active and current_prov:
-            prov_badge = "🔒 Built-in" if current_prov.is_builtin else "✏️ Custom"
-            container.add_item(
-                discord.ui.TextDisplay(
-                    f"ℹ️ *Selected preview:* **{current_prov.icon} {current_prov.name}** (`{current_prov.id}`) — *{prov_badge}* · `{current_prov.engine.upper()}` @ `{current_prov.scheme}://{current_prov.host}`"
-                )
-            )
-
+        current_prov: Provider | None = active_prov if not info["is_inherited"] else None
         prov_disabled = (current_prov is None or current_prov.is_builtin)
-        prov_buttons: list[discord.ui.Button] = []
-        if not is_current_active and resolved_prov_id != "inherit":
-            prov_buttons.append(_ProviderActivateButton(selected_target, resolved_prov_id, is_active=False))
-        prov_buttons.extend([
-            _ProviderAddButton(),
-            _ProviderEditButton(current_prov.id if current_prov else "", disabled=prov_disabled),
-            _ProviderDeleteButton(current_prov.id if current_prov else "", disabled=prov_disabled),
-            _TargetTestButton(selected_target),
-        ])
-        container.add_item(discord.ui.ActionRow(*prov_buttons))
+        container.add_item(
+            discord.ui.ActionRow(
+                _ProviderAddButton(),
+                _ProviderEditButton(current_prov.id if current_prov else "", disabled=prov_disabled),
+                _ProviderDeleteButton(current_prov.id if current_prov else "", disabled=prov_disabled),
+                _TargetTestButton(selected_target),
+            )
+        )
 
         container.add_item(discord.ui.Separator())
 
@@ -318,38 +309,18 @@ def _build_container(
 
         container.add_item(
             discord.ui.TextDisplay(
-                f"### 🎭 Persona Manager\n"
-                f"• **Global Default:** {global_default.display_label} (`{global_default.id}`)\n"
-                f"Choose a persona below to preview, set as global default, or edit."
+                f"### 🎭 Persona Manager · ⭐ Default: {global_default.display_label}"
             )
         )
 
         container.add_item(discord.ui.ActionRow(_PersonaSelect(all_personas, current.id)))
 
-        badge = "🔒 Built-in" if current.is_builtin else "✏️ Custom"
-        is_global = "⭐ Global Default" if current.id == global_default_id else ""
-        status_tags = " · ".join(filter(None, [badge, is_global]))
-
-        prompt_snippet = current.system_prompt.strip()
-        if len(prompt_snippet) > 600:
-            prompt_snippet = prompt_snippet[:597] + "..."
-
-        container.add_item(
-            discord.ui.TextDisplay(
-                f"**{current.icon} {current.name}** (`{current.id}`) — *{status_tags}*\n"
-                f"{current.description}\n\n"
-                f"```yaml\n# System Prompt\n{prompt_snippet}\n```"
-            )
-        )
+        if current.description:
+            container.add_item(discord.ui.TextDisplay(f"> *{current.description}*"))
 
         container.add_item(
             discord.ui.ActionRow(
-                _PersonaSetGlobalButton(current.id, is_active=(current.id == global_default_id))
-            )
-        )
-
-        container.add_item(
-            discord.ui.ActionRow(
+                _PersonaSetGlobalButton(current.id, is_active=(current.id == global_default_id)),
                 _PersonaCreateButton(),
                 _PersonaEditButton(current.id, disabled=current.is_builtin),
                 _PersonaDeleteButton(current.id, disabled=current.is_builtin),
@@ -952,13 +923,28 @@ class _ProviderSelect(discord.ui.Select):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: AdminPanelView = self.view  # type: ignore[assignment]
+        await _defer_interaction(interaction)
         selected = self.values[0]
         view.selected_provider_id = selected
         if selected == "inherit":
             from bananabot.router_state import switch_provider
 
-            await interaction.response.defer()
             await switch_provider(interaction.client, target=self.target, inherit=True)
+        else:
+            from bananabot.provider_manager import get_provider, set_active_provider_for_target
+            from bananabot.router_state import switch_provider
+
+            provider = get_provider(selected)
+            if provider:
+                set_active_provider_for_target(self.target, provider.id)
+                await switch_provider(
+                    interaction.client,
+                    target=self.target,
+                    engine_name=provider.engine,
+                    host=f"{provider.scheme}://{provider.host}",
+                    api_key=provider.api_key,
+                    model=provider.default_model,
+                )
         await view.refresh(interaction)
 
 
@@ -976,10 +962,10 @@ class _ProviderActivateButton(discord.ui.Button):
         from bananabot.provider_manager import get_provider, set_active_provider_for_target
         from bananabot.router_state import switch_provider
 
-        await interaction.response.defer()
+        await _defer_interaction(interaction)
         provider = get_provider(self.provider_id)
         if provider:
-            set_active_provider_for_target(self.target, provider.id)
+            set_active_provider_for_target(self.target, self.provider_id)
             await switch_provider(
                 interaction.client,
                 target=self.target,
@@ -1034,12 +1020,13 @@ class _ProviderDeleteButton(discord.ui.Button):
         from bananabot.provider_manager import delete_custom_provider
 
         view: AdminPanelView = self.view  # type: ignore[assignment]
+        await _defer_interaction(interaction)
         try:
             delete_custom_provider(self.provider_id)
             view.selected_provider_id = None
             await view.refresh(interaction)
         except Exception as exc:
-            await interaction.response.send_message(f"⚠️ Error deleting provider: {exc}", ephemeral=True)
+            await interaction.followup.send(f"⚠️ Error deleting provider: {exc}", ephemeral=True)
 
 
 class _ProviderModal(discord.ui.Modal):
@@ -1098,20 +1085,25 @@ class _ProviderModal(discord.ui.Modal):
     async def on_submit(self, interaction: discord.Interaction) -> None:
         from bananabot.provider_manager import (
             BUILTIN_PROVIDERS,
+            LEGACY_PROVIDER_ALIASES,
             delete_custom_provider,
             save_custom_provider,
+            set_active_provider_for_target,
         )
+        from bananabot.router_state import switch_provider
 
-        clean_slug = re.sub(r"[^a-zA-Z0-9_\-]", "_", self.slug_input.value.lower().strip()).strip("_")
+        clean_slug = re.sub(r"[^a-zA-Z0-9_\-]", "_", self.slug_input.value.lower().strip()).strip("_-")
         if not clean_slug:
             await interaction.response.send_message("⚠️ Provider ID cannot be empty.", ephemeral=True)
             return
 
-        if clean_slug in BUILTIN_PROVIDERS:
+        if clean_slug in BUILTIN_PROVIDERS or clean_slug in LEGACY_PROVIDER_ALIASES:
             await interaction.response.send_message(
                 f"⚠️ '{clean_slug}' is a reserved built-in provider ID.", ephemeral=True
             )
             return
+
+        await _defer_interaction(interaction)
 
         raw_name = self.name_input.value.strip()
         icon = "🔌"
@@ -1142,10 +1134,20 @@ class _ProviderModal(discord.ui.Modal):
                 icon=icon,
             )
         except Exception as exc:
-            await interaction.response.send_message(f"⚠️ Error saving provider: {exc}", ephemeral=True)
+            await interaction.followup.send(f"⚠️ Error saving provider: {exc}", ephemeral=True)
             return
 
         self.panel_view.selected_provider_id = saved.id
+        target = self.panel_view.selected_target
+        set_active_provider_for_target(target, saved.id)
+        await switch_provider(
+            interaction.client,
+            target=target,
+            engine_name=saved.engine,
+            host=f"{saved.scheme}://{saved.host}",
+            api_key=saved.api_key,
+            model=saved.default_model,
+        )
         await self.panel_view.refresh(interaction)
 
 
@@ -1536,6 +1538,7 @@ class _PersonaSelect(discord.ui.Select):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: AdminPanelView = self.view  # type: ignore[assignment]
+        await _defer_interaction(interaction)
         view.selected_persona = self.values[0]
         await view.refresh(interaction)
 
@@ -1551,6 +1554,7 @@ class _PersonaSetGlobalButton(discord.ui.Button):
         from bananabot.persona_manager import set_global_default_persona
 
         view: AdminPanelView = self.view  # type: ignore[assignment]
+        await _defer_interaction(interaction)
         set_global_default_persona(self.persona_id)
         await view.refresh(interaction)
 
@@ -1597,12 +1601,13 @@ class _PersonaDeleteButton(discord.ui.Button):
         from bananabot.persona_manager import delete_custom_persona
 
         view: AdminPanelView = self.view  # type: ignore[assignment]
+        await _defer_interaction(interaction)
         try:
             delete_custom_persona(self.persona_id)
             view.selected_persona = None
             await view.refresh(interaction)
         except Exception as exc:
-            await interaction.response.send_message(f"⚠️ Error deleting persona: {exc}", ephemeral=True)
+            await interaction.followup.send(f"⚠️ Error deleting persona: {exc}", ephemeral=True)
 
 
 class _PersonaModal(discord.ui.Modal):
@@ -1668,7 +1673,7 @@ class _PersonaModal(discord.ui.Modal):
             set_global_default_persona,
         )
 
-        clean_slug = re.sub(r"[^a-zA-Z0-9_\-]", "_", self.slug_input.value.lower().strip()).strip("_")
+        clean_slug = re.sub(r"[^a-zA-Z0-9_\-]", "_", self.slug_input.value.lower().strip()).strip("_-")
         if not clean_slug:
             await interaction.response.send_message("⚠️ Persona ID cannot be empty.", ephemeral=True)
             return
@@ -1678,6 +1683,8 @@ class _PersonaModal(discord.ui.Modal):
                 f"⚠️ '{clean_slug}' is a reserved built-in persona ID.", ephemeral=True
             )
             return
+
+        await _defer_interaction(interaction)
 
         was_global = False
         if self.original_id and self.original_id != clean_slug:
@@ -1696,7 +1703,7 @@ class _PersonaModal(discord.ui.Modal):
                 icon=self.icon_input.value.strip() or "🎭",
             )
         except Exception as exc:
-            await interaction.response.send_message(f"⚠️ Error saving persona: {exc}", ephemeral=True)
+            await interaction.followup.send(f"⚠️ Error saving persona: {exc}", ephemeral=True)
             return
 
         if was_global:
