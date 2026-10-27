@@ -73,7 +73,7 @@ You can plug your local models into 9Router so BananaBot can use them alongside 
 3. Set the endpoint address:
    * If running BananaBot & 9Router in Docker: `http://host.docker.internal:11434`
    * If running directly on the host: `http://localhost:11434`
-4. Test connection and save. All your installed Ollama models will now appear in BananaBot's `/models` command.
+4. Test connection and save. All your installed Ollama models will now appear in BananaBot's `/admin load` and `/admin panel`.
 
 ### 2. Connecting LM Studio or vLLM
 1. In 9Router Dashboard, go to **Providers** → **Add Custom Provider**.
@@ -105,12 +105,8 @@ BananaBot will now send all requests to `hybrid-coder`, and 9Router handles the 
 
 ## 🍌 Discord Bot Commands with 9Router
 
-* **`/status`**:
-  Displays model availability, active gateway route, and an instant clickable link to the **9Router Dashboard**.
-* **`/models`**:
-  Lists all models exposed by 9Router across all connected providers (local + cloud), complete with vision badges (`👁️`).
 * **`/admin panel`**:
-  Open the interactive admin panel to **change the router on the fly** without modifying `.env` or restarting BananaBot. Switch between 9Router Gateway and other backends, edit endpoint host and API keys, run connection tests, or revert to `.env` defaults directly.
+  Open the interactive admin panel to view provider status, model routes, and **change the router on the fly** without modifying `.env` or restarting BananaBot. Switch between 9Router Gateway and other backends, edit endpoint host and API keys, run connection tests, or revert to `.env` defaults directly. Also provides direct clickable links to the **9Router Dashboard**.
 * **`/admin load model:<model_id>`**:
   Sets the active route in BananaBot. Unlike local engines that reload heavy weights into VRAM, on 9Router this switches the upstream routing target instantly without wasting dummy completion tokens.
 * **`/admin unload`**:

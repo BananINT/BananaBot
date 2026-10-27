@@ -20,14 +20,13 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot.engines import ModelSlot, engine
+from bananabot.model_cache import model_cache
 from bananabot.permissions import is_admin
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
 DEFAULT_SLOT = "chat"
-_AUTOCOMPLETE_CACHE: dict[str, tuple[float, list[str]]] = {}
-_AUTOCOMPLETE_TTL = 30.0
 
 
 async def _slot_choices(interaction: discord.Interaction, current: str):
@@ -85,6 +84,7 @@ class AdminCog(commands.Cog):
             target.set_active(model)
             from bananabot.router_state import set_persisted_model
             set_persisted_model(target.kind, model)
+            model_cache.invalidate(target.kind)
 
             log.info(f"🤖 Admin {interaction.user} loaded {target.kind} model: {model}")
             await interaction.followup.send(
@@ -130,6 +130,7 @@ class AdminCog(commands.Cog):
             warning = await target.unload(self.bot.client)
             from bananabot.router_state import set_persisted_model
             set_persisted_model(target.kind, None)
+            model_cache.invalidate(target.kind)
 
             if warning:
                 log.info(f"🤖 Admin {interaction.user} cleared {target.kind}: {active}")
@@ -190,11 +191,10 @@ class AdminCog(commands.Cog):
     async def model_autocomplete(
         self, interaction: discord.Interaction, current: str
     ) -> list[app_commands.Choice[str]]:
-        """Candidates for whichever slot the command is being filled in for.
+        """Instant keyword search over models for the specified slot.
 
-        Suggestions only: a slot's catalog can be incomplete (an image
-        checkpoint under an unrecognisable name, say), and typing an id that
-        isn't offered still works.
+        Backed by in-memory stale-while-revalidate caching to guarantee < 5ms
+        response times during active typing.
         """
         if not is_admin(interaction.user.id):
             return []
@@ -202,22 +202,15 @@ class AdminCog(commands.Cog):
         if target is None:
             return []
 
-        now = time.monotonic()
-        cached = _AUTOCOMPLETE_CACHE.get(target.kind)
-        if cached and (now - cached[0] < _AUTOCOMPLETE_TTL):
-            candidates = cached[1]
-        else:
-            try:
-                candidates = await asyncio.wait_for(target.list_available(None), timeout=2.0)
-                _AUTOCOMPLETE_CACHE[target.kind] = (now, candidates)
-            except Exception as exc:
-                log.debug(f"Could not list {target.kind} models: {exc}")
-                candidates = cached[1] if cached else []
-
-        return [
-            app_commands.Choice(name=m, value=m)
-            for m in candidates if current.lower() in m.lower()
-        ][:25]
+        client = getattr(self.bot, "client", None)
+        results = await model_cache.search_models(
+            slot_kind=target.kind,
+            query=current,
+            active_model=target.active,
+            client=client,
+            limit=25,
+        )
+        return [app_commands.Choice(name=label, value=val) for label, val in results]
 
 
 async def setup(bot: commands.Bot) -> None:

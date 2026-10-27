@@ -121,7 +121,9 @@ def _build_surface_config(
     colorscale = "Viridis"
 
     parsed_json: Any = None
-    if datasets_json and datasets_json.strip():
+    if isinstance(datasets_json, (dict, list)):
+        parsed_json = datasets_json
+    elif isinstance(datasets_json, str) and datasets_json.strip():
         raw = datasets_json.strip()
         try:
             parsed_json = json.loads(raw)
@@ -205,9 +207,15 @@ def _build_chart_config(
     is_circular = chart_type in ("pie", "doughnut", "radar")
 
     datasets: list[dict[str, Any]] = []
-    if datasets_json and datasets_json.strip():
+    if datasets_json:
         try:
-            parsed = json.loads(datasets_json)
+            if isinstance(datasets_json, list):
+                parsed = datasets_json
+            elif isinstance(datasets_json, str) and datasets_json.strip():
+                parsed = json.loads(datasets_json.strip())
+            else:
+                parsed = None
+
             if isinstance(parsed, list):
                 for idx, ds in enumerate(parsed):
                     if isinstance(ds, dict):

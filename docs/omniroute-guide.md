@@ -77,7 +77,7 @@ You can plug your local models into OmniRoute so BananaBot can use them alongsid
      * If running locally: `http://localhost:1234`
 3. In the OmniRoute Dashboard, go to **Providers** → **Add Provider** (or Custom Provider).
 4. Select OpenAI-compatible / Ollama, enter the base URL, and save.
-5. All local models will automatically appear in BananaBot's `/models` list!
+5. All local models will automatically appear in BananaBot's `/admin load` and `/admin panel`!
 
 ---
 
@@ -101,12 +101,8 @@ BananaBot will now send requests to `smart-coder`, and OmniRoute handles automat
 
 ## 🍌 Discord Bot Commands with OmniRoute
 
-* **/status**:
-  Displays model availability, active gateway route, and an instant clickable link to the **OmniRoute Dashboard**.
-* **/models**:
-  Lists all models exposed by OmniRoute across all connected providers (local + cloud), complete with vision badges (`👁️`).
 * **/admin panel**:
-  Open the interactive admin panel to **change the router on the fly** without modifying `.env` or restarting BananaBot. Switch between OmniRoute Gateway, 9Router, and other backends, edit endpoint host and API keys, run connection tests, or revert to `.env` defaults directly.
+  Open the interactive admin panel to view provider status, model routes, and **change the router on the fly** without modifying `.env` or restarting BananaBot. Switch between OmniRoute Gateway, 9Router, and other backends, edit endpoint host and API keys, run connection tests, or revert to `.env` defaults directly. Also provides direct clickable links to the **OmniRoute Dashboard**.
 * **/admin load `model:<name>`**:
   Sets the active route in BananaBot. OmniRoute switches the upstream routing target instantly without wasting dummy completion tokens.
 * **/admin unload `slot:chat`**:

@@ -195,3 +195,18 @@ def test_filename_survives_a_hostile_prompt() -> None:
     assert image_tools._filename("🍌🍌🍌") == "image.png"
     assert image_tools._filename("a" * 200).endswith(".png")
     assert len(image_tools._filename("a" * 200)) <= 44
+
+
+async def test_generate_image_size_aliases(engine) -> None:
+    # Test landscape preset resolves to 1280x768
+    await image_tools.generate_image("a banana", size="landscape")
+    assert engine.prompts[-1] == ("a banana", "1280x768")
+
+    # Test square preset resolves to 1024x1024
+    await image_tools.generate_image("a banana", size="square")
+    assert engine.prompts[-1] == ("a banana", "1024x1024")
+
+    # Test portrait preset resolves to 768x1280
+    await image_tools.generate_image("a banana", size="portrait")
+    assert engine.prompts[-1] == ("a banana", "768x1280")
+

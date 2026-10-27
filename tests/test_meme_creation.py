@@ -122,6 +122,27 @@ def test_resolve_meme_slots():
     slots3 = _resolve_meme_slots("panik_kalm_panik", top_text="P1", middle_text="K2", bottom_text="P3")
     assert slots3 == ["P1", "K2", "P3"]
 
+    # 5. Smart fallbacks
+    # Distracted boyfriend with 2 items defaults boyfriend (slot 2) to ME
+    db_slots = _resolve_meme_slots("distracted_boyfriend", texts=["New Framework", "Current Project"])
+    assert db_slots == ["New Framework", "ME", "Current Project"]
+
+    db_slots_legacy = _resolve_meme_slots("distracted_boyfriend", top_text="Shiny Thing", bottom_text="Old Code")
+    assert db_slots_legacy == ["Shiny Thing", "ME", "Old Code"]
+
+    # Always has been with 1 item defaults second astronaut to ALWAYS HAS BEEN.
+    ahb_slots = _resolve_meme_slots("always_has_been", texts=["Wait, it's all Python?"])
+    assert ahb_slots == ["Wait, it's all Python?", "ALWAYS HAS BEEN."]
+
+    # This is fine with 1 item defaults to THIS IS FINE
+    tif_slots = _resolve_meme_slots("this_is_fine", texts=["Production on fire"])
+    assert tif_slots == ["Production on fire", "THIS IS FINE"]
+
+    # Panik-kalm-panik with 2 items defaults middle to KALM
+    pkp_slots = _resolve_meme_slots("panik_kalm_panik", texts=["Bug reported", "It's on prod"])
+    assert pkp_slots == ["Bug reported", "KALM", "It's on prod"]
+
+
 
 @pytest.mark.asyncio
 async def test_create_meme_with_texts_list():

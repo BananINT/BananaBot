@@ -213,3 +213,74 @@ def test_real_tools_have_enum_schemas():
     style_prop = ts_schema.parameters["properties"]["style"]
     assert style_prop["type"] == "string"
     assert style_prop["enum"] == ["t", "T", "d", "D", "f", "F", "R"]
+
+
+def test_var_args_and_kwargs_are_excluded_from_schema():
+    def func_with_varargs(normal_arg: str, *args: str, default_arg: int = 1, **kwargs: str) -> str:
+        """Function with varargs.
+
+        Args:
+            normal_arg: Normal string.
+            default_arg: Default int.
+        """
+        return ""
+
+    schema = describe_tool(func_with_varargs)
+    props = schema.parameters["properties"]
+    assert "normal_arg" in props
+    assert "default_arg" in props
+    assert "args" not in props
+    assert "kwargs" not in props
+    assert schema.parameters["required"] == ["normal_arg"]
+
+
+def test_create_meme_schema():
+    from bananabot.tools.meme_tools import create_meme
+
+    schema = describe_tool(create_meme)
+    props = schema.parameters["properties"]
+
+    assert "template" in props
+    assert props["template"]["type"] == "string"
+    assert "enum" in props["template"]
+    assert "distracted_boyfriend" in props["template"]["enum"]
+    assert "two_buttons" in props["template"]["enum"]
+    assert "drake" in props["template"]["enum"]
+
+    assert "texts" in props
+    assert props["texts"]["type"] == "array"
+    assert props["texts"]["items"]["type"] == "string"
+
+    assert "kwargs" not in props
+    assert schema.parameters["required"] == ["template"]
+
+
+def test_hardened_tool_schemas():
+    from bananabot.tools.math_tools import calculate
+    from bananabot.tools.search_tools import search_discord
+    from bananabot.tools.poll_tools import create_poll
+    from bananabot.tools.image_tools import generate_image
+
+    calc_schema = describe_tool(calculate)
+    assert "expression" in calc_schema.parameters["properties"]
+    assert calc_schema.parameters["properties"]["expression"].get("description")
+
+    search_schema = describe_tool(search_discord)
+    has_prop = search_schema.parameters["properties"]["has"]
+    assert has_prop["type"] == "string"
+    assert has_prop["enum"] == ["", "image", "file", "link"]
+
+    poll_schema = describe_tool(create_poll)
+    duration_prop = poll_schema.parameters["properties"]["duration_hours"]
+    assert duration_prop["type"] == "integer"
+    assert duration_prop["enum"] == [1, 4, 8, 24, 72, 168]
+
+    img_schema = describe_tool(generate_image)
+    size_prop = img_schema.parameters["properties"]["size"]
+    assert size_prop["type"] == "string"
+    assert "1024x1024" in size_prop["enum"]
+    assert "landscape" in size_prop["enum"]
+    assert "square" in size_prop["enum"]
+
+
+

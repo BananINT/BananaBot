@@ -27,7 +27,6 @@ COGS = [
     "bananabot.cogs.tldr",
     "bananabot.cogs.translate",
     "bananabot.cogs.reactions",
-    "bananabot.cogs.status",
     "bananabot.cogs.knowledge",
     "bananabot.cogs.reminders",
     "bananabot.cogs.banter",
@@ -82,6 +81,8 @@ class BananaBot(commands.Bot):
 
         # Start capabilities refresh loop in background
         self.loop.create_task(engine.refresh_model_capabilities(self.client))
+        from bananabot.model_cache import model_cache
+        self.loop.create_task(model_cache.prewarm(self.client))
 
         if not self._synced:
             # Clear stale guild-level commands

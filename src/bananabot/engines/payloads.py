@@ -225,6 +225,11 @@ def _derive_tool_schema(func: Callable) -> ToolSchema:
         for param_name, param in sig.parameters.items():
             if param_name in ("self", "cls"):
                 continue
+            if param.kind in (
+                inspect.Parameter.VAR_POSITIONAL,
+                inspect.Parameter.VAR_KEYWORD,
+            ):
+                continue
 
             annotation = type_hints.get(param_name, param.annotation)
             annotated_desc = None

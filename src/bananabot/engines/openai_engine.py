@@ -255,7 +255,7 @@ def _looks_like_vision(model_id: str) -> bool:
 async def list_openai_models(client: Optional[AsyncOpenAI] = None) -> list[str]:
     """Fetch the list of models the endpoint is serving.
 
-    `client` is optional because /status and /admin's autocomplete ask
+    `client` is optional because /admin panel and autocomplete ask
     without one; a short-lived client is opened and closed for those.
     """
     own_client = client is None
@@ -484,7 +484,7 @@ class OpenAIEngine(InferenceEngine):
         if ":20128" in config.chat.host:
             log.info(
                 f"{config.chat.base_url} appears to be an OmniRoute / 9Router gateway (port 20128). Setting "
-                "INFERENCE_ENGINE=omniroute or INFERENCE_ENGINE=9router enables dashboard links in /status and "
+                "INFERENCE_ENGINE=omniroute or INFERENCE_ENGINE=9router enables dashboard links in the admin panel and "
                 "optimized gateway route management."
             )
             return
@@ -502,13 +502,13 @@ class OpenAIEngine(InferenceEngine):
             if "omniroute" in server_header or "omniroute" in text:
                 log.info(
                     f"{config.chat.base_url} looks like OmniRoute. Setting "
-                    "INFERENCE_ENGINE=omniroute enables dashboard links in /status and "
+                    "INFERENCE_ENGINE=omniroute enables dashboard links in the admin panel and "
                     "optimized gateway route management."
                 )
             elif "9router" in server_header or "9router" in text:
                 log.info(
                     f"{config.chat.base_url} looks like 9Router. Setting "
-                    "INFERENCE_ENGINE=9router enables dashboard links in /status and "
+                    "INFERENCE_ENGINE=9router enables dashboard links in the admin panel and "
                     "optimized gateway route management."
                 )
         except Exception:

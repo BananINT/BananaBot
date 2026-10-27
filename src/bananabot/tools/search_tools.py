@@ -24,6 +24,8 @@ search from there.
 """
 from __future__ import annotations
 
+from typing import Literal
+
 import discord
 
 from bananabot.context import tag, truncate
@@ -44,12 +46,14 @@ MAX_RESULTS = 20
 
 MAX_SNIPPET_CHARS = 500
 
+DiscordMediaFilter = Literal["", "image", "file", "link"]
+
 
 async def search_discord(
     query: str = "",
     channel: str = "",
     author: str = "",
-    has: str = "",
+    has: DiscordMediaFilter = "",
     pinned_only: bool = False,
     limit: int = MAX_RESULTS,
 ) -> str:

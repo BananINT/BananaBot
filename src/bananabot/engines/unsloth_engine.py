@@ -149,8 +149,8 @@ class UnslothEngine(OpenAIEngine):
     ) -> Any:
         """One call against Unsloth's REST admin API.
 
-        Opens a throwaway client when the long-lived one isn't up yet — /status
-        and the model listings are reachable from paths (autocomplete, /status)
+        Opens a throwaway client when the long-lived one isn't up yet — the admin panel
+        and model listings are reachable from paths (autocomplete, panel)
         that don't hold the bot's client.
         """
         import httpx

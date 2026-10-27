@@ -1,5 +1,5 @@
 """
-cogs/help.py — /help and /models commands.
+cogs/help.py — /help command.
 """
 from __future__ import annotations
 
@@ -7,9 +7,6 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bananabot.config import config
-from bananabot.engines import engine
-from bananabot.generation import list_available_models, list_loaded_models
 from bananabot.helpers import BOT_IDENTITY_COLOR, bot_identity_footer
 from bananabot.permissions import is_admin
 
@@ -20,8 +17,6 @@ def _build_help_embed(show_admin: bool = False) -> discord.Embed:
         "`/tldr` — Summarize the last N messages. Private by default.",
         "`/translate` — Translate text. Private by default.",
         "`/reminders` — See or cancel the reminders you've asked me for.",
-        "`/status` — Check bot health, model availability, and active tasks.",
-        "`/models` — List all available models on the inference server.",
         "`/ftg` — Forget This Garbage. Cancel the ongoing operation.",
         "`/help` — This message.",
     ]
@@ -69,51 +64,6 @@ class HelpCog(commands.Cog):
     async def help_cmd(self, interaction: discord.Interaction) -> None:
         embed = _build_help_embed(show_admin=is_admin(interaction.user.id))
         await interaction.response.send_message(embeds=[embed], ephemeral=True)
-
-    @app_commands.command(name="models", description="List all available models on the inference server")
-    @app_commands.allowed_installs(guilds=True, users=True)
-    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
-    async def models_cmd(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(ephemeral=True)
-
-        available = await list_available_models()
-        loaded = await list_loaded_models()
-
-        if not available:
-            await interaction.followup.send(
-                f"⚠️ No models are available at `{config.chat.host}`.\n"
-                "An admin needs to make sure the inference server has a model downloaded.",
-                ephemeral=True,
-            )
-            return
-
-        from bananabot.model_state import get_vision_capable_models
-        vision_capable_models = get_vision_capable_models()
-
-        lines = []
-        for m in available:
-            tags = []
-            is_loaded = m in loaded or any(m == loaded_id for loaded_id in loaded)
-            
-            if is_loaded:
-                tags.append("✅ loaded")
-            if m == engine.slots["chat"].active:
-                tags.append("🤖 active")
-            if m in vision_capable_models:
-                tags.append("👁️ vision")
-            
-            suffix = f"  *({', '.join(tags)})*" if tags else ""
-            lines.append(f"• `{m}`{suffix}")
-
-        embed = (
-            discord.Embed(
-                color=BOT_IDENTITY_COLOR,
-                title="🤖 Available Models",
-                description="\n".join(lines),
-            )
-            .set_footer(text=f"{config.chat.engine} • {config.chat.host}")
-        )
-        await interaction.followup.send(embed=embed, ephemeral=True)
 
 
 async def setup(bot: commands.Bot) -> None:

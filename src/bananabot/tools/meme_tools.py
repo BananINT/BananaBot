@@ -10,7 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 import httpx
 
@@ -221,6 +221,23 @@ get_meme = fetch_meme
 
 MEME_TEMPLATES_DIR = Path(__file__).parent.parent / "vendor" / "meme_templates"
 
+MemeTemplate = Literal[
+    "distracted_boyfriend",
+    "two_buttons",
+    "buff_doge",
+    "woman_yelling_at_cat",
+    "change_my_mind",
+    "panik_kalm_panik",
+    "always_has_been",
+    "spiderman_pointing",
+    "this_is_fine",
+    "disaster_girl",
+    "tuxedo_pooh",
+    "drake",
+    "expanding_brain",
+    "clown_makeup",
+]
+
 SUPPORTED_TEMPLATES: dict[str, dict[str, Any]] = {
     "drake": {"file": "drake.jpg", "w": 1200, "h": 1200, "mime": "image/jpeg"},
     "distracted_boyfriend": {"file": "distracted_boyfriend.jpg", "w": 1200, "h": 800, "mime": "image/jpeg"},
@@ -267,69 +284,84 @@ def _resolve_meme_slots(
     **kwargs: Any,
 ) -> list[str]:
     """Resolve indefinite text lists, keyword slots, or positional arguments into template slots."""
-    # 1. Indefinite list of texts provided directly
+    raw_texts: list[str] = []
+
+    # 1. texts list provided directly
     if texts and isinstance(texts, list):
-        filtered = [str(t).strip() for t in texts if str(t).strip()]
-        if filtered:
-            return filtered
+        raw_texts = [str(t).strip() for t in texts]
 
     # 2. Named slot parameters in kwargs (e.g. initial_panik="...", kalm_relief="...")
-    expected_slots = TEMPLATE_SLOTS.get(template, [])
-    if any(k in kwargs for k in expected_slots):
-        slot_res = [str(kwargs.get(k, "")).strip() for k in expected_slots]
-        if any(slot_res):
-            return slot_res
+    elif any(k in kwargs for k in TEMPLATE_SLOTS.get(template, [])):
+        expected_slots = TEMPLATE_SLOTS.get(template, [])
+        raw_texts = [str(kwargs.get(k, "")).strip() for k in expected_slots]
 
-    # 3. Handle panik_kalm_panik with calm/panic protection
-    if template == "panik_kalm_panik":
+    # 3. Positional / keyword fallback
+    else:
+        pos_parts = []
+        if top_text:
+            pos_parts.append(top_text.strip())
         if middle_text:
-            return [top_text, middle_text, bottom_text or extra_text]
-        if top_text and bottom_text and extra_text:
+            pos_parts.append(middle_text.strip())
+        if bottom_text:
+            pos_parts.append(bottom_text.strip())
+        if extra_text:
+            pos_parts.append(extra_text.strip())
+        if fourth_text:
+            pos_parts.append(fourth_text.strip())
+        for k, v in kwargs.items():
+            if isinstance(v, str) and v.strip() and v not in pos_parts:
+                pos_parts.append(v.strip())
+        raw_texts = pos_parts
+
+    if not any(raw_texts):
+        return []
+
+    # Trim trailing empty strings while preserving interior ones
+    while raw_texts and not raw_texts[-1]:
+        raw_texts.pop()
+
+    # Template-specific slot mapping and smart fallbacks
+    if template == "distracted_boyfriend":
+        # Slot 1: New distraction (red dress)
+        # Slot 2: Distracted boyfriend (center)
+        # Slot 3: Ignored girlfriend (blue dress)
+        if len(raw_texts) == 1:
+            return [raw_texts[0], "ME", ""]
+        if len(raw_texts) == 2:
+            return [raw_texts[0], "ME", raw_texts[1]]
+        return raw_texts[:3]
+
+    if template == "always_has_been":
+        # Slot 1: Astronaut 1 ("Wait, it's all X?")
+        # Slot 2: Astronaut 2 ("Always has been.")
+        # Slot 3: Optional Earth label
+        if len(raw_texts) == 1:
+            return [raw_texts[0], "ALWAYS HAS BEEN."]
+        return raw_texts
+
+    if template == "this_is_fine":
+        if len(raw_texts) == 1:
+            return [raw_texts[0], "THIS IS FINE"]
+        return raw_texts
+
+    if template == "panik_kalm_panik":
+        if len(raw_texts) == 1:
+            return [raw_texts[0], "KALM", "PANIK"]
+        if len(raw_texts) == 2:
+            return [raw_texts[0], "KALM", raw_texts[1]]
+        if len(raw_texts) >= 3:
             calm_words = ("kalm", "calm", "relief", "safe", "just", "whew", "phew", "ok", "fine", "fixed", "solved")
             panic_words = ("panik", "panic", "prod", "crash", "broke", "worse", "fired", "fail", "alert", "error", "dead")
-            t2_calm = any(w in bottom_text.lower() for w in calm_words)
-            t3_calm = any(w in extra_text.lower() for w in calm_words)
-            t2_panic = any(w in bottom_text.lower() for w in panic_words)
-            t3_panic = any(w in extra_text.lower() for w in panic_words)
+            t2, t3 = raw_texts[1], raw_texts[2]
+            t2_calm = any(w in t2.lower() for w in calm_words)
+            t3_calm = any(w in t3.lower() for w in calm_words)
+            t2_panic = any(w in t2.lower() for w in panic_words)
+            t3_panic = any(w in t3.lower() for w in panic_words)
             if t3_calm or t2_panic:
-                # extra_text is the calm relief, bottom_text is the second panic
-                return [top_text, extra_text, bottom_text]
-            if t2_calm or t3_panic:
-                # bottom_text is the calm relief, extra_text is the second panic
-                return [top_text, bottom_text, extra_text]
-            # Default assumption for panik_kalm_panik: middle panel is extra_text, bottom panel is bottom_text
-            return [top_text, extra_text, bottom_text]
-        if top_text and bottom_text:
-            return [top_text, "KALM", bottom_text]
-        return [top_text or bottom_text, "KALM", "PANIK"]
+                return [raw_texts[0], t3, t2]
+            return [raw_texts[0], t2, t3]
 
-    # 4. Handle distracted_boyfriend
-    if template == "distracted_boyfriend":
-        if middle_text:
-            return [top_text, middle_text, bottom_text]
-        if top_text and bottom_text and extra_text:
-            return [top_text, extra_text, bottom_text]
-        return [top_text, "", bottom_text]
-
-    # 5. Generic positional mapping
-    resolved = []
-    if top_text:
-        resolved.append(top_text)
-    if middle_text:
-        resolved.append(middle_text)
-    if bottom_text:
-        resolved.append(bottom_text)
-    if extra_text:
-        resolved.append(extra_text)
-    if fourth_text:
-        resolved.append(fourth_text)
-
-    # Any remaining non-empty kwargs
-    for k, v in kwargs.items():
-        if isinstance(v, str) and v.strip() and v not in resolved:
-            resolved.append(v.strip())
-
-    return resolved
+    return raw_texts
 
 
 def _build_meme_html(
@@ -358,22 +390,22 @@ def _build_meme_html(
     elif template == "distracted_boyfriend":
         # Slot 1: girl in red (left), Slot 2: boyfriend (center), Slot 3: girlfriend in blue (right)
         content = f"""
-        <div class="box outline" style="left: 4%; top: 58%; width: 34%; font-size: 38px;">{t1}</div>
-        <div class="box outline" style="left: 44%; top: 35%; width: 26%; font-size: 34px;">{t2}</div>
-        <div class="box outline" style="left: 70%; top: 56%; width: 28%; font-size: 38px;">{t3}</div>
+        <div class="box outline" style="left: 4%; top: 56%; width: 34%; max-height: 40%; font-size: 38px;">{t1}</div>
+        <div class="box outline" style="left: 42%; top: 32%; width: 28%; max-height: 35%; font-size: 34px;">{t2}</div>
+        <div class="box outline" style="left: 68%; top: 54%; width: 30%; max-height: 40%; font-size: 38px;">{t3}</div>
         """
     elif template == "two_buttons":
         # Slot 1: left button, Slot 2: right button, Slot 3: sweating guy caption
         content = f"""
         <div class="box button-text" style="left: 60px; top: 110px; width: 180px; height: 110px; transform: rotate(-10deg); font-size: 22px;">{t1}</div>
         <div class="box button-text" style="left: 275px; top: 75px; width: 190px; height: 110px; transform: rotate(-10deg); font-size: 22px;">{t2}</div>
-        <div class="box outline" style="left: 5%; bottom: 25px; width: 90%; font-size: 28px;">{t3}</div>
+        <div class="box outline" style="left: 5%; bottom: 25px; width: 90%; max-height: 100px; font-size: 28px;">{t3}</div>
         """
     elif template == "buff_doge":
         # Slot 1: Buff Doge (left), Slot 2: Cheems (right)
         content = f"""
-        <div class="box outline" style="left: 2%; top: 50px; width: 48%; font-size: 38px; padding: 15px;">{t1}</div>
-        <div class="box outline" style="right: 2%; top: 110px; width: 48%; font-size: 34px; padding: 15px;">{t2}</div>
+        <div class="box outline" style="left: 2%; top: 40px; width: 48%; max-height: 220px; font-size: 38px; padding: 15px;">{t1}</div>
+        <div class="box outline" style="right: 2%; top: 100px; width: 48%; max-height: 220px; font-size: 34px; padding: 15px;">{t2}</div>
         """
     elif template == "expanding_brain":
         # 4 progressive stages on left side
@@ -394,14 +426,14 @@ def _build_meme_html(
     elif template == "woman_yelling_at_cat":
         # Slot 1: yelling woman (left), Slot 2: confused cat (right)
         content = f"""
-        <div class="box outline" style="left: 3%; top: 25px; width: 44%; font-size: 32px; padding: 10px;">{t1}</div>
-        <div class="box outline" style="right: 3%; top: 25px; width: 44%; font-size: 32px; padding: 10px;">{t2}</div>
+        <div class="box outline" style="left: 3%; top: 25px; width: 44%; max-height: 180px; font-size: 32px; padding: 10px;">{t1}</div>
+        <div class="box outline" style="right: 3%; top: 25px; width: 44%; max-height: 180px; font-size: 32px; padding: 10px;">{t2}</div>
         """
     elif template == "change_my_mind":
         # Slot 1 on desk sign; if Slot 2 provided, Slot 1 is header and Slot 2 is sign text
         if t2:
             sign_text = t2
-            header_html = f'<div class="box outline" style="left: 5%; top: 25px; width: 90%; font-size: 32px;">{t1}</div>'
+            header_html = f'<div class="box outline" style="left: 5%; top: 25px; width: 90%; max-height: 120px; font-size: 32px;">{t1}</div>'
         else:
             sign_text = t1
             header_html = ""
@@ -421,32 +453,32 @@ def _build_meme_html(
         """
     elif template == "always_has_been":
         # Slot 1: astronaut 1, Slot 2: astronaut 2 with gun, Slot 3: optional earth label
-        earth_html = f'<div class="box outline" style="left: 2%; top: 38%; width: 26%; font-size: 28px;">{t3}</div>' if t3 else ""
+        earth_html = f'<div class="box outline" style="left: 2%; top: 38%; width: 26%; max-height: 120px; font-size: 28px;">{t3}</div>' if t3 else ""
         content = f"""
         {earth_html}
-        <div class="box outline" style="left: 18%; top: 50px; width: 44%; font-size: 32px; padding: 10px;">{t1}</div>
-        <div class="box outline" style="right: 4%; top: 65px; width: 36%; font-size: 32px; padding: 10px;">{t2}</div>
+        <div class="box outline" style="left: 18%; top: 45px; width: 44%; max-height: 160px; font-size: 32px; padding: 10px;">{t1}</div>
+        <div class="box outline" style="right: 4%; top: 60px; width: 36%; max-height: 160px; font-size: 32px; padding: 10px;">{t2}</div>
         """
     elif template == "spiderman_pointing":
         # Slot 1: left Spiderman, Slot 2: right Spiderman, Slot 3: optional bottom caption
-        caption_html = f'<div class="box outline" style="bottom: 25px; left: 5%; width: 90%; font-size: 28px;">{t3}</div>' if t3 else ""
+        caption_html = f'<div class="box outline" style="bottom: 25px; left: 5%; width: 90%; max-height: 100px; font-size: 28px;">{t3}</div>' if t3 else ""
         content = f"""
-        <div class="box outline" style="left: 4%; top: 20%; width: 38%; font-size: 32px; padding: 10px;">{t1}</div>
-        <div class="box outline" style="right: 4%; top: 15%; width: 38%; font-size: 32px; padding: 10px;">{t2}</div>
+        <div class="box outline" style="left: 4%; top: 18%; width: 38%; max-height: 200px; font-size: 32px; padding: 10px;">{t1}</div>
+        <div class="box outline" style="right: 4%; top: 13%; width: 38%; max-height: 200px; font-size: 32px; padding: 10px;">{t2}</div>
         {caption_html}
         """
     elif template == "this_is_fine":
         # Slot 1: disaster circumstance, Slot 2: reaction
         sub_text = t2 or "THIS IS FINE"
         content = f"""
-        <div class="box outline" style="left: 5%; top: 25px; width: 90%; font-size: 32px; padding: 10px;">{t1}</div>
-        <div class="box outline" style="left: 5%; bottom: 25px; width: 90%; font-size: 34px; padding: 10px;">{sub_text}</div>
+        <div class="box outline" style="left: 5%; top: 25px; width: 90%; max-height: 140px; font-size: 32px; padding: 10px;">{t1}</div>
+        <div class="box outline" style="left: 5%; bottom: 25px; width: 90%; max-height: 140px; font-size: 34px; padding: 10px;">{sub_text}</div>
         """
     elif template == "disaster_girl":
         # Slot 1: fire / situation, Slot 2: girl / smirk
         content = f"""
-        <div class="box outline" style="left: 4%; top: 30px; width: 55%; font-size: 32px; padding: 10px;">{t1}</div>
-        <div class="box outline" style="right: 4%; bottom: 40px; width: 50%; font-size: 32px; padding: 10px;">{t2}</div>
+        <div class="box outline" style="left: 4%; top: 30px; width: 55%; max-height: 180px; font-size: 32px; padding: 10px;">{t1}</div>
+        <div class="box outline" style="right: 4%; bottom: 30px; width: 52%; max-height: 180px; font-size: 32px; padding: 10px;">{t2}</div>
         """
     elif template == "tuxedo_pooh":
         # Slot 1: regular version, Slot 2: fancy version
@@ -496,43 +528,85 @@ def _build_meme_html(
 </head>
 <body>
   {content}
+  <script>
+    document.querySelectorAll('.box').forEach(el => {{
+      let size = parseInt(window.getComputedStyle(el).fontSize, 10);
+      while ((el.scrollHeight > el.clientHeight || el.scrollWidth > el.clientWidth) && size > 14) {{
+        size -= 1;
+        el.style.fontSize = size + 'px';
+      }}
+    }});
+  </script>
 </body>
 </html>"""
 
 
 async def create_meme(
-    template: str,
-    top_text: str = "",
-    bottom_text: str = "",
-    extra_text: str = "",
-    fourth_text: str = "",
-    middle_text: str = "",
-    texts: list[str] | None = None,
+    template: Annotated[
+        MemeTemplate,
+        "The meme template identifier. Choose the template whose comedic tone uniquely matches the situation.",
+    ],
+    texts: Annotated[
+        list[str] | None,
+        "Ordered list of concise caption strings (UPPERCASE recommended) matching the template's visual panels. "
+        "Keep captions punchy (1 to 6 words per slot).",
+    ] = None,
+    top_text: Annotated[str, "Optional legacy fallback: text for top panel or first slot."] = "",
+    bottom_text: Annotated[str, "Optional legacy fallback: text for bottom panel or second slot."] = "",
+    extra_text: Annotated[str, "Optional legacy fallback: extra caption."] = "",
+    fourth_text: Annotated[str, "Optional legacy fallback: fourth caption."] = "",
+    middle_text: Annotated[str, "Optional legacy fallback: middle caption."] = "",
     **kwargs: Any,
 ) -> str:
     """
     Generate an original captioned meme from a classic meme template.
 
-    You can provide captions either as an ordered list of strings via `texts=[...]`
-    (recommended, matching the visual reading order of the template), or via individual parameters.
+    COMEDIC SITUATION & TEMPLATE SELECTION:
+    Select the template that best fits the comedic premise — do NOT default to 'drake':
+    - 'distracted_boyfriend': Tempted by a shiny distraction while neglecting duty.
+      texts=['Shiny new thing (red dress)', 'Person making bad choice (center)', 'Duty/commitment ignored (blue dress)']
+    - 'two_buttons': Sweating in agony over a difficult or contradictory choice.
+      texts=['Option A (left button)', 'Option B (right button)', 'Optional sweating character label']
+    - 'buff_doge': Comparing legendary/competent past vs weak/crying present.
+      texts=['Buff Doge (hardcore past/old tech)', 'Cheems (fragile modern counterpart)']
+    - 'woman_yelling_at_cat': Screaming emotional accusation vs deadpan, unbothered reaction.
+      texts=['Woman (shrieking emotional outrage)', 'Smug Cat (calm literal or sassy fact)']
+    - 'change_my_mind': Unapologetic controversial hot-take on a desk banner.
+      texts=['Hot-take statement', 'Optional top header']
+    - 'panik_kalm_panik': Crisis, followed by false sense of relief, followed by worse reality.
+      texts=['Initial Panik (crisis)', 'Kalm (false workaround)', 'Realization Panik (worse catastrophe)']
+    - 'always_has_been': Shocking conspiracy or hidden truth revealed at gunpoint.
+      texts=['Astronaut 1: "Wait, it\'s all X?"', 'Astronaut 2: "Always has been."', 'Optional Earth label']
+    - 'spiderman_pointing': Two members/things doing the exact same thing or hypocritically accusing each other.
+      texts=['Left Spider-Man', 'Right Spider-Man', 'Optional bottom caption']
+    - 'this_is_fine': Everything on fire and falling apart while pretending everything is completely fine.
+      texts=['Unmitigated disaster circumstance', 'Nonchalant reaction ("THIS IS FINE")']
+    - 'disaster_girl': Chaos or catastrophe unfolding while someone smiles with mischievous satisfaction.
+      texts=['Burning disaster', 'Girl smirk / culprit thought']
+    - 'tuxedo_pooh': Comparing ordinary/crude phrasing with overly fancy/pretentious phrasing.
+      texts=['Casual / Slang version', 'Fancy / Aristocratic version']
+    - 'expanding_brain': Escalating galaxy-brain logic from basic to transcendently absurd.
+      texts=['Small brain (normal)', 'Glowing brain (clever)', 'Cosmic brain (galaxy)', 'Omniverse (chaotic genius)']
+    - 'clown_makeup': Step-by-step descent into self-delusion and clown behavior.
+      texts=['Stage 1 (innocent assumption)', 'Stage 2 (questionable concession)', 'Stage 3 (red flag ignored)', 'Stage 4 (full clown delusion)']
+    - 'drake': Disapproval of one approach vs enthusiastic approval of another.
+      texts=['Disapproved option (top)', 'Approved option (bottom)']
 
-    Template slot mappings for `texts=[...]`:
-    - "drake": [Slot 1: Dislike/Rejection, Slot 2: Like/Approval].
-    - "panik_kalm_panik": [Slot 1: Initial Panik, Slot 2: Kalm Relief, Slot 3: Realization Panik].
-    - "distracted_boyfriend": [Slot 1: New Distraction (red dress), Slot 2: Distracted Guy (center), Slot 3: Ignored Girl (blue dress)].
-    - "two_buttons": [Slot 1: Left Button, Slot 2: Right Button, Slot 3: Sweating Character].
-    - "buff_doge": [Slot 1: Buff Doge (strong/past), Slot 2: Cheems (weak/present)].
-    - "expanding_brain": [Slot 1: Small brain, Slot 2: Glowing brain, Slot 3: Cosmic brain, Slot 4: Omniverse].
-    - "clown_makeup": [Slot 1: Normal thought, Slot 2: Rationalization, Slot 3: Silly step, Slot 4: Full clown].
-    - "woman_yelling_at_cat": [Slot 1: Screaming Woman (left), Slot 2: Confused Cat (right)].
-    - "change_my_mind": [Slot 1: Sign Statement, Slot 2: Optional Header].
-    - "always_has_been": [Slot 1: Astronaut 1 ("Wait it's all X?"), Slot 2: Astronaut 2 ("Always has been"), Slot 3: Optional Earth].
-    - "spiderman_pointing": [Slot 1: Left Spider-Man, Slot 2: Right Spider-Man, Slot 3: Optional Caption].
-    - "this_is_fine": [Slot 1: Fire Disaster Situation, Slot 2: Nonchalant Reaction ("THIS IS FINE")].
-    - "disaster_girl": [Slot 1: Burning Catastrophe, Slot 2: Girl Smirk / Culprit Thought].
-    - "tuxedo_pooh": [Slot 1: Casual Version, Slot 2: Sophisticated Version].
+    MEME HUMOR GUIDELINES:
+    1. Brevity is king: 1 to 6 words per slot. Avoid long paragraphs that ruin comedic timing.
+    2. Respect the trope: Make sure labels correspond to the visual characters (do not invert roles).
+    3. Ground in context: Satirize real chat moments, code ironies, or server quirks rather than generic jokes.
 
     The generated meme attaches directly to your Discord reply as a high-DPI image.
+
+    Args:
+        template: Meme template identifier (e.g. 'distracted_boyfriend', 'two_buttons', 'buff_doge').
+        texts: Ordered list of captions matching template reading order.
+        top_text: Optional legacy fallback for top panel or first slot.
+        bottom_text: Optional legacy fallback for bottom panel or second slot.
+        extra_text: Optional legacy fallback for third slot.
+        fourth_text: Optional legacy fallback for fourth slot.
+        middle_text: Optional legacy fallback for middle slot.
     """
     from pathlib import Path
     from playwright.async_api import async_playwright

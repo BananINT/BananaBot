@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import datetime
 import re
-from typing import Optional
+from typing import Literal, Optional
 
 import discord
 
@@ -46,10 +46,13 @@ def _parse_answer_emoji(answer_text: str) -> tuple[str, Optional[str]]:
     return text, None
 
 
+PollDuration = Literal[1, 4, 8, 24, 72, 168]
+
+
 async def create_poll(
     question: str,
     answers: list[str],
-    duration_hours: int = 24,
+    duration_hours: PollDuration = 24,
     allow_multiselect: bool = False,
 ) -> str:
     """Create a native Discord poll in the current channel.

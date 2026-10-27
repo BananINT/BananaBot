@@ -31,7 +31,7 @@ log = get_logger(__name__)
 PREVIEW_CHARS = 200
 
 # Same title/color/footer shape as every other bot-identity embed (/help,
-# /status, /admin panel — see helpers.py's "Embed conventions" section) —
+# /admin panel — see helpers.py's "Embed conventions" section) —
 # one gold "🍌 BananaBot — X" screen per surface, so a collection listing
 # reads as part of the same bot rather than a one-off text dump.
 KB_TITLE = "🍌 BananaBot — Knowledge Base"

@@ -59,6 +59,7 @@ class _TargetSelectButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         view: AdminPanelView = self.view  # type: ignore[assignment]
         view.selected_target = self.target
+        view.selected_model_group = None
         await view.refresh(interaction)
 
 
@@ -67,6 +68,7 @@ def _build_container(
     selected_target: str = "chat",
     selected_persona: str | None = None,
     channel_id: int | None = None,
+    selected_model_group: str | None = None,
 ) -> discord.ui.Container:
     from bananabot.tools import TOOL_FAMILIES
     from bananabot.mcp_client import list_mcp_servers
@@ -112,13 +114,39 @@ def _build_container(
                 f"**{target_title}** ({mode_badge})\n"
                 f"• **Engine / Provider:** `{info['engine'].upper()}` — {info['describe']}{dashboard_str}\n"
                 f"• **Endpoint URL:** `{info['base_url']}`\n"
-                f"• **Active Model:** `{info['model']}`"
+                f"• **Active Model:** `{info['model'] or '(none set)'}`"
             )
         )
 
         container.add_item(discord.ui.ActionRow(_TargetEngineSelect(selected_target)))
+
+        from bananabot.model_cache import model_cache
+        groups = model_cache.get_model_groups(selected_target)
+        all_models = model_cache.get_cached_available_sync(selected_target)
+
+        if groups:
+            current_grp = selected_model_group
+            if not current_grp or current_grp not in groups:
+                current_grp = "⭐ Active & Loaded" if "⭐ Active & Loaded" in groups else next(iter(groups))
+
+            grp_models = groups.get(current_grp, [])
+
+            # For routers with multiple providers or > 25 models, show provider group filter dropdown
+            if len(groups) > 1 or len(all_models) > 25:
+                container.add_item(
+                    discord.ui.ActionRow(_ModelGroupSelect(selected_target, groups, current_grp))
+                )
+
+            models_to_show = grp_models if grp_models else all_models[:25]
+            if models_to_show:
+                container.add_item(
+                    discord.ui.ActionRow(_ModelSelect(selected_target, models_to_show, info["model"]))
+                )
+
         container.add_item(
             discord.ui.ActionRow(
+                _ModelSearchButton(selected_target),
+                _TargetRefreshButton(selected_target),
                 _TargetEditButton(selected_target),
                 _TargetTestButton(selected_target),
                 _TargetResetButton(selected_target),
@@ -292,6 +320,7 @@ class AdminPanelView(discord.ui.LayoutView):
         self.active_tab = initial_tab
         self.selected_target = "chat"
         self.selected_persona: str | None = None
+        self.selected_model_group: str | None = None
         self.channel_id = channel_id
         self.message: discord.Message | discord.InteractionMessage | None = None
         self.add_item(
@@ -300,6 +329,7 @@ class AdminPanelView(discord.ui.LayoutView):
                 self.selected_target,
                 self.selected_persona,
                 self.channel_id,
+                self.selected_model_group,
             )
         )
 
@@ -327,6 +357,7 @@ class AdminPanelView(discord.ui.LayoutView):
                 self.selected_target,
                 self.selected_persona,
                 self.channel_id,
+                self.selected_model_group,
             )
         )
         if interaction.response.is_done():
@@ -867,6 +898,132 @@ class _TargetResetButton(discord.ui.Button):
 
         await interaction.response.defer()
         success, msg = await reset_provider(interaction.client, target=self.target)
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await view.refresh(interaction)
+
+
+class _ModelGroupSelect(discord.ui.Select):
+    def __init__(self, target: str, groups: dict[str, list[str]], selected_group: str) -> None:
+        self.target = target
+        options = []
+        for grp, m_list in list(groups.items())[:25]:
+            count = len(m_list)
+            label = f"{grp.title()} ({count})" if not grp.startswith("⭐") else f"{grp} ({count})"
+            desc = f"Filter models by {grp}"[:100]
+            options.append(
+                discord.SelectOption(
+                    label=label[:100],
+                    value=grp,
+                    description=desc,
+                    default=(grp == selected_group),
+                )
+            )
+        super().__init__(
+            placeholder="Select provider to filter models...",
+            min_values=1,
+            max_values=1,
+            options=options,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        view.selected_model_group = self.values[0]
+        await view.refresh(interaction)
+
+
+class _ModelSelect(discord.ui.Select):
+    def __init__(self, target: str, models: list[str], current_model: str | None) -> None:
+        self.target = target
+        from bananabot.model_state import get_vision_capable_models, model_supports_vision
+
+        vision_capable = get_vision_capable_models()
+        options = []
+        for m in models[:25]:
+            is_active = (m == current_model)
+            is_vision = m in vision_capable or model_supports_vision(m)
+            desc_parts = []
+            if is_active:
+                desc_parts.append("⭐ Active")
+            if is_vision:
+                desc_parts.append("👁️ Vision")
+            desc = " · ".join(desc_parts) if desc_parts else None
+
+            label = m if len(m) <= 100 else m[:97] + "..."
+            options.append(
+                discord.SelectOption(
+                    label=label,
+                    value=m[:100],
+                    description=desc,
+                    default=is_active,
+                )
+            )
+        super().__init__(
+            placeholder=f"Select active model for {target.title()}...",
+            min_values=1,
+            max_values=1,
+            options=options,
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from bananabot.router_state import switch_provider
+
+        selected_model = self.values[0]
+        await interaction.response.defer()
+        await switch_provider(interaction.client, target=self.target, model=selected_model)
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await view.refresh(interaction)
+
+
+class _ModelSearchButton(discord.ui.Button):
+    def __init__(self, target: str) -> None:
+        self.target = target
+        super().__init__(label="🔍 Custom Model", style=discord.ButtonStyle.secondary)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await interaction.response.send_modal(_ModelSearchModal(view, self.target))
+
+
+class _ModelSearchModal(discord.ui.Modal):
+    def __init__(self, panel_view: AdminPanelView, target: str) -> None:
+        super().__init__(title=f"Set {target.title()} Model")
+        self.panel_view = panel_view
+        self.target = target
+
+        from bananabot.engines import engine
+
+        current_model = engine.slots[target].active if target in engine.slots else ""
+
+        self.model_input = discord.ui.TextInput(
+            label="Model ID or Route Name",
+            default=current_model or "",
+            placeholder="e.g. anthropic/claude-3-7-sonnet or hybrid-coder",
+            required=True,
+            max_length=150,
+        )
+        self.add_item(self.model_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        from bananabot.router_state import switch_provider
+
+        await interaction.response.defer()
+        val = self.model_input.value.strip()
+        await switch_provider(interaction.client, target=self.target, model=val)
+        await self.panel_view.refresh(interaction)
+
+
+class _TargetRefreshButton(discord.ui.Button):
+    def __init__(self, target: str) -> None:
+        self.target = target
+        super().__init__(label="🔄 Refresh", style=discord.ButtonStyle.secondary)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from bananabot.model_cache import model_cache
+
+        await interaction.response.defer()
+        model_cache.invalidate(self.target)
+        client = getattr(interaction.client, "client", None)
+        await model_cache.get_available_models(self.target, client=client, force_refresh=True)
         view: AdminPanelView = self.view  # type: ignore[assignment]
         await view.refresh(interaction)
 

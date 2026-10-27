@@ -162,3 +162,34 @@ async def test_render_chart_surface_preset():
     assert len(pending) == 1
     assert pending[0].data.startswith(b"\x89PNG")
 
+
+@pytest.mark.asyncio
+async def test_render_chart_native_list_and_dict_datasets_json():
+    # Pass native list directly (not json.dumps string)
+    datasets = [
+        {"label": "Direct Series 1", "data": [10.0, 20.0]},
+        {"label": "Direct Series 2", "data": [15.0, 30.0]},
+    ]
+    res_list = await render_chart(
+        chart_type="line",
+        title="Direct List",
+        labels=["H1", "H2"],
+        datasets_json=datasets,  # type: ignore[arg-type]
+    )
+    assert "[Chart 'Direct List' (line) rendered and attached to reply]" in res_list
+    assert len(take_pending()) == 1
+
+    # Pass native dict directly for surface
+    surface_dict = {
+        "z": [[1.0, 2.0], [3.0, 4.0]],
+        "x_title": "Custom X",
+    }
+    res_dict = await render_chart(
+        chart_type="surface",
+        title="Direct Dict",
+        datasets_json=surface_dict,  # type: ignore[arg-type]
+    )
+    assert "[Chart 'Direct Dict' (surface) rendered and attached to reply]" in res_dict
+    assert len(take_pending()) == 1
+
+

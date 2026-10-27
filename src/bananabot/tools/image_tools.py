@@ -31,7 +31,7 @@ from __future__ import annotations
 
 import re
 from contextvars import ContextVar
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import aiohttp
 
@@ -44,6 +44,28 @@ log = get_logger(__name__)
 # fails loudly rather than being silently reinterpreted.
 DEFAULT_SIZE = "1024x1024"
 _SIZE_PATTERN = re.compile(r"^\d{3,4}x\d{3,4}$")
+
+ImageSize = Literal[
+    "1024x1024",
+    "1280x768",
+    "768x1280",
+    "landscape",
+    "portrait",
+    "square",
+]
+
+SIZE_ALIASES: dict[str, str] = {
+    "square": "1024x1024",
+    "1:1": "1024x1024",
+    "landscape": "1280x768",
+    "wide": "1280x768",
+    "16:9": "1344x768",
+    "portrait": "768x1280",
+    "tall": "768x1280",
+    "9:16": "768x1344",
+    "4:3": "1152x864",
+    "3:4": "864x1152",
+}
 
 # Discord's per-message upload ceiling on a free guild. A larger render is
 # worth refusing here, with a sentence the model can relay, rather than
@@ -107,7 +129,7 @@ def _filename(prompt: str) -> str:
     return f"{slug or 'image'}.png"
 
 
-async def generate_image(prompt: str, size: str = DEFAULT_SIZE) -> str:
+async def generate_image(prompt: str, size: ImageSize = DEFAULT_SIZE) -> str:
     """
     Generate an original image, drawing, or illustration from a descriptive prompt.
 
@@ -115,7 +137,7 @@ async def generate_image(prompt: str, size: str = DEFAULT_SIZE) -> str:
 
     Args:
         prompt: Detailed visual description in English of what to draw.
-        size: Pixel dimensions as WIDTHxHEIGHT (e.g. 1024x1024 or 1280x768).
+        size: Pixel dimensions (e.g. '1024x1024', '1280x768', '768x1280') or aspect preset ('landscape', 'portrait', 'square').
     """
     from bananabot.engines import ImageModelNotLoaded, engine
 
@@ -125,12 +147,16 @@ async def generate_image(prompt: str, size: str = DEFAULT_SIZE) -> str:
     if not prompt or not prompt.strip():
         return "Error: no prompt given. Say what should be drawn."
 
-    size = (size or DEFAULT_SIZE).lower().replace(" ", "").replace("*", "x")
-    if not _SIZE_PATTERN.match(size):
+    clean_size = (size or DEFAULT_SIZE).lower().replace(" ", "").replace("*", "x")
+    if clean_size in SIZE_ALIASES:
+        clean_size = SIZE_ALIASES[clean_size]
+
+    if not _SIZE_PATTERN.match(clean_size):
         return (
             f"Error: '{size}' isn't a valid size. Use WIDTHxHEIGHT between "
-            f"256x256 and 2048x2048, e.g. {DEFAULT_SIZE}."
+            f"256x256 and 2048x2048, e.g. {DEFAULT_SIZE} or 'landscape'/'square'."
         )
+    size = clean_size
 
     # No client: every image endpoint is plain REST that the engines reach
     # with a client of their own (see OpenAIEngine._image_request and

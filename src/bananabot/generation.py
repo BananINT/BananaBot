@@ -288,8 +288,7 @@ async def run_managed_request(
     # generation the channel watches happen.
     if not await resolve_model(bot.client):
         no_model_msg = (
-            "⚠️ No model is loaded. Ask an admin to run `/admin load` — "
-            "`/status` lists what the backend can serve."
+            "⚠️ No model is loaded. Ask an admin to configure or load a model via `/admin panel` or `/admin load`."
         )
         if is_interaction:
             await target.followup.send(no_model_msg, ephemeral=True)

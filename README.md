@@ -14,10 +14,8 @@ pick one via `INFERENCE_ENGINE`.
 | `/tldr` | Summarize last N channel messages into a structured embed (summary / action items / key decisions). |
 | `/translate` | Translate text to any language. Streaming embed. |
 | `/knowledge add/search/forget/collections` | Long-term RAG knowledge base (sqlite-vec), searchable by the bot's tools and by admins directly. The bot can store, recall and delete entries itself (`remember` / `recall` / `forget`); every deletion snapshots what it removed and who asked into an audit log, so nothing is really destroyed. `collections` is an interactive panel for creating/deleting/listing collections, with a delete confirmation. |
-| `/status` | Model availability, loaded/available model lists, vision capability, and every model slot the backend has. |
 | `/admin load/unload` | Admin-only: fill or empty a model slot at runtime. `slot:chat` (default) is the LLM, `slot:image` the text-to-image checkpoint. Nothing is loaded on startup; the first request that needs a slot fills it with whatever the backend lists first. |
-| `/admin panel` | Admin-only: interactive settings panel — footer/banter/lockdown toggles, tool family and MCP server multi-selects, and modals for the numeric knobs (timeouts, rate limits, context length, banter odds, …). Replaces typing exact family/server names into commands. |
-| `/models` | List all available models on the inference server. |
+| `/admin panel` | Admin-only: interactive settings panel — switch providers/endpoints, check status and loaded models, toggle footer/banter/lockdown/rendering, select tool families and MCP servers, and adjust numeric settings via modals. |
 | `/reminders list/cancel` | See or drop the reminders you asked for. Setting one is the bot's job — ask it in plain words ("remind me in an hour to…", "every morning at 9…") and its `set_reminder` tool schedules it; when it comes due the bot prompts itself in the same channel and pings you with the reminder. A recurring one keeps its id for as long as it runs, and a cycle missed while the bot was down fires once rather than catching up. Survives a restart. |
 | `/ftg` | Forget This Garbage — cancel an in-progress generation for the channel. |
 | `/help` | Show all commands. |
@@ -99,8 +97,8 @@ Because `./data/playwright` is bind-mounted into `/app/data/playwright` in `comp
 
 Nothing is loaded on startup, and the bot never picks between models. Requests
 go to whatever the backend has loaded; an admin (`ADMIN_USER_ID`) decides what
-that is with `/admin load` and `/admin unload`, and `/status` shows what's
-available against what's live. The one exception is an empty slot: with nothing
+that is with `/admin load`, `/admin unload`, or `/admin panel`, where model availability
+and routes can be inspected directly. The one exception is an empty slot: with nothing
 loaded at all there is nothing to choose between, so the first model the backend
 lists gets loaded rather than leaving the channel unanswered. The image slot
 works the same way. (On a hosted API or a plain OpenAI-compatible server nothing
@@ -200,9 +198,8 @@ src/bananabot/
     ├── translate.py      # /translate
     ├── knowledge.py       # /knowledge add/search/forget/collections
     ├── reminders.py       # /reminders + the clock that delivers due reminders
-    ├── status.py          # /status
-    ├── admin.py           # /admin load/unload
+    ├── admin.py           # /admin load/unload/panel
     ├── reactions.py       # 🍌 📝
     ├── ftg.py             # /ftg cancel
-    └── help.py            # /help + /models
+    └── help.py            # /help
 ```

@@ -697,10 +697,10 @@ def thinking_status(act_index: int, stalled_for: float = 0.0) -> str:
 # showing what the bot *is* (its own state, its own config, its own
 # commands), or what a model just *said*?
 #
-# Bot-identity / admin surfaces — /help, /status (cogs/help.py,
-# cogs/status.py), /knowledge add/search/forget (cogs/knowledge.py's
+# Bot-identity / admin surfaces — /help (cogs/help.py),
+# /knowledge add/search/forget (cogs/knowledge.py's
 # _kb_embed): a title starting "🍌 BananaBot" ("🍌 BananaBot — Help" and
-# "🍌 BananaBot Status" both occur; either is fine, the bot name always
+# "🍌 BananaBot — Knowledge Base" both occur; either is fine, the bot name always
 # leads), and a static footer naming the bot and the command
 # (bot_identity_footer below). Nothing on these screens comes from a model,
 # so nothing needs attributing.

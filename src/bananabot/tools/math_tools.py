@@ -7,8 +7,11 @@ import math
 def calculate(expression: str) -> str:
     """
     Evaluates a mathematical expression.
-    Supported: basic arithmetic (+, -, *, /), powers (**), and constants like pi.
+    Supported: basic arithmetic (+, -, *, /), powers (**), functions (abs, round, min, max, pow, sqrt), and constants like pi.
     Example: "2 + 2 * (10 / 5)"
+
+    Args:
+        expression: The mathematical expression to evaluate (e.g. '2 + 2 * (10 / 5)', 'sqrt(16) * pi').
     """
     try:
         # Use a very restricted environment for safety

@@ -274,6 +274,12 @@ async def switch_provider(
     if target not in SUPPORTED_TARGETS:
         return False, f"Unknown generation target '{target}'. Supported: {', '.join(SUPPORTED_TARGETS)}."
 
+    try:
+        from bananabot.model_cache import model_cache
+        model_cache.invalidate(target)
+    except Exception:
+        pass
+
     # ── 1. CHAT TARGET ────────────────────────────────────────────────────────
     if target == "chat":
         target_engine = (engine_name or config.chat.engine).lower()
@@ -520,6 +526,11 @@ async def switch_provider(
 async def reset_provider(bot: Any, target: str = "chat") -> tuple[bool, str]:
     """Revert provider configuration for a target to .env defaults or Chat inheritance."""
     target = target.lower()
+    try:
+        from bananabot.model_cache import model_cache
+        model_cache.invalidate(target)
+    except Exception:
+        pass
     from bananabot.config import _endpoint, _get
 
     if target == "chat":

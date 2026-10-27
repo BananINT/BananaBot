@@ -37,7 +37,7 @@ implements only `_generate()`, which pumps its own SDK into the shared
 `StreamAccumulator`.
 
 Model positions are `ModelSlot`s — chat and image so far — and everything
-that touches one (`/admin load`, `/status`, resolve-on-demand) goes through
+that touches one (`/admin load`, the admin panel, resolve-on-demand) goes through
 that interface rather than through a per-kind function. Chat and image were
 two hand-written copies of the same four questions before, and the copies
 agreed only by coincidence. Each slot names the `config.Endpoint` it lives

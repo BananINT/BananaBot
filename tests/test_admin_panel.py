@@ -22,6 +22,11 @@ from bananabot.admin_panel import (
     _TargetEditButton,
     _TargetTestButton,
     _TargetResetButton,
+    _ModelGroupSelect,
+    _ModelSelect,
+    _ModelSearchButton,
+    _ModelSearchModal,
+    _TargetRefreshButton,
     _RouterEngineSelect,
     _RouterEndpointButton,
     _RouterTestButton,
@@ -322,5 +327,89 @@ def test_default_context_messages_setting_validation() -> None:
             assert config.default_context_messages == 12
     finally:
         config.default_context_messages = orig
+
+
+@pytest.mark.asyncio
+async def test_model_group_select_callback() -> None:
+    """Selecting a model group updates view.selected_model_group and refreshes."""
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+
+    groups = {"anthropic": ["anthropic/claude-3-7-sonnet"], "openai": ["openai/gpt-4o"]}
+    select = _ModelGroupSelect("chat", groups, "anthropic")
+    select._view = view
+    select._values = ["openai"]
+
+    interaction = MagicMock()
+    await select.callback(interaction)
+
+    assert view.selected_model_group == "openai"
+    view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_model_select_callback() -> None:
+    """Selecting a model triggers switch_provider with target and model."""
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+    interaction.client = MagicMock()
+
+    select = _ModelSelect("chat", ["openai/gpt-4o", "openai/gpt-4o-mini"], current_model=None)
+    select._view = view
+    select._values = ["openai/gpt-4o"]
+
+    with patch("bananabot.router_state.switch_provider", new_callable=AsyncMock) as mock_switch:
+        mock_switch.return_value = (True, "Switched model")
+        await select.callback(interaction)
+
+        mock_switch.assert_called_once_with(interaction.client, target="chat", model="openai/gpt-4o")
+        view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_model_search_modal_submission() -> None:
+    """Submitting custom model modal triggers switch_provider with input value."""
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+
+    modal = _ModelSearchModal(view, "chat")
+    modal.model_input._value = "my-custom-combo"
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+    interaction.client = MagicMock()
+
+    with patch("bananabot.router_state.switch_provider", new_callable=AsyncMock) as mock_switch:
+        mock_switch.return_value = (True, "Updated")
+        await modal.on_submit(interaction)
+
+        mock_switch.assert_called_once_with(interaction.client, target="chat", model="my-custom-combo")
+        view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_target_refresh_button_callback() -> None:
+    """Clicking refresh button invalidates cache and triggers background fetch."""
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+    interaction.client = MagicMock()
+
+    btn = _TargetRefreshButton("chat")
+    btn._view = view
+
+    with patch("bananabot.model_cache.model_cache.invalidate") as mock_inval, \
+         patch("bananabot.model_cache.model_cache.get_available_models", new_callable=AsyncMock) as mock_fetch:
+        await btn.callback(interaction)
+
+        mock_inval.assert_called_once_with("chat")
+        mock_fetch.assert_called_once_with("chat", client=getattr(interaction.client, "client", None), force_refresh=True)
+        view.refresh.assert_called_once_with(interaction)
+
 
 

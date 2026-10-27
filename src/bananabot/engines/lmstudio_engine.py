@@ -286,7 +286,7 @@ class LMStudioEngine(InferenceEngine):
     async def _session(self, client: Any):
         """Yield an LLM session, opening a throwaway client if needed.
 
-        /status and /admin's autocomplete call the listing methods without a
+        /admin panel and autocomplete call the listing methods without a
         client, so those paths get their own short-lived connection.
         """
         if client is not None:

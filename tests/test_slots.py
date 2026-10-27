@@ -133,7 +133,7 @@ def test_slots_reach_their_own_endpoints(backend) -> None:
 
 
 def test_a_backend_that_cannot_draw_has_no_image_slot() -> None:
-    """Absent, not empty — /admin and /status offer what exists rather than
+    """Absent, not empty — /admin offers what exists rather than
     each re-deriving support from a capability flag.
     The embedding slot is always present since every engine routes
     embedding calls through the same OpenAI-compatible client."""

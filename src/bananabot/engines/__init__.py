@@ -246,7 +246,7 @@ class ModelSlot(abc.ABC):
     holds at most one model, a catalog of what could go in it, a way to put a
     model there and take it out again, and one rule for what to do when it's
     empty. Written twice, those two copies agreed by coincidence — this is the
-    one copy, so `/admin`, `/status` and the resolve-on-demand rule can't
+    one copy, so `/admin` and the resolve-on-demand rule can't
     drift between slots.
 
     A slot caches what it believes is loaded. `/admin load` writes that
@@ -254,7 +254,7 @@ class ModelSlot(abc.ABC):
     asks the backend once.
     """
 
-    kind: str = ""  # "chat" | "image", as /admin and /status name it
+    kind: str = ""  # "chat" | "image", as /admin names it
     label: str = ""  # human-facing, e.g. "Image model"
 
     def __init__(self, engine: "InferenceEngine") -> None:
@@ -395,8 +395,8 @@ class EmbeddingSlot(ModelSlot):
     Unlike chat/image, 'loading' here is just setting config.embedding_model
     and resetting the client — there is no VRAM load RPC. The slot still
     makes sense because it gives /admin load a consistent slot: embedding,
-    persists the model name across restarts, surfaces stale-chunk warnings in
-    /status, and lets autocomplete list the models the endpoint actually serves.
+    persists the model name across restarts, surfaces stale-chunk warnings,
+    and lets autocomplete list the models the endpoint actually serves.
 
     If the new model has a different vector dimension from what the DB was
     built with, subsequent writes will raise until /knowledge reembed has
@@ -811,7 +811,7 @@ class InferenceEngine(abc.ABC):
         round trip back on every request.
 
         The image slot is absent — not empty — on a backend that can't draw,
-        which is what lets /admin and /status offer only what exists rather
+        which is what lets /admin offer only what exists rather
         than each re-deriving it from `supports_image_generation()`.
         """
         cached = getattr(self, "_slots", None)
@@ -833,7 +833,7 @@ class InferenceEngine(abc.ABC):
     # these say how to ask this particular server. Call them through the slot
     # rather than directly — it is the slot that caches, resolves and reports.
     #
-    # `client` may be None: /status and /admin's autocomplete call these
+    # `client` may be None: /admin's autocomplete and panel call these
     # without one, so every implementation has to cope with that (typically
     # by opening a short-lived client of its own).
 
