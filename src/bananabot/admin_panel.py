@@ -787,8 +787,8 @@ class _McpAddModal(discord.ui.Modal):
             max_length=300,
         )
         self.env_input = discord.ui.TextInput(
-            label="Environment Variables (KEY=VAL, ...)",
-            placeholder="e.g. API_KEY=xyz, DEBUG=true",
+            label="Env Vars or HTTP Headers",
+            placeholder="e.g. Authorization: Bearer xyz, KEY=val",
             required=False,
             max_length=300,
         )
@@ -823,19 +823,25 @@ class _McpAddModal(discord.ui.Modal):
             except Exception:
                 args = args_raw.split()
 
-        env: dict[str, str] = {}
+        parsed_pairs: dict[str, str] = {}
         if env_raw:
-            for pair in env_raw.split(","):
-                if "=" in pair:
-                    k, v = pair.split("=", 1)
-                    env[k.strip()] = v.strip()
+            for part in re.split(r"[\n,]+", env_raw):
+                part = part.strip()
+                if not part:
+                    continue
+                match = re.split(r"[:=]", part, maxsplit=1)
+                if len(match) == 2:
+                    k, v = match[0].strip(), match[1].strip()
+                    if k:
+                        parsed_pairs[k] = v
 
         is_url = cmd_or_url.startswith("http://") or cmd_or_url.startswith("https://")
         server_cfg = McpServerConfig(
             command=None if is_url else cmd_or_url,
             url=cmd_or_url if is_url else None,
-            args=args,
-            env=env,
+            args=[] if is_url else args,
+            env={} if is_url else parsed_pairs,
+            headers=parsed_pairs if is_url else {},
             admin_only=admin_only,
         )
 

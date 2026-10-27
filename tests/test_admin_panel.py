@@ -575,7 +575,42 @@ async def test_mcp_add_modal_submission() -> None:
         assert cfg.command == "npx"
         assert cfg.args == ["-y", "@modelcontextprotocol/server-sqlite", "--db", "/data.db"]
         assert cfg.env == {"DEBUG": "1", "KEY": "abc"}
+        assert cfg.headers == {}
         assert cfg.admin_only is True
+        view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_mcp_add_modal_submission_with_sse_headers() -> None:
+    """Submitting _McpAddModal with a URL parses headers (both ':' and '=') into McpServerConfig.headers."""
+    view = AdminPanelView(admin_id=1, initial_tab="tools")
+    view.refresh = AsyncMock()
+
+    modal = _McpAddModal(view)
+    modal.name_input._value = "remote_sse"
+    modal.cmd_or_url_input._value = "https://example.com/mcp/sse"
+    modal.args_input._value = "ignored for url"
+    modal.env_input._value = "Authorization: Bearer secret-token-123, X-Api-Key=custom-key"
+    modal.admin_only_input._value = "no"
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+
+    with patch("bananabot.mcp_client.add_or_update_mcp_server", new_callable=AsyncMock) as mock_add:
+        await modal.on_submit(interaction)
+
+        mock_add.assert_called_once()
+        name, cfg = mock_add.call_args[0]
+        assert name == "remote_sse"
+        assert cfg.url == "https://example.com/mcp/sse"
+        assert cfg.command is None
+        assert cfg.args == []
+        assert cfg.env == {}
+        assert cfg.headers == {
+            "Authorization": "Bearer secret-token-123",
+            "X-Api-Key": "custom-key",
+        }
+        assert cfg.admin_only is False
         view.refresh.assert_called_once_with(interaction)
 
 
