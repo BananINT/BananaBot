@@ -43,7 +43,7 @@ frame makes a poor lock screen. The indicator takes over from the next edit
 onwards, where it can animate.
 
 Attachments come through as prompt material: images as pixels (plus a
-tesseract transcription when the answering model can't see), PDFs and code
+PaddleOCR transcription when the answering model can't see), PDFs and code
 files as extracted text, and a video as five stills sampled across its length
 and named with their timestamps — `<IMAGE clip.mp4 @ 0:07>` — since no local
 backend takes video itself. Anything unreadable is still named, so the model
@@ -56,9 +56,9 @@ knows there was a file rather than inventing what was in it.
 - A running inference backend — either [LM Studio](https://lmstudio.ai) with
   **Local Server** enabled, or any OpenAI-compatible server — with at least
   one model available
-- Optional, for attachments: **tesseract**, for OCR of images the answering
-  model can't see. Missing it is not an error — the file is named in the
-  prompt and reported as unread. Video needs no system package: frames are
+- OCR for images the answering model can't see is handled by **PaddleOCR** (supports
+  French + English Latin script). Dependencies are installed automatically via `uv sync`
+  and models are baked into the Docker image. Video needs no system package: frames are
   decoded in-process by PyAV, which `uv sync` installs with everything else.
 
 ## Setup
@@ -151,8 +151,8 @@ schema it has to agree with,
 one is editing the bot rather than configuring it; for a one-off there is
 `/ask system_prompt:`, which is per request and persists nothing.
 
-MCP servers are configured in `mcp_servers.json` (see
-`mcp_servers.json.example`) and controlled at two levels:
+MCP servers are configured via the `/admin` web panel (stored in persisted state)
+and controlled at two levels:
 
 - `/admin panel`'s MCP servers multi-select sets which servers are live **by
   default**, and persists across restarts. @mentions and DMs get exactly this
@@ -161,7 +161,7 @@ MCP servers are configured in `mcp_servers.json` (see
   comma-separated server names, or `all` / `none`. Nothing is stored; the next
   request starts from the admin's defaults again.
 
-A server with `"adminOnly": true` in `mcp_servers.json` is exempt from the
+A server marked as `adminOnly` in MCP configuration is exempt from the
 second level: it follows the admin's toggle for everyone, and a non-admin can
 neither add it to a request nor drop it from one (it isn't offered in the
 `mcp:` autocomplete, and naming it is rejected). Use it for servers that spend

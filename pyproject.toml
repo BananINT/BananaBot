@@ -20,13 +20,13 @@ dependencies = [
     "mcp>=1.27.2",
     "mermaid-py>=0.8.4",
     "openai>=2.50.0",
-    # Imported directly (attachments.py, engine_payloads.py), not just pulled
-    # in behind pytesseract.
+    # Imported directly (attachments.py, engine_payloads.py).
     "pillow>=11.0",
+    "paddleocr>=3.7.0",
+    "paddlepaddle>=3.3.1",
     "piper-tts>=1.2.0",
     "playwright>=1.40.0",
     "pypdf>=6.13.1",
-    "pytesseract>=0.3.13",
     "python-dotenv>=1.2.2",
     "regex>=2024.0.0",
     "sqlite-vec>=0.1.9",

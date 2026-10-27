@@ -1,19 +1,19 @@
 """
-Tests for image OCR preprocessing, dark-mode inversion, and vision-first attachment routing.
+Tests for image OCR preprocessing, PaddleOCR parsing, and vision-first attachment routing.
 """
 from __future__ import annotations
 
 import io
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import MagicMock, patch
 
 from PIL import Image, ImageDraw
 import pytest
 
 from bananabot.attachments import (
     _handle_image,
+    _ocr_text,
     _preprocess_image_for_ocr,
 )
-from bananabot.model_state import model_supports_vision
 
 
 def _create_test_image(dark_mode: bool = False, has_alpha: bool = False) -> Image.Image:
@@ -26,37 +26,77 @@ def _create_test_image(dark_mode: bool = False, has_alpha: bool = False) -> Imag
     return img
 
 
-def test_preprocess_dark_mode_inversion():
-    """Dark-mode images (light text on dark background) must be inverted for Tesseract."""
+def test_preprocess_alpha_transparency_composited_on_white():
+    """Alpha transparency should be composited onto a solid white background."""
+    # Completely transparent image
+    alpha_img = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
+    processed = _preprocess_image_for_ocr(alpha_img)
+    assert processed.mode == "RGB"
+    assert processed.size == (100, 100)
+    # Background should now be pure white
+    assert processed.getpixel((10, 10)) == (255, 255, 255)
+
+
+def test_preprocess_rgb_preserved():
+    """Standard RGB images should retain RGB mode and dimensions without distortion."""
+    img = _create_test_image(dark_mode=False)
+    processed = _preprocess_image_for_ocr(img)
+    assert processed.mode == "RGB"
+    assert processed.size == (200, 100)
+
+
+def test_preprocess_dark_mode_preserved():
+    """Dark-mode images are preserved as RGB since PaddleOCR DBNet handles dark backgrounds natively."""
     dark_img = _create_test_image(dark_mode=True)
     processed = _preprocess_image_for_ocr(dark_img)
-    assert processed.mode == "L"
-    # Inverted: background should now be light (> 128)
-    bg_pixel = processed.getpixel((5, 5))
-    assert bg_pixel > 150
+    assert processed.mode == "RGB"
+    assert processed.getpixel((5, 5)) == (20, 20, 20)
 
 
-def test_preprocess_light_mode_not_inverted():
-    """Light-mode images should remain light background with dark text."""
-    light_img = _create_test_image(dark_mode=False)
-    processed = _preprocess_image_for_ocr(light_img)
-    assert processed.mode == "L"
-    bg_pixel = processed.getpixel((5, 5))
-    assert bg_pixel > 150
+def test_ocr_text_predict_parsing():
+    """_ocr_text parses dictionary output from PaddleOCR predict()."""
+    mock_engine = MagicMock()
+    mock_engine.predict.return_value = [
+        {"rec_texts": ["Bonjour le monde", "Éléphant d'Afrique"], "rec_scores": [0.99, 0.98]}
+    ]
+
+    img = _create_test_image()
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    with patch("bananabot.attachments._get_ocr_engine", return_value=mock_engine):
+        result = _ocr_text(buf.getvalue())
+
+    assert "Bonjour le monde" in result
+    assert "Éléphant d'Afrique" in result
 
 
-def test_preprocess_handles_alpha_transparency():
-    """Alpha transparency should be composited onto a solid white background."""
-    alpha_img = _create_test_image(dark_mode=False, has_alpha=True)
-    processed = _preprocess_image_for_ocr(alpha_img)
-    assert processed.mode == "L"
+def test_ocr_text_legacy_ocr_parsing():
+    """_ocr_text parses legacy nested tuple output if returned by engine."""
+    mock_engine = MagicMock()
+    del mock_engine.predict  # Simulate engine without predict()
+    mock_engine.ocr.return_value = [
+        [
+            [[0, 0]], ("Texte reconnu", 0.95),
+        ],
+        [
+            [[0, 0]], ("Deuxième ligne", 0.92),
+        ],
+    ]
+
+    img = _create_test_image()
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+
+    with patch("bananabot.attachments._get_ocr_engine", return_value=mock_engine):
+        result = _ocr_text(buf.getvalue())
+
+    assert result == "Texte reconnu\nDeuxième ligne"
 
 
-def test_preprocess_upscaling():
-    """Small screen-resolution images must be upscaled 2x for better character recognition."""
-    small_img = Image.new("RGB", (300, 200), (255, 255, 255))
-    processed = _preprocess_image_for_ocr(small_img)
-    assert processed.size == (600, 400)
+def test_ocr_text_corrupt_bytes_returns_empty():
+    """Invalid image bytes return empty string safely."""
+    assert _ocr_text(b"not-an-image") == ""
 
 
 @pytest.mark.asyncio

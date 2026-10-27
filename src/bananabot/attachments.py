@@ -20,7 +20,8 @@ import asyncio
 import base64
 import io
 import re
-from typing import Awaitable, Callable, Sequence
+import threading
+from typing import Any, Awaitable, Callable, Sequence
 
 import aiohttp
 import discord
@@ -285,67 +286,98 @@ def _timestamp(seconds: float) -> str:
 
 # ── Extraction (blocking; always called via asyncio.to_thread) ────────────────
 
-def _preprocess_image_for_ocr(img: Any) -> Any:
-    """Preprocess an image for optimal Tesseract OCR accuracy.
+_paddle_ocr_engine: Any = None
+_paddle_ocr_lock = threading.Lock()
 
-    Screenshots and Discord images are frequently dark-mode (light text on dark background),
-    low-resolution (72-96 DPI), or contain alpha transparency. This pipeline:
-      1. Flattens alpha transparency onto a solid white background.
-      2. Converts to grayscale.
-      3. Auto-detects dark backgrounds and inverts (Tesseract assumes dark text on light ground).
-      4. Upscales small / screen-resolution images 2x with Lanczos resampling and subtle sharpening.
-      5. Enhances contrast and auto-equalizes boundaries.
+
+def _get_ocr_engine() -> Any:
+    global _paddle_ocr_engine
+    if _paddle_ocr_engine is None:
+        with _paddle_ocr_lock:
+            if _paddle_ocr_engine is None:
+                import os
+
+                # Prevent Paddle 3.3.x PIR/OneDNN bug on CPU and skip redundant network latency checks
+                os.environ.setdefault("FLAGS_use_mkldnn", "0")
+                os.environ.setdefault("PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT", "0")
+                os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
+
+                from paddleocr import PaddleOCR
+
+                _paddle_ocr_engine = PaddleOCR(
+                    use_textline_orientation=True,
+                    lang="fr",
+                )
+    return _paddle_ocr_engine
+
+
+def _preprocess_image_for_ocr(img: Any) -> Any:
+    """Preprocess a PIL image for PaddleOCR.
+
+    Screenshots and Discord images frequently contain alpha transparency (PNGs, stickers).
+    This flattens alpha transparency onto a solid white background and ensures a 3-channel
+    RGB image ready for deep-learning scene text detection.
     """
-    from PIL import Image, ImageEnhance, ImageFilter, ImageOps, ImageStat
+    from PIL import Image
 
     if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
         alpha_img = img.convert("RGBA")
         background = Image.new("RGBA", alpha_img.size, (255, 255, 255, 255))
         composite = Image.alpha_composite(background, alpha_img)
-        gray = composite.convert("L")
-    else:
-        gray = img.convert("L")
+        return composite.convert("RGB")
+    return img.convert("RGB")
 
-    stat = ImageStat.Stat(gray)
-    mean_brightness = stat.mean[0] if stat.mean else 128
-    if mean_brightness < 128:
-        gray = ImageOps.invert(gray)
 
-    w, h = gray.size
-    if w < 1600 or h < 1600:
-        scale = 2.0
-        new_size = (int(w * scale), int(h * scale))
-        gray = gray.resize(new_size, resample=Image.Resampling.LANCZOS)
-        gray = gray.filter(ImageFilter.UnsharpMask(radius=1.5, percent=130, threshold=3))
+def _extract_ocr_lines(result: Any) -> list[str]:
+    """Extract recognized text lines from either PaddleOCR 3.x dicts or legacy 2.x nested tuples."""
+    lines: list[str] = []
+    if not result:
+        return lines
 
-    gray = ImageOps.autocontrast(gray, cutoff=2)
-    gray = ImageEnhance.Contrast(gray).enhance(1.6)
+    def _add_line(text: Any) -> None:
+        t = str(text).strip()
+        if len(t) > 1 or (len(t) == 1 and t.isalnum()):
+            lines.append(t)
 
-    return gray
+    def _process_node(node: Any) -> None:
+        if isinstance(node, dict):
+            for t in node.get("rec_texts", []):
+                _add_line(t)
+        elif isinstance(node, (list, tuple)):
+            if (
+                len(node) == 2
+                and isinstance(node[1], (list, tuple))
+                and len(node[1]) >= 1
+                and isinstance(node[1][0], str)
+            ):
+                _add_line(node[1][0])
+            elif len(node) == 2 and isinstance(node[1], str):
+                _add_line(node[1])
+            else:
+                for sub in node:
+                    _process_node(sub)
+
+    _process_node(result)
+    return lines
 
 
 def _ocr_text(data: bytes) -> str:
-    """Transcribe an image using preprocessed Tesseract OCR. Shells out to tesseract.
+    """Transcribe an image using PaddleOCR (French + English). Shells out to deep OCR.
 
-    Returns "" for every failure mode (missing binary, unreadable bytes, etc.).
+    Returns "" for every failure mode (missing libraries, unreadable bytes, etc.).
     """
     try:
+        import numpy as np
         from PIL import Image
-        import pytesseract
 
         with Image.open(io.BytesIO(data)) as raw_img:
             processed = _preprocess_image_for_ocr(raw_img)
-            text = pytesseract.image_to_string(processed, config="--psm 6").strip()
-            if not text:
-                text = pytesseract.image_to_string(processed, config="--psm 11").strip()
+            img_arr = np.array(processed)
 
-        cleaned_lines = []
-        for line in text.splitlines():
-            l_strip = line.strip()
-            if len(l_strip) == 1 and not l_strip.isalnum():
-                continue
-            cleaned_lines.append(l_strip)
-        return "\n".join(cleaned_lines).strip()
+        engine = _get_ocr_engine()
+        result = engine.predict(img_arr) if hasattr(engine, "predict") else engine.ocr(img_arr)
+        lines = _extract_ocr_lines(result)
+        return "\n".join(lines).strip()
     except Exception as exc:
         log.debug(f"OCR produced nothing ({type(exc).__name__}: {exc})")
         return ""
@@ -442,8 +474,8 @@ async def _handle_video(
     the model can say "by 0:34 the cat is off the counter" instead of having
     to talk about "the fourth image".
 
-    No OCR pass, unlike a still image: five runs of tesseract over motion-
-    blurred video frames is a lot of latency for a transcription that is
+    No OCR pass, unlike a still image: multiple deep OCR runs over motion-
+    blurred video frames is excessive latency for a transcription that is
     mostly noise even when a frame does hold text.
     """
     stills = await asyncio.to_thread(_sample_frames, data)
