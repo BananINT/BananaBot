@@ -126,7 +126,9 @@ def is_tool_failure(tool_name: str, result: str) -> bool:
         return True
 
     # 2. Generic error returns
-    if res_stripped.startswith(("Error:", "[Error]", "Failed:", "[Failed]")):
+    if res_stripped.startswith(("Error:", "[Error]", "Failed:", "[Failed]")) or re.match(
+        r"^(?:error\b[^:\n]{0,100}:|⚠️?\s*MCP Tool Error:)", res_stripped, re.IGNORECASE
+    ):
         return True
 
     # 3. Sandbox failures

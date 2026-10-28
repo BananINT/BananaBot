@@ -392,7 +392,9 @@ async def test_fetch_webpage_403_fallback(monkeypatch):
 
     monkeypatch.setattr("bananabot.tools.web_tools._fetch_via_playwright", mock_playwright)
 
-    with patch("aiohttp.ClientSession", mock_session_cls):
+    with patch("aiohttp.ClientSession", mock_session_cls), \
+         patch("bananabot.network_safety.validate_public_url", new=AsyncMock(side_effect=lambda u: u)), \
+         patch("bananabot.tools.web_tools.validate_public_url", new=AsyncMock(side_effect=lambda u: u)):
         result = await fetch_webpage("https://cloudflare-protected.com/")
 
     assert "Cloudflare bypassed text content" in result

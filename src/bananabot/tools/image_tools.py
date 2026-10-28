@@ -35,6 +35,8 @@ from typing import Literal, NamedTuple
 import aiohttp
 
 from bananabot.log import get_logger
+from bananabot.network_safety import UnsafeURL, get_public, validate_public_url
+from bananabot.tools.discord_context import current as current_discord_context
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
 log = get_logger(__name__)
@@ -67,10 +69,10 @@ SIZE_ALIASES: dict[str, str] = {
     "3:4": "864x1152",
 }
 
-# Discord's per-message upload ceiling on a free guild. A larger render is
-# worth refusing here, with a sentence the model can relay, rather than
-# generating for two minutes and failing on upload.
-MAX_UPLOAD_BYTES = 8 * 1024 * 1024
+def destination_upload_limit() -> int:
+    """Discord's actual allowance for the request's guild/channel, not a guess."""
+    guild = getattr(current_discord_context().channel, "guild", None)
+    return int(getattr(guild, "filesize_limit", 10 * 1024 * 1024))
 
 # Read by tool_runner.run_tool in place of TOOL_TIMEOUT_SECONDS, which is
 # sized for a web fetch. A first render after a cold load is minutes: the
@@ -149,17 +151,18 @@ async def generate_image(prompt: str, size: ImageSize = DEFAULT_SIZE) -> str:
     # client to do. The parameter stays in the signature to match the rest of
     # the engine surface.
     try:
-        data = await _generate_loading_if_needed(None, prompt, size)
+        data = await engine.generate_image(None, prompt, size)
     except ImageModelNotLoaded as exc:
-        return f"Error: {exc} Ask an admin to run /admin load-image."
+        return f"Error: {exc} Ask an admin to run /admin load slot:image."
     except Exception as exc:
         log.warning(f"Image generation failed: {exc}")
         return f"Error generating the image: {exc}"
 
-    if len(data) > MAX_UPLOAD_BYTES:
+    limit = destination_upload_limit()
+    if len(data) > limit:
         return (
             f"Error: the image came out at {len(data) // (1024 * 1024)}MB, over "
-            "Discord's upload limit. Ask for a smaller size."
+            "this channel's upload limit. Ask for a smaller size."
         )
 
     _hold(GeneratedImage(_filename(prompt), data, prompt))
@@ -200,10 +203,12 @@ async def attach_image(url: str, caption: str = "") -> str:
         return "Error: give a direct http(s) URL to the image file itself."
 
     try:
+        await validate_public_url(url)
         headers = {"User-Agent": _USER_AGENT}
         timeout = aiohttp.ClientTimeout(total=ATTACH_TIMEOUT_SECONDS)
         async with aiohttp.ClientSession(headers=headers, timeout=timeout) as session:
-            async with session.get(url) as resp:
+            response = await get_public(session, url)
+            async with response as resp:
                 if resp.status != 200:
                     return f"Error: fetching that URL returned HTTP {resp.status}."
                 content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
@@ -213,11 +218,14 @@ async def attach_image(url: str, caption: str = "") -> str:
                 data = bytearray()
                 async for chunk in resp.content.iter_chunked(65536):
                     data += chunk
-                    if len(data) > MAX_UPLOAD_BYTES:
+                    limit = destination_upload_limit()
+                    if len(data) > limit:
                         return (
                             f"Error: that image is over the "
-                            f"{MAX_UPLOAD_BYTES // (1024 * 1024)}MB upload limit."
+                            f"{limit // (1024 * 1024)}MB upload limit for this channel."
                         )
+    except UnsafeURL as exc:
+        return f"Error: unsafe image URL: {exc}."
     except Exception as exc:
         log.warning(f"attach_image failed fetching {url}: {exc}")
         return f"Error fetching that image: {exc}"
@@ -230,30 +238,3 @@ async def attach_image(url: str, caption: str = "") -> str:
     _hold(GeneratedImage(filename, bytes(data), caption or url))
     log.info(f"Attached an external image ({len(data) // 1024}KB) from: {url[:80]}")
     return f"[Image '{filename}' downloaded and attached to reply]"
-
-
-async def _generate_loading_if_needed(client, prompt: str, size: str) -> bytes:
-    """Generate, and load an image model first if that's what was missing.
-
-    Attempt-then-load rather than check-then-generate: the check costs a round
-    trip on every call to guard against a state that is normal only once, and
-    it races anyway — an admin can unload between the check and the call.
-    """
-    from bananabot.engines import ImageModelNotLoaded, engine
-
-    try:
-        return await engine.generate_image(client, prompt, size)
-    except ImageModelNotLoaded:
-        pass
-
-    # Same rule the chat slot uses when it finds itself empty — loaded wins,
-    # else load the first the backend lists. Only the timing differs: chat
-    # resolves up front because generating against an unloaded model just
-    # fails, while here the 503 *is* the signal, so asking first would cost a
-    # round trip on every call and still race an admin unloading.
-    if not await engine.slots["image"].resolve(client):
-        raise ImageModelNotLoaded(
-            "No image model is loaded, and the backend lists none to load. "
-            "Load one with /admin load slot:image."
-        )
-    return await engine.generate_image(client, prompt, size)

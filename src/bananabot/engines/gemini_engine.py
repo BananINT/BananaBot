@@ -3,7 +3,7 @@ gemini_engine.py — Gemini's OpenAI-compatibility endpoint.
 
 A thin subclass of OpenAIEngine: Gemini speaks the OpenAI chat-completions
 wire format closely enough that nothing here needs its own client, streaming
-loop, or degrade ladder — see openai_engine.py for all of that. The one real
+loop — see openai_engine.py for all of that. The one real
 difference is `thought_signature`.
 
 Gemini 2.5/3 thinking models sign every function-call part with an opaque

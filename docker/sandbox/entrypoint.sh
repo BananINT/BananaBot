@@ -26,7 +26,15 @@ if [ -n "$IPTABLES_BIN" ]; then
     # Flush existing OUTPUT rules
     $IPTABLES_BIN -F OUTPUT 2>/dev/null || true
 
-        # 1. Allow loopback traffic
+        # Commands run as sandboxuser; they may only reach the in-process
+        # proxy. They must not re-enter the control API on loopback or open
+        # any direct network connection (proxy environment variables alone
+        # are opt-in conventions, not an enforcement boundary).
+        $IPTABLES_BIN -A OUTPUT -m owner --uid-owner sandboxuser -o lo -p tcp --dport 8888 -j ACCEPT
+        $IPTABLES_BIN -A OUTPUT -m owner --uid-owner sandboxuser -o lo -j REJECT
+        $IPTABLES_BIN -A OUTPUT -m owner --uid-owner sandboxuser -j REJECT
+
+        # The root-owned control plane and proxy can use loopback normally.
         $IPTABLES_BIN -A OUTPUT -o lo -j ACCEPT
 
         # 2. Allow established/related incoming traffic (allows responding to BananaBot API calls)
@@ -57,5 +65,5 @@ fi
 mkdir -p /workspaces
 chown -R sandboxuser:sandboxuser /workspaces 2>/dev/null || true
 
-echo "[sandbox-entrypoint] Dropping privileges to sandboxuser (UID $(id -u sandboxuser))..."
-exec gosu sandboxuser python3 /app/server.py
+echo "[sandbox-entrypoint] Starting root-owned control plane; commands drop to sandboxuser."
+exec python3 /app/server.py

@@ -83,6 +83,18 @@ def test_build_container_providers_and_tools() -> None:
     assert isinstance(container_tools, discord.ui.Container)
 
 
+def test_attachment_limit_is_exposed_in_context_settings():
+    container = _build_container(active_tab="features")
+    context = next(
+        button for row in container.children if isinstance(row, discord.ui.ActionRow)
+        for button in row.children if getattr(button, "label", "") == "Context & limits"
+    )
+    assert "max_attachment_bytes" in context.keys
+    view = AdminPanelView(admin_id=1, initial_tab="features")
+    modal = _SettingsModal(context.keys, view)
+    assert "0=unlimited" in modal.inputs["max_attachment_bytes"].label
+
+
 def test_build_container_providers_tab_streamlined_layout() -> None:
     """Remodeled Providers tab has no duplicate texts, no H4, no redundant route buttons or all-services footer."""
     container = _build_container(active_tab="providers", selected_target="chat")

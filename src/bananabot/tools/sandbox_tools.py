@@ -15,6 +15,7 @@ from bananabot.sandbox_client import sandbox_client
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
 log = get_logger(__name__)
+MAX_SANDBOX_RESULT_CHARS = 20_000
 
 
 @dataclass
@@ -152,9 +153,9 @@ async def sandbox_run_bash(
     if auto_attached:
         output_parts.append(f"[Auto-attached plot(s): {', '.join(f'`{f}`' for f in auto_attached)}]")
     if stdout:
-        output_parts.append(f"STDOUT:\n{stdout}")
+        output_parts.append(f"STDOUT:\n{stdout[:MAX_SANDBOX_RESULT_CHARS]}")
     if stderr:
-        output_parts.append(f"STDERR:\n{stderr}")
+        output_parts.append(f"STDERR:\n{stderr[:MAX_SANDBOX_RESULT_CHARS]}")
     if not stdout and not stderr:
         output_parts.append("(Command produced no output)")
 
@@ -168,6 +169,8 @@ setattr(sandbox_run_bash, "__tool_timeout__", 150.0)
 async def sandbox_read_file(
     path: str,
     workspace: str = "default",
+    offset: int = 0,
+    max_chars: int = 12_000,
 ) -> str:
     """
     Read the text content of a file inside a persistent workspace.
@@ -175,14 +178,23 @@ async def sandbox_read_file(
     Args:
         path: Relative path to the file within the workspace (e.g. 'main.py', 'data/results.csv').
         workspace: Workspace folder name. Defaults to 'default'.
+        offset: Character offset for reading the next page.
+        max_chars: Maximum characters to return (default 12000, max 30000).
     """
-    res = await sandbox_client.read_file(path=path, workspace=workspace)
+    try:
+        start = max(0, int(offset))
+        limit = min(30_000, max(100, int(max_chars)))
+    except (TypeError, ValueError):
+        start, limit = 0, 12_000
+    res = await sandbox_client.read_file(path=path, workspace=workspace, offset=start, max_chars=limit)
     if "error" in res:
         return f"Error reading file '{path}': {res['error']}"
 
     content = res.get("content", "")
     size = res.get("size", len(content))
-    return f"[File: '{path}' in workspace '{workspace}' | Size: {size} bytes]\n\n{content}"
+    next_offset = res.get("next_offset")
+    suffix = f"\n\n[More available; call sandbox_read_file(path, offset={next_offset}).]" if next_offset is not None else ""
+    return f"[File: '{path}' in workspace '{workspace}' | Size: {size} bytes]\n\n{content}{suffix}"
 
 
 async def sandbox_write_file(
@@ -320,7 +332,7 @@ async def sandbox_load_discord_file(
         destination_path: Optional relative path/name inside the sandbox (defaults to original filename).
         workspace: Sandbox workspace to load the file into. Defaults to 'default'.
     """
-    from bananabot.attachments import download_attachment_bytes
+    from bananabot.attachments import AttachmentError, download_attachment_bytes
     from bananabot.tools.discord_context import current as current_discord_context
 
     clean_name = filename.strip().strip("'\"`")
@@ -389,7 +401,10 @@ async def sandbox_load_discord_file(
             )
         return f"Error: no attachment named '{clean_name}' found in recent Discord messages."
 
-    data = await download_attachment_bytes(target_attachment)
+    try:
+        data = await download_attachment_bytes(target_attachment, raise_errors=True)
+    except AttachmentError as exc:
+        return f"Error: could not import '{target_attachment.filename}' into sandbox: {exc}. No file was uploaded."
     if data is None:
         return f"Error: could not download attachment '{target_attachment.filename}'."
 

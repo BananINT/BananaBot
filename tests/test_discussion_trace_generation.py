@@ -122,7 +122,8 @@ async def test_generate_response_forwards_all_trace_options(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_managed_request_calls_generate_response_end_to_end(monkeypatch):
+@pytest.mark.parametrize("finish_reason", ["stop", "length", "max_tokens"])
+async def test_run_managed_request_calls_generate_response_end_to_end(monkeypatch, finish_reason):
     """Verify run_managed_request flows cleanly into generation.generate_response without TypeError."""
     from bananabot import generation
     import bananabot.engines
@@ -133,11 +134,12 @@ async def test_run_managed_request_calls_generate_response_end_to_end(monkeypatc
         def __init__(self, content: str = ""):
             self.content = content
             self.id = 100
+            self.reactions = []
         async def edit(self, content=None, **kwargs):
             if content is not None:
                 self.content = content
         async def add_reaction(self, emoji):
-            pass
+            self.reactions.append(emoji)
 
     class _FakeChannel:
         id = 1234
@@ -167,7 +169,7 @@ async def test_run_managed_request_calls_generate_response_end_to_end(monkeypatc
         on_update = kwargs.get("on_update")
         if on_update:
             await on_update("hello", "fake-model", "writing")
-        return GenerationResult("hello", "fake-model", False, 1, 1.0, "", [], "stop")
+        return GenerationResult("hello", "fake-model", False, 1, 1.0, "", [], finish_reason)
 
     monkeypatch.setattr(bananabot.engines.engine, "generate_response", fake_engine_generate_response)
     monkeypatch.setattr(generation, "resolve_model", AsyncMock(return_value="fake-model"))
@@ -188,6 +190,12 @@ async def test_run_managed_request_calls_generate_response_end_to_end(monkeypatc
     assert captured.get("show_artifacts") is False
     assert captured.get("show_tools") is True
     assert captured.get("show_thinking") is True
+    assert all(not message.reactions for message in channel.sent)
+    assert all("▶" not in message.content for message in channel.sent)
+    text = "\n".join(message.content for message in channel.sent)
+    assert "hello" in text
+    if finish_reason in ("length", "max_tokens"):
+        assert "Response reached output token limit" in text
 
 
 def test_record_artifact_no_special_formatting():

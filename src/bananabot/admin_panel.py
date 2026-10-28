@@ -241,6 +241,8 @@ def _build_container(
             discord.ui.ActionRow(
                 _ToggleButton("lockdown"),
                 _ToggleButton("banter"),
+                _ToggleButton("external_web_fallback"),
+                _ToggleButton("external_chart_fallback"),
             )
         )
 
@@ -254,6 +256,7 @@ def _build_container(
                         "default_context_messages",
                         "context_length",
                         "scrollback_blob_messages",
+                        "max_attachment_bytes",
                     ],
                 ),
                 _SettingsButton(
@@ -557,6 +560,15 @@ class _ToggleButton(discord.ui.Button):
                 f"Thinking trace: {'On' if on else 'Off'}",
                 discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
             )
+        if self.setting in {"external_web_fallback", "external_chart_fallback"}:
+            from bananabot.external_services_state import (
+                is_external_chart_fallback_enabled,
+                is_external_web_fallback_enabled,
+            )
+            on = (is_external_web_fallback_enabled() if self.setting == "external_web_fallback"
+                  else is_external_chart_fallback_enabled())
+            label = "External web" if self.setting == "external_web_fallback" else "External chart"
+            return f"{label}: {'On' if on else 'Off'}", discord.ButtonStyle.success if on else discord.ButtonStyle.secondary
         from bananabot.lockdown_state import is_locked
 
         locked = is_locked()
@@ -613,6 +625,12 @@ class _ToggleButton(discord.ui.Button):
 
             new_mode = cycle_thinking_mode()
             log.info(f"🧠 Admin {interaction.user} cycled thinking generation to '{new_mode}' via panel.")
+        elif self.setting == "external_web_fallback":
+            from bananabot.external_services_state import is_external_web_fallback_enabled, set_external_web_fallback_enabled
+            set_external_web_fallback_enabled(not is_external_web_fallback_enabled())
+        elif self.setting == "external_chart_fallback":
+            from bananabot.external_services_state import is_external_chart_fallback_enabled, set_external_chart_fallback_enabled
+            set_external_chart_fallback_enabled(not is_external_chart_fallback_enabled())
         else:
             await self._toggle_lockdown(interaction)
 

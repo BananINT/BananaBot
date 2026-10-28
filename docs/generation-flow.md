@@ -31,9 +31,9 @@ its own module, over the abstract base class in `engines.py`:
 
 The base class owns everything the backends do identically: accumulating
 reply vs. reasoning text, throttling live updates, ordering the tool
-trace, detecting a stalled stream, retrying a generation that failed
-before anything was shown, and reporting token counts. A subclass
-implements only `_generate()`, which pumps its own SDK into the shared
+trace, detecting a stalled stream, and reporting token counts. Provider
+requests run once; errors are reported without replaying the generation or
+its tools. A subclass implements only `_generate()`, which pumps its own SDK into the shared
 `StreamAccumulator`.
 
 Model positions are `ModelSlot`s — chat and image so far — and everything

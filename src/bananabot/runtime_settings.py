@@ -1,10 +1,9 @@
 """
 runtime_settings.py — admin-tunable numeric knobs, editable without a restart.
 
-Everything listed in SETTINGS started as an env var read once at startup by
-config.py. config.py is still what produces the value on a fresh install (or
-after its key is removed from data/config.json — see persisted_state.py) —
-this module only overlays a persisted override on top of it, then keeps
+Settings persist in data/config.json. config.py produces defaults on a fresh
+install; some legacy settings also read environment variables. New settings
+use code defaults exclusively. This module overlays persisted values and keeps
 `config`'s attribute and the override in sync on every write from here on.
 Every existing `config.foo` read site sees a change immediately; nothing
 about how they read config changed.
@@ -43,10 +42,14 @@ class Setting:
     kind: type  # int or float
     minimum: float
     maximum: float
-    env_var: str  # display only — config.py already read it
+    env_var: str | None = None  # legacy fallback only; new settings use code defaults
 
 
 SETTINGS: dict[str, Setting] = {
+    "max_attachment_bytes": Setting(
+        "max_attachment_bytes", "Attachment limit (bytes, 0=unlimited)", int,
+        0, 2**63 - 1,
+    ),
     "default_context_messages": Setting(
         "default_context_messages", "Default context messages", int, 0, 50,
         "DEFAULT_CONTEXT_MESSAGES",
@@ -100,12 +103,19 @@ def _apply_persisted() -> None:
             setattr(config, setting.attr, None)
             continue
         try:
-            setattr(config, setting.attr, setting.kind(value))
+            parsed = setting.kind(value)
+            if setting.env_var is None and (
+                type(value) is not setting.kind
+                or not setting.minimum <= parsed <= setting.maximum
+            ):
+                raise ValueError("Invalid persisted setting")
+            setattr(config, setting.attr, parsed)
         except (TypeError, ValueError):
             log.warning(f"Ignoring bad persisted value for '{name}': {value!r}")
 
 
 _DEFAULTS_BY_ATTR: dict[str, Union[int, float]] = {
+    "max_attachment_bytes": 100 * 1024 * 1024,
     "default_context_messages": 12,
     "stream_idle_timeout_seconds": 180,
     "tool_timeout_seconds": 30,
@@ -124,7 +134,7 @@ def current(name: str) -> Union[int, float, None]:
 
 
 def clear_setting(name: str) -> None:
-    """Clear any runtime override for setting `name`, reverting to environment or default."""
+    """Clear an override, restoring its default (or a legacy env fallback)."""
     setting = SETTINGS.get(name)
     if setting is None:
         return
@@ -133,7 +143,9 @@ def clear_setting(name: str) -> None:
         overrides.pop(name, None)
         save_dict(_KEY, overrides)
 
-    if setting.attr == "context_length":
+    if setting.env_var is None:
+        setattr(config, setting.attr, _DEFAULTS_BY_ATTR[setting.attr])
+    elif setting.attr == "context_length":
         from bananabot.config import _get_optional_int
         val = _get_optional_int(setting.env_var)
         setattr(config, setting.attr, val)

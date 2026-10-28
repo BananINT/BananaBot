@@ -45,7 +45,6 @@ from typing import Iterator, NamedTuple
 from bananabot.context import tag, truncate
 from bananabot.log import get_logger
 from bananabot.rag import (
-    ALL_RESULTS,
     add_knowledge,
     create_collection,
     edit_knowledge,
@@ -60,7 +59,7 @@ log = get_logger(__name__)
 # Recalled entries, per call. Retrieval is a nudge, not a document dump:
 # five entries of unbounded length can fill a small model's window with
 # near-misses and push out the conversation that prompted the search. The
-# model can still ask for ALL_RESULTS when it genuinely wants the store.
+# callers refine their query to navigate a large collection.
 MAX_RECALL_RESULTS = 3
 MAX_ENTRY_CHARS = 1000
 
@@ -286,15 +285,15 @@ async def recall(query: str, collection: str = "general", max_results: int = MAX
     Args:
         query: Natural language search query or keywords.
         collection: Target knowledge collection (defaults to "general", or "all" to search across all collections). Call list_knowledge_collections to see specific collections.
-        max_results: Maximum number of entries to return (default 3; -1 returns all matches).
+        max_results: Maximum number of entries to return (default 3, max 3).
     """
     try:
-        k = ALL_RESULTS if max_results < 0 else max(1, min(max_results, MAX_RECALL_RESULTS))
+        k = max(1, min(max_results, MAX_RECALL_RESULTS))
         results = await search_knowledge(query, k=k, collection=collection)
 
         # Relevance threshold filtering: filter out non-relevant vector matches (distance > 1.25 on normalized vectors)
         # In hybrid search, distance is RRF-scaled (1/(1+score) ~ 0.97-0.99), so only filter when pure vector distance > 1.25
-        results = [r for r in results if r.distance <= 1.25 or r.distance >= 0.90]
+        results = [r for r in results if getattr(r, "score_kind", "vector") != "vector" or r.distance <= 1.25]
 
         is_all = collection.lower() == "all"
         if not results:

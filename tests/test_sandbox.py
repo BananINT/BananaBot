@@ -33,6 +33,38 @@ server_module = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(server_module)
 
 
+async def test_upload_ten_mib_through_real_sandbox_http(tmp_path, monkeypatch):
+    from aiohttp.test_utils import TestServer
+
+    monkeypatch.setattr(server_module, "WORKSPACES_ROOT", tmp_path)
+    app = server_module.create_app()
+    # This test exercises file HTTP transport, without starting the network proxy.
+    app.on_startup.clear()
+    app.on_cleanup.clear()
+    body = bytes(10 * 1024 * 1024)
+    async with TestServer(app) as server:
+        client = SandboxClient(base_url=str(server.make_url("")))
+        result = await client.upload_file("International.zip", body)
+
+    assert result["bytes_written"] == len(body)
+    assert (tmp_path / "default" / "International.zip").read_bytes() == body
+
+
+async def test_upload_reports_http_body_limit(tmp_path, monkeypatch):
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    monkeypatch.setattr(server_module, "WORKSPACES_ROOT", tmp_path)
+    app = web.Application(client_max_size=1024)
+    app.router.add_post("/files/write", server_module.handle_write_file)
+    async with TestServer(app) as server:
+        client = SandboxClient(base_url=str(server.make_url("")))
+        result = await client.upload_file("large.zip", bytes(2048))
+
+    assert "HTTP 413" in result["error"]
+    assert not (tmp_path / "default" / "large.zip").exists()
+
+
 def test_sandbox_tool_family_registered() -> None:
     assert "sandbox" in TOOL_FAMILIES
     assert set(SANDBOX_TOOLS).issubset(set(TOOL_FAMILIES["sandbox"]))
@@ -56,6 +88,12 @@ def test_sanitize_workspace_name() -> None:
     assert server_module._sanitize_workspace_name("..") == "default"
     assert server_module._sanitize_workspace_name("   ") == "default"
     assert server_module._sanitize_workspace_name("project/sub") == "project_sub"
+
+
+def test_sandbox_does_not_expose_host_authorization_endpoints() -> None:
+    routes = {route.resource.canonical for route in server_module.create_app().router.routes()}
+    assert "/network/authorize" not in routes
+    assert "/network/reset" not in routes
 
 
 def test_resolve_safe_file_path() -> None:
@@ -212,6 +250,7 @@ async def test_sandbox_client_upload_file() -> None:
 
     with patch("aiohttp.ClientSession.post") as mock_post:
         mock_resp = AsyncMock()
+        mock_resp.status = 200
         mock_resp.json = AsyncMock(return_value={"status": "ok", "bytes_written": len(binary_data)})
         mock_post.return_value.__aenter__.return_value = mock_resp
 

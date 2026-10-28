@@ -321,6 +321,7 @@ def _get_embedding_client() -> AsyncOpenAI:
     global _embedding_client
     if _embedding_client is None:
         _embedding_client = AsyncOpenAI(
+            max_retries=0,
             api_key=config.embeddings.api_key,
             base_url=config.embeddings.base_url,
             timeout=60.0,
@@ -554,6 +555,7 @@ class KnowledgeMatch:
     collection: str = "general"
     title: Optional[str] = None
     document_id: Optional[int] = None
+    score_kind: str = "vector"
 
 
 def _sanitize_fts_query(query: str) -> str:
@@ -584,7 +586,7 @@ def _rrf_fuse(
     scores: dict[int, float] = {}
     items: dict[int, KnowledgeMatch] = {}
 
-    for rank, match in enumerate(vec_matches):
+    for rank, match in enumerate(m for m in vec_matches if m.distance <= 1.25):
         scores[match.id] = scores.get(match.id, 0.0) + 1.0 / (rrf_k + rank + 1)
         items[match.id] = match
 
@@ -608,6 +610,7 @@ def _rrf_fuse(
                 content=m.content,
                 source=m.source,
                 distance=dist,
+                score_kind="hybrid",
                 kind=m.kind,
                 media_path=m.media_path,
                 media_filename=m.media_filename,
@@ -823,6 +826,7 @@ async def search_knowledge(
                     content=r["content"],
                     source=r["source"],
                     distance=float(r["rank"]),
+                    score_kind="keyword",
                     kind=r["kind"],
                     media_path=r["media_path"],
                     media_filename=r["media_filename"],
@@ -934,6 +938,7 @@ async def search_knowledge(
                     content=r["content"],
                     source=r["source"],
                     distance=float(r["rank"]),
+                    score_kind="keyword",
                     kind=r["kind"],
                     media_path=r["media_path"],
                     media_filename=r["media_filename"],
@@ -1034,6 +1039,7 @@ async def search_knowledge(
                     content=r["content"],
                     source=r["source"],
                     distance=float(r["rank"]),
+                    score_kind="keyword",
                     kind=r["kind"],
                     media_path=r["media_path"],
                     media_filename=r["media_filename"],

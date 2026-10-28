@@ -2,7 +2,7 @@
 unsloth_engine.py — Unsloth Studio, which is more than an OpenAI clone.
 
 Unsloth speaks the OpenAI chat-completions API exactly, so the whole streaming
-/ tool-calling / degrade machinery is inherited from `OpenAIEngine` unchanged.
+/ tool-calling machinery is inherited from `OpenAIEngine` unchanged.
 What this subclass adds is everything Unsloth offers *beyond* that spec, which
 `OpenAIEngine` has to assume away because a generic llama.cpp or vLLM server
 doesn't have it.

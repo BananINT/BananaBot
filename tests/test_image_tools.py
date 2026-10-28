@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from unittest.mock import patch
 
 import pytest
 
@@ -93,26 +94,16 @@ async def test_taking_pending_clears_it(engine) -> None:
     assert image_tools.take_pending() == []
 
 
-async def test_empty_slot_loads_a_model_and_retries(engine) -> None:
-    """The requested behaviour: don't check first, just generate — and if
-    that's the thing that was missing, load the first candidate and go again."""
+async def test_empty_slot_reports_failure_without_loading_or_resubmitting(engine) -> None:
+    from unittest.mock import AsyncMock
+
     engine.loaded = False
-
+    engine.generate_image = AsyncMock(side_effect=ImageModelNotLoaded("No image model loaded."))
     result = await image_tools.generate_image("a sloth")
-
-    assert engine.loads == ["unsloth/FLUX.1-schnell-GGUF"]
-    assert "attached" in result.lower()
-    assert len(image_tools.take_pending()) == 1
-
-
-async def test_empty_slot_with_no_candidates_reports_instead_of_hanging(engine) -> None:
-    engine.loaded = False
-    engine.catalog = []
-
-    result = await image_tools.generate_image("a sloth")
-
     assert result.startswith("Error:")
-    assert "/admin load" in result
+    assert "/admin load slot:image" in result
+    engine.generate_image.assert_awaited_once()
+    assert engine.loads == []
     assert image_tools.take_pending() == []
 
 
@@ -138,8 +129,9 @@ async def test_bad_size_is_refused_before_the_backend(engine, size) -> None:
 
 
 async def test_oversized_image_is_refused_rather_than_failing_on_upload(engine) -> None:
-    engine.payload = b"x" * (image_tools.MAX_UPLOAD_BYTES + 1)
-    result = await image_tools.generate_image("a sloth")
+    with patch.object(image_tools, "destination_upload_limit", return_value=100):
+        engine.payload = b"x" * 101
+        result = await image_tools.generate_image("a sloth")
     assert result.startswith("Error:")
     assert image_tools.take_pending() == []
 

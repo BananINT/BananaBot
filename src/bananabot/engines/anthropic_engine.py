@@ -18,7 +18,7 @@ whole wire format, not a few fields:
   - **`max_tokens` is required**, and it bounds thinking plus reply together.
 
 Everything above that — accumulating the reply, throttling live updates,
-ordering the tool trace, the idle-stall detector, retries, token accounting —
+ordering the tool trace, the idle-stall detector, token accounting —
 is inherited from `engines.StreamAccumulator` unchanged, which is the point
 of the base class carrying it.
 
@@ -31,10 +31,8 @@ real API, or any other Anthropic-shaped endpoint (Unsloth Studio serves one at
 from __future__ import annotations
 
 import asyncio
-import collections
 from typing import Any, Callable, Optional
 
-import anthropic
 from anthropic import AsyncAnthropic
 
 from bananabot.config import config
@@ -42,7 +40,8 @@ from bananabot.context import ImageSegment
 from bananabot.engines.payloads import describe_tool, prepare_image
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
 from bananabot.log import get_logger
-from bananabot.tool_runner import is_tool_failure, run_tool
+from bananabot.tool_guard import ToolGuard, canonical_tool_name
+from bananabot.tool_runner import run_tool
 
 log = get_logger(__name__)
 
@@ -65,19 +64,6 @@ def func_to_anthropic_tool(func: Callable) -> dict[str, Any]:
     }
 
 
-def _rejected_thinking(exc: anthropic.BadRequestError) -> bool:
-    """The model doesn't accept the thinking configuration we asked for.
-
-    Thinking config is the most model-dependent part of the request — older
-    models want `{"type": "enabled", "budget_tokens": N}`, current ones want
-    adaptive, and Fable rejects an explicit disable outright — so rather than
-    keeping a model-to-config table in sync, ask for the modern shape and
-    drop it if the model says no.
-    """
-    message = str(exc).lower()
-    return "thinking" in message or "budget_tokens" in message
-
-
 def _new_client() -> AsyncAnthropic:
     """An SDK client aimed at the configured backend.
 
@@ -92,8 +78,7 @@ def _new_client() -> AsyncAnthropic:
         # The SDK's own timeout is the outer bound; the accumulator's idle
         # budget is what actually decides when a quiet stream is over.
         "timeout": float(config.stream_idle_timeout_seconds) + 30.0,
-        # Retries are handled by the engine base class, which knows
-        # whether anything has been shown to the user yet.
+        # Each provider request is attempted once.
         "max_retries": 0,
         "base_url": config.chat.root_url,
     }
@@ -200,16 +185,6 @@ class AnthropicEngine(InferenceEngine):
         acc.used_vision = request.has_images
 
         messages = [_format_message(m) for m in request.messages]
-        if request.continuation_from:
-            snippet = request.continuation_from
-            if len(snippet) > 4000:
-                tail = snippet[-4000:]
-                nl = tail.find("\n")
-                if nl != -1 and nl < 200:
-                    tail = tail[nl + 1 :]
-                snippet = f"[...earlier text omitted for context...]\n\n{tail}"
-            messages.append({"role": "assistant", "content": snippet})
-
         tools = [func_to_anthropic_tool(t) for t in (request.tools or [])]
         tool_map = {
             getattr(t, "__name__", "tool"): t for t in (request.tools or [])
@@ -235,13 +210,9 @@ class AnthropicEngine(InferenceEngine):
             tools=tools,
         )
 
-        # Uncapped, like the other engines: Claude calls tools until it stops
-        # asking. The idle timeout, the per-tool timeout and /ftg are what end
-        # a runaway — note that on a metered API those are the only things
-        # that do, so a loop that keeps calling tools keeps costing.
+        # Productive chains remain uncapped; each tool has a circuit breaker.
         round_index = 0
-        consecutive_tool_failures: dict[str, int] = collections.defaultdict(int)
-        disabled_tools: set[str] = set()
+        guard = ToolGuard()
 
         while True:
             round_index += 1
@@ -255,11 +226,7 @@ class AnthropicEngine(InferenceEngine):
             results = []
             for call in calls:
                 tool_name = call["name"]
-                if tool_name in disabled_tools:
-                    output = (
-                        f"[System Notice: Tool '{tool_name}' has failed repeatedly and is disabled for this turn. "
-                        f"Do NOT call it again. Formulate your final response now using the information already provided.]"
-                    )
+                if (output := guard.notice(tool_name)) is not None:
                     acc.record_result(call["id"], output)
                     results.append(
                         {
@@ -283,25 +250,14 @@ class AnthropicEngine(InferenceEngine):
                 if tool_files:
                     await acc.record_tool_files(tool_files)
 
-                is_failure = is_tool_failure(tool_name, output)
-                if is_failure:
-                    consecutive_tool_failures[tool_name] += 1
-                    if consecutive_tool_failures[tool_name] >= 2:
-                        disabled_tools.add(tool_name)
-                        if state.tools:
-                            state.tools = [
-                                t
-                                for t in state.tools
-                                if (t.get("name") if isinstance(t, dict) else getattr(t, "name", None)) != tool_name
-                            ]
-                            if not state.tools:
-                                state.tools = None
-                        output += (
-                            f"\n[System Notice: Tool '{tool_name}' has failed {consecutive_tool_failures[tool_name]} times "
-                            "and has been disabled for the remainder of this request. Formulate your final answer now.]"
-                        )
-                else:
-                    consecutive_tool_failures[tool_name] = 0
+                output = guard.observe(tool_name, call["args"], output, tool_fn)
+                if guard.notice(tool_name) is not None and state.tools:
+                    state.tools = [
+                        t for t in state.tools
+                        if canonical_tool_name(
+                            t.get("name") if isinstance(t, dict) else getattr(t, "name", "")
+                        ) != canonical_tool_name(tool_name)
+                    ] or None
 
                 acc.record_result(call["id"], output)
                 results.append(
@@ -427,40 +383,29 @@ class AnthropicEngine(InferenceEngine):
         system: str,
         state: "_RequestState",
     ) -> Any | None:
-        """Create the streamed request, degrading it on rejection."""
-        while True:
-            kwargs: dict[str, Any] = {
-                "model": acc.model_id,
-                "max_tokens": DEFAULT_MAX_TOKENS,
-                "system": system,
-                "messages": messages,
-                "stream": True,
-            }
-            if state.tools:
-                kwargs["tools"] = state.tools
-            if state.thinking:
-                kwargs["thinking"] = state.thinking
-
-            try:
-                return await asyncio.wait_for(
-                    state.client.messages.create(**kwargs), timeout=acc.idle_timeout
-                )
-            except asyncio.TimeoutError:
-                log.warning(
-                    f"{acc.model_id} did not start responding within "
-                    f"{acc.idle_timeout:.0f}s; giving up."
-                )
-                acc.timed_out = True
-                return None
-            except anthropic.BadRequestError as exc:
-                if state.thinking and _rejected_thinking(exc):
-                    log.warning(
-                        f"{acc.model_id} rejected the thinking config "
-                        f"{state.thinking!r}; retrying with the model's default."
-                    )
-                    state.thinking = None
-                    continue
-                raise
+        """Open one streamed request without resubmitting provider errors."""
+        kwargs: dict[str, Any] = {
+            "model": acc.model_id,
+            "max_tokens": DEFAULT_MAX_TOKENS,
+            "system": system,
+            "messages": messages,
+            "stream": True,
+        }
+        if state.tools:
+            kwargs["tools"] = state.tools
+        if state.thinking:
+            kwargs["thinking"] = state.thinking
+        try:
+            return await asyncio.wait_for(
+                state.client.messages.create(**kwargs), timeout=acc.idle_timeout
+            )
+        except asyncio.TimeoutError:
+            log.warning(
+                f"{acc.model_id} did not start responding within "
+                f"{acc.idle_timeout:.0f}s; giving up."
+            )
+            acc.timed_out = True
+            return None
 
 
 class _RequestState:

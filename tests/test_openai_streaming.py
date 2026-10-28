@@ -4,6 +4,7 @@ tests/test_openai_streaming.py — Unit tests for OpenAIEngine stream processing
 from __future__ import annotations
 
 import os
+import json
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -69,6 +70,38 @@ class _FakeAsyncStream:
 def dummy_tool(url: str) -> str:
     """A dummy tool for testing."""
     return "ok"
+
+
+async def test_streamed_tool_names_and_arguments_are_replayed_in_next_request():
+    """The wire payload preserves arguments; UI placeholders are not sent."""
+    engine = OpenAIEngine()
+    request = GenerationRequest(
+        client=None, system_prompt="System", messages=[], username="tester",
+        model_id="test-model", tools=[dummy_tool],
+    )
+    payload = _Payload(request)
+    chunks = [
+        _FakeChunk([_FakeChoice(_FakeDelta(tool_calls=[
+            _FakeToolCall("first", "dummy_tool", '{"url":"https://example.', index=0),
+            _FakeToolCall("second", "dummy_tool", '{"url":"https://other.test/é"}', index=1),
+        ]))]),
+        _FakeChunk([_FakeChoice(_FakeDelta(tool_calls=[
+            _FakeToolCall("first", "", 'test/a"}', index=0),
+        ]))]),
+    ]
+    with patch.object(engine, "_open_stream", AsyncMock(return_value=_FakeAsyncStream(chunks))):
+        calls = await engine._run_round(StreamAccumulator("test-model", None), payload, 1)
+    for call in calls:
+        payload.add_tool_result(call["id"], "result")
+    wire = payload.build("test-model")
+    assistant = next(m for m in wire["messages"] if m["role"] == "assistant")
+    replayed = assistant["tool_calls"]
+    assert [c["id"] for c in replayed] == ["first", "second"]
+    assert [c["function"]["name"] for c in replayed] == ["dummy_tool", "dummy_tool"]
+    assert [json.loads(c["function"]["arguments"]) for c in replayed] == [
+        {"url": "https://example.test/a"}, {"url": "https://other.test/é"},
+    ]
+    assert [m["tool_call_id"] for m in wire["messages"] if m["role"] == "tool"] == ["first", "second"]
 
 
 @pytest.mark.asyncio

@@ -14,7 +14,9 @@ from typing import Any, Literal
 import httpx
 
 from bananabot.browser import launch_browser
+from bananabot.external_services_state import is_external_chart_fallback_enabled
 from bananabot.log import get_logger
+from bananabot.expressions import evaluate
 from bananabot.tools.image_tools import hold_image
 
 log = get_logger(__name__)
@@ -93,15 +95,14 @@ def _eval_surface_formula(
         "sinc": np.sinc,
     }
 
-    try:
-        Z = eval(clean_expr, {"__builtins__": {}}, safe_dict)
-        if isinstance(Z, (int, float)):
-            Z = np.full_like(X, float(Z))
-        Z = np.nan_to_num(Z, nan=0.0, posinf=0.0, neginf=0.0)
-        return x.round(2).tolist(), y.round(2).tolist(), Z.round(4).tolist()
-    except Exception as exc:
-        log.warning(f"Failed to evaluate surface formula '{expr}': {exc}; falling back to sombrero.")
-        return _eval_surface_formula("sombrero", x_range, y_range, resolution)
+    with np.errstate(all="raise"):
+        Z = evaluate(clean_expr, {k: v for k, v in safe_dict.items() if not callable(v)},
+                     {k: v for k, v in safe_dict.items() if callable(v)})
+    if isinstance(Z, (int, float)):
+        Z = np.full_like(X, float(Z))
+    if not isinstance(Z, np.ndarray) or Z.shape != X.shape:
+        raise ValueError("Formula must produce a scalar or a value for each grid point")
+    return x.round(2).tolist(), y.round(2).tolist(), Z.round(4).tolist()
 
 
 def _build_surface_config(
@@ -174,8 +175,7 @@ def _build_surface_config(
             z = [data]
 
     if not z:
-        x, y, z = _eval_surface_formula("sombrero")
-        z_title = "f(x, y)"
+        raise ValueError("Provide a surface formula or numeric grid")
 
     rows = len(z)
     cols = len(z[0]) if rows > 0 and isinstance(z[0], list) else 1
@@ -351,9 +351,6 @@ async def _render_via_playwright(chart_config: dict[str, Any], is_circular: bool
 </head>
 <body>
   <canvas id="chart" width="{canvas_w}" height="{canvas_h}"></canvas>
-  <script>
-    new Chart(document.getElementById('chart'), {json.dumps(chart_config)});
-  </script>
 </body>
 </html>"""
 
@@ -363,10 +360,15 @@ async def _render_via_playwright(chart_config: dict[str, Any], is_circular: bool
             viewport={"width": w, "height": h},
             device_scale_factor=2,
         )
-        await page.set_content(html)
-        png_bytes = await page.screenshot(type="png")
-        await browser.close()
-        return png_bytes
+        try:
+            async def abort(route):
+                await route.abort()
+            await page.route("**/*", abort)
+            await page.set_content(html)
+            await page.evaluate("config => new Chart(document.getElementById('chart'), config)", chart_config)
+            return await page.screenshot(type="png")
+        finally:
+            await browser.close()
 
 
 async def _render_via_quickchart(chart_config: dict[str, Any]) -> bytes:
@@ -434,18 +436,17 @@ async def _render_surface_via_playwright(
                 device_scale_factor=2,
             )
             await page.set_content(html)
-            if PLOTLY_JS_PATH.exists():
-                await page.add_script_tag(path=str(PLOTLY_JS_PATH.resolve()))
-            else:
-                await page.add_script_tag(url="https://cdn.plot.ly/plotly-gl3d-2.35.2.min.js")
+            if not PLOTLY_JS_PATH.exists():
+                raise RuntimeError("The local Plotly renderer is not installed")
+            await page.add_script_tag(path=str(PLOTLY_JS_PATH.resolve()))
 
-            plot_script = f"""async () => {{
+            plot_script = f"""async (input) => {{
                 var data = [{{
                     type: 'surface',
-                    x: {json.dumps(x)},
-                    y: {json.dumps(y)},
-                    z: {json.dumps(z)},
-                    colorscale: {json.dumps(colorscale)},
+                    x: input.x,
+                    y: input.y,
+                    z: input.z,
+                    colorscale: input.colorscale,
                     contours: {{
                         z: {{
                             show: true,
@@ -463,7 +464,7 @@ async def _render_surface_via_playwright(
                     }},
                     colorbar: {{
                         tickfont: {{ color: '#DBDEE1', family: 'Arial, sans-serif', size: 12 }},
-                        title: {{ text: {json.dumps(z_title)}, font: {{ color: '#F2F3F5', size: 13, family: 'Arial, sans-serif' }} }},
+                        title: {{ text: input.z_title, font: {{ color: '#F2F3F5', size: 13, family: 'Arial, sans-serif' }} }},
                         len: 0.8,
                         thickness: 18,
                         bgcolor: '{DISCORD_PANEL_BG}',
@@ -473,7 +474,7 @@ async def _render_surface_via_playwright(
 
                 var layout = {{
                     title: {{
-                        text: {json.dumps(title)},
+                        text: input.title,
                         font: {{ color: '#F2F3F5', size: 22, family: 'Arial, sans-serif' }},
                         pad: {{ t: 12, b: 12 }}
                     }},
@@ -482,7 +483,7 @@ async def _render_surface_via_playwright(
                     margin: {{ l: 20, r: 20, b: 20, t: 60 }},
                     scene: {{
                         xaxis: {{
-                            title: {{ text: {json.dumps(x_title)}, font: {{ color: '#DBDEE1', size: 13, family: 'Arial, sans-serif' }} }},
+                            title: {{ text: input.x_title, font: {{ color: '#DBDEE1', size: 13, family: 'Arial, sans-serif' }} }},
                             tickfont: {{ color: '#949BA4', size: 11, family: 'Arial, sans-serif' }},
                             backgroundcolor: '{DISCORD_PANEL_BG}',
                             gridcolor: 'rgba(255, 255, 255, 0.12)',
@@ -490,7 +491,7 @@ async def _render_surface_via_playwright(
                             showbackground: true
                         }},
                         yaxis: {{
-                            title: {{ text: {json.dumps(y_title)}, font: {{ color: '#DBDEE1', size: 13, family: 'Arial, sans-serif' }} }},
+                            title: {{ text: input.y_title, font: {{ color: '#DBDEE1', size: 13, family: 'Arial, sans-serif' }} }},
                             tickfont: {{ color: '#949BA4', size: 11, family: 'Arial, sans-serif' }},
                             backgroundcolor: '{DISCORD_PANEL_BG}',
                             gridcolor: 'rgba(255, 255, 255, 0.12)',
@@ -498,7 +499,7 @@ async def _render_surface_via_playwright(
                             showbackground: true
                         }},
                         zaxis: {{
-                            title: {{ text: {json.dumps(z_title)}, font: {{ color: '#DBDEE1', size: 13, family: 'Arial, sans-serif' }} }},
+                            title: {{ text: input.z_title, font: {{ color: '#DBDEE1', size: 13, family: 'Arial, sans-serif' }} }},
                             tickfont: {{ color: '#949BA4', size: 11, family: 'Arial, sans-serif' }},
                             backgroundcolor: '{DISCORD_PANEL_BG}',
                             gridcolor: 'rgba(255, 255, 255, 0.12)',
@@ -514,7 +515,10 @@ async def _render_surface_via_playwright(
                 await Plotly.newPlot('chart', data, layout, {{ staticPlot: true, responsive: false }});
                 return true;
             }}"""
-            await page.evaluate(plot_script)
+            await page.evaluate(plot_script, {
+                "title": title, "x": x, "y": y, "z": z, "x_title": x_title,
+                "y_title": y_title, "z_title": z_title, "colorscale": colorscale,
+            })
             await page.wait_for_timeout(300)
             png_bytes = await page.screenshot(type="png")
             return png_bytes
@@ -560,13 +564,13 @@ async def render_chart(
     # 3D Surface branch
     if cleaned_type in ("surface", "surface3d", "3d_surface"):
         cleaned_type = "surface"
-        x, y, z, x_title, y_title, z_title, colorscale = _build_surface_config(
-            title=title,
-            labels=labels,
-            data=data,
-            series_label=series_label,
-            datasets_json=datasets_json,
-        )
+        try:
+            x, y, z, x_title, y_title, z_title, colorscale = _build_surface_config(
+                title=title, labels=labels, data=data, series_label=series_label,
+                datasets_json=datasets_json,
+            )
+        except (TypeError, ValueError, ArithmeticError) as exc:
+            return f"Error: invalid surface formula or grid: {exc}"
         try:
             png_bytes = await _render_surface_via_playwright(
                 title=title,
@@ -610,7 +614,9 @@ async def render_chart(
     try:
         png_bytes = await _render_via_playwright(config_dict, is_circular=is_circular)
     except Exception as exc:
-        log.warning(f"Local Playwright chart rendering failed: {exc}; attempting QuickChart fallback.")
+        if not is_external_chart_fallback_enabled():
+            return f"Error rendering chart locally: {exc}"
+        log.warning(f"Local Playwright chart rendering failed: {exc}; using enabled QuickChart fallback.")
 
     # 2. Secondary Fallback: QuickChart
     if png_bytes is None:

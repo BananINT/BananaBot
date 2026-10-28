@@ -6,9 +6,8 @@ Unsloth Studio (https://unsloth.ai/docs/basics/api), vLLM, llama.cpp's
 llama-server, LM Studio's own OpenAI-compatible port. No SDK-specific
 handles, so the same code covers all of them — which also means it can't
 assume any of the optional parts of the spec are implemented. Everything
-beyond `model`/`messages`/`stream` is therefore requested optimistically and
-dropped on a 400 that names it (see `_DEGRADATIONS`), so one server's missing
-feature degrades that request instead of failing it.
+beyond `model`/`messages`/`stream` is requested explicitly; unsupported
+features are reported as errors without resubmitting the request.
 
 Unsloth-specific notes:
   - Auth is a bearer token (`sk-unsloth-…`), which is just `INFERENCE_API_KEY`.
@@ -23,19 +22,19 @@ Unsloth-specific notes:
 from __future__ import annotations
 
 import asyncio
-import collections
 import json
 import re
 from typing import Any, Callable, Optional
 
-from openai import AsyncOpenAI, BadRequestError
+from openai import AsyncOpenAI
 
 from bananabot.config import config
 from bananabot.context import ImageSegment
 from bananabot.engines.payloads import describe_tool, prepare_image
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
 from bananabot.log import get_logger
-from bananabot.tool_runner import is_tool_failure, run_tool
+from bananabot.tool_guard import ToolGuard, canonical_tool_name
+from bananabot.tool_runner import run_tool
 
 log = get_logger(__name__)
 
@@ -67,18 +66,6 @@ def _error_detail(response: Any) -> str:
     return str(body)[:300]
 
 
-def strip_continuation_overlap(tail: str, new_text: str) -> str:
-    """If new_text begins with words that already ended tail, trim them so text flows seamlessly."""
-    if not tail or not new_text:
-        return new_text
-    clean_tail = tail.rstrip()
-    max_check = min(len(clean_tail), len(new_text), 120)
-    for length in range(max_check, 2, -1):
-        if clean_tail.endswith(new_text[:length]):
-            return new_text[length:]
-    return new_text
-
-
 # ── Tool schema conversion ────────────────────────────────────────────────────
 
 def func_to_openai_tool(func: Callable) -> dict[str, Any]:
@@ -106,19 +93,10 @@ def _image_data_url(b64: str) -> str | None:
     return f"data:{image.media_type};base64,{image.data}"
 
 
-def _response_format_for_level(schema: dict | None, level: int) -> dict | None:
-    """Build the OpenAI-shaped response_format for a given degrade level.
-
-    `schema` is the engine-agnostic {"name": ..., "schema": ...} shape used
-    across the codebase (see cogs/tldr.py). Level 2 asks for a fully
-    constrained json_schema; level 1 falls back to a plain json_object (no
-    schema — older llama.cpp builds reject the "json_schema" type); level 0
-    disables structured output entirely.
-    """
-    if not schema or level <= 0:
+def _response_format(schema: dict | None) -> dict | None:
+    """Build the requested structured response format without fallback attempts."""
+    if not schema:
         return None
-    if level == 1:
-        return {"type": "json_object"}
     return {
         "type": "json_schema",
         "json_schema": {
@@ -143,83 +121,6 @@ def _safe_args(raw: Any) -> dict[str, Any]:
     except Exception:
         return {}
     return parsed if isinstance(parsed, dict) else {}
-
-
-def _error_field(exc: BadRequestError, key: str) -> str:
-    body = getattr(exc, "body", None) or {}
-    error = body.get("error", {}) if isinstance(body, dict) else {}
-    value = error.get(key) if isinstance(error, dict) else None
-    return str(value or "")
-
-
-def _rejected_tools(exc: BadRequestError) -> bool:
-    """The loaded model/chat-template doesn't support tool calling."""
-    if _error_field(exc, "param") == "tools":
-        return True
-    msg = str(exc).lower()
-    return "tool" in msg and ("template" in msg or "unsupported" in msg)
-
-
-def _rejected_response_format(exc: BadRequestError) -> bool:
-    """The server objected to response_format itself (e.g. an older
-    llama.cpp build that only accepts "text"/"json_object")."""
-    if _error_field(exc, "param") == "response_format":
-        return True
-    return "response_format" in str(exc).lower()
-
-
-def _rejected_thinking(exc: BadRequestError) -> bool:
-    """The server doesn't understand however we asked it to skip reasoning."""
-    if _error_field(exc, "param") in ("chat_template_kwargs", "enable_thinking"):
-        return True
-    msg = str(exc).lower()
-    return "chat_template_kwargs" in msg or "enable_thinking" in msg
-
-
-def _rejected_stream_options(exc: BadRequestError) -> bool:
-    """The server doesn't implement `stream_options` (usage reporting)."""
-    if _error_field(exc, "param") == "stream_options":
-        return True
-    return "stream_options" in str(exc).lower()
-
-
-def _rejected_images(exc: BadRequestError) -> bool:
-    """The server won't take the pictures in this request.
-
-    Two different refusals, one remedy. A backend that guards its vision
-    models rejects a picture sent to a text-only one outright — Unsloth
-    Studio answers `Image provided but current GGUF model does not support
-    vision` where a plain llama.cpp server would have quietly ignored it —
-    and a backend whose decoder can't read the bytes rejects them too
-    (`Failed to load image or audio file`, stb_image's verdict via mtmd).
-
-    Either way the picture is not going to be looked at, and the rest of the
-    turn — the question, the transcription, the scroll-back — still is.
-    """
-    msg = str(exc).lower()
-    if "image" not in msg and "vision" not in msg:
-        return False
-    return any(
-        phrase in msg
-        for phrase in (
-            "not support vision",
-            "does not support image",
-            "image input is not supported",
-            "failed to load image",
-            "failed to process image",
-            "invalid image",
-        )
-    )
-
-
-def _context_length_exceeded(exc: BadRequestError) -> bool:
-    """The prompt doesn't fit the model's context window."""
-    if _error_field(exc, "code") == "context_length_exceeded":
-        return True
-    msg = str(exc).lower()
-    return "context" in msg and (
-        "exceed" in msg or "too long" in msg or "too many tokens" in msg
-    )
 
 
 # Best-effort vision detection from model ids. Split into whole-word markers
@@ -264,6 +165,7 @@ async def list_openai_models(client: Optional[AsyncOpenAI] = None) -> list[str]:
             api_key=config.chat.api_key,
             base_url=config.chat.base_url,
             timeout=30.0,
+            max_retries=0,
         )
     try:
         response = await client.models.list()
@@ -315,6 +217,7 @@ class OpenAIEngine(InferenceEngine):
             api_key=config.chat.api_key or "none",
             base_url=config.chat.base_url,
             http_client=httpx.AsyncClient(timeout=timeout, limits=limits),
+            max_retries=0,
         )
 
     async def close_client(self, client: Any) -> None:
@@ -380,27 +283,9 @@ class OpenAIEngine(InferenceEngine):
         often lives on whichever box has room for it.
         """
         import base64
-        from bananabot.engines import classify_provider_error
-
-        backoff = 2.0
-        payload = None
-        for attempt in range(1, 4):
-            try:
-                payload = await self._image_request(
-                    client, {"prompt": prompt, "size": size, "n": 1, "response_format": "b64_json"}
-                )
-                break
-            except Exception as exc:
-                classification = classify_provider_error(exc)
-                if classification.is_rate_limit and attempt < 3:
-                    wait = classification.retry_after or backoff
-                    log.warning(
-                        f"Image generation rate-limited (attempt {attempt}/3). Retrying in {wait:.1f}s…"
-                    )
-                    await asyncio.sleep(wait)
-                    backoff *= 2.0
-                    continue
-                raise
+        payload = await self._image_request(
+            client, {"prompt": prompt, "size": size, "n": 1, "response_format": "b64_json"}
+        )
 
         data = (payload or {}).get("data") or []
         b64 = data[0].get("b64_json") if data and isinstance(data[0], dict) else None
@@ -580,15 +465,10 @@ class OpenAIEngine(InferenceEngine):
             getattr(t, "__name__", "tool"): t for t in (request.tools or [])
         }
 
-        # Rounds are not capped: the model calls tools until it stops asking
-        # for them. What ends a runaway is the same thing that ends any other
-        # stalled generation — the per-round idle timeout
-        # (config.stream_idle_timeout_seconds), the per-tool timeout, or /ftg
-        # — rather than a round count, so a model working through a genuinely
-        # long chain isn't cut off mid-way and told to answer from half of it.
+        # Productive chains remain uncapped; individual tools are removed
+        # when their calls fail repeatedly or cycle without progress.
         round_index = 0
-        consecutive_tool_failures: dict[str, int] = collections.defaultdict(int)
-        disabled_tools: set[str] = set()
+        guard = ToolGuard()
 
         while True:
             round_index += 1
@@ -601,11 +481,7 @@ class OpenAIEngine(InferenceEngine):
 
             for call in calls:
                 tool_name = call["name"]
-                if tool_name in disabled_tools:
-                    result = (
-                        f"[System Notice: Tool '{tool_name}' has failed repeatedly and is disabled for this turn. "
-                        f"Do NOT call it again. Formulate your final response now using the information already provided.]"
-                    )
+                if (result := guard.notice(tool_name)) is not None:
                     acc.record_result(call["id"], result)
                     payload.add_tool_result(call["id"], result)
                     continue
@@ -623,18 +499,11 @@ class OpenAIEngine(InferenceEngine):
                 if tool_files:
                     await acc.record_tool_files(tool_files)
 
-                is_failure = is_tool_failure(tool_name, result)
-                if is_failure:
-                    consecutive_tool_failures[tool_name] += 1
-                    if consecutive_tool_failures[tool_name] >= 2:
-                        disabled_tools.add(tool_name)
-                        payload.disable_tool(tool_name)
-                        result += (
-                            f"\n[System Notice: Tool '{tool_name}' has failed {consecutive_tool_failures[tool_name]} times "
-                            "and has been disabled for the remainder of this request. Formulate your final answer now.]"
-                        )
-                else:
-                    consecutive_tool_failures[tool_name] = 0
+                result = guard.observe(tool_name, call["args"], result, tool_fn)
+                if guard.notice(tool_name) is not None:
+                    for offered_name in tool_map:
+                        if canonical_tool_name(offered_name) == canonical_tool_name(tool_name):
+                            payload.disable_tool(offered_name)
 
                 acc.record_result(call["id"], result)
                 payload.add_tool_result(call["id"], result)
@@ -664,8 +533,6 @@ class OpenAIEngine(InferenceEngine):
 
         collected: dict[Any, dict[str, Any]] = {}
         assistant_content = ""
-        continuation_tail = getattr(payload, "continuation_tail", "")
-        is_first_continuation_delta = bool(continuation_tail)
         has_tools = bool(getattr(payload, "want_tools", False) and getattr(payload, "tools", None))
         pending_reply_buf = ""
         flushed_to_reply = False
@@ -723,9 +590,6 @@ class OpenAIEngine(InferenceEngine):
 
                 if delta.content:
                     text_delta = delta.content
-                    if is_first_continuation_delta:
-                        text_delta = strip_continuation_overlap(continuation_tail, text_delta)
-                        is_first_continuation_delta = False
                     if text_delta:
                         assistant_content += text_delta
                         if not has_tools:
@@ -831,31 +695,18 @@ class OpenAIEngine(InferenceEngine):
     async def _open_stream(
         self, acc: StreamAccumulator, payload: "_Payload"
     ) -> Any | None:
-        """Create the streamed completion, degrading the request on rejection.
-
-        Each 400 that names a specific part of the payload drops just that
-        part and retries, so a server missing one optional feature costs the
-        request that feature rather than the whole answer.
-        """
-        while True:
-            try:
-                return await asyncio.wait_for(
-                    payload.create(acc.model_id), timeout=acc.idle_timeout
-                )
-            except asyncio.TimeoutError:
-                log.warning(
-                    f"{acc.model_id} did not start responding within "
-                    f"{acc.idle_timeout:.0f}s; giving up."
-                )
-                acc.timed_out = True
-                return None
-            except BadRequestError as exc:
-                if not payload.degrade(exc, acc.model_id):
-                    raise
-                # The vision badge on the footer says the model was shown a
-                # picture. Once the pictures are gone it would be claiming
-                # something that didn't happen.
-                acc.used_vision = payload.has_images
+        """Open one request; report timeouts and propagate provider errors."""
+        try:
+            return await asyncio.wait_for(
+                payload.create(acc.model_id), timeout=acc.idle_timeout
+            )
+        except asyncio.TimeoutError:
+            log.warning(
+                f"{acc.model_id} did not start responding within "
+                f"{acc.idle_timeout:.0f}s; giving up."
+            )
+            acc.timed_out = True
+            return None
 
 
 async def _abort_stream(stream: Any) -> None:
@@ -882,10 +733,7 @@ async def _abort_stream(stream: Any) -> None:
 class _Payload:
     """The request body across a multi-round generation.
 
-    Owns the conversation as it grows (assistant tool calls, tool results)
-    and the degrade state for every optional field, so `_run_round` can just
-    ask for a stream without tracking which features this server turned out
-    not to have.
+    Owns the conversation as it grows: assistant tool calls and their results.
     """
 
     def __init__(
@@ -897,8 +745,6 @@ class _Payload:
         # GenerationRequest.extra_body). Applied last in build(), but never
         # over a key this class manages itself.
         self._extra = dict(request.extra_body)
-        # Kept apart from _extra so the degrade ladder can drop exactly this
-        # and keep the rest (a cancel_id must survive a rejected thinking hint).
         self._thinking = dict(thinking or {})
 
         self.messages: list[dict[str, Any]] = [
@@ -911,49 +757,13 @@ class _Payload:
         if request.tools:
             self.tools = [func_to_openai_tool(t) for t in request.tools]
 
-        # Degrade levels: each drops one optional feature when the server
-        # rejects it. `format_level` is 2 (json_schema) → 1 (json_object) → 0.
-        self.format_level = 2 if self._schema else 0
         self.want_tools = bool(self.tools)
-        self.want_usage = True
-        self.want_thinking = bool(self._thinking)
         self.has_images = any(
             isinstance(m.get("content"), list) for m in self.messages
         )
-        self.continuation_tail: str = ""
-        if request.continuation_from:
-            self._apply_continuation(request.continuation_from)
-
-    def _apply_continuation(self, continuation_text: str) -> None:
-        if not continuation_text.strip():
-            return
-        # Keep sliding-window tail if continuation_text is very long (>4000 chars)
-        max_tail_chars = 4000
-        if len(continuation_text) > max_tail_chars:
-            tail = continuation_text[-max_tail_chars:]
-            nl = tail.find("\n")
-            if nl != -1 and nl < 200:
-                tail = tail[nl + 1 :]
-            snippet = f"[...earlier text omitted for context...]\n\n{tail}"
-        else:
-            snippet = continuation_text
-
-        self.continuation_tail = snippet
-        self.messages.append({"role": "assistant", "content": snippet})
-        self.messages.append(
-            {
-                "role": "user",
-                "content": (
-                    "Your previous response was cut short mid-generation. "
-                    "Continue generating seamlessly from the exact character where it stopped above. "
-                    "Do NOT repeat any of the text above, and do NOT include any introductory or transitional words. "
-                    "Output ONLY the continuation."
-                ),
-            }
-        )
 
     def disable_tool(self, name: str) -> None:
-        """Strip a specific tool from the active tools list after repeated failures."""
+        """Remove a tool that tripped its failure or repetition breaker."""
         if self.tools:
             self.tools = [t for t in self.tools if t.get("function", {}).get("name") != name]
             if not self.tools:
@@ -967,16 +777,12 @@ class _Payload:
         }
         if self.tools and self.want_tools:
             kwargs["tools"] = self.tools
-        response_format = _response_format_for_level(self._schema, self.format_level)
+        response_format = _response_format(self._schema)
         if response_format:
             kwargs["response_format"] = response_format
-        if self.want_usage:
-            # Gets a final chunk carrying real token counts, so the footer
-            # reports the server's numbers instead of a delta tally.
-            kwargs["stream_options"] = {"include_usage": True}
+        kwargs["stream_options"] = {"include_usage": True}
         extra = dict(self._extra)
-        if self.want_thinking:
-            extra.update(self._thinking)
+        extra.update(self._thinking)
         if extra:
             # `create()` has a closed signature, so a non-standard field can
             # only reach the wire through extra_body — passing it as a keyword
@@ -986,78 +792,6 @@ class _Payload:
 
     def create(self, model_id: str) -> Any:
         return self._client.chat.completions.create(**self.build(model_id))
-
-    def degrade(self, exc: BadRequestError, model_id: str) -> bool:
-        """Drop whatever the server just rejected. False if nothing can be."""
-        if self.want_tools and _rejected_tools(exc):
-            log.warning(
-                f"Model {model_id} doesn't support tool calling; retrying without tools."
-            )
-            self.want_tools = False
-            return True
-
-        if self.want_thinking and _rejected_thinking(exc):
-            log.warning(
-                f"{model_id}'s backend rejected the thinking hint "
-                f"{self._thinking!r}; it will reason as it normally does."
-            )
-            self.want_thinking = False
-            return True
-
-        if self.want_usage and _rejected_stream_options(exc):
-            log.warning(
-                f"{model_id}'s backend rejected stream_options; "
-                "token counts will be estimated from the stream."
-            )
-            self.want_usage = False
-            return True
-
-        if self.format_level > 0 and _rejected_response_format(exc):
-            self.format_level -= 1
-            log.warning(
-                f"Model {model_id} rejected the requested response_format; "
-                f"downgrading to level {self.format_level}."
-            )
-            return True
-
-        if self.has_images and _rejected_images(exc):
-            log.warning(
-                f"{model_id}'s backend refused the images in this request "
-                f"({_error_field(exc, 'message') or exc}); retrying with the "
-                "text alone."
-            )
-            self._drop_images()
-            return True
-
-        # Keep the system prompt (index 0) and the most recent message (the
-        # actual request); drop the oldest context message first.
-        if _context_length_exceeded(exc) and len(self.messages) > 2:
-            dropped = self.messages.pop(1)
-            log.warning(
-                f"Context too long for {model_id}; dropped oldest message "
-                f"({dropped.get('role')}) and retrying with {len(self.messages)} left."
-            )
-            return True
-
-        return False
-
-    def _drop_images(self) -> None:
-        """Flatten every multimodal turn back to the string it wraps.
-
-        The `<IMAGE name></IMAGE>` tags are text parts, so they survive the
-        flattening — which is exactly what should be left behind: an empty
-        tag pair already means "this exists and you were not given it", so
-        the model answers around the picture instead of pretending it saw one.
-        """
-        for message in self.messages:
-            content = message.get("content")
-            if isinstance(content, list):
-                message["content"] = "".join(
-                    part.get("text", "")
-                    for part in content
-                    if part.get("type") == "text"
-                )
-        self.has_images = False
 
     def add_assistant_tool_calls(self, content: str, calls: list[dict]) -> None:
         self.messages.append(

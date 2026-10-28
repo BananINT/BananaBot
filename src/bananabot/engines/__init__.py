@@ -28,7 +28,6 @@ the configured one lazily, so running against Unsloth never imports the
 from __future__ import annotations
 
 import abc
-import asyncio
 import importlib
 import re
 import time
@@ -57,176 +56,10 @@ OnUpdate = Callable[[str, str, str], Awaitable[None]]
 # frame between them or drift a frame apart.
 WRITING_UPDATE_INTERVAL = 1.5
 
-# A generation is only retried while nothing has been shown to the user yet —
-# see `generate_response`.
-MAX_ATTEMPTS = 3
-MAX_RATE_LIMIT_RETRIES = 5
-INITIAL_BACKOFF_SECONDS = 1.0
-
-# What to wait on a 429 with no Retry-After header to go by — comfortably
-# longer than INITIAL_BACKOFF_SECONDS's 1s/2s, which is sized for "the
-# backend is still coming up", not "come back later". A rate limit that
-# clears in under this was never going to clear on a 1s retry anyway.
-RATE_LIMIT_BACKOFF_SECONDS = 15.0
-
-
-class ProviderQuotaExceededError(RuntimeError):
-    """Raised when a provider's billing balance or daily/monthly quota is exhausted."""
-
-    def __init__(
-        self,
-        message: str,
-        model: str = "",
-        engine_name: str = "",
-        partial_reply: str = "",
-    ) -> None:
-        super().__init__(message)
-        self.model = model
-        self.engine_name = engine_name
-        self.partial_reply = partial_reply
-
-
-class ErrorClassification(NamedTuple):
-    is_rate_limit: bool
-    is_quota_exceeded: bool
-    retry_after: float | None
-    error_message: str
-
-
-def classify_provider_error(exc: Exception) -> ErrorClassification:
-    """Classifies provider exceptions into transient rate limits vs permanent quota exhaustion.
-
-    Inspects status codes, response headers, error codes, and message bodies
-    across OpenAI, Anthropic, Gemini, httpx, and generic gateways.
-    """
-    status = getattr(exc, "status_code", None)
-    response = getattr(exc, "response", None)
-    if status is None and response is not None:
-        status = getattr(response, "status_code", None)
-
-    msg = str(exc).lower()
-    if response is not None:
-        try:
-            resp_text = getattr(response, "text", "")
-            if resp_text:
-                msg += " " + resp_text.lower()
-        except Exception:
-            pass
-
-    # Extract body / error object if available (e.g. OpenAI / Anthropic / httpx)
-    body = getattr(exc, "body", None)
-    code = getattr(exc, "code", None)
-    explicit_retry_after: float | None = None
-    if isinstance(body, dict):
-        err_obj = body.get("error") if isinstance(body.get("error"), dict) else body
-        code = err_obj.get("code") or code
-        msg += " " + str(err_obj.get("message", "")).lower()
-        msg += " " + str(err_obj.get("type", "")).lower()
-        reset_val = err_obj.get("reset_seconds") or body.get("reset_seconds")
-        if reset_val is not None:
-            try:
-                explicit_retry_after = max(float(reset_val), 1.0)
-            except (TypeError, ValueError):
-                pass
-
-    # Permanent quota exhaustion checks
-    is_quota = (
-        code == "insufficient_quota"
-        or "insufficient_quota" in msg
-        or "credit_balance_too_low" in msg
-        or "credit balance" in msg
-        or "requests per day" in msg
-        or "check your plan and billing details" in msg
-        or "exceeded your current quota" in msg
-        or "usage_limit_reached" in msg
-        or "key limit exceeded" in msg
-        or ("limit exceeded" in msg and "limit" in msg)
-        or ("permission_denied" in msg and "limit" in msg)
-        or status == 402
-    )
-
-    if is_quota:
-        return ErrorClassification(
-            is_rate_limit=False,
-            is_quota_exceeded=True,
-            retry_after=None,
-            error_message=str(exc),
-        )
-
-    # Rate limit checks (HTTP 429, RateLimitError, RESOURCE_EXHAUSTED rate limits, cooldowns)
-    is_rate_limit = (
-        status == 429
-        or "rate_limit" in msg
-        or "rate limit" in msg
-        or "too many requests" in msg
-        or "resource_exhausted" in msg
-        or "throttled" in msg
-        or "model_cooldown" in msg
-        or "cooling down" in msg
-        or type(exc).__name__ in ("RateLimitError",)
-    )
-
-    if not is_rate_limit:
-        return ErrorClassification(
-            is_rate_limit=False,
-            is_quota_exceeded=False,
-            retry_after=None,
-            error_message=str(exc),
-        )
-
-    # Determine retry_after from headers, parsed body, or error message
-    headers = getattr(response, "headers", None) if response is not None else None
-    retry_after: float | None = explicit_retry_after
-    if retry_after is None and headers:
-        # OpenAI sometimes sends retry-after-ms
-        ms_val = headers.get("retry-after-ms")
-        if ms_val:
-            try:
-                retry_after = max(float(ms_val) / 1000.0, 1.0)
-            except (TypeError, ValueError):
-                pass
-
-        if retry_after is None:
-            raw = headers.get("retry-after")
-            if raw:
-                try:
-                    retry_after = max(float(raw), 1.0)
-                except (TypeError, ValueError):
-                    pass
-
-    if retry_after is None:
-        match = re.search(r"(?:retry|try again) in (\d+(?:\.\d+)?)\s*s", msg)
-        if match:
-            try:
-                retry_after = max(float(match.group(1)), 1.0)
-            except (TypeError, ValueError):
-                pass
-
-    if retry_after is None:
-        match_cooldown = re.search(r"reset_seconds[\"':\s]+(\d+(?:\.\d+)?)", msg)
-        if match_cooldown:
-            try:
-                retry_after = max(float(match_cooldown.group(1)), 1.0)
-            except (TypeError, ValueError):
-                pass
-
-    if retry_after is None:
-        retry_after = RATE_LIMIT_BACKOFF_SECONDS
-
-    return ErrorClassification(
-        is_rate_limit=True,
-        is_quota_exceeded=False,
-        retry_after=retry_after,
-        error_message=str(exc),
-    )
-
-
 class ImageModelNotLoaded(RuntimeError):
     """The backend can generate images but has nothing in its image slot.
 
-    Distinct from a generation failure because it is the one image error with
-    an obvious remedy — load a model and try again — which is what
-    `tools.image_tools` does with it.
+    Reported by the image tool so an admin can load a model.
     """
 
 
@@ -412,6 +245,7 @@ class EmbeddingSlot(ModelSlot):
         from openai import AsyncOpenAI
         try:
             emb_client = AsyncOpenAI(
+                max_retries=0,
                 api_key=config.embeddings.api_key or "none",
                 base_url=config.embeddings.base_url,
                 timeout=10.0,
@@ -504,7 +338,6 @@ class GenerationRequest:
     # through every layer — and unlike engine state, this is per-request, so
     # concurrent generations against the one engine singleton can't collide.
     extra_body: dict[str, Any] = field(default_factory=dict)
-    continuation_from: str = ""
     show_artifacts: bool = True
     show_tools: bool = False
     show_thinking: bool = False
@@ -550,12 +383,6 @@ class StreamAccumulator:
         # takes, while a quiet one holds its channel's lock for nothing.
         self.idle_timeout = float(config.stream_idle_timeout_seconds)
         self.finish_reason: Optional[str] = None
-        self.paused_until: Optional[float] = None
-        self.pause_message: Optional[str] = None
-        self.reset()
-
-    def reset(self) -> None:
-        """Drop everything accumulated so far, for a retried attempt."""
         self.reply = ""
         self.reasoning = ""
         # Estimated from the stream (one per fragment/delta), and only used
@@ -565,9 +392,6 @@ class StreamAccumulator:
         self.artifacts: list[str] = []
         self.used_vision = False
         self.timed_out = False
-        self.finish_reason = None
-        self.paused_until = None
-        self.pause_message = None
         # Authoritative counts/rates, where the backend supplies them —
         # LM Studio's per-fragment `tokensCount` and prediction stats, or an
         # OpenAI-compatible server's `usage` chunk. These win at finalize.
@@ -577,46 +401,6 @@ class StreamAccumulator:
         self._flushed_reasoning = 0
         self._last_update = time.monotonic()
         self._started = time.monotonic()
-
-    async def notify_paused(
-        self, wait_seconds: float, attempt: int, max_attempts: int
-    ) -> None:
-        """Inform live status that the generation is paused for a rate limit."""
-        self.paused_until = time.monotonic() + wait_seconds
-        self.pause_message = (
-            f"Rate limit reached — pausing for {wait_seconds:.0f}s before resuming… "
-            f"[attempt {attempt}/{max_attempts}]"
-        )
-        from bananabot.generation import active_ops
-
-        for op in active_ops.values():
-            if op.task == asyncio.current_task():
-                op.pause_status = f"⏳ *{self.pause_message}*"
-                break
-
-    def clear_pause(self) -> None:
-        self.paused_until = None
-        self.pause_message = None
-        from bananabot.generation import active_ops
-
-        for op in active_ops.values():
-            if op.task == asyncio.current_task():
-                op.pause_status = None
-                break
-
-    # ── What the user has already seen ────────────────────────────────────
-
-    @property
-    def has_output(self) -> bool:
-        """True once anything at all has been produced.
-
-        This is the retry gate. Restarting an attempt resets `reply` and
-        `reasoning` to "", but the LiveView on the Discord side keeps its
-        ingest offset — a position in the *old* attempt's text — so a silent
-        retry after something has been streamed desyncs the two and strands
-        stale committed messages on screen.
-        """
-        return bool(self.reply.strip() or self.reasoning.strip() or self.tool_events)
 
     @property
     def elapsed(self) -> float:
@@ -908,7 +692,7 @@ class InferenceEngine(abc.ABC):
         """Render `prompt` and return the image bytes (PNG).
 
         Raises `ImageModelNotLoaded` when the backend has no image model in
-        its slot, which the caller may answer by loading one and retrying.
+        its slot, so the caller can report that an admin must load one.
         """
         raise NotImplementedError(f"{self.describe()} cannot generate images.")
 
@@ -955,7 +739,7 @@ class InferenceEngine(abc.ABC):
 
         Implementations own only the backend-specific parts: building their
         SDK's request shape, iterating its stream, and executing tool calls.
-        Retries, the reasoning fallback, the final live update, timing and
+        The reasoning fallback, the final live update, timing and
         logging are all handled by `generate_response` around this.
 
         Must raise `asyncio.CancelledError` through untouched (that is /ftg),
@@ -976,7 +760,6 @@ class InferenceEngine(abc.ABC):
         response_format: dict | None = None,
         tools: list[Callable] | None = None,
         enable_thinking: bool | None = None,
-        continuation_from: str = "",
         show_artifacts: bool = True,
         show_tools: bool = False,
         show_thinking: bool = False,
@@ -1012,7 +795,6 @@ class InferenceEngine(abc.ABC):
             response_format=response_format,
             tools=tools,
             enable_thinking=enable_thinking,
-            continuation_from=continuation_from,
             show_artifacts=show_artifacts,
             show_tools=show_tools,
             show_thinking=show_thinking,
@@ -1027,7 +809,7 @@ class InferenceEngine(abc.ABC):
         )
 
         try:
-            await self._run_with_retries(request, acc)
+            await self._generate(request, acc)
         finally:
             self._clear_cancel_handle(channel_id)
 
@@ -1043,102 +825,6 @@ class InferenceEngine(abc.ABC):
 
         self.log_completion(request, result)
         return result
-
-    async def _run_with_retries(
-        self, request: GenerationRequest, acc: StreamAccumulator
-    ) -> None:
-        """Run generation with retries for transient errors and rate limits.
-
-        Distinguishes between:
-        1. Permanent quota exhaustion (e.g. insufficient_quota / daily limits):
-           raises ProviderQuotaExceededError immediately so higher layers can offer
-           continuation with a different model or router.
-        2. Transient rate limits (429 / RPM / TPM): retried up to MAX_RATE_LIMIT_RETRIES
-           times, respecting Retry-After headers and exponential backoff. If output was
-           already streamed mid-generation, generation is paused cleanly and
-           resumed seamlessly from the last accumulated text rather than aborted.
-        3. Other transient errors (e.g. connection resets before first token):
-           retried up to MAX_ATTEMPTS times, only if nothing has been output yet.
-        """
-        import random
-
-        backoff = INITIAL_BACKOFF_SECONDS
-        rate_limit_attempts = 0
-        general_attempts = 0
-
-        while True:
-            try:
-                await self._generate(request, acc)
-                acc.clear_pause()
-                return
-            except asyncio.CancelledError:
-                acc.clear_pause()
-                log.debug("Generation cancelled.")
-                raise
-            except Exception as exc:
-                classification = classify_provider_error(exc)
-
-                if classification.is_quota_exceeded:
-                    acc.clear_pause()
-                    log.warning(f"Provider quota exhausted on {request.model_id}: {exc}")
-                    raise ProviderQuotaExceededError(
-                        str(exc),
-                        model=request.model_id,
-                        engine_name=self.describe(),
-                        partial_reply=acc.reply,
-                    )
-
-                if classification.is_rate_limit:
-                    rate_limit_attempts += 1
-                    if rate_limit_attempts > MAX_RATE_LIMIT_RETRIES:
-                        acc.clear_pause()
-                        log.error(
-                            f"Rate limit exceeded maximum retries ({MAX_RATE_LIMIT_RETRIES}) on {request.model_id}: {exc}"
-                        )
-                        raise
-
-                    wait = (
-                        classification.retry_after
-                        if classification.retry_after is not None
-                        else backoff + random.uniform(0.5, 2.0)
-                    )
-                    log.warning(
-                        f"Rate limit encountered on {request.model_id} (attempt {rate_limit_attempts}/{MAX_RATE_LIMIT_RETRIES}). "
-                        f"Waiting {wait:.1f}s before resuming… Error: {exc}"
-                    )
-
-                    if acc.has_output:
-                        # Mid-stream rate limit: pause, notify Discord LiveView, wait, and resume
-                        await acc.notify_paused(wait, rate_limit_attempts, MAX_RATE_LIMIT_RETRIES)
-                        start_sleep = time.monotonic()
-                        while time.monotonic() - start_sleep < wait:
-                            remaining = max(1.0, wait - (time.monotonic() - start_sleep))
-                            await acc.notify_paused(remaining, rate_limit_attempts, MAX_RATE_LIMIT_RETRIES)
-                            await asyncio.sleep(min(1.0, remaining))
-                        acc.clear_pause()
-
-                        # Pass current accumulated reply as continuation base for the next attempt
-                        request.continuation_from = acc.reply
-                        acc.flush_reasoning()
-                    else:
-                        acc.reset()
-                        await asyncio.sleep(wait)
-
-                    backoff *= 2.0
-                    continue
-
-                # General transient failure
-                general_attempts += 1
-                if general_attempts >= MAX_ATTEMPTS or acc.has_output:
-                    acc.clear_pause()
-                    log.error(f"Generation failed after {general_attempts} attempt(s): {exc}")
-                    raise
-
-                wait = backoff + random.uniform(0.1, 0.5)
-                log.warning(f"Attempt {general_attempts} failed: {exc}. Retrying in {wait:.1f}s…")
-                acc.reset()
-                await asyncio.sleep(wait)
-                backoff *= 2.0
 
     def _finalize(
         self, request: GenerationRequest, acc: StreamAccumulator

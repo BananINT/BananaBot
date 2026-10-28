@@ -69,7 +69,7 @@ async def search_discord(
         pinned_only: If True, only search among pinned messages in the channel (Discord pins).
         limit: Max matches to return (default: 20, max: 50).
     """
-    from bananabot.tools.discord_context import current
+    from bananabot.tools.discord_context import current, history_body, requester_can_read
 
     ctx = current()
     guild = ctx.guild
@@ -91,6 +91,9 @@ async def search_discord(
         if found is None:
             return f"No channel matching '{channel}' in {guild.name}."
         target = found
+
+    if not await requester_can_read(target, history=True):
+        return "Error: the requester cannot read messages in that channel."
 
     try:
         want = max(1, min(int(limit), 50))
@@ -118,7 +121,7 @@ async def search_discord(
         if author_l and author_l not in message.author.display_name.lower() and author_l not in message.author.name.lower():
             continue
 
-        body = message.clean_content or ""
+        body = history_body(message)
         if query_l and query_l not in body.lower():
             continue
 

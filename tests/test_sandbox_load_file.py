@@ -55,7 +55,7 @@ async def test_sandbox_load_discord_file_from_target_message():
 
         assert "[File 'dataset.csv'" in res
         assert "loaded successfully into sandbox workspace 'analysis' at 'dataset.csv'" in res
-        mock_dl.assert_called_once_with(att)
+        mock_dl.assert_called_once_with(att, raise_errors=True)
         mock_upload.assert_called_once_with(path="dataset.csv", data=fake_bytes, workspace="analysis")
 
 
@@ -94,7 +94,7 @@ async def test_sandbox_load_discord_file_from_channel_history_with_destination()
 
         assert "my_model.py" in res
         assert "loaded successfully into sandbox workspace 'ml' at 'scripts/runner.py'" in res
-        mock_dl.assert_called_once_with(att2)
+        mock_dl.assert_called_once_with(att2, raise_errors=True)
         mock_upload.assert_called_once_with(path="scripts/runner.py", data=fake_py_code, workspace="ml")
 
 
@@ -116,3 +116,25 @@ async def test_sandbox_load_discord_file_not_found():
         res = await sandbox_load_discord_file("missing_archive.zip")
         assert "Error: no attachment matching 'missing_archive.zip' found" in res
         assert "'photo.jpg'" in res
+
+
+@pytest.mark.parametrize("reason", [
+    "The file International.zip is 110000 KB, over the 102400 KB limit",
+    "Discord download returned HTTP 403 (Forbidden)",
+    "Discord attachment download timed out",
+])
+async def test_import_preserves_download_failure_without_uploading(reason):
+    from bananabot.attachments import AttachmentError
+
+    att = MagicMock(spec=discord.Attachment)
+    att.filename = "International.zip"
+    message = MagicMock(attachments=[att])
+    channel = MagicMock(fetch_message=AsyncMock(return_value=message))
+    with bind(bot=None, channel=channel, anchor_message_id=999), \
+         patch("bananabot.attachments.download_attachment_bytes", side_effect=AttachmentError(reason)), \
+         patch("bananabot.tools.sandbox_tools.sandbox_client.upload_file", new_callable=AsyncMock) as upload:
+        result = await sandbox_load_discord_file("International.zip")
+
+    assert reason in result
+    assert "No file was uploaded" in result
+    upload.assert_not_awaited()

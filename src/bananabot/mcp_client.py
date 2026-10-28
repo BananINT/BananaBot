@@ -154,16 +154,11 @@ class McpManager:
             log.info(f"Calling MCP tool {tool_name} on server {server_name}")
             result = await session.call_tool(tool_obj.name, arguments)
         except Exception as e:
-            # If it failed with a resource error, try to reconnect ONCE
+            # Discard a broken session for a future, independently requested call.
+            # Never replay a call: it may already have committed a side effect.
             if "ClosedResourceError" in str(e) or "stream is closed" in str(e).lower():
-                log.warning(f"MCP session for {server_name} seems closed. Attempting reconnect...")
                 self.sessions.pop(server_name, None)
-                session = await self.ensure_session(server_name)
-                # Refresh tool object in case it changed (though usually names are stable)
-                _, tool_obj = self.tool_map[tool_name]
-                result = await session.call_tool(tool_obj.name, arguments)
-            else:
-                raise
+            raise
         
         # Check for error in result
         prefix = "⚠️ MCP Tool Error: " if getattr(result, "isError", False) else ""

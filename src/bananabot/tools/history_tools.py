@@ -27,6 +27,7 @@ log = get_logger(__name__)
 # since the whole point is reaching an image the current window dropped or
 # never carried; bounded so a bogus name doesn't walk the entire channel.
 HISTORY_SEARCH_LIMIT = 200
+MAX_ATTACHMENT_RESULT_CHARS = 30_000
 
 
 class ReloadedImage(NamedTuple):
@@ -91,11 +92,12 @@ async def recall_attachment(
     Args:
         filename: The attachment's filename, exactly as it appears in the tag.
         offset: Character offset to start reading from for text files (defaults to 0).
-        max_chars: Maximum characters to return for text files (defaults to 8000).
+        max_chars: Maximum characters to return for text files (defaults to 8000, capped at 30000).
     """
     import asyncio
     import os
     from bananabot.attachments import (
+        AttachmentError,
         _ocr_text,
         _pdf_text,
         download_attachment_bytes,
@@ -119,7 +121,7 @@ async def recall_attachment(
         offset_val = 0
 
     try:
-        max_chars_val = max(100, int(max_chars))
+        max_chars_val = min(MAX_ATTACHMENT_RESULT_CHARS, max(100, int(max_chars)))
     except (TypeError, ValueError):
         max_chars_val = 8000
 
@@ -197,7 +199,10 @@ async def recall_attachment(
 
     # 2. Handle PDF attachments
     if _is_pdf(target_attachment):
-        raw_bytes = await download_attachment_bytes(target_attachment)
+        try:
+            raw_bytes = await download_attachment_bytes(target_attachment, raise_errors=True)
+        except AttachmentError as exc:
+            return f"Error: could not download '{target_attachment.filename}': {exc}"
         if raw_bytes is None:
             return f"Error: PDF '{target_attachment.filename}' could not be downloaded."
 
@@ -218,7 +223,10 @@ async def recall_attachment(
         return tag("FILE", body, name=target_attachment.filename)
 
     # 3. Handle Text / Code / Data attachments
-    raw_bytes = await download_attachment_bytes(target_attachment)
+    try:
+        raw_bytes = await download_attachment_bytes(target_attachment, raise_errors=True)
+    except AttachmentError as exc:
+        return f"Error: could not download '{target_attachment.filename}': {exc}"
     if raw_bytes is None:
         return f"Error: file '{target_attachment.filename}' could not be downloaded."
 
@@ -253,7 +261,7 @@ async def recall_history(limit: int = 20) -> str:
         limit: Number of older messages to recall (default: 20, max: 50).
     """
     from bananabot.context import tag, truncate
-    from bananabot.tools.discord_context import current, update_anchor_message_id
+    from bananabot.tools.discord_context import current, history_body, update_anchor_message_id
 
     ctx = current()
     if ctx.channel is None:
@@ -292,7 +300,9 @@ async def recall_history(limit: int = 20) -> str:
     for idx, msg in enumerate(messages):
         ordinal = -(total - idx)
         author = getattr(getattr(msg, "author", None), "display_name", "Unknown")
-        raw_text = getattr(msg, "clean_content", None) or getattr(msg, "content", "")
+        raw_text = history_body(msg)
+        if not raw_text.strip() and not msg.attachments:
+            continue
         body = truncate(raw_text.strip() or "(no text)", 500)
 
         # Note attachments so the model can inspect them with recall_attachment

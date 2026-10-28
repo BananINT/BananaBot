@@ -17,12 +17,14 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Iterator, NamedTuple, Optional
+from dataclasses import dataclass
+from typing import Iterator, Optional
 
 import discord
 
 
-class DiscordContext(NamedTuple):
+@dataclass
+class DiscordContext:
     bot: Optional[discord.Client]
     channel: Optional[discord.abc.Messageable]
     requester_id: int = 0
@@ -64,12 +66,44 @@ def current() -> DiscordContext:
 def update_anchor_message_id(new_anchor_id: int) -> None:
     """Update anchor_message_id in current context (e.g. after paging history backwards)."""
     curr = _CONTEXT.get()
-    _CONTEXT.set(
-        DiscordContext(
-            curr.bot,
-            curr.channel,
-            curr.requester_id,
-            curr.requester_name,
-            new_anchor_id,
-        )
-    )
+    if curr is not _NONE:
+        # Tasks inherit the request object, not future ContextVar assignments.
+        curr.anchor_message_id = new_anchor_id
+
+
+def history_body(message) -> str:
+    """Use the same artifact and markup rules as the ambient conversation."""
+    from bananabot.context import clean_bot_message, neutralise_tags
+
+    ctx = current()
+    author = getattr(message, "author", None)
+    bot_id = getattr(getattr(ctx.bot, "user", None), "id", None)
+    text = getattr(message, "clean_content", None) or getattr(message, "content", "")
+    if (bot_id is not None and getattr(author, "id", None) == bot_id) or getattr(author, "bot", False) is True:
+        text = clean_bot_message(text)
+    return neutralise_tags(text)
+
+
+async def requester_can_read(channel, *, history: bool = False) -> bool:
+    """Fail closed when a guild requester's channel access cannot be verified."""
+    ctx = current()
+    guild = getattr(channel, "guild", None) or ctx.guild
+    if guild is None:
+        return channel is ctx.channel
+    if not ctx.requester_id or guild is not ctx.guild:
+        return False
+    member = guild.get_member(ctx.requester_id)
+    if member is None:
+        try:
+            member = await guild.fetch_member(ctx.requester_id)
+        except discord.HTTPException:
+            return False
+    permissions = channel.permissions_for(member)
+    if not permissions.view_channel or (history and not permissions.read_message_history):
+        return False
+    if isinstance(channel, discord.Thread) and channel.is_private() and not permissions.manage_threads:
+        try:
+            await channel.fetch_member(member.id)
+        except discord.HTTPException:
+            return False
+    return True

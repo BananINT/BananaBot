@@ -359,6 +359,20 @@ async def test_a_message_that_is_only_our_name_drops_out_of_the_window():
     )
 
 
+async def test_footer_only_discord_page_is_omitted_from_history():
+    from bananabot.helpers import get_message_footer
+
+    footer = get_message_footer("org/model", tokens=120, reasoning="thought").lstrip("\n")
+    channel = FakeChannel([
+        FakeMessage(1, bot(), "Answer.", order=1),
+        FakeMessage(2, bot(), footer, order=2),
+    ])
+    window = await window_for(channel)
+    assert "Answer." in window
+    assert "org/model" not in window
+    assert "120 tok" not in window
+
+
 # ── The window's opening holds still ──────────────────────────────────────────
 #
 # What a prefix cache can follow, stated as a property of the rendered text:

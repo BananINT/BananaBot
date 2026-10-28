@@ -516,11 +516,45 @@ def environment_tag(
 # Ordered most specific first — the tool-event rule has to consume its fenced
 # result before the bare-fence case can be considered.
 
+_INVISIBLE_FOOTER_CHARS = "\u200b\u200c\u200d\u2060\ufeff"
+_LEGACY_FOOTER = re.compile(
+    r"^(?:(?:💬|👁\ufe0f?|💭|🧰|⚙\ufe0f?)+[ \t]+\S+(?:[ \t]+•[^\r\n]*)?"
+    r"|\S+[ \t]+•[^\r\n]*\b\d+ tok\b[^\r\n]*"
+    r"|\d+ tok(?:[ \t]+•[^\r\n]*)?)$"
+)
+
+
+def _strip_harness_footers(content: str) -> str:
+    """Remove footer lines, including footer-only pages, outside code fences."""
+    kept = []
+    fence = ""
+    for line in content.splitlines(keepends=True):
+        marker = re.match(r"^[ \t]*(`{3,}|~{3,})", line)
+        if marker:
+            run = marker.group(1)
+            if not fence:
+                fence = run
+            elif run[0] == fence[0] and len(run) >= len(fence):
+                fence = ""
+            kept.append(line)
+            continue
+        if not fence and (subtext := re.match(r"^[ \t]*-#[ \t]*(.*)", line)):
+            body = subtext.group(1).rstrip("\r\n")
+            legacy = body.lstrip(_INVISIBLE_FOOTER_CHARS)
+            if (
+                body.startswith(FOOTER_DELIMITER)
+                or _LEGACY_FOOTER.fullmatch(legacy)
+                or legacy in {
+                    "✂️ *Response reached token limit. React with ▶️ to continue.*",
+                    "✂️ *Response reached output token limit.*",
+                }
+            ):
+                continue
+        kept.append(line)
+    return "".join(kept)
+
+
 _ARTIFACTS = [
-    # Footer, and everything after it. Strips harness footers carrying FOOTER_DELIMITER
-    # or legacy telemetry signatures (💬, ⚙️, tok) so AI-generated `-# ` subtext is preserved.
-    re.compile(rf"\n-#\s*{re.escape(FOOTER_DELIMITER)}[\s\S]*$"),
-    re.compile(r"\n-#\s*(?:💬|⚙️|[a-zA-Z0-9_-]+ •|\d+ tok)[\s\S]*$"),
     # Thinking artifact callout: intermediate pre-tool commentary / monologue.
     re.compile(r"^> 💭 \*[\s\S]*?\*[ \t]*\n?", re.MULTILINE),
     # Inline tool-event block: the call line plus the fenced result under it.
@@ -599,6 +633,7 @@ def clean_bot_message(content: str, *, name: str = "") -> str:
     runs the removals leave behind so the turn doesn't read as though it had
     gaps in it.
     """
+    content = _strip_harness_footers(content)
     for pattern in _ARTIFACTS:
         content = pattern.sub("", content)
     content = re.sub(r"\n{3,}", "\n\n", content).strip()

@@ -7,6 +7,7 @@ import os
 from unittest.mock import patch
 
 import discord
+import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")
@@ -75,6 +76,23 @@ async def test_recall_attachment_text_file():
     assert '<FILE name="Questionnaire_wattmeter_softmeter.txt">' in result
     assert "Question 1: What is a wattmeter?" in result
     assert "</FILE>" in result
+
+
+@pytest.mark.parametrize("filename", ["International.zip", "report.pdf"])
+async def test_recall_attachment_exposes_download_failure(filename):
+    from bananabot.attachments import AttachmentError
+
+    channel = FakeChannel([
+        FakeMessage(1, FakeAuthor(1, "User"), "", [FakeAttachment(filename)])
+    ])
+    with bind(bot=None, channel=channel), patch(
+        "bananabot.attachments.download_attachment_bytes",
+        side_effect=AttachmentError("Discord download returned HTTP 403 (Forbidden)"),
+    ):
+        result = await recall_attachment(filename)
+
+    assert filename in result
+    assert "HTTP 403" in result
 
 
 async def test_recall_attachment_case_insensitive_and_stem():
@@ -238,6 +256,17 @@ async def test_recall_history_negative_ordinals():
     assert '<M -2 Bob>Second older message <IMAGE name="chart.png"></IMAGE></M>' in res
     assert '<M -1 Charlie>Third older message <FILE name="data.pdf"></FILE></M>' in res
     assert "</OLDER_HISTORY>" in res
+
+
+async def test_recall_history_advances_anchor_across_tool_tasks():
+    channel = FakeChannel([
+        FakeMessage(i, FakeAuthor(1, "User"), f"message {i}") for i in range(1, 11)
+    ])
+    with bind(bot=None, channel=channel, anchor_message_id=11):
+        first = await recall_history(limit=3)
+        second = await recall_history(limit=3)
+    assert "message 10" in first and "message 8" in first
+    assert "message 7" in second and "message 5" in second
 
 
 async def test_recall_history_outside_context():

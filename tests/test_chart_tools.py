@@ -105,6 +105,7 @@ async def test_render_chart_multiseries_json():
 async def test_render_chart_quickchart_fallback_when_playwright_fails():
     fake_png = b"\x89PNG\r\n\x1a\nfakechartbytes"
     with patch("bananabot.tools.chart_tools._render_via_playwright", side_effect=RuntimeError("Playwright crashed")), \
+         patch("bananabot.tools.chart_tools.is_external_chart_fallback_enabled", return_value=True), \
          patch("bananabot.tools.chart_tools._render_via_quickchart", return_value=fake_png) as mock_qc:
         res = await render_chart("bar", "Fallback Chart", labels=["X", "Y"], data=[1, 2])
         assert "[Chart 'Fallback Chart' (bar) rendered and attached to reply]" in res

@@ -16,7 +16,6 @@ model is *shown* — assembly, markup, budget — lives in context.py.
 from __future__ import annotations
 
 import asyncio
-import random
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
@@ -162,7 +161,6 @@ async def run_managed_request(
     # rate limiting, cancellation DMs, and the lockdown admin bypass alike.
     requester_id: int | None = None,
     requester_name: str | None = None,
-    continuation_from: str = "",
     persona: Any = None,
     # Hooks for customization
     on_update_callback: Optional[Callable[[str, str, str, Optional[discord.Message]], Awaitable[Optional[discord.Message]]]] = None,
@@ -550,7 +548,6 @@ async def run_managed_request(
                     response_format=response_format,
                     tools=tools,
                     enable_thinking=enable_thinking,
-                    continuation_from=continuation_from,
                     show_artifacts=show_artifacts,
                     show_tools=show_tools,
                     show_thinking=show_thinking,
@@ -601,7 +598,7 @@ async def run_managed_request(
             )
             finish_reason = getattr(result, "finish_reason", None)
             if finish_reason in ("length", "max_tokens"):
-                footer += "\n-# ✂️ *Response reached token limit. React with ▶️ to continue.*"
+                footer += "\n-# ✂️ *Response reached output token limit.*"
 
             # Every ```mermaid block and `$$…$$` formula the reply wrote, as a
             # picture. Rendered here rather than as the block closed: a render
@@ -684,33 +681,6 @@ async def run_managed_request(
                 sent_messages = await live.finalize(footer=footer, extra_blocks=extra_blocks) if live else []
 
             main_sent = sent_messages[0] if sent_messages else None
-            last_sent = sent_messages[-1] if sent_messages else None
-
-            if finish_reason in ("length", "max_tokens") and last_sent:
-                try:
-                    await last_sent.add_reaction("▶️")
-                    store_pending_continuation(
-                        last_sent.id,
-                        PendingContinuation(
-                            kind="token_limit",
-                            channel_id=channel_id,
-                            requester_id=requester_id,
-                            requester_name=requester_name,
-                            target=target,
-                            system_prompt=active_sys_prompt,
-                            messages=messages,
-                            response_format=response_format,
-                            tools=tools,
-                            enable_thinking=enable_thinking,
-                            show_thinking=show_thinking,
-                            show_tools=show_tools,
-                            show_artifacts=show_artifacts,
-                            continuation_from=result.reply,
-                        ),
-                    )
-                except Exception as react_err:
-                    log.warning(f"Failed to add token continuation reaction: {react_err}")
-
             # Create a thread with the reasoning + tool-call trace, in order
             if should_thread and main_sent:
                 try:
@@ -744,94 +714,9 @@ async def run_managed_request(
             await send_cancellation_dms(bot, op, channel)
         raise
     except Exception as err:
-        from bananabot.engines import ProviderQuotaExceededError, classify_provider_error
-
         if is_abort_error(err) and op and op.aborted_by_id:
             await _notify_cancelled()
             await send_cancellation_dms(bot, op, channel)
-        elif (
-            isinstance(err, ProviderQuotaExceededError)
-            or classify_provider_error(err).is_quota_exceeded
-            or classify_provider_error(err).is_rate_limit
-        ):
-            classification = classify_provider_error(err)
-            is_rl = classification.is_rate_limit and not (
-                isinstance(err, ProviderQuotaExceededError) or classification.is_quota_exceeded
-            )
-            log.warning(f"Provider {'rate limit / cooldown' if is_rl else 'quota exhausted'}: {err}")
-            _stop_animating()
-            if live is not None:
-                try:
-                    async with send_lock:
-                        await live.close()
-                except Exception:
-                    pass
-            model_name = getattr(err, "model", "") or "current model"
-            partial_reply = getattr(err, "partial_reply", "") or continuation_from
-            if is_rl:
-                wait_sec = int(classification.retry_after or 60)
-                notice_text = (
-                    f"⏳ **Model Cooldown / Rate Limit** for `{model_name}`.\n"
-                    f"The provider requested a pause of ~{wait_sec}s.\n"
-                    f"Click **Retry Request** below (or react with 🔄) to resume once the cooldown clears."
-                )
-            else:
-                notice_text = (
-                    f"⚠️ **Provider Quota Reached** for model `{model_name}`.\n"
-                    f"Please ask an admin to load another model (e.g. `/admin load`) or switch router.\n"
-                    f"Once ready, click **Retry Request** below (or react with 🔄) to continue your request."
-                )
-            try:
-                continuation_id = random.randint(1_000_000_000, 9_999_999_999)
-                retry_view = QuotaRetryView(
-                    continuation_id=continuation_id,
-                    requester_id=requester_id,
-                    bot=bot,
-                )
-                continuation = PendingContinuation(
-                    kind="cooldown" if is_rl else "quota",
-                    channel_id=channel_id,
-                    requester_id=requester_id,
-                    requester_name=requester_name,
-                    target=target,
-                    system_prompt=active_sys_prompt,
-                    messages=messages,
-                    response_format=response_format,
-                    tools=tools,
-                    enable_thinking=enable_thinking,
-                    show_thinking=show_thinking,
-                    show_tools=show_tools,
-                    show_artifacts=show_artifacts,
-                    continuation_from=partial_reply,
-                )
-                store_pending_continuation(continuation_id, continuation)
-
-                quota_msg = None
-                if is_interaction:
-                    quota_msg = await target.followup.send(
-                        notice_text,
-                        ephemeral=True,
-                        view=retry_view,
-                        wait=True,
-                    )
-                else:
-                    quota_msg = await send_private_error(
-                        bot,
-                        requester_id,
-                        notice_text,
-                        fallback=channel if is_self else target,
-                        view=retry_view,
-                    )
-
-                if quota_msg and hasattr(quota_msg, "id"):
-                    store_pending_continuation(quota_msg.id, continuation)
-                    if not is_interaction:
-                        try:
-                            await quota_msg.add_reaction("🔄")
-                        except Exception:
-                            pass
-            except Exception as quota_post_err:
-                log.warning(f"Failed to post quota notice: {quota_post_err}")
         else:
             log.error(f"Error in managed request: {err}")
             _stop_animating()
@@ -875,15 +760,10 @@ async def run_managed_request(
             typing_task.cancel()
         _stop_animating()
         from bananabot.authorization import authorization_manager
-        from bananabot.sandbox_client import sandbox_client
 
         authorization_manager.clear_request_authorizations()
         try:
             await authorization_manager.cancel_pending_authorizations(channel_id)
-        except Exception:
-            pass
-        try:
-            asyncio.create_task(sandbox_client.reset_session_hosts())
         except Exception:
             pass
 
@@ -947,130 +827,6 @@ class ActiveOp:
 active_ops: dict[int, ActiveOp] = {}
 
 
-# ── Pending Continuation Registry ─────────────────────────────────────────────
-
-@dataclass
-class PendingContinuation:
-    kind: str  # "quota" | "token_limit"
-    channel_id: int
-    requester_id: int
-    requester_name: str
-    target: Any
-    system_prompt: str
-    messages: list[ChatMessage]
-    response_format: dict | None = None
-    tools: list[Callable] | None = None
-    enable_thinking: bool | None = None
-    show_thinking: bool = False
-    show_tools: bool = False
-    show_artifacts: bool = True
-    continuation_from: str = ""
-    created_at: float = field(default_factory=time.monotonic)
-    registered_ids: list[int] = field(default_factory=list)
-
-
-_pending_continuations: dict[int, PendingContinuation] = {}
-
-
-def get_pending_continuation(message_id: int) -> PendingContinuation | None:
-    now = time.monotonic()
-    expired = [k for k, v in _pending_continuations.items() if now - v.created_at > 7200]
-    for k in expired:
-        _pending_continuations.pop(k, None)
-    return _pending_continuations.get(message_id)
-
-
-def store_pending_continuation(message_id: int, pending: PendingContinuation) -> None:
-    if message_id not in pending.registered_ids:
-        pending.registered_ids.append(message_id)
-    _pending_continuations[message_id] = pending
-
-
-def remove_pending_continuation(message_id: int) -> PendingContinuation | None:
-    pending = _pending_continuations.pop(message_id, None)
-    if pending is not None:
-        for other_id in pending.registered_ids:
-            _pending_continuations.pop(other_id, None)
-    return pending
-
-
-class QuotaRetryView(discord.ui.View):
-    def __init__(self, continuation_id: int, requester_id: int, bot: discord.Client) -> None:
-        super().__init__(timeout=7200)
-        self.continuation_id = continuation_id
-        self.requester_id = requester_id
-        self.bot = bot
-
-    @discord.ui.button(label="Retry Request", emoji="🔄", style=discord.ButtonStyle.primary)
-    async def retry_button(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
-        from bananabot.permissions import is_admin
-        from bananabot.rate_limiter import check_rate_limit, rate_limit_message
-
-        if interaction.user.id != self.requester_id and not is_admin(interaction.user.id):
-            await interaction.response.send_message(
-                "Only the original requester or an admin can retry this request.",
-                ephemeral=True,
-            )
-            return
-
-        allowed, retry_after = await check_rate_limit(interaction.user.id)
-        if not allowed:
-            await interaction.response.send_message(rate_limit_message(retry_after), ephemeral=True)
-            return
-
-        pending = remove_pending_continuation(self.continuation_id)
-        if pending is None:
-            await interaction.response.send_message(
-                "This retry request has expired or was already continued.",
-                ephemeral=True,
-            )
-            return
-
-        button.disabled = True
-        button.label = "Retrying…"
-        try:
-            await interaction.response.edit_message(
-                content="🔄 *Retrying request with the currently loaded model…*",
-                view=self,
-            )
-        except Exception:
-            pass
-
-        channel = (
-            interaction.channel
-            or self.bot.get_channel(pending.channel_id)
-        )
-        if channel is None:
-            try:
-                channel = await self.bot.fetch_channel(pending.channel_id)
-            except Exception:
-                pass
-        if channel is None:
-            channel = interaction.user
-
-        target = ChannelTarget(
-            channel=channel,
-            requester_id=pending.requester_id,
-            requester_name=pending.requester_name,
-        )
-
-        await run_managed_request(
-            bot=self.bot,
-            target=target,
-            system_prompt=pending.system_prompt,
-            messages=pending.messages,
-            response_format=pending.response_format,
-            tools=pending.tools,
-            enable_thinking=pending.enable_thinking,
-            show_thinking=pending.show_thinking,
-            show_tools=pending.show_tools,
-            show_artifacts=pending.show_artifacts,
-            continuation_from=pending.continuation_from,
-            requester_id=pending.requester_id,
-            requester_name=pending.requester_name,
-        )
-
-
 # ── Model listing / capabilities / generation — delegated to the active engine ─
 
 async def refresh_model_capabilities(client: Optional[Any] = None) -> None:
@@ -1103,7 +859,6 @@ async def generate_response(
     response_format: dict | None = None,
     tools: list[Callable] | None = None,
     enable_thinking: bool | None = None,
-    continuation_from: str = "",
     show_artifacts: bool = True,
     show_tools: bool = False,
     show_thinking: bool = False,
@@ -1133,7 +888,6 @@ async def generate_response(
         response_format=response_format,
         tools=tools,
         enable_thinking=effective_enable_thinking,
-        continuation_from=continuation_from,
         show_artifacts=show_artifacts,
         show_tools=show_tools,
         show_thinking=show_thinking,

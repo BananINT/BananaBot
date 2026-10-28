@@ -104,7 +104,7 @@ async def _download(attachment: discord.Attachment) -> bytes:
     answers `Failed to load image or audio file`.
     """
     cap = config.max_attachment_bytes
-    if attachment.size > cap:
+    if cap > 0 and attachment.size > cap:
         raise AttachmentError(
             f"The file {attachment.filename} is {attachment.size // 1024} KB, "
             f"over the {cap // 1024} KB limit, so it was not read"
@@ -115,7 +115,7 @@ async def _download(attachment: discord.Attachment) -> bytes:
         resp.raise_for_status()
         async for chunk in resp.content.iter_chunked(_READ_CHUNK_BYTES):
             data += chunk
-            if len(data) > cap:
+            if cap > 0 and len(data) > cap:
                 # Stop pulling bytes we've already decided to throw away —
                 # `size` lied (or wasn't set), and the rest of the body is
                 # bandwidth spent on a file that isn't going in the prompt.
@@ -663,7 +663,9 @@ async def download_image_as_base64(attachment: discord.Attachment) -> str | None
         return None
 
 
-async def download_attachment_bytes(attachment: discord.Attachment) -> bytes | None:
+async def download_attachment_bytes(
+    attachment: discord.Attachment, *, raise_errors: bool = False
+) -> bytes | None:
     """Any attachment's raw bytes, with no type-specific parsing.
 
     For callers that want the file itself rather than something extracted
@@ -671,12 +673,38 @@ async def download_attachment_bytes(attachment: discord.Attachment) -> bytes | N
     alongside its caption. Same size cap and shared session as the full
     pipeline; unlike process_attachment, a type nothing else understands is
     not an error here, only a file with no other meaning attached to it.
+    Tools use raise_errors=True to retain the cause in their response.
     """
     try:
         return await _download(attachment)
     except AttachmentError as exc:
         log.info(f"Skipped attachment {attachment.filename}: {exc}")
+        if raise_errors:
+            raise
+        return None
+    except aiohttp.ClientResponseError as exc:
+        # Do not expose signed CDN URLs from the exception's string form.
+        error = f"Discord download returned HTTP {exc.status} ({exc.message})"
+        log.warning(f"Failed to download attachment {attachment.filename}: {error}")
+        if raise_errors:
+            raise AttachmentError(error) from exc
+        return None
+    except asyncio.TimeoutError as exc:
+        error = "Discord attachment download timed out"
+        log.warning(f"Failed to download attachment {attachment.filename}: {error}")
+        if raise_errors:
+            raise AttachmentError(error) from exc
+        return None
+    except aiohttp.ClientError as exc:
+        error = f"Discord attachment download failed ({type(exc).__name__})"
+        log.warning(f"Failed to download attachment {attachment.filename}: {error}")
+        if raise_errors:
+            raise AttachmentError(error) from exc
         return None
     except Exception as exc:
         log.error(f"Failed to download attachment {attachment.filename}: {exc}")
+        if raise_errors:
+            raise AttachmentError(
+                f"Attachment download failed ({type(exc).__name__})"
+            ) from exc
         return None

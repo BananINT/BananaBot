@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal
 import httpx
 
 from bananabot.log import get_logger
-from bananabot.tools.image_tools import MAX_UPLOAD_BYTES, hold_image
+from bananabot.tools.image_tools import destination_upload_limit, hold_image
 
 log = get_logger(__name__)
 
@@ -113,22 +113,28 @@ async def download_image_bytes(
 ) -> tuple[bytes, str] | None:
     """Download image/gif bytes and return (data, extension) or None if invalid/oversized."""
     try:
-        resp = await client.get(url)
-        if resp.status_code != 200:
-            return None
-        content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
-        if not content_type.startswith("image/"):
-            return None
+        async with client.stream("GET", url) as resp:
+            if resp.status_code != 200:
+                return None
+            content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            if not content_type.startswith("image/"):
+                return None
 
-        data = resp.content
-        if len(data) > MAX_UPLOAD_BYTES:
-            log.warning(f"Meme from {url} is {len(data)} bytes, exceeding upload limit.")
-            return None
+            limit = destination_upload_limit()
+            declared_length = int(resp.headers.get("Content-Length", "0") or 0)
+            if declared_length > limit:
+                return None
+            data = bytearray()
+            async for chunk in resp.aiter_bytes(65536):
+                data.extend(chunk)
+                if len(data) > limit:
+                    log.warning(f"Meme from {url} exceeds this channel's upload limit.")
+                    return None
 
         ext = content_type.split("/")[-1].lower() or "png"
         if ext == "jpeg":
             ext = "jpg"
-        return data, ext
+        return bytes(data), ext
     except Exception as exc:
         log.warning(f"Failed to download meme image from {url}: {exc}")
         return None

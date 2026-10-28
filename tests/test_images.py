@@ -13,8 +13,7 @@ download, a re-encode and a request builder that each look correct alone:
   - `prepare_image` has to refuse what it cannot decode rather than pass it
     on labeled as a JPEG. llama.cpp's loader answers `Failed to load image or
     audio file` and takes the entire reply down with it.
-  - the request builder has to leave a refused picture behind and keep the
-    turn, tags included, so the answer degrades to text instead of failing.
+  - the request builder must omit undecodable images before sending a request.
   - a video is only ever pictures by the time it leaves here, and the seek
     has to land where the frame's name says it did — a timestamp the model
     quotes back is worse than no timestamp if it's off.
@@ -37,11 +36,8 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 import bananabot.attachments as attachments  # noqa: E402
 from bananabot.context import ChatMessage  # noqa: E402
 from bananabot.engines.payloads import prepare_image  # noqa: E402
-from bananabot.engines import GenerationRequest  # noqa: E402
 from bananabot.engines.openai_engine import (  # noqa: E402
     _format_message,
-    _Payload,
-    _rejected_images,
 )
 
 
@@ -119,6 +115,66 @@ async def test_download_refuses_a_body_over_the_cap(serve, monkeypatch) -> None:
         await attachments._download(_FakeAttachment(1024, url))
 
 
+async def test_download_accepts_ten_mib(serve, monkeypatch) -> None:
+    monkeypatch.setattr(attachments.config, "max_attachment_bytes", 100 * 1024 * 1024)
+    body = bytes(10 * 1024 * 1024)
+    url = await serve(body, chunk=256 * 1024)
+    assert await attachments.download_attachment_bytes(
+        _FakeAttachment(len(body), url), raise_errors=True
+    ) == body
+
+
+async def test_zero_download_limit_allows_body_and_metadata(serve, monkeypatch) -> None:
+    monkeypatch.setattr(attachments.config, "max_attachment_bytes", 0)
+    body = bytes(1024 * 1024)
+    url = await serve(body)
+    assert await attachments._download(_FakeAttachment(len(body), url)) == body
+
+
+@pytest.mark.parametrize("strict", [False, True])
+async def test_download_size_failure_is_optional_and_precedes_http(monkeypatch, strict) -> None:
+    monkeypatch.setattr(attachments.config, "max_attachment_bytes", 10)
+    attachment = _FakeAttachment(20, "http://unused")
+    if strict:
+        with pytest.raises(attachments.AttachmentError, match="over the"):
+            await attachments.download_attachment_bytes(attachment, raise_errors=True)
+    else:
+        assert await attachments.download_attachment_bytes(attachment) is None
+
+
+@pytest.mark.parametrize("status", [403, 404, 500])
+async def test_download_http_failure_keeps_status_without_signed_url(monkeypatch, status) -> None:
+    from unittest.mock import AsyncMock
+    from aiohttp import ClientResponseError, RequestInfo
+    from multidict import CIMultiDict, CIMultiDictProxy
+    from yarl import URL
+
+    url = URL("https://cdn.example/file?secret=signature")
+    info = RequestInfo(url, "GET", CIMultiDictProxy(CIMultiDict()), url)
+    error = ClientResponseError(info, (), status=status, message="download refused")
+    monkeypatch.setattr(attachments, "_download", AsyncMock(side_effect=error))
+    with pytest.raises(attachments.AttachmentError) as caught:
+        await attachments.download_attachment_bytes(_FakeAttachment(1, str(url)), raise_errors=True)
+    assert f"HTTP {status}" in str(caught.value)
+    assert "secret" not in str(caught.value)
+
+
+async def test_download_timeout_is_explained(monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(attachments, "_download", AsyncMock(side_effect=asyncio.TimeoutError))
+    with pytest.raises(attachments.AttachmentError, match="timed out"):
+        await attachments.download_attachment_bytes(_FakeAttachment(1, "unused"), raise_errors=True)
+
+
+async def test_download_cancellation_propagates(monkeypatch) -> None:
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr(attachments, "_download", AsyncMock(side_effect=asyncio.CancelledError))
+    with pytest.raises(asyncio.CancelledError):
+        await attachments.download_attachment_bytes(_FakeAttachment(1, "unused"), raise_errors=True)
+
+
 # ── The re-encode ─────────────────────────────────────────────────────────────
 
 
@@ -179,72 +235,6 @@ def test_readable_image_still_rides_inside_its_tags() -> None:
 
     assert [p["type"] for p in parts] == ["text", "image_url"]
     assert parts[1]["image_url"]["url"].startswith("data:image/")
-
-
-class _BadRequest(Exception):
-    """Stands in for openai.BadRequestError, which the degrade ladder only
-    ever reads through `str()` and `.body`."""
-
-    def __init__(self, message: str) -> None:
-        super().__init__(message)
-        self.body = {"error": {"message": message, "code": 400}}
-
-
-@pytest.mark.parametrize(
-    "message",
-    [
-        # Unsloth Studio's vision guard, ahead of llama-server.
-        "Image provided but current GGUF model does not support vision.",
-        # llama-server's own, forwarded verbatim by Unsloth's passthrough.
-        'llama-server error: {"error":{"code":400,"message":"Failed to load '
-        'image or audio file","type":"invalid_request_error"}}',
-        "Failed to process image.",
-    ],
-)
-def test_image_refusals_are_recognised(message) -> None:
-    assert _rejected_images(_BadRequest(message)) is True
-
-
-@pytest.mark.parametrize(
-    "message",
-    [
-        "This model does not support tool calling",
-        "context length exceeded",
-        "Invalid value for 'response_format'",
-    ],
-)
-def test_other_refusals_are_not_mistaken_for_image_ones(message) -> None:
-    assert _rejected_images(_BadRequest(message)) is False
-
-
-def test_a_refused_image_degrades_the_request_instead_of_failing_it() -> None:
-    """The rung has to fire exactly once: the retry that follows must carry
-    the question, and a second refusal must not loop."""
-    request = GenerationRequest(
-        client=None,
-        system_prompt="be nice",
-        messages=[
-            ChatMessage(
-                role="user",
-                content="what is this? <IMAGE shot.png></IMAGE>",
-                images=[base64.b64encode(_png()).decode()],
-            )
-        ],
-        username="someone",
-        model_id="text-only-gguf",
-    )
-    payload = _Payload(request)
-    assert payload.has_images
-
-    refusal = _BadRequest("Image provided but current GGUF model does not support vision.")
-    assert payload.degrade(refusal, "text-only-gguf") is True
-
-    turn = payload.messages[1]
-    assert turn["content"] == "what is this? <IMAGE shot.png></IMAGE>"
-    assert payload.has_images is False
-    # Nothing left to drop, so the same refusal now fails the request rather
-    # than retrying forever.
-    assert payload.degrade(refusal, "text-only-gguf") is False
 
 
 # ── Video ─────────────────────────────────────────────────────────────────────

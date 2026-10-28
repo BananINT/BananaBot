@@ -322,6 +322,59 @@ def test_clean_bot_message_strips_harness_footer():
     assert "120 tok" not in cleaned
 
 
+@pytest.mark.parametrize("vision", [False, True])
+@pytest.mark.parametrize("reasoning", ["", "thought"])
+@pytest.mark.parametrize("tools", [[], [{"type": "call"}]])
+@pytest.mark.parametrize("standalone", [False, True])
+def test_all_current_footer_badges_are_stripped(vision, reasoning, tools, standalone):
+    footer = get_message_footer(
+        "org/model-name:Q4", used_vision=vision, reasoning=reasoning,
+        tool_events=tools, tokens=838, tps=44.3,
+    )
+    text = footer.lstrip("\n") if standalone else f"Answer.{footer}"
+    assert clean_bot_message(text) == ("" if standalone else "Answer.")
+
+
+@pytest.mark.parametrize("footer", [
+    "-# 💭🧰 aztek/unsloth/gemma-4-E4B-it-qat-GGUF • 🍌 BananaBot Default • 838 tok • 44.3 tok/s",
+    "-# 👁️💭 model/provider • 12 tok",
+    "-# 🧰 model/provider • 12 tok",
+    "-# 💬 gpt-4o",
+    "-# ⚙️ model • 12 tok",
+    "-# 模型/provider • persona • 12 tok",
+    "-# 120 tok • 10 tok/s",
+    "-# \u200b\u2060💭🧰 model • 120 tok",
+])
+def test_legacy_footer_lines_are_stripped_at_start_or_after_text(footer):
+    assert clean_bot_message(footer) == ""
+    assert clean_bot_message(f"Answer.\r\n{footer}\r\nMore answer.") == "Answer.\r\nMore answer."
+
+
+def test_footer_removal_preserves_following_text_and_normal_subtext():
+    footer = get_message_footer("gpt-4o", tokens=120)
+    assert clean_bot_message(f"Answer.{footer}\n-# Note: read this.\nMore text.") == (
+        "Answer.\n-# Note: read this.\nMore text."
+    )
+    assert clean_bot_message("-# 💬 Comments welcome") == "-# 💬 Comments welcome"
+    assert clean_bot_message("-# word • another word") == "-# word • another word"
+
+
+@pytest.mark.parametrize("fence", ["```", "~~~", "````"])
+def test_footer_examples_in_code_are_preserved(fence):
+    footer = get_message_footer("gpt-4o", tokens=120).lstrip("\n")
+    example = f"{fence}text\n{footer}\n-# 💭 model • 12 tok\n{fence}"
+    assert clean_bot_message(example) == example
+
+
+@pytest.mark.parametrize("notice", [
+    "-# ✂️ *Response reached token limit. React with ▶️ to continue.*",
+    "-# ✂️ *Response reached output token limit.*",
+])
+def test_token_limit_notice_without_attribution_footer_is_stripped(notice):
+    assert clean_bot_message(notice) == ""
+    assert clean_bot_message(f"Answer.\n{notice}") == "Answer."
+
+
 def test_get_footer_text_with_persona():
     from bananabot.persona_manager import DEFAULT_PERSONA, SERIOUS_PERSONA
 

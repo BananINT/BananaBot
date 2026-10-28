@@ -27,7 +27,9 @@ import trafilatura
 
 from bananabot.config import config
 from bananabot.context import neutralise_tags, tag, truncate
+from bananabot.external_services_state import is_external_web_fallback_enabled
 from bananabot.log import get_logger
+from bananabot.network_safety import UnsafeURL, get_public, validate_public_url
 
 log = get_logger(__name__)
 
@@ -575,15 +577,18 @@ async def fetch_webpage(
         current_offset = 0
 
     try:
+        await validate_public_url(clean_url)
         headers = {"User-Agent": DEFAULT_USER_AGENT}
         timeout = aiohttp.ClientTimeout(total=12)
 
         async with aiohttp.ClientSession(headers=headers, timeout=timeout) as session:
-            async with session.get(clean_url) as response:
+            response = await get_public(session, clean_url)
+            async with response:
                 if response.status != 200:
-                    # Anti-bot resilience: 403, 401, 429, 503 fallback to Playwright / Jina Reader
+                    # The remote reader sees the requested URL, so it is an
+                    # explicit admin opt-in rather than a silent fallback.
                     pw_text = await _fetch_via_playwright(clean_url)
-                    if not pw_text:
+                    if not pw_text and is_external_web_fallback_enabled():
                         pw_text = await _fetch_via_js_render(clean_url, "body *")
                     if pw_text:
                         sitename = _extract_domain(clean_url)
@@ -715,7 +720,7 @@ async def fetch_webpage(
                     candidates.append(pw_text)
                 else:
                     wait_selector = _guess_mount_selector(html_content)
-                    rendered_text = await _fetch_via_js_render(clean_url, wait_selector)
+                    rendered_text = await _fetch_via_js_render(clean_url, wait_selector) if is_external_web_fallback_enabled() else ""
                     if rendered_text:
                         candidates.append(rendered_text)
 
@@ -735,6 +740,8 @@ async def fetch_webpage(
 
         return tag("WEB", neutralise_tags(structured), url=clean_url, title=title or sitename)
 
+    except UnsafeURL as exc:
+        return f"Error: unsafe webpage URL: {exc}."
     except asyncio.TimeoutError:
         return f"Error: Timed out while trying to fetch the webpage at {clean_url}."
     except Exception as e:

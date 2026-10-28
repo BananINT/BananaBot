@@ -39,6 +39,7 @@ from lmstudio import Chat
 from bananabot.config import config
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
 from bananabot.log import get_logger
+from bananabot.tool_guard import ToolGuard
 from bananabot.tool_runner import run_tool
 
 log = get_logger(__name__)
@@ -69,7 +70,7 @@ def _image_name(b64: str) -> str:
 
     The SDK caches uploaded files by (name, content hash), and an unnamed
     BytesIO gets a fresh uuid4 on every call — so the same picture would be
-    re-uploaded on each retry. Hashing the content makes the cache actually
+    re-uploaded on each request. Hashing the content makes the cache actually
     hit, and the extension gives the server a format hint.
     """
     return f"image-{hashlib.sha256(b64.encode('utf-8')).hexdigest()[:16]}.png"
@@ -79,9 +80,9 @@ def _merge_messages(messages: list[Any]) -> list[dict[str, Any]]:
     """Collapse consecutive same-role messages into one entry each.
 
     Returns plain dicts rather than mutating the ChatMessage objects it was
-    given: those belong to the caller and are reused across retries, so
+    given: those belong to the caller and may be reused, so
     appending to their `content`/`images` in place corrupts the conversation
-    (and re-merges it again on the next attempt).
+    (and re-merges it again on the next request).
 
     This is the backend that cannot interleave: `chat.add_user_message(text,
     images=[…])` puts the pictures at one end of the turn whatever order they
@@ -105,7 +106,9 @@ def _merge_messages(messages: list[Any]) -> list[dict[str, Any]]:
     return merged
 
 
-def _wrap_tool(tool: Callable, acc: Any = None) -> Callable | None:
+def _wrap_tool(
+    tool: Callable, acc: Any = None, guard: ToolGuard | None = None,
+) -> Callable | None:
     """Re-expose a tool as an async callable that routes through `run_tool`.
 
     `act()` executes tools itself, which would otherwise be the one place in
@@ -123,13 +126,15 @@ def _wrap_tool(tool: Callable, acc: Any = None) -> Callable | None:
     name = getattr(tool, "__name__", "tool")
 
     async def invoke(**kwargs: Any) -> str:
+        if guard is not None and (notice := guard.notice(name)) is not None:
+            return notice
         res = await run_tool(tool, name, kwargs)
         from bananabot.tools.file_collector import drain_all_pending_files
 
         tool_files = drain_all_pending_files()
         if tool_files and acc is not None and hasattr(acc, "record_tool_files"):
             await acc.record_tool_files(tool_files)
-        return res
+        return guard.observe(name, kwargs, res, tool) if guard is not None else res
 
     invoke.__name__ = name
     # from_callable() raises on a tool with no docstring; every tool having
@@ -408,22 +413,6 @@ class LMStudioEngine(InferenceEngine):
             else:
                 chat.add_user_message(content)
 
-        if request.continuation_from:
-            snippet = request.continuation_from
-            if len(snippet) > 4000:
-                tail = snippet[-4000:]
-                nl = tail.find("\n")
-                if nl != -1 and nl < 200:
-                    tail = tail[nl + 1 :]
-                snippet = f"[...earlier text omitted for context...]\n\n{tail}"
-            chat.add_assistant_response(snippet)
-            chat.add_user_message(
-                "Your previous response was cut short mid-generation. "
-                "Continue generating seamlessly from the exact character where it stopped above. "
-                "Do NOT repeat any of the text above, and do NOT include any introductory or transitional words. "
-                "Output ONLY the continuation."
-            )
-
         return chat
 
     async def _generate(
@@ -443,10 +432,11 @@ class LMStudioEngine(InferenceEngine):
         chat = await self._build_chat(request, acc)
         model = await request.client.llm.model(request.model_id)
 
+        guard = ToolGuard()
         tools = [
             wrapped
             for tool in (request.tools or [])
-            if (wrapped := _wrap_tool(tool, acc)) is not None
+            if (wrapped := _wrap_tool(tool, acc, guard)) is not None
         ]
 
         if tools:

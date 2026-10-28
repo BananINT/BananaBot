@@ -141,37 +141,10 @@ class SandboxClient:
             log.debug(f"Failed to resolve auth {auth_id}: {exc}")
             return {"error": str(exc)}
 
-    async def authorize_host(self, host: str) -> dict[str, Any]:
-        """Pre-authorize a host in the sandbox proxy."""
-        url = f"{self.base_url}/network/authorize"
-        payload = {"host": host}
-        try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5.0)) as session:
-                async with session.post(url, json=payload) as resp:
-                    if resp.status == 200:
-                        return await resp.json()
-                    return {"error": f"HTTP {resp.status}"}
-        except Exception as exc:
-            log.debug(f"Failed to pre-authorize host '{host}': {exc}")
-            return {"error": str(exc)}
-
-    async def reset_session_hosts(self) -> dict[str, Any]:
-        """Reset all request-scoped authorized hosts in the sandbox."""
-        url = f"{self.base_url}/network/reset"
-        try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=5.0)) as session:
-                async with session.post(url) as resp:
-                    if resp.status == 200:
-                        return await resp.json()
-                    return {"error": f"HTTP {resp.status}"}
-        except Exception as exc:
-            log.debug(f"Failed to reset sandbox session hosts: {exc}")
-            return {"error": str(exc)}
-
-    async def read_file(self, path: str, workspace: str = "default") -> dict[str, Any]:
+    async def read_file(self, path: str, workspace: str = "default", offset: int = 0, max_chars: int = 12_000) -> dict[str, Any]:
         """Read text content from a file in the workspace."""
         url = f"{self.base_url}/files/read"
-        payload = {"path": path, "workspace": workspace}
+        payload = {"path": path, "workspace": workspace, "offset": offset, "max_chars": max_chars}
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10.0)) as session:
                 async with session.post(url, json=payload) as resp:
@@ -222,6 +195,9 @@ class SandboxClient:
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20.0)) as session:
                 async with session.post(url, json=payload) as resp:
+                    if resp.status >= 400:
+                        detail = (await resp.text())[:500]
+                        return {"error": f"Sandbox upload returned HTTP {resp.status}: {detail}"}
                     return await resp.json()
         except Exception as exc:
             return {"error": f"Failed to upload file to sandbox: {exc}"}

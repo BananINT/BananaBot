@@ -12,9 +12,6 @@ Provides:
   - POST /workspaces/create: Create a new named workspace with optional description.
   - POST /workspaces/archive: Export a workspace as a zip archive for Discord attachment.
   - POST /network/resolve: Resolve an in-flight network authorization request.
-  - POST /network/authorize: Pre-authorize a host for the active session.
-  - POST /network/reset: Reset request-scoped authorized hosts.
-  - GET /network/status: Status and statistics of the security proxy.
   - GET /health: Health status and basic metrics.
 """
 from __future__ import annotations
@@ -28,6 +25,7 @@ import logging
 import os
 import re
 import signal
+import pwd
 import time
 import uuid
 import zipfile
@@ -47,7 +45,8 @@ WORKSPACES_ROOT = Path(os.getenv("WORKSPACES_ROOT", "/workspaces")).resolve()
 MAX_EXECUTION_TIMEOUT = int(os.getenv("MAX_EXECUTION_TIMEOUT", "120"))
 DEFAULT_TIMEOUT = int(os.getenv("DEFAULT_TIMEOUT", "30"))
 MAX_OUTPUT_BYTES = int(os.getenv("MAX_OUTPUT_BYTES", "51200"))  # 50 KB
-MAX_FILE_READ_BYTES = int(os.getenv("MAX_FILE_READ_BYTES", "1048576"))  # 1 MB
+MAX_FILE_READ_BYTES = int(os.getenv("MAX_FILE_READ_BYTES", "1048576"))  # file-size safety check
+MAX_FILE_RESULT_CHARS = 30_000
 PROXY_PORT = int(os.getenv("PROXY_PORT", "8888"))
 
 SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$")
@@ -409,6 +408,14 @@ class NetworkSecurityProxy:
 security_proxy = NetworkSecurityProxy()
 
 
+def _drop_to_sandbox_user() -> None:
+    """The HTTP/proxy control plane stays privileged; submitted code does not."""
+    user = pwd.getpwnam("sandboxuser")
+    os.setgroups([])
+    os.setgid(user.pw_gid)
+    os.setuid(user.pw_uid)
+
+
 # ── HTTP Handlers ─────────────────────────────────────────────────────────────
 
 async def handle_health(request: web.Request) -> web.Response:
@@ -438,34 +445,6 @@ async def handle_network_resolve(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok", "auth_id": auth_id, "resolved": resolved, "approved": approved})
 
 
-async def handle_network_authorize(request: web.Request) -> web.Response:
-    try:
-        data = await request.json()
-    except Exception:
-        return web.json_response({"error": "Invalid JSON"}, status=400)
-
-    host = data.get("host", "").strip()
-    if not host:
-        return web.json_response({"error": "Missing 'host' parameter"}, status=400)
-
-    security_proxy.authorize_host(host)
-    return web.json_response({"status": "ok", "host": host})
-
-
-async def handle_network_reset(request: web.Request) -> web.Response:
-    security_proxy.reset_session()
-    return web.json_response({"status": "ok", "message": "Session authorized hosts cleared"})
-
-
-async def handle_network_status(request: web.Request) -> web.Response:
-    return web.json_response({
-        "status": "ok",
-        "proxy_port": security_proxy.port,
-        "authorized_hosts": sorted(list(security_proxy.session_authorized_hosts)),
-        "pending_authorizations": list(security_proxy.pending_authorizations.keys()),
-    })
-
-
 async def handle_execute(request: web.Request) -> web.Response:
     try:
         data = await request.json()
@@ -481,6 +460,10 @@ async def handle_execute(request: web.Request) -> web.Response:
     if timeout <= 0:
         timeout = DEFAULT_TIMEOUT
 
+    # Authorizations belong to exactly one execution. Starting a command
+    # clears the previous command's approvals before applying the bot's
+    # current approved list.
+    security_proxy.reset_session()
     # Pre-authorized hosts provided with this execute request
     allowed_hosts = data.get("allowed_hosts", [])
     if isinstance(allowed_hosts, list):
@@ -541,6 +524,7 @@ async def handle_execute(request: web.Request) -> web.Response:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
+            preexec_fn=_drop_to_sandbox_user,
         )
 
         try:
@@ -638,12 +622,18 @@ async def handle_read_file(request: web.Request) -> web.Response:
         }, status=413)
 
     try:
-        content = target.read_text(encoding="utf-8", errors="replace")
+        offset = max(0, int(data.get("offset", 0)))
+        max_chars = min(MAX_FILE_RESULT_CHARS, max(100, int(data.get("max_chars", 12_000))))
+        with open(target, "r", encoding="utf-8", errors="replace") as f:
+            f.seek(offset)
+            content = f.read(max_chars)
+        next_offset = offset + len(content)
         return web.json_response({
             "path": path_str,
             "workspace": workspace,
             "size": file_size,
             "content": content,
+            "next_offset": next_offset if next_offset < file_size else None,
         })
     except Exception as exc:
         return web.json_response({"error": f"Failed to read file: {exc}"}, status=500)
@@ -684,6 +674,8 @@ async def handle_download_file(request: web.Request) -> web.Response:
 async def handle_write_file(request: web.Request) -> web.Response:
     try:
         data = await request.json()
+    except web.HTTPRequestEntityTooLarge:
+        raise
     except Exception:
         return web.json_response({"error": "Invalid JSON body"}, status=400)
 
@@ -917,7 +909,9 @@ async def _on_cleanup_proxy(app: web.Application) -> None:
 
 
 def create_app() -> web.Application:
-    app = web.Application()
+    # BananaBot enforces its persisted attachment limit before uploading.
+    # Avoid a separate transport cap that would break larger/unlimited imports.
+    app = web.Application(client_max_size=0)
     app.on_startup.append(_on_startup_proxy)
     app.on_cleanup.append(_on_cleanup_proxy)
 
@@ -931,11 +925,9 @@ def create_app() -> web.Application:
     app.router.add_post("/workspaces/create", handle_create_workspace)
     app.router.add_post("/workspaces/archive", handle_archive_workspace)
 
-    # Network authorization & proxy management
+    # Only the bot resolves an in-flight approval; there is intentionally no
+    # endpoint for pre-authorizing/resetting hosts from arbitrary HTTP callers.
     app.router.add_post("/network/resolve", handle_network_resolve)
-    app.router.add_post("/network/authorize", handle_network_authorize)
-    app.router.add_post("/network/reset", handle_network_reset)
-    app.router.add_get("/network/status", handle_network_status)
     return app
 
 

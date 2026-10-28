@@ -25,13 +25,9 @@ from bananabot.config import config
 from bananabot.context import tag
 from bananabot.log import get_logger
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
+from bananabot.tools.image_tools import destination_upload_limit
 
 log = get_logger(__name__)
-
-# Same ceiling as generate_image: worth refusing here, with a sentence the
-# model can relay, rather than failing the upload after the download already
-# happened.
-MAX_UPLOAD_BYTES = 8 * 1024 * 1024
 
 FETCH_TIMEOUT_SECONDS = 10.0
 
@@ -139,27 +135,34 @@ async def play_music(title: str) -> str:
     if track is None:
         return f"Error: no track matching '{title}'. Call list_music_tracks to see what's available."
 
-    if track.bytes and track.bytes > MAX_UPLOAD_BYTES:
+    limit = destination_upload_limit()
+    if track.bytes and track.bytes > limit:
         return (
             f"Error: '{track.title}' is {track.bytes // (1024 * 1024)}MB, over "
-            "Discord's upload limit."
+            "this channel's upload limit."
         )
 
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get(track.url, timeout=FETCH_TIMEOUT_SECONDS * 6) as response:
                 response.raise_for_status()
-                data = await response.read()
+                if int(response.headers.get("Content-Length", "0") or 0) > limit:
+                    return f"Error: '{track.title}' exceeds this channel's upload limit."
+                data = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    data.extend(chunk)
+                    if len(data) > limit:
+                        return f"Error: '{track.title}' exceeds this channel's upload limit."
     except Exception as e:
         return f"Error downloading '{track.title}': {e}"
 
-    if len(data) > MAX_UPLOAD_BYTES:
+    if len(data) > limit:
         return (
             f"Error: '{track.title}' came out at {len(data) // (1024 * 1024)}MB, "
-            "over Discord's upload limit."
+            "over this channel's upload limit."
         )
 
-    _hold(SentTrack(track.filename, data, track.title))
+    _hold(SentTrack(track.filename, bytes(data), track.title))
     log.info(f"Sending track '{track.title}' ({len(data) // 1024}KB)")
     return f"[Track '{track.title}' attached to reply]"
 
