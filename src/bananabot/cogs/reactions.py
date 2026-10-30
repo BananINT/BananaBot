@@ -8,7 +8,7 @@ import asyncio
 import discord
 from discord.ext import commands
 
-from bananabot.attachments import download_image_as_base64
+from bananabot.attachments import download_image_as_base64, process_attachment
 from bananabot.config import config
 from bananabot.helpers import (
     ensure_closed_markdown,
@@ -23,6 +23,7 @@ from bananabot.generation import (
 )
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
+from bananabot.model_state import model_supports_vision
 
 log = get_logger(__name__)
 
@@ -133,7 +134,14 @@ class ReactionsCog(commands.Cog):
             content_for_llm = request_content or ("(User sent an image with no text)" if has_images else "")
             user_msg = ChatMessage(role="user", content=content_for_llm)
 
-            if has_images:
+            if has_images and not model_supports_vision():
+                # A text-only model gets the OCR transcription, never pixels
+                # it can't read (process_attachment makes that call).
+                blob_lists = await asyncio.gather(*(process_attachment(a) for a in img_atts))
+                transcripts = [f"<{b.kind} {b.name}>\n{b.text.strip()}\n</{b.kind}>" for blobs in blob_lists for b in blobs if b.text.strip()]
+                if transcripts:
+                    user_msg.content = "\n\n".join([content_for_llm, *transcripts])
+            elif has_images:
                 results = await asyncio.gather(
                     *(download_image_as_base64(a) for a in img_atts),
                     return_exceptions=True,

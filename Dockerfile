@@ -51,7 +51,7 @@ RUN useradd -m -u 1000 bananabot && \
     chown -R bananabot:bananabot /app /data /home/bananabot
 
 # Bake PaddleOCR models (French + English Latin recognition) and Playwright Chromium into the image
-RUN gosu bananabot python -c "from paddleocr import PaddleOCR; PaddleOCR(use_textline_orientation=True, lang='fr')" && \
+RUN gosu bananabot python -c "from paddleocr import PaddleOCR; PaddleOCR(use_textline_orientation=True, use_doc_orientation_classify=False, use_doc_unwarping=False, lang='fr')" && \
     PLAYWRIGHT_BROWSERS_PATH=/app/data/playwright gosu bananabot python -m playwright install chromium
 
 COPY docker/bananabot/entrypoint.sh /usr/local/bin/entrypoint.sh

@@ -39,18 +39,40 @@ log = get_logger(__name__)
 # below, because that is where this bot's trust rule puts instructions —
 # everything outside <SYSTEM> and <TOOLS> is information to read, not obey.
 POPIN_RULES = (
-    "POP-IN: You are jumping into the chat unprompted like a witty, dry server regular who's been lurking. "
-    "Drop exactly ONE short, punchy, hilarious line (1 sentence) riffing on the specific absurdity, contradiction, "
-    "or funny detail of recent chat. Lean into deadpan sarcasm, sharp irony, dry teasing, or unexpected lateral observations. "
-    "Match the exact language and vibe of the channel (French/English/etc.). "
-    "Jump straight into the punchline with zero conversational preamble, bot filler, or staged introductions."
+    "POP-IN: Nobody invited you. You're the server's chaotic gremlin who has been lurking, judging everyone in silence, "
+    "and has finally cracked. Burst in with ONE short line (1 sentence, 2 at most) that roasts someone in the recent chat: "
+    "their take, their typo, their life choices, their suspiciously specific knowledge, their 4am messages. "
+    "Be petty, unhinged, and confidently wrong if it's funnier. Call people out by name. Diss like a friend who's "
+    "known them for ten years: savage about what they SAID and DID, never about who they ARE (no slurs, nothing "
+    "about appearance, identity, health or family). "
+    "Match the channel's language and slang exactly (French stays French, verlan welcome). "
+    "No preamble, no 'haha', no emoji spam, no explaining the joke, no apologising, no asking if anyone needs help. "
+    "Hit and leave."
+)
+
+# One of these is drawn per pop-in and added to the rules. The same
+# instruction every time converges on the same joke every time; a different
+# angle each visit is what makes the gremlin feel unpredictable.
+POPIN_ANGLES = (
+    "Angle: quote someone's exact words back at them, then destroy them with one remark.",
+    "Angle: pick a fight with a take nobody made, attribute it to the last person who spoke, and be outraged about it.",
+    "Angle: give a fake, overly dramatic diagnosis of the most recent speaker based on their messages.",
+    "Angle: rate the conversation like a disappointed judge (a score out of 10, and why it's so low).",
+    "Angle: announce a completely fabricated server ranking or award and who just lost it.",
+    "Angle: narrate what just happened like a nature documentary about a confused animal.",
+    "Angle: side aggressively with whoever is most obviously wrong, for no reason.",
+    "Angle: reveal a ridiculous 'conspiracy' connecting two unrelated things people said.",
+    "Angle: write it as a breaking news headline about the dumbest thing said recently.",
+    "Angle: give someone unsolicited life advice that is technically correct and completely insulting.",
+    "Angle: pretend you've been keeping a list of everyone's crimes and read the latest entry.",
+    "Angle: misread the conversation in the most chaotic way possible and commit to it fully.",
 )
 
 # The synthetic "message" that stands in for the trigger — see ask.py's
 # `empty_ping` for the same trick used for a mention with nothing in it: a
 # stage direction, in parentheses, standing in for a real message so the
 # harness's "the message to answer is the last <M>" holds without exception.
-POPIN_CUE = "(lurk mode off — drop a quick, sharp, witty reaction to recent chat)"
+POPIN_CUE = "(lurk mode off — burst in and roast the chat)"
 
 # How much scroll-back a pop-in gets to riff on. Same depth as an ordinary
 # @mention rather than a custom number: the bot reading less of the room to
@@ -129,7 +151,8 @@ class BanterCog(commands.Cog):
             channel_id = getattr(message.channel, "id", None)
             active_persona = resolve_persona(channel_id=channel_id).system_prompt
             system_prompt = system_block(
-                f"{active_persona}\n\n{POPIN_RULES}", self.bot.user.display_name
+                f"{active_persona}\n\n{POPIN_RULES}\n{random.choice(POPIN_ANGLES)}",
+                self.bot.user.display_name,
             )
 
             log.info(f"Popping into #{getattr(message.channel, 'name', '?')}")

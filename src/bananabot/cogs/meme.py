@@ -4,7 +4,6 @@ cogs/meme.py — /meme slash command to fetch and share memes directly.
 from __future__ import annotations
 
 import io
-import random
 from typing import Optional
 
 import discord
@@ -15,11 +14,15 @@ import httpx
 from bananabot.log import get_logger
 from bananabot.tools.meme_tools import (
     FETCH_TIMEOUT_SECONDS,
+    MEME_SPECS,
     SUPPORTED_TEMPLATES,
     USER_AGENT,
     download_image_bytes,
     fetch_meme_data,
+    recent_templates,
     sanitize_subreddit,
+    suggest_templates,
+    template_guide,
 )
 
 log = get_logger(__name__)
@@ -40,24 +43,6 @@ MEME_CHOICES = [
     app_commands.Choice(name="Expanding Brain (4-stage galaxy brain)", value="expanding_brain"),
     app_commands.Choice(name="Clown Makeup (4-stage delusion)", value="clown_makeup"),
 ]
-
-TEMPLATE_GUIDES = [
-    ("woman_yelling_at_cat", "someone complaining, accusing, or yelling vs a confused or smug reaction"),
-    ("change_my_mind", "a bold controversial opinion, stubborn hot-take, or hill to die on"),
-    ("two_buttons", "a difficult dilemma, two tough choices, or sweating over an indecision"),
-    ("distracted_boyfriend", "abandoning work/plans or getting distracted by something new and shiny"),
-    ("panik_kalm_panik", "a sudden crisis, a false sense of relief, followed by an even worse realization"),
-    ("always_has_been", "a shocking revelation, conspiracy theory, or discovering the hidden truth"),
-    ("spiderman_pointing", "two members doing or saying the exact same thing, hypocrisy, or twin accusations"),
-    ("this_is_fine", "everything crashing down or in flames while someone stays completely nonchalant"),
-    ("disaster_girl", "someone happily causing chaos, trolling, or enjoying a catastrophe"),
-    ("tuxedo_pooh", "comparing an ordinary/crude way of saying something vs an overly fancy/sophisticated way"),
-    ("buff_doge", "comparing legendary/competent past vs weak/clueless present"),
-    ("drake", "rejecting one option and passionately approving another"),
-    ("expanding_brain", "escalating 4-stage galaxy brain logic, from basic to transcendent"),
-    ("clown_makeup", "gradual 4-stage self-delusion, bad decisions, or clown behavior"),
-]
-
 
 async def meme_template_autocomplete(
     interaction: discord.Interaction,
@@ -209,16 +194,25 @@ class MemeCog(commands.Cog):
         if clean_template:
             template_section = (
                 f"The user explicitly selected the '{clean_template}' template. "
-                f"You MUST call the `create_meme` tool using template='{clean_template}'."
+                f"Call the `create_meme` tool with template='{clean_template}'.\n"
+                f"{template_guide(clean_template)}"
             )
         else:
-            shuffled_guide = random.sample(TEMPLATE_GUIDES, len(TEMPLATE_GUIDES))
-            guide_lines = "\n".join(f"- '{k}': Best for {desc}" for k, desc in shuffled_guide)
+            channel_id = interaction.channel_id
+            shortlist = suggest_templates(channel_id)
+            recent = recent_templates(channel_id)
+            others = [k for k in MEME_SPECS if k not in shortlist]
+            avoid = (
+                f"Used recently in this channel, so avoid unless perfect: {', '.join(recent)}.\n"
+                if recent else ""
+            )
             template_section = (
-                "Choose the template whose comedic tone best matches what happened in the chat. "
-                "Vary your selections based on the context:\n"
-                f"{guide_lines}\n"
-                "You MUST call the `create_meme` tool with your chosen template."
+                "Pick the template whose joke SHAPE fits what happened. Start from this "
+                "shortlist, and only go to the others if none of these fits:\n"
+                + "\n".join(template_guide(k) for k in shortlist)
+                + "\n\nOther templates:\n"
+                + "\n".join(template_guide(k) for k in others)
+                + f"\n\n{avoid}"
             )
 
         sys_prompt = (
@@ -226,24 +220,10 @@ class MemeCog(commands.Cog):
             "You are the server's Meme Lord. Carefully examine the recent conversation history in this channel. "
             "Identify the funniest quote, contradiction, obsession, or absurd exchange between members.\n\n"
             f"{template_section}\n\n"
-            "When calling `create_meme`, ALWAYS supply captions as an ordered list of strings via `texts=[...]` "
-            "following the exact visual reading order of the template:\n"
-            "- 'panik_kalm_panik': texts=['Initial Panik (crisis)', 'Kalm (false relief/fix)', 'Realization Panik (even worse crisis)']\n"
-            "- 'distracted_boyfriend': texts=['New Distraction (red dress)', 'Distracted Guy (center)', 'Ignored Girlfriend (blue dress)']\n"
-            "- 'drake': texts=['Dislike/Rejection (top)', 'Approval/Preference (bottom)']\n"
-            "- 'two_buttons': texts=['Left Button', 'Right Button', 'Sweating Character caption']\n"
-            "- 'buff_doge': texts=['Buff Doge (past/strong)', 'Crying Cheems (present/weak)']\n"
-            "- 'woman_yelling_at_cat': texts=['Screaming Woman (accusation)', 'Confused Cat (smug reaction)']\n"
-            "- 'change_my_mind': texts=['Controversial Take on desk sign', 'Optional top header']\n"
-            "- 'always_has_been': texts=['Astronaut 1 (\"Wait, it\'s all X?\")', 'Astronaut 2 (\"Always has been.\")', 'Optional Earth label']\n"
-            "- 'spiderman_pointing': texts=['Left Spider-Man', 'Right Spider-Man', 'Optional bottom caption']\n"
-            "- 'this_is_fine': texts=['Chaotic Disaster Situation', 'Nonchalant Reaction (\"THIS IS FINE\")']\n"
-            "- 'disaster_girl': texts=['Burning Catastrophe', 'Girl Culprit Smirk']\n"
-            "- 'tuxedo_pooh': texts=['Ordinary / Casual wording', 'Fancy / Sophisticated wording']\n"
-            "- 'expanding_brain': texts=['Small Brain', 'Glowing Brain', 'Cosmic Brain', 'Omniverse']\n"
-            "- 'clown_makeup': texts=['Normal thought', 'Rationalization', 'Silly step', 'Full clown']\n\n"
-            "Craft punchy, hilarious uppercase captions reflecting the real chat context and members' usernames. "
-            "Accompany the meme with a short, witty one-sentence commentary."
+            "Make exactly one real `create_meme` tool call: `template` is the id, and `texts` is an array "
+            "of strings, one caption per slot in the order listed. Never write the call out as text.\n"
+            "Captions are short and punchy, use the members' names and the real chat moments. "
+            "After the tool call, add one short, witty sentence of commentary."
         )
 
         await run_managed_request(

@@ -7,8 +7,12 @@ queue them for direct Discord attachment.
 """
 from __future__ import annotations
 
+from collections import deque
+from dataclasses import dataclass
+import json
 import os
 from pathlib import Path
+import random
 import re
 from typing import Annotated, Any, Literal
 
@@ -244,23 +248,135 @@ MemeTemplate = Literal[
     "clown_makeup",
 ]
 
-SUPPORTED_TEMPLATES: dict[str, dict[str, Any]] = {
-    "drake": {"file": "drake.jpg", "w": 1200, "h": 1200, "mime": "image/jpeg"},
-    "distracted_boyfriend": {"file": "distracted_boyfriend.jpg", "w": 1200, "h": 800, "mime": "image/jpeg"},
-    "two_buttons": {"file": "two_buttons.jpg", "w": 600, "h": 908, "mime": "image/jpeg"},
-    "buff_doge": {"file": "buff_doge.png", "w": 937, "h": 720, "mime": "image/png"},
-    "expanding_brain": {"file": "expanding_brain.jpg", "w": 857, "h": 1202, "mime": "image/jpeg"},
-    "clown_makeup": {"file": "clown_makeup.jpg", "w": 750, "h": 798, "mime": "image/jpeg"},
-    "woman_yelling_at_cat": {"file": "woman_yelling_at_cat.jpg", "w": 931, "h": 600, "mime": "image/jpeg"},
-    "change_my_mind": {"file": "change_my_mind.jpg", "w": 754, "h": 600, "mime": "image/jpeg"},
-    "panik_kalm_panik": {"file": "panik_kalm_panik.jpg", "w": 600, "h": 839, "mime": "image/jpeg"},
-    "always_has_been": {"file": "always_has_been.jpg", "w": 1066, "h": 600, "mime": "image/jpeg"},
-    "spiderman_pointing": {"file": "spiderman_pointing.jpg", "w": 838, "h": 600, "mime": "image/jpeg"},
-    "this_is_fine": {"file": "this_is_fine.jpg", "w": 617, "h": 600, "mime": "image/jpeg"},
-    "disaster_girl": {"file": "disaster_girl.jpg", "w": 800, "h": 600, "mime": "image/jpeg"},
-    "tuxedo_pooh": {"file": "tuxedo_pooh.jpg", "w": 1000, "h": 600, "mime": "image/jpeg"},
+
+@dataclass(frozen=True)
+class MemeSpec:
+    """Everything the model and the renderer need to know about one template.
+
+    One record per template, so the tool description, the /automeme prompt
+    and the slot validation can't drift apart — they used to be three
+    hand-written lists, and change_my_mind's slot order disagreed between
+    them, which put the header on the sign.
+    """
+
+    file: str
+    w: int
+    h: int
+    mime: str
+    use: str
+    # (what goes in the slot, shown to the model) in reading order.
+    slots: tuple[str, ...]
+    example: tuple[str, ...]
+    # Captions the model must supply; the rest have a default or are optional.
+    required: int
+
+
+MEME_SPECS: dict[str, MemeSpec] = {
+    "distracted_boyfriend": MemeSpec(
+        "distracted_boyfriend.jpg", 1200, 800, "image/jpeg",
+        "someone ditching what they should do for something new and shiny",
+        ("the shiny temptation (woman in red, left)", "who gets tempted (guy, center; defaults to ME)", "the neglected duty (girlfriend, right)"),
+        ("RUST REWRITE", "ME", "THE DEADLINE TOMORROW"),
+        1,
+    ),
+    "two_buttons": MemeSpec(
+        "two_buttons.jpg", 600, 908, "image/jpeg",
+        "agonizing between two options, ideally contradictory or equally bad",
+        ("left button", "right button", "the sweating guy (optional)"),
+        ("SLEEP", "ONE MORE GAME", "ME AT 3AM"),
+        2,
+    ),
+    "buff_doge": MemeSpec(
+        "buff_doge.png", 937, 720, "image/png",
+        "a legendary, competent past vs a weak, whiny present",
+        ("strong past version (buff doge, left)", "weak present version (crying cheems, right)"),
+        ("DEVS IN 1995: WROTE AN OS IN 64KB", "DEVS NOW: NEED 2GB FOR A TODO APP"),
+        2,
+    ),
+    "woman_yelling_at_cat": MemeSpec(
+        "woman_yelling_at_cat.jpg", 931, 600, "image/jpeg",
+        "an emotional accusation answered by a smug or clueless deadpan reply",
+        ("the furious accusation (woman, left)", "the smug or clueless reply (cat, right)"),
+        ("YOU SAID YOU'D FIX IT TODAY", "IT WORKS ON MY MACHINE"),
+        2,
+    ),
+    "change_my_mind": MemeSpec(
+        "change_my_mind.jpg", 754, 600, "image/jpeg",
+        "a provocative hot take someone would die on a hill for",
+        ("the hot take (written on the desk sign)", "header above the image (optional; the sign already says CHANGE MY MIND)"),
+        ("PINEAPPLE ON PIZZA IS PEAK CUISINE",),
+        1,
+    ),
+    "panik_kalm_panik": MemeSpec(
+        "panik_kalm_panik.jpg", 600, 839, "image/jpeg",
+        "a scare, a false relief, then an even worse realization",
+        ("the first scare (panik)", "the false relief (kalm)", "the worse realization (panik)"),
+        ("THE SERVER IS DOWN", "IT'S ONLY STAGING", "STAGING IS PROD"),
+        1,
+    ),
+    "always_has_been": MemeSpec(
+        "always_has_been.jpg", 1066, 600, "image/jpeg",
+        "a shocking discovery that was obviously true all along",
+        ("first astronaut: \"WAIT, IT'S ALL X?\"", "second astronaut with gun (defaults to ALWAYS HAS BEEN)", "label on the Earth (optional)"),
+        ("WAIT, IT'S ALL JAVASCRIPT?", "ALWAYS HAS BEEN"),
+        1,
+    ),
+    "spiderman_pointing": MemeSpec(
+        "spiderman_pointing.jpg", 838, 600, "image/jpeg",
+        "two people doing the same thing while blaming each other",
+        ("left Spider-Man", "right Spider-Man", "bottom caption (optional)"),
+        ("ALEX: YOU'RE ALWAYS LATE", "SAM: NO YOU'RE ALWAYS LATE", "BOTH ARRIVE AT 21:47"),
+        2,
+    ),
+    "this_is_fine": MemeSpec(
+        "this_is_fine.jpg", 617, 600, "image/jpeg",
+        "everything is burning and someone pretends it's fine",
+        ("what's on fire", "the calm reaction (defaults to THIS IS FINE)"),
+        ("47 FAILING TESTS", "SHIP IT"),
+        1,
+    ),
+    "disaster_girl": MemeSpec(
+        "disaster_girl.jpg", 800, 600, "image/jpeg",
+        "someone quietly delighted by the chaos they caused",
+        ("the disaster in the background", "the smirking culprit"),
+        ("THE GROUP CHAT AFTER ONE MESSAGE", "ME WHO SAID 'TABS > SPACES'"),
+        2,
+    ),
+    "tuxedo_pooh": MemeSpec(
+        "tuxedo_pooh.jpg", 1000, 600, "image/jpeg",
+        "the same thing said plainly vs absurdly fancy",
+        ("plain or crude wording (regular Pooh)", "pretentious wording (tuxedo Pooh)"),
+        ("I DON'T KNOW", "THE ANSWER REMAINS AN OPEN RESEARCH QUESTION"),
+        2,
+    ),
+    "drake": MemeSpec(
+        "drake.jpg", 1200, 1200, "image/jpeg",
+        "rejecting the sensible option for the silly one (overused: only when nothing else fits)",
+        ("what Drake rejects (top)", "what Drake prefers (bottom)"),
+        ("READING THE DOCS", "ASKING THE BOT AT 2AM"),
+        2,
+    ),
+    "expanding_brain": MemeSpec(
+        "expanding_brain.jpg", 857, 1202, "image/jpeg",
+        "ideas getting 'smarter' and dumber at once, in 4 escalating steps",
+        ("small brain", "glowing brain", "shining brain", "cosmic brain"),
+        ("USING PRINT TO DEBUG", "USING A DEBUGGER", "WRITING TESTS", "DELETING THE CODE"),
+        4,
+    ),
+    "clown_makeup": MemeSpec(
+        "clown_makeup.jpg", 750, 798, "image/jpeg",
+        "a 4-step slide into self-delusion",
+        ("reasonable start", "first bad excuse", "doubling down", "full clown"),
+        ("I'LL JUST PLAY ONE GAME", "OK BEST OF THREE", "THE EXAM IS EASY ANYWAY", "IT'S 5AM"),
+        4,
+    ),
 }
 
+# Shapes the renderer and the /automeme command read; derived, never edited.
+SUPPORTED_TEMPLATES: dict[str, dict[str, Any]] = {
+    key: {"file": spec.file, "w": spec.w, "h": spec.h, "mime": spec.mime}
+    for key, spec in MEME_SPECS.items()
+}
 TEMPLATE_SLOTS: dict[str, list[str]] = {
     "drake": ["disapproval", "approval"],
     "distracted_boyfriend": ["new_distraction", "distracted_person", "ignored_thing"],
@@ -277,6 +393,60 @@ TEMPLATE_SLOTS: dict[str, list[str]] = {
     "disaster_girl": ["catastrophe", "smirking_girl"],
     "tuxedo_pooh": ["casual", "fancy"],
 }
+
+
+def template_guide(key: str) -> str:
+    """One template, spelled out the way a model needs it to call correctly:
+    when it's funny, exactly how many captions and which goes where, and an
+    example set of captions.
+
+    The example is captions, not a call written out as source: a call shape
+    in prose is what a small model copies into its reply instead of making
+    the tool call (see engines.payloads.strip_args_section).
+    """
+    spec = MEME_SPECS[key]
+    slots = "; ".join(f"{i + 1}) {desc}" for i, desc in enumerate(spec.slots))
+    example = " / ".join(spec.example)
+    count = (
+        f"{spec.required}" if spec.required == len(spec.slots)
+        else f"{spec.required} to {len(spec.slots)}"
+    )
+    return (
+        f"- {key}: {spec.use}.\n"
+        f"    {count} captions: {slots}\n"
+        f"    example captions: {example}"
+    )
+
+
+# Recently generated templates per channel, newest last. In memory only: it
+# exists to stop the same template three times in a row, which is a
+# conversation-scale problem, not one worth persisting.
+RECENT_TEMPLATE_MEMORY = 4
+_recent_templates: dict[int, deque[str]] = {}
+
+
+def recent_templates(channel_id: int | None) -> list[str]:
+    if channel_id is None:
+        return []
+    return list(_recent_templates.get(channel_id, ()))
+
+
+def _remember_template(channel_id: int | None, key: str) -> None:
+    if channel_id is None:
+        return
+    _recent_templates.setdefault(channel_id, deque(maxlen=RECENT_TEMPLATE_MEMORY)).append(key)
+
+
+def suggest_templates(channel_id: int | None, count: int = 4) -> list[str]:
+    """A random shortlist that skips what this channel just saw.
+
+    Models pick the first familiar name in a list, and the first familiar
+    name is always drake. Leading with a fresh random handful is what
+    actually spreads the picks around.
+    """
+    recent = set(recent_templates(channel_id))
+    fresh = [k for k in MEME_SPECS if k not in recent and k != "drake"]
+    return random.sample(fresh, min(count, len(fresh)))
 
 
 def _resolve_meme_slots(
@@ -434,13 +604,9 @@ def _build_meme_html(
         <div class="box outline" style="right: 3%; top: 25px; width: 44%; max-height: 180px; font-size: 32px; padding: 10px;">{t2}</div>
         """
     elif template == "change_my_mind":
-        # Slot 1 on desk sign; if Slot 2 provided, Slot 1 is header and Slot 2 is sign text
-        if t2:
-            sign_text = t2
-            header_html = f'<div class="box outline" style="left: 5%; top: 25px; width: 90%; max-height: 120px; font-size: 32px;">{t1}</div>'
-        else:
-            sign_text = t1
-            header_html = ""
+        # Slot 1 on the desk sign, optional Slot 2 as a header above
+        sign_text = t1
+        header_html = f'<div class="box outline" style="left: 5%; top: 25px; width: 90%; max-height: 120px; font-size: 32px;">{t2}</div>' if t2 else ""
         content = f"""
         {header_html}
         <div class="box" style="left: 235px; top: 290px; width: 310px; height: 140px; transform: rotate(-5deg); font-size: 24px; color: #1a1a1a; padding: 10px;">{sign_text}</div>
@@ -546,93 +712,48 @@ def _build_meme_html(
 
 
 async def create_meme(
-    template: Annotated[
-        MemeTemplate,
-        "The meme template identifier. Choose the template whose comedic tone uniquely matches the situation.",
-    ],
-    texts: Annotated[
-        list[str] | None,
-        "Ordered list of concise caption strings (UPPERCASE recommended) matching the template's visual panels. "
-        "Keep captions punchy (1 to 6 words per slot).",
-    ] = None,
-    top_text: Annotated[str, "Optional legacy fallback: text for top panel or first slot."] = "",
-    bottom_text: Annotated[str, "Optional legacy fallback: text for bottom panel or second slot."] = "",
-    extra_text: Annotated[str, "Optional legacy fallback: extra caption."] = "",
-    fourth_text: Annotated[str, "Optional legacy fallback: fourth caption."] = "",
-    middle_text: Annotated[str, "Optional legacy fallback: middle caption."] = "",
-    **kwargs: Any,
+    template: MemeTemplate,
+    texts: list[str],
+    *more_texts: str,
+    **slot_texts: Any,
 ) -> str:
-    """
-    Generate an original captioned meme from a classic meme template.
-
-    COMEDIC SITUATION & TEMPLATE SELECTION:
-    Select the template that best fits the comedic premise — do NOT default to 'drake':
-    - 'distracted_boyfriend': Tempted by a shiny distraction while neglecting duty.
-      texts=['Shiny new thing (red dress)', 'Person making bad choice (center)', 'Duty/commitment ignored (blue dress)']
-    - 'two_buttons': Sweating in agony over a difficult or contradictory choice.
-      texts=['Option A (left button)', 'Option B (right button)', 'Optional sweating character label']
-    - 'buff_doge': Comparing legendary/competent past vs weak/crying present.
-      texts=['Buff Doge (hardcore past/old tech)', 'Cheems (fragile modern counterpart)']
-    - 'woman_yelling_at_cat': Screaming emotional accusation vs deadpan, unbothered reaction.
-      texts=['Woman (shrieking emotional outrage)', 'Smug Cat (calm literal or sassy fact)']
-    - 'change_my_mind': Unapologetic controversial hot-take on a desk banner.
-      texts=['Hot-take statement', 'Optional top header']
-    - 'panik_kalm_panik': Crisis, followed by false sense of relief, followed by worse reality.
-      texts=['Initial Panik (crisis)', 'Kalm (false workaround)', 'Realization Panik (worse catastrophe)']
-    - 'always_has_been': Shocking conspiracy or hidden truth revealed at gunpoint.
-      texts=['Astronaut 1: "Wait, it\'s all X?"', 'Astronaut 2: "Always has been."', 'Optional Earth label']
-    - 'spiderman_pointing': Two members/things doing the exact same thing or hypocritically accusing each other.
-      texts=['Left Spider-Man', 'Right Spider-Man', 'Optional bottom caption']
-    - 'this_is_fine': Everything on fire and falling apart while pretending everything is completely fine.
-      texts=['Unmitigated disaster circumstance', 'Nonchalant reaction ("THIS IS FINE")']
-    - 'disaster_girl': Chaos or catastrophe unfolding while someone smiles with mischievous satisfaction.
-      texts=['Burning disaster', 'Girl smirk / culprit thought']
-    - 'tuxedo_pooh': Comparing ordinary/crude phrasing with overly fancy/pretentious phrasing.
-      texts=['Casual / Slang version', 'Fancy / Aristocratic version']
-    - 'expanding_brain': Escalating galaxy-brain logic from basic to transcendently absurd.
-      texts=['Small brain (normal)', 'Glowing brain (clever)', 'Cosmic brain (galaxy)', 'Omniverse (chaotic genius)']
-    - 'clown_makeup': Step-by-step descent into self-delusion and clown behavior.
-      texts=['Stage 1 (innocent assumption)', 'Stage 2 (questionable concession)', 'Stage 3 (red flag ignored)', 'Stage 4 (full clown delusion)']
-    - 'drake': Disapproval of one approach vs enthusiastic approval of another.
-      texts=['Disapproved option (top)', 'Approved option (bottom)']
-
-    MEME HUMOR GUIDELINES:
-    1. Brevity is king: 1 to 6 words per slot. Avoid long paragraphs that ruin comedic timing.
-    2. Respect the trope: Make sure labels correspond to the visual characters (do not invert roles).
-    3. Ground in context: Satirize real chat moments, code ironies, or server quirks rather than generic jokes.
-
-    The generated meme attaches directly to your Discord reply as a high-DPI image.
-
-    Args:
-        template: Meme template identifier (e.g. 'distracted_boyfriend', 'two_buttons', 'buff_doge').
-        texts: Ordered list of captions matching template reading order.
-        top_text: Optional legacy fallback for top panel or first slot.
-        bottom_text: Optional legacy fallback for bottom panel or second slot.
-        extra_text: Optional legacy fallback for third slot.
-        fourth_text: Optional legacy fallback for fourth slot.
-        middle_text: Optional legacy fallback for middle slot.
-    """
+    # Docstring is generated from MEME_SPECS below the function.
     from playwright.async_api import async_playwright
     from bananabot.browser import launch_browser
+    from bananabot.tools.discord_context import current
 
-    tpl_key = template.strip().lower().replace(" ", "_").replace("-", "_")
-    if tpl_key not in SUPPORTED_TEMPLATES:
-        options = ", ".join(f"'{k}'" for k in SUPPORTED_TEMPLATES)
+    tpl_key = str(template).strip().lower().replace(" ", "_").replace("-", "_")
+    if tpl_key not in MEME_SPECS:
+        options = ", ".join(f"'{k}'" for k in MEME_SPECS)
         return f"Error: Unknown meme template '{template}'. Supported templates: {options}"
+    spec = MEME_SPECS[tpl_key]
 
-    slots = _resolve_meme_slots(
-        template=tpl_key,
-        top_text=top_text,
-        bottom_text=bottom_text,
-        extra_text=extra_text,
-        fourth_text=fourth_text,
-        middle_text=middle_text,
-        texts=texts,
-        **kwargs,
-    )
+    # Positional extras and named slots are what models write when they
+    # half-remember an older call shape; folded in rather than refused.
+    captions = [*_coerce_texts(texts), *(str(t).strip() for t in more_texts)]
+    slots = _resolve_meme_slots(template=tpl_key, texts=captions or None, **slot_texts)
 
+    # Every refusal repeats the template's guide: the model is about to
+    # retry, and the guide is exactly what it got wrong.
     if not any(slots):
-        return "Error: Please provide at least top_text or bottom_text (or texts) for the meme."
+        return (
+            "Error: Please provide the captions as texts=[...], one string per slot.\n"
+            + template_guide(tpl_key)
+        )
+    if len(slots) > len(spec.slots):
+        return (
+            f"Error: '{tpl_key}' has {len(spec.slots)} caption slots but got {len(slots)} captions. "
+            "Merge or drop some, or pick a template with more panels.\n" + template_guide(tpl_key)
+        )
+    missing = [spec.slots[i] for i in range(spec.required) if i >= len(slots) or not slots[i]]
+    if missing:
+        return (
+            f"Error: '{tpl_key}' needs a caption for: {'; '.join(missing)}.\n"
+            + template_guide(tpl_key)
+        )
+
+    channel = current().channel
+    channel_id = getattr(channel, "id", None)
 
     try:
         html_content = _build_meme_html(tpl_key, slots)
@@ -652,8 +773,63 @@ async def create_meme(
         filename = f"meme_{tpl_key}.png"
         hold_image(filename, png_bytes, f"Custom meme: {tpl_key}")
         log.info(f"Generated custom meme '{tpl_key}' ({len(png_bytes) // 1024}KB)")
-        return f"[Meme '{tpl_key}' created and attached to reply]"
+        _remember_template(channel_id, tpl_key)
+        result = f"[Meme '{tpl_key}' created and attached to reply]"
+        recent = recent_templates(channel_id)
+        if len(recent) > 1:
+            result += f" (Recent templates here: {', '.join(recent)}. Pick a different one next time.)"
+        return result
     except Exception as exc:
         log.error(f"Failed to create meme '{template}': {exc}", exc_info=True)
         return f"Error creating meme: {exc}"
+
+
+def _coerce_texts(texts: Any) -> list[str]:
+    """`texts` as a list of strings, whatever shape it actually arrived in.
+
+    The schema says array, but weaker models send one string, or the array
+    JSON-encoded as a string. Both are unambiguous enough to accept.
+    """
+    if texts is None:
+        return []
+    if isinstance(texts, str):
+        stripped = texts.strip()
+        if stripped.startswith("["):
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                parsed = None
+            if isinstance(parsed, list):
+                return [str(t).strip() for t in parsed]
+        return [stripped] if stripped else []
+    if isinstance(texts, (list, tuple)):
+        return [str(t).strip() for t in texts]
+    return [str(texts).strip()]
+
+
+create_meme.__doc__ = f"""
+Generate an original captioned meme from a classic template and attach it to your reply.
+
+HOW TO CALL: pick ONE template, then pass `texts` as a JSON array of strings,
+one caption per slot, in the exact slot order listed for that template.
+Optional slots can be left out. Never put two captions in one string, never
+describe the image, and never write the tool call or its arguments as text
+in your reply: make the actual tool call.
+
+PICKING A TEMPLATE: match the joke's SHAPE, not its topic. Rotate: don't reuse
+the template you just used, and avoid 'drake' unless nothing else fits — it
+is the most overused one. If the tool result lists recent templates, choose
+something else next time.
+
+TEMPLATES:
+{chr(10).join(template_guide(k) for k in MEME_SPECS)}
+
+CAPTIONS: 1 to 8 words each, punchy, in the chat's language. Make it about
+the real people and moments in the conversation (use their names), not a
+generic joke. Each caption must match its character's role in the picture.
+
+Args:
+    template: Template id, chosen from the list above for the joke's shape.
+    texts: Array of caption strings, one per slot, in the template's slot order.
+"""
 

@@ -249,7 +249,7 @@ def test_create_meme_schema():
     assert props["texts"]["items"]["type"] == "string"
 
     assert "kwargs" not in props
-    assert schema.parameters["required"] == ["template"]
+    assert schema.parameters["required"] == ["template", "texts"]
 
 
 def test_hardened_tool_schemas():

@@ -140,7 +140,9 @@ _VISION_FAMILIES = (
     "qwen-vl", "qwen2-vl",
     "qwen2.5-vl", "qwen3-vl", "gpt-4o", "gpt-4.1", "gpt-5", "claude-",
     "gemini-", "aya-vision", "granite-vision", "phi-3-vision",
-    "phi-4-multimodal", "mistral-small-3",
+    "phi-4-multimodal", "mistral-small-3", "mistral-medium-3",
+    "llama-4", "llama4", "grok-4", "glm-4v", "glm-4.5v", "glm-4.6v",
+    "kimi-vl", "ui-tars",
 )
 
 

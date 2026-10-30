@@ -304,8 +304,13 @@ def _get_ocr_engine() -> Any:
 
                 from paddleocr import PaddleOCR
 
+                # Document orientation and unwarping are for photographed
+                # paper. On screenshots and memes UVDoc's dewarp crops the
+                # edges, eating the first letter of a line ("onjour").
                 _paddle_ocr_engine = PaddleOCR(
                     use_textline_orientation=True,
+                    use_doc_orientation_classify=False,
+                    use_doc_unwarping=False,
                     lang="fr",
                 )
     return _paddle_ocr_engine
@@ -480,6 +485,16 @@ async def _handle_video(
     blurred video frames is excessive latency for a transcription that is
     mostly noise even when a frame does hold text.
     """
+    if _ocr_would_help():
+        # Text-only model: stills would be base64 it can't read.
+        return [
+            _block(
+                "FILE",
+                attachment.filename,
+                "(video attached; the current model can't see images, so its frames weren't included)",
+            )
+        ]
+
     stills = await asyncio.to_thread(_sample_frames, data)
 
     blobs = [

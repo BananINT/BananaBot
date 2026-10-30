@@ -10,7 +10,7 @@ os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.tools.image_tools import start_collecting, take_pending
-from bananabot.tools.meme_tools import SUPPORTED_TEMPLATES, create_meme
+from bananabot.tools.meme_tools import MEME_SPECS, SUPPORTED_TEMPLATES, create_meme
 
 
 @pytest.fixture(autouse=True)
@@ -29,8 +29,10 @@ async def test_create_meme_invalid_template():
 
 @pytest.mark.asyncio
 async def test_create_meme_empty_text():
-    res = await create_meme("drake", "", "")
-    assert "Error: Please provide at least top_text or bottom_text" in res
+    res = await create_meme("drake", [])
+    assert "Error: Please provide the captions as texts=[...]" in res
+    # The refusal repeats the template's slots so the retry lands.
+    assert "what Drake rejects" in res
     assert take_pending() == []
 
 
@@ -66,8 +68,8 @@ async def test_create_meme_all_supported_templates():
     }
     assert expected_templates.issubset(SUPPORTED_TEMPLATES.keys())
 
-    for tpl in SUPPORTED_TEMPLATES:
-        res = await create_meme(tpl, "Left / Top Text", "Right / Bottom Text", "Extra", "Fourth")
+    for tpl, spec in MEME_SPECS.items():
+        res = await create_meme(tpl, [f"Caption {i}" for i in range(len(spec.slots))])
         assert f"[Meme '{tpl}' created and attached to reply]" in res
         pending = take_pending()
         assert len(pending) == 1
@@ -153,3 +155,41 @@ async def test_create_meme_with_texts_list():
     assert pending[0].filename == "meme_expanding_brain.png"
 
 
+
+
+@pytest.mark.asyncio
+async def test_create_meme_rejects_wrong_caption_count():
+    too_many = await create_meme("drake", ["A", "B", "C"])
+    assert "has 2 caption slots but got 3" in too_many
+    too_few = await create_meme("expanding_brain", ["A", "B"])
+    assert "needs a caption for" in too_few and "shining brain" in too_few
+    assert take_pending() == []
+
+
+@pytest.mark.asyncio
+async def test_create_meme_accepts_stringly_texts():
+    res = await create_meme("buff_doge", '["THEN", "NOW"]')
+    assert "[Meme 'buff_doge' created" in res
+    assert len(take_pending()) == 1
+
+
+def test_every_spec_is_consistent():
+    from bananabot.tools.meme_tools import MEME_TEMPLATES_DIR, TEMPLATE_SLOTS, template_guide
+
+    for key, spec in MEME_SPECS.items():
+        assert (MEME_TEMPLATES_DIR / spec.file).is_file()
+        assert 1 <= spec.required <= len(spec.slots) == len(TEMPLATE_SLOTS[key])
+        assert spec.required <= len(spec.example) <= len(spec.slots)
+        assert key in template_guide(key)
+
+
+def test_suggestions_skip_recent_and_drake():
+    from bananabot.tools import meme_tools
+
+    meme_tools._recent_templates.clear()
+    for key in ("tuxedo_pooh", "buff_doge"):
+        meme_tools._remember_template(42, key)
+    for _ in range(20):
+        picks = meme_tools.suggest_templates(42)
+        assert len(picks) == 4
+        assert not {"tuxedo_pooh", "buff_doge", "drake"} & set(picks)

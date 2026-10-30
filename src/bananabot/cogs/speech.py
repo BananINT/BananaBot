@@ -9,9 +9,11 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot.log import get_logger
-from bananabot.tools.speech_tools import MAX_SPEECH_CHARS, synthesize_speech
+from bananabot.tools.speech_tools import DEFAULT_VOICE, MAX_SPEECH_CHARS, VOICES, synthesize_speech
 
 log = get_logger(__name__)
+
+VOICE_CHOICES = [app_commands.Choice(name=spec.label, value=name) for name, spec in VOICES.items()]
 
 
 class SpeechCog(commands.Cog):
@@ -20,16 +22,19 @@ class SpeechCog(commands.Cog):
 
     @app_commands.command(
         name="speak",
-        description="Speak text aloud using the French Gilles voice via Piper TTS",
+        description="Speak text aloud with a Piper TTS voice",
     )
     @app_commands.describe(
-        text="The exact words or sentence for Gilles to speak aloud",
+        text="The exact words or sentence to speak aloud",
+        voice="Who speaks it (default: Gilles)",
         private="Only you can see this response (default: false)",
     )
+    @app_commands.choices(voice=VOICE_CHOICES)
     async def speak_cmd(
         self,
         interaction: discord.Interaction,
         text: str,
+        voice: str = DEFAULT_VOICE,
         private: bool = False,
     ) -> None:
         cleaned = text.strip()
@@ -49,11 +54,11 @@ class SpeechCog(commands.Cog):
         await interaction.response.defer(ephemeral=private)
 
         try:
-            audio_bytes = await synthesize_speech(cleaned)
+            audio_bytes = await synthesize_speech(cleaned, voice)
             file = discord.File(io.BytesIO(audio_bytes), filename="speech.wav")
             preview = cleaned if len(cleaned) <= 120 else cleaned[:117] + "..."
             await interaction.followup.send(
-                content=f"🎙️ **Gilles** says: *\"{preview}\"*",
+                content=f"🎙️ **{VOICES[voice].label.split(' (')[0]}** says: *\"{preview}\"*",
                 file=file,
                 ephemeral=private,
             )

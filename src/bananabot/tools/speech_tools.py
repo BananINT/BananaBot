@@ -1,9 +1,14 @@
 """
-speech_tools.py — Text-to-speech tool using Piper TTS and the Gilles French voice.
+speech_tools.py — Text-to-speech tool using Piper TTS.
 
 Provides local, fast (~100-200ms) onnxruntime synthesis for the AI to speak
 aloud in Discord replies or slash commands. Spoken audio is attached as a playable
 speech.wav file in the Discord message.
+
+Voices are real Piper models (French by default, plus English, German and
+Spanish) and a few "effect" voices built on top of them by bending speed
+and pitch. Each model is downloaded from Hugging Face the first time it's
+used, so an unused voice costs nothing.
 """
 from __future__ import annotations
 
@@ -11,8 +16,9 @@ import asyncio
 import io
 import threading
 import wave
+from dataclasses import dataclass
 from pathlib import Path
-from typing import NamedTuple
+from typing import Literal, NamedTuple
 
 import httpx
 
@@ -22,16 +28,60 @@ from bananabot.tools.file_collector import AttachmentCollector, register_collect
 log = get_logger(__name__)
 
 VOICES_DIR = Path("data/piper/voices")
-MODEL_NAME = "fr_FR-gilles-low"
-ONNX_FILE = VOICES_DIR / f"{MODEL_NAME}.onnx"
-JSON_FILE = VOICES_DIR / f"{MODEL_NAME}.onnx.json"
-
-ONNX_URL = f"https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/gilles/low/{MODEL_NAME}.onnx"
-JSON_URL = f"https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/gilles/low/{MODEL_NAME}.onnx.json"
+PIPER_VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
 
 MAX_SPEECH_CHARS = 1000
 
-_voice_instance = None
+
+@dataclass(frozen=True)
+class VoiceSpec:
+    model: str  # Piper model id, e.g. "fr_FR-gilles-low"
+    label: str  # shown to users and to the model
+    speaker: int | None = None  # for multi-speaker models
+    # Played back `pitch` times faster than synthesised, which raises the
+    # pitch; `length_scale` is set to match so the speech rate stays sane.
+    pitch: float = 1.0
+    # >1 is slower, <1 faster. Multiplied with the pitch compensation.
+    speed: float = 1.0
+    noise: float | None = None  # Piper noise_scale: higher is wobblier
+
+    @property
+    def path(self) -> str:
+        lang, quality = self.model.split("-")[0], self.model.rsplit("-", 1)[1]
+        name = self.model.split("-")[1]
+        return f"{lang.split('_')[0]}/{lang}/{name}/{quality}/{self.model}"
+
+
+VoiceName = Literal[
+    "gilles", "siwis", "tom", "jessica", "pierre",
+    "lessac", "ryan", "alan", "northern", "thorsten", "davefx",
+    "chipmunk", "demon", "drunk", "hype", "narrator",
+]
+
+VOICES: dict[str, VoiceSpec] = {
+    # French
+    "gilles": VoiceSpec("fr_FR-gilles-low", "Gilles (FR, male, the classic)"),
+    "siwis": VoiceSpec("fr_FR-siwis-medium", "Siwis (FR, female)"),
+    "tom": VoiceSpec("fr_FR-tom-medium", "Tom (FR, male)"),
+    "jessica": VoiceSpec("fr_FR-upmc-medium", "Jessica (FR, female)", speaker=0),
+    "pierre": VoiceSpec("fr_FR-upmc-medium", "Pierre (FR, male)", speaker=1),
+    # Other languages
+    "lessac": VoiceSpec("en_US-lessac-medium", "Lessac (EN-US, female)"),
+    "ryan": VoiceSpec("en_US-ryan-medium", "Ryan (EN-US, male)"),
+    "alan": VoiceSpec("en_GB-alan-medium", "Alan (EN-GB, male)"),
+    "northern": VoiceSpec("en_GB-northern_english_male-medium", "Northern English lad (EN-GB)"),
+    "thorsten": VoiceSpec("de_DE-thorsten-medium", "Thorsten (DE, male)"),
+    "davefx": VoiceSpec("es_ES-davefx-medium", "Davefx (ES, male)"),
+    # Effects (French base voices)
+    "chipmunk": VoiceSpec("fr_FR-siwis-medium", "Chipmunk (FR, helium squeak)", pitch=1.6),
+    "demon": VoiceSpec("fr_FR-tom-medium", "Demon (FR, deep and slow)", pitch=0.68, speed=1.15),
+    "drunk": VoiceSpec("fr_FR-gilles-low", "Drunk (FR, slurred and wobbly)", pitch=0.92, speed=1.45, noise=1.1),
+    "hype": VoiceSpec("fr_FR-tom-medium", "Hype (FR, fast hype announcer)", pitch=1.12, speed=0.75),
+    "narrator": VoiceSpec("fr_FR-upmc-medium", "Narrator (FR, slow and dramatic)", speaker=1, pitch=0.85, speed=1.3),
+}
+DEFAULT_VOICE = "gilles"
+
+_voice_models: dict[str, object] = {}
 _voice_lock = threading.Lock()
 
 
@@ -59,68 +109,100 @@ def _hold(speech: SentSpeech) -> None:
     _collector.hold(speech)
 
 
-def _ensure_voice_downloaded() -> None:
-    """Download the ONNX and JSON voice files from Hugging Face if not already present."""
+def _ensure_voice_downloaded(spec: VoiceSpec) -> tuple[Path, Path]:
+    """Download a voice's ONNX and JSON files from Hugging Face if not already present."""
     VOICES_DIR.mkdir(parents=True, exist_ok=True)
-    if not JSON_FILE.exists():
-        log.info(f"Downloading Piper voice config for {MODEL_NAME}...")
-        resp = httpx.get(JSON_URL, follow_redirects=True, timeout=30.0)
+    onnx_file = VOICES_DIR / f"{spec.model}.onnx"
+    json_file = VOICES_DIR / f"{spec.model}.onnx.json"
+    url = f"{PIPER_VOICES_URL}/{spec.path}"
+    if not json_file.exists():
+        log.info(f"Downloading Piper voice config for {spec.model}...")
+        resp = httpx.get(f"{url}.onnx.json", follow_redirects=True, timeout=30.0)
         resp.raise_for_status()
-        JSON_FILE.write_bytes(resp.content)
+        json_file.write_bytes(resp.content)
 
-    if not ONNX_FILE.exists():
-        log.info(f"Downloading Piper voice model for {MODEL_NAME} (~61MB)...")
-        resp = httpx.get(ONNX_URL, follow_redirects=True, timeout=120.0)
+    if not onnx_file.exists():
+        log.info(f"Downloading Piper voice model for {spec.model} (~60MB)...")
+        resp = httpx.get(f"{url}.onnx", follow_redirects=True, timeout=120.0)
         resp.raise_for_status()
-        ONNX_FILE.write_bytes(resp.content)
-        log.info(f"Downloaded Piper voice model to {ONNX_FILE}")
+        # Written whole then renamed: a download cut short must not leave a
+        # truncated model that every later load trips over.
+        partial = onnx_file.with_suffix(".onnx.part")
+        partial.write_bytes(resp.content)
+        partial.replace(onnx_file)
+        log.info(f"Downloaded Piper voice model to {onnx_file}")
+    return onnx_file, json_file
 
 
-def get_voice():
-    """Return the cached PiperVoice singleton, loading it if necessary."""
-    global _voice_instance
-    if _voice_instance is not None:
-        return _voice_instance
+def get_voice(spec: VoiceSpec):
+    """Return the cached PiperVoice for a model, loading it if necessary."""
+    if (cached := _voice_models.get(spec.model)) is not None:
+        return cached
 
     with _voice_lock:
-        if _voice_instance is not None:
-            return _voice_instance
+        if (cached := _voice_models.get(spec.model)) is not None:
+            return cached
 
         from piper import PiperVoice
 
-        _ensure_voice_downloaded()
-        log.info(f"Loading Piper voice from {ONNX_FILE}...")
-        _voice_instance = PiperVoice.load(str(ONNX_FILE), config_path=str(JSON_FILE))
-        log.info("Piper voice loaded successfully.")
-        return _voice_instance
+        onnx_file, json_file = _ensure_voice_downloaded(spec)
+        log.info(f"Loading Piper voice from {onnx_file}...")
+        voice = PiperVoice.load(str(onnx_file), config_path=str(json_file))
+        _voice_models[spec.model] = voice
+        log.info(f"Piper voice {spec.model} loaded successfully.")
+        return voice
 
 
-def _synthesize_sync(text: str) -> bytes:
+def resolve_voice(name: str | None) -> VoiceSpec | None:
+    """The spec for a voice name, case- and space-insensitive; None if unknown."""
+    key = (name or DEFAULT_VOICE).strip().lower().replace(" ", "_").replace("-", "_")
+    return VOICES.get(key)
+
+
+def _synthesize_sync(text: str, spec: VoiceSpec) -> bytes:
     """Run synchronous Piper synthesis to WAV bytes."""
-    voice = get_voice()
+    from piper import SynthesisConfig
+
+    voice = get_voice(spec)
+    syn_config = SynthesisConfig(
+        speaker_id=spec.speaker,
+        # Pitch is raised by playing back faster, which also speeds speech
+        # up by the same factor; synthesising that much slower cancels it.
+        length_scale=spec.speed * spec.pitch,
+        noise_scale=spec.noise,
+    )
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wav_file:
-        voice.synthesize_wav(text, wav_file)
-    return buf.getvalue()
+        voice.synthesize_wav(text, wav_file, syn_config=syn_config)
+    data = buf.getvalue()
+    return _shift_pitch(data, spec.pitch) if spec.pitch != 1.0 else data
 
 
-async def synthesize_speech(text: str) -> bytes:
+def _shift_pitch(wav_bytes: bytes, factor: float) -> bytes:
+    """Same samples, labelled with a different sample rate: the cheapest pitch
+    shift there is, and the chipmunk/demon sound is exactly the point."""
+    with wave.open(io.BytesIO(wav_bytes), "rb") as src:
+        params = src.getparams()
+        frames = src.readframes(src.getnframes())
+    out = io.BytesIO()
+    with wave.open(out, "wb") as dst:
+        dst.setnchannels(params.nchannels)
+        dst.setsampwidth(params.sampwidth)
+        dst.setframerate(int(params.framerate * factor))
+        dst.writeframes(frames)
+    return out.getvalue()
+
+
+async def synthesize_speech(text: str, voice: str | None = None) -> bytes:
     """Synthesize text to WAV audio bytes asynchronously."""
-    return await asyncio.to_thread(_synthesize_sync, text)
+    spec = resolve_voice(voice)
+    if spec is None:
+        raise ValueError(f"unknown voice '{voice}'. Available: {', '.join(VOICES)}")
+    return await asyncio.to_thread(_synthesize_sync, text, spec)
 
 
-async def speak(text: str) -> str:
-    """
-    Speak text aloud using a voice synthesizer.
-
-    Synthesizes an audio voice note using the Gilles voice and attaches
-    it directly to your Discord reply for users to play.
-    Use this whenever you want to say something out loud, deliver a punchline with
-    audio, speak in French, or leave an expressive spoken voice note.
-
-    Args:
-        text: The exact sentence or dialogue to speak aloud (max 1000 characters).
-    """
+async def speak(text: str, voice: VoiceName = DEFAULT_VOICE) -> str:
+    # Docstring is generated from VOICES below the function.
     cleaned = (text or "").strip()
     if not cleaned:
         return "Error: no text provided to speak."
@@ -129,7 +211,10 @@ async def speak(text: str) -> str:
         cleaned = cleaned[:MAX_SPEECH_CHARS].rsplit(" ", 1)[0] + "..."
 
     try:
-        audio_bytes = await synthesize_speech(cleaned)
+        spec = resolve_voice(voice)
+        if spec is None:
+            return f"Error: unknown voice '{voice}'. Available voices: {', '.join(VOICES)}"
+        audio_bytes = await synthesize_speech(cleaned, voice)
         if not audio_bytes:
             return "Error: failed to generate audio from text."
 
@@ -141,3 +226,19 @@ async def speak(text: str) -> str:
     except Exception as exc:
         log.error(f"Speech synthesis failed: {exc}", exc_info=True)
         return f"Error: speech synthesis failed: {exc}"
+
+
+speak.__doc__ = f"""
+Speak text aloud with a synthesized voice and attach it to your reply as a voice note.
+
+Use it to say something out loud, deliver a punchline with audio, or do a
+character voice. Pick the voice that fits the language of the text and the
+joke; the default is gilles. Effect voices read French best.
+
+Voices:
+{chr(10).join(f"- {name}: {spec.label}" for name, spec in VOICES.items())}
+
+Args:
+    text: The exact sentence or dialogue to speak aloud (max 1000 characters), in the voice's language.
+    voice: Which voice speaks it (default gilles).
+"""
