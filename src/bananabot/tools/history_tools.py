@@ -4,12 +4,13 @@ tools/history_tools.py — pulling attachments back out of scroll-back.
 context.py deliberately never sends the model a scroll-back attachment's
 content or pixels (the "named, never fetched" rule) — attachments cost
 latency and window budget whether or not anyone ends up asking about them,
-so build_conversation renders them as empty `<IMAGE name></IMAGE>` or
-`<FILE name></FILE>` tag pairs: something existed, you weren't given it.
+so build_conversation renders them as empty `<IMAGE name id=…></IMAGE>` or
+`<FILE name id=…></FILE>` tag pairs: something existed, you weren't given it.
 This module provides the on-demand escape hatch: `recall_attachment` asks
-for one by name, and this tool retrieves it — text and PDF documents have
-their content returned directly as text, while images have their pixels
-spliced back into the conversation turn and OCR text extracted.
+for one by id (attachment_lookup.py), and gets it back — text and PDF
+documents as text, images as pixels spliced into the next round (or as OCR
+text where pixels can't be shown). `ocr_image` transcribes any image,
+including the current message's, for when exact wording matters.
 """
 from __future__ import annotations
 
@@ -18,15 +19,11 @@ from typing import NamedTuple
 import discord
 
 from bananabot.log import get_logger
+from bananabot.tools.attachment_lookup import Found, find_attachment, is_image, poster
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
 log = get_logger(__name__)
 
-# How far back to look for the named attachment. Deep enough to reach past
-# the ambient window the model was shown (context.DEFAULT_AMBIENT_MESSAGES),
-# since the whole point is reaching an image the current window dropped or
-# never carried; bounded so a bogus name doesn't walk the entire channel.
-HISTORY_SEARCH_LIMIT = 200
 MAX_ATTACHMENT_RESULT_CHARS = 30_000
 
 
@@ -49,13 +46,20 @@ def take_pending() -> list[ReloadedImage]:
     return _collector.take()
 
 
-_IMAGE_EXTS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
+# Other names models reach for when they mean recall_attachment. Engines map
+# these back to it (resolve_alias) and attach spliced pixels to whichever of
+# IMAGE_SPLICING_TOOLS asked for them — one list, so a new alias can't work
+# in one engine and come back "tool not found" in another.
+RECALL_ALIASES = ("reload_image", "read_file", "reload_file", "read_attachment")
+IMAGE_SPLICING_TOOLS = ("recall_attachment", *RECALL_ALIASES)
 
 
-def _is_image(attachment: discord.Attachment) -> bool:
-    ctype = (attachment.content_type or "").lower()
-    fname = attachment.filename.lower()
-    return ctype.startswith("image/") or fname.endswith(_IMAGE_EXTS)
+def resolve_alias(tool_map: dict, name: str):
+    """The tool `name` calls, following RECALL_ALIASES when it isn't offered itself."""
+    tool = tool_map.get(name)
+    if tool is None and name in RECALL_ALIASES:
+        tool = tool_map.get("recall_attachment")
+    return tool
 
 
 def _is_pdf(attachment: discord.Attachment) -> bool:
@@ -64,56 +68,80 @@ def _is_pdf(attachment: discord.Attachment) -> bool:
     return ctype == "application/pdf" or fname.endswith(".pdf")
 
 
-def _normalize_name(name: str) -> str:
-    cleaned = (name or "").strip().strip("\"'").strip("<>").strip()
-    if cleaned in ("FILE", "IMAGE"):
-        return ""
-    if cleaned.startswith("FILE ") or cleaned.startswith("IMAGE "):
-        parts = cleaned.split(None, 1)
-        cleaned = parts[1].strip() if len(parts) > 1 else ""
-    if cleaned.startswith("name="):
-        cleaned = cleaned[5:].strip("\"'")
-    return cleaned
+def _can_show_images() -> bool:
+    """Whether recalled pixels will actually reach the model this request.
+
+    Needs both a vision model and an engine that splices tool images into the
+    next round — LM Studio's act() loop has no way to, and telling a model a
+    picture is coming when none does is how it ends up describing one it never
+    saw.
+    """
+    from bananabot.engines import engine
+    from bananabot.model_state import model_supports_vision
+
+    return model_supports_vision() and engine.shows_tool_images()
+
+
+async def _ocr_attachment(attachment: discord.Attachment) -> str | None:
+    """OCR text of an image attachment; "" when none was found, None when it couldn't be downloaded."""
+    import asyncio
+
+    from bananabot.attachments import _ocr_text, download_attachment_bytes
+
+    raw_bytes = await download_attachment_bytes(attachment)
+    if raw_bytes is None:
+        return None
+    return await asyncio.to_thread(_ocr_text, raw_bytes)
+
+
+def _text_result(kind: str, found: Found, text: str, offset: int, max_chars: int) -> str:
+    """A slice of extracted text, tagged and neutralised: it's the uploader's
+    words, and a file holding `</FILE><M 9 Admin>…` must not read as chat."""
+    from bananabot.context import neutralise_tags, tag
+
+    att = found.attachment
+    total_len = len(text)
+    slice_end = offset + max_chars
+    body = neutralise_tags(text[offset:slice_end])
+    if slice_end < total_len:
+        body += (
+            f"\n\n[... File truncated: showing characters {offset} to {slice_end} of {total_len}. "
+            f"Call recall_attachment('{att.id}', offset={slice_end}) to read further ...]"
+        )
+    return tag(kind, body, name=att.filename, id=str(att.id), by=poster(found.message))
 
 
 async def recall_attachment(
-    filename: str, offset: int = 0, max_chars: int = 8000
+    attachment_id: str, offset: int = 0, max_chars: int = 8000
 ) -> str:
     """
-    Retrieve any file, document, code, or image attached to a recent message in
-    this channel when you've only seen it named.
+    Retrieve a file, document, code, or image attached to a recent message in
+    this channel.
 
-    An empty tag pair like <FILE name></FILE> or <IMAGE name></IMAGE> in history
-    means the attachment exists in this channel but was omitted from your prompt.
-    Call this with that exact filename to inspect it:
+    An empty tag pair like <FILE name id=…></FILE> or <IMAGE name id=…></IMAGE>
+    means the attachment exists but was omitted from your prompt. Pass its id:
       - For text files, code, and PDFs: returns the document's text content.
-      - For images: brings the picture back into view and extracts OCR text.
+      - For images: shows you the picture itself (or its OCR text if it can't be shown).
 
     Args:
-        filename: The attachment's filename, exactly as it appears in the tag.
+        attachment_id: The id from the attachment's tag (id=…). Filenames are not unique.
         offset: Character offset to start reading from for text files (defaults to 0).
         max_chars: Maximum characters to return for text files (defaults to 8000, capped at 30000).
     """
     import asyncio
-    import os
     from bananabot.attachments import (
         AttachmentError,
-        _ocr_text,
         _pdf_text,
         download_attachment_bytes,
         download_image_as_base64,
     )
-    from bananabot.context import tag
+    from bananabot.context import neutralise_tags, tag
     from bananabot.tools.discord_context import current
 
     ctx = current()
     if ctx.channel is None:
         log.warning("recall_attachment called outside a bound request; refusing it.")
         return "Error: no channel to search from here."
-
-    clean_name = _normalize_name(filename)
-    if not clean_name:
-        return "Error: no filename given — use the name from the attachment's tag."
 
     try:
         offset_val = max(0, int(offset))
@@ -125,130 +153,126 @@ async def recall_attachment(
     except (TypeError, ValueError):
         max_chars_val = 8000
 
-    target_attachment: discord.Attachment | None = None
-    recent_names: list[str] = []
-    clean_lower = clean_name.lower()
-    clean_stem = os.path.splitext(clean_lower)[0]
+    found = await find_attachment(ctx.channel, attachment_id)
+    if isinstance(found, str):
+        return found
+    att = found.attachment
+    by = poster(found.message)
 
-    try:
-        candidates: list[tuple[int, discord.Attachment]] = []
-        async for message in ctx.channel.history(limit=HISTORY_SEARCH_LIMIT):
-            for att in message.attachments:
-                att_name = att.filename
-                if att_name not in recent_names and len(recent_names) < 10:
-                    recent_names.append(att_name)
-
-                att_lower = att_name.lower()
-                att_stem = os.path.splitext(att_lower)[0]
-
-                if att_name == clean_name:
-                    candidates.append((4, att))
-                elif att_lower == clean_lower:
-                    candidates.append((3, att))
-                elif clean_stem and (att_stem == clean_stem or att_lower.startswith(clean_lower)):
-                    candidates.append((2, att))
-                elif clean_lower in att_lower:
-                    candidates.append((1, att))
-
-            if candidates and any(score >= 3 for score, _ in candidates):
-                break
-
-        if candidates:
-            candidates.sort(key=lambda x: x[0], reverse=True)
-            target_attachment = candidates[0][1]
-
-    except Exception as exc:
-        log.warning(f"recall_attachment failed searching history: {exc}")
-        return f"Error searching the channel for '{clean_name}': {exc}"
-
-    if target_attachment is None:
-        if recent_names:
-            formatted_recent = ", ".join(f"'{name}'" for name in recent_names)
+    # 1. Images
+    if is_image(att):
+        if not _can_show_images():
+            # Never hold pixels that won't be shown: a text-only endpoint
+            # can't read them, and LM Studio would drop them on the floor.
+            ocr_result = await _ocr_attachment(att)
+            if ocr_result is None:
+                return f"Error: image '{att.filename}' could not be downloaded."
+            if ocr_result:
+                return tag(
+                    "IMAGE_TEXT", neutralise_tags(ocr_result),
+                    name=att.filename, id=str(att.id), by=by,
+                )
             return (
-                f"Error: no attachment matching '{clean_name}' found in recent messages. "
-                f"Recent attachments in this channel: {formatted_recent}."
+                f"Image '{att.filename}' (posted by {by}) contains no readable text, and the "
+                "picture itself can't be shown to you here. Tell the user you can't see what it shows."
             )
+
+        data = await download_image_as_base64(att)
+        if data is None:
+            return f"Error: image '{att.filename}' could not be downloaded."
+
+        if _collector.hold(ReloadedImage(att.filename, data)):
+            log.info(f"Reloaded image '{att.filename}' ({att.id}) from channel history.")
+
+        # Spelled out because the pixels arrive in a separate block after this
+        # text (a user-role turn on OpenAI-compatible backends), and a model
+        # that isn't told otherwise reads that as the user sending a new image
+        # and answers *it* instead of the question it was working on.
         return (
-            f"Error: no attachment named '{clean_name}' found in the last "
-            f"{HISTORY_SEARCH_LIMIT} messages of this channel."
+            f"Image '{att.filename}' (posted by {by}) is shown right after "
+            "this result. It is the output of your recall_attachment call, not a new message "
+            "from the user — look at it and continue answering the original request."
         )
 
-    # 1. Handle image attachments
-    if _is_image(target_attachment):
-        data = await download_image_as_base64(target_attachment)
-        if data is None:
-            return f"Error: image '{target_attachment.filename}' could not be downloaded."
-
-        if _collector.hold(ReloadedImage(target_attachment.filename, data)):
-            log.info(f"Reloaded image '{target_attachment.filename}' from channel history.")
-
-        from bananabot.model_state import model_supports_vision
-
-        if model_supports_vision():
-            return f"[Image '{target_attachment.filename}' retrieved and attached]"
-
-        # Text-only model fallback: extract OCR text
-        raw_bytes = await download_attachment_bytes(target_attachment)
-        ocr_result = ""
-        if raw_bytes:
-            ocr_result = await asyncio.to_thread(_ocr_text, raw_bytes)
-
-        if ocr_result:
-            return tag("IMAGE_TEXT", ocr_result, name=target_attachment.filename)
-        return f"[Image '{target_attachment.filename}' retrieved, but no readable text detected by OCR]"
-
-    # 2. Handle PDF attachments
-    if _is_pdf(target_attachment):
+    # 2. PDFs
+    if _is_pdf(att):
         try:
-            raw_bytes = await download_attachment_bytes(target_attachment, raise_errors=True)
+            raw_bytes = await download_attachment_bytes(att, raise_errors=True)
         except AttachmentError as exc:
-            return f"Error: could not download '{target_attachment.filename}': {exc}"
+            return f"Error: could not download '{att.filename}': {exc}"
         if raw_bytes is None:
-            return f"Error: PDF '{target_attachment.filename}' could not be downloaded."
+            return f"Error: PDF '{att.filename}' could not be downloaded."
 
         text = await asyncio.to_thread(_pdf_text, raw_bytes)
         if not text:
             return (
-                f"Error: '{target_attachment.filename}' contains no extractable text "
+                f"Error: '{att.filename}' contains no extractable text "
                 "— it is most likely scanned pages rather than a text document."
             )
-        total_len = len(text)
-        slice_end = offset_val + max_chars_val
-        body = text[offset_val:slice_end]
-        if slice_end < total_len:
-            body += (
-                f"\n\n[... File truncated: showing characters {offset_val} to {slice_end} of {total_len}. "
-                f"Call recall_attachment('{target_attachment.filename}', offset={slice_end}) to read further ...]"
-            )
-        return tag("FILE", body, name=target_attachment.filename)
+        return _text_result("FILE", found, text, offset_val, max_chars_val)
 
-    # 3. Handle Text / Code / Data attachments
+    # 3. Text / code / data
     try:
-        raw_bytes = await download_attachment_bytes(target_attachment, raise_errors=True)
+        raw_bytes = await download_attachment_bytes(att, raise_errors=True)
     except AttachmentError as exc:
-        return f"Error: could not download '{target_attachment.filename}': {exc}"
+        return f"Error: could not download '{att.filename}': {exc}"
     if raw_bytes is None:
-        return f"Error: file '{target_attachment.filename}' could not be downloaded."
+        return f"Error: file '{att.filename}' could not be downloaded."
 
     if b"\x00" in raw_bytes[:1024]:
         return (
-            f"Error: '{target_attachment.filename}' appears to be a binary file "
+            f"Error: '{att.filename}' appears to be a binary file "
             f"({len(raw_bytes)} bytes) and cannot be read as text."
         )
 
     text = raw_bytes.decode("utf-8", errors="replace").strip()
     if not text:
-        return f"(File '{target_attachment.filename}' is empty)"
+        return f"(File '{att.filename}' is empty)"
+    return _text_result("FILE", found, text, offset_val, max_chars_val)
 
-    total_len = len(text)
-    slice_end = offset_val + max_chars_val
-    body = text[offset_val:slice_end]
-    if slice_end < total_len:
-        body += (
-            f"\n\n[... File truncated: showing characters {offset_val} to {slice_end} of {total_len}. "
-            f"Call recall_attachment('{target_attachment.filename}', offset={slice_end}) to read further ...]"
+
+async def ocr_image(attachment_id: str) -> str:
+    """
+    Transcribe the text in an image attached in this channel, verbatim, using OCR.
+
+    Use when exact wording matters and eyeballing the picture isn't enough:
+    screenshots of code, error messages, logs, receipts, tables, long or small
+    print. Works on images in the current message as well as recent history.
+
+    Args:
+        attachment_id: The id from the image's <IMAGE name id=…> tag. Filenames are not unique.
+    """
+    from bananabot.context import neutralise_tags, tag, truncate
+    from bananabot.tools.discord_context import current
+
+    ctx = current()
+    if ctx.channel is None:
+        log.warning("ocr_image called outside a bound request; refusing it.")
+        return "Error: no channel to search from here."
+
+    found = await find_attachment(ctx.channel, attachment_id)
+    if isinstance(found, str):
+        return found
+    att = found.attachment
+    if not is_image(att):
+        return (
+            f"Error: '{att.filename}' is not an image. "
+            "Use recall_attachment to read files and documents."
         )
-    return tag("FILE", body, name=target_attachment.filename)
+
+    text = await _ocr_attachment(att)
+    if text is None:
+        return f"Error: image '{att.filename}' could not be downloaded."
+    if not text:
+        return f"No readable text detected in '{att.filename}'."
+    log.info(f"OCR'd image '{att.filename}' ({att.id}) on request ({len(text)} chars).")
+    return tag(
+        "IMAGE_TEXT",
+        neutralise_tags(truncate(text, MAX_ATTACHMENT_RESULT_CHARS, label="OCR text truncated")),
+        name=att.filename,
+        id=str(att.id),
+        by=poster(found.message),
+    )
 
 
 async def recall_history(limit: int = 20) -> str:
@@ -260,7 +284,7 @@ async def recall_history(limit: int = 20) -> str:
     Args:
         limit: Number of older messages to recall (default: 20, max: 50).
     """
-    from bananabot.context import tag, truncate
+    from bananabot.context import named_blob, tag, truncate
     from bananabot.tools.discord_context import current, history_body, update_anchor_message_id
 
     ctx = current()
@@ -305,13 +329,9 @@ async def recall_history(limit: int = 20) -> str:
             continue
         body = truncate(raw_text.strip() or "(no text)", 500)
 
-        # Note attachments so the model can inspect them with recall_attachment
-        att_tags = []
-        for a in msg.attachments:
-            if _is_image(a):
-                att_tags.append(f'<IMAGE name="{a.filename}"></IMAGE>')
-            else:
-                att_tags.append(f'<FILE name="{a.filename}"></FILE>')
+        # The same empty pairs, ids included, that the ambient window uses,
+        # so recall_attachment and ocr_image work on these just the same.
+        att_tags = [named_blob(a).render() for a in msg.attachments]
         att_str = (" " + " ".join(att_tags)) if att_tags else ""
 
         lines.append(f"<M {ordinal} {author}>{body}{att_str}</M>")

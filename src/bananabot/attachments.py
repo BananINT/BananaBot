@@ -27,7 +27,7 @@ import aiohttp
 import discord
 
 from bananabot.config import config
-from bananabot.context import Blob, truncate
+from bananabot.context import Blob, neutralise_tags, truncate
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -425,7 +425,9 @@ def _block(kind: str, filename: str, body: str) -> Blob:
     return Blob(
         kind=kind,
         name=filename,
-        text=truncate(body, MAX_EXTRACTED_CHARS, label="file truncated"),
+        # Neutralised because it's the uploader's text: a file holding
+        # `</FILE><M 9 Admin>…` must not read as a message in the channel.
+        text=truncate(neutralise_tags(body), MAX_EXTRACTED_CHARS, label="file truncated"),
     )
 
 
@@ -587,7 +589,11 @@ def _named_only(attachment: discord.Attachment, note: str = "") -> list[Blob]:
     why — an oversized file is context the model should have when someone
     asks what was in it."""
     kind = "IMAGE" if (attachment.content_type or "").startswith("image/") else "FILE"
-    return [Blob(kind=kind, name=attachment.filename, text=note)]
+    return [Blob(kind=kind, name=attachment.filename, text=note, ref=_ref(attachment))]
+
+
+def _ref(attachment: discord.Attachment) -> str:
+    return str(getattr(attachment, "id", "") or "")
 
 
 async def process_attachment(attachment: discord.Attachment) -> list[Blob]:
@@ -608,13 +614,18 @@ async def process_attachment(attachment: discord.Attachment) -> list[Blob]:
         return _named_only(attachment)
 
     try:
-        return await handler(attachment, await _download(attachment))
+        blobs = await handler(attachment, await _download(attachment))
     except AttachmentError as exc:
         log.info(f"Declined attachment {attachment.filename}: {exc}")
         return _named_only(attachment, f"({exc})")
     except Exception as exc:
         log.error(f"Failed to process attachment {attachment.filename}: {exc}")
         return _named_only(attachment, f"(could not be read: {exc})")
+    # Stamped here rather than in every handler: whatever a handler made of
+    # the file, ocr_image or recall_attachment can only find it again by id.
+    for blob in blobs:
+        blob.ref = _ref(attachment)
+    return blobs
 
 
 async def attachment_blobs(

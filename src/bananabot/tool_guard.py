@@ -14,7 +14,7 @@ import json
 import re
 from typing import Any, Callable
 
-from bananabot.tool_runner import is_tool_failure
+from bananabot.tool_runner import is_shell_exit_failure, is_tool_failure
 
 
 _ALIASES = dict.fromkeys(
@@ -44,6 +44,7 @@ class ToolGuard:
     def __init__(self) -> None:
         self.disabled: dict[str, str] = {}
         self._failures: dict[str, int] = defaultdict(int)
+        self._failed_call: dict[str, str] = {}
         self._history: dict[str, deque[tuple[str, str]]] = defaultdict(
             lambda: deque(maxlen=9)
         )
@@ -69,14 +70,6 @@ class ToolGuard:
         if (notice := self.notice(name)) is not None:
             return notice
 
-        if is_tool_failure(requested_name, result) or is_tool_failure(name, result):
-            self._failures[name] += 1
-            if self._failures[name] >= 2:
-                self.disabled[name] = "has failed twice"
-                return f"{result}\n{self.notice(name)}"
-            return result
-        self._failures[name] = 0
-
         # Omitted defaults and JSON key order do not make a new invocation.
         normalized = args
         if tool is not None:
@@ -87,6 +80,23 @@ class ToolGuard:
             except (TypeError, ValueError):
                 pass
         arguments = _fingerprint(normalized)
+
+        if is_tool_failure(requested_name, result) or is_tool_failure(name, result):
+            # A non-zero exit is ordinary shell feedback (missing helper, empty
+            # grep, wrong path); only the same command failing again is stuck.
+            if (
+                name == "sandbox_run_bash" and is_shell_exit_failure(result)
+                and self._failed_call.get(name) != arguments
+            ):
+                self._failures[name] = 0
+            self._failed_call[name] = arguments
+            self._failures[name] += 1
+            if self._failures[name] >= 2:
+                self.disabled[name] = "has failed twice"
+                return f"{result}\n{self.notice(name)}"
+            return result
+        self._failures[name] = 0
+
         read_only = name in _READ_ONLY or getattr(tool, "__tool_read_only__", False) is True
         if not read_only:
             mutation = (name, arguments)

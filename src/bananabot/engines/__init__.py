@@ -688,6 +688,13 @@ class InferenceEngine(abc.ABC):
     def supports_image_generation(self) -> bool:
         return False
 
+    def shows_tool_images(self) -> bool:
+        """Whether pixels a tool held (recall_attachment) reach the model in
+        the next round. False by default: an engine has to splice them in
+        itself, and one that doesn't would have the tool promise a picture
+        that never arrives."""
+        return False
+
     async def generate_image(self, client: Any, prompt: str, size: str) -> bytes:
         """Render `prompt` and return the image bytes (PNG).
 

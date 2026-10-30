@@ -75,6 +75,31 @@ def test_recompile_after_edit_does_not_accumulate_failures():
     assert guard.notice("sandbox_run_bash") is None
 
 
+def _shell(exit_code: int, output: str = "") -> str:
+    return f"[Workspace: 'default' | Exit Code: {exit_code} | Duration: 0.1s]\n{output}"
+
+
+def test_different_shell_commands_with_nonzero_exit_keep_shell_available():
+    guard = ToolGuard()
+    guard.observe("sandbox_run_bash", {"command": "ls bin && file bin/llama-cli"}, _shell(127))
+    guard.observe("sandbox_run_bash", {"command": "curl -o m.gguf URL && ls m.gguf"}, _shell(2))
+    assert guard.notice("sandbox_run_bash") is None
+
+
+def test_same_shell_command_failing_twice_disables_shell():
+    guard = ToolGuard()
+    for _ in range(2):
+        guard.observe("sandbox_run_bash", {"command": "make"}, _shell(2))
+    assert guard.notice("sandbox_run_bash") is not None
+
+
+def test_shell_timeouts_still_trip_on_second_failure():
+    guard = ToolGuard()
+    guard.observe("sandbox_run_bash", {"command": "cmake --build build"}, _shell(124, "[TIMED OUT]"))
+    guard.observe("sandbox_run_bash", {"command": "pip install torch"}, _shell(124, "[TIMED OUT]"))
+    assert guard.notice("sandbox_run_bash") is not None
+
+
 def test_shell_edit_between_rebuilds_is_progress():
     guard = ToolGuard()
     for _ in range(5):

@@ -600,6 +600,16 @@ def test_an_empty_blob_is_a_pair_with_nothing_in_it():
     )
 
 
+def test_a_blob_with_a_ref_carries_its_attachment_id():
+    """Filenames repeat (every paste is image.png); tools look attachments up by this id."""
+    assert Blob("IMAGE", "image.png", ref="1300000000000000001").render() == (
+        "<IMAGE image.png id=1300000000000000001></IMAGE>"
+    )
+    assert Blob("FILE", "notes.pdf", "hello", ref="42").render() == (
+        "<FILE notes.pdf id=42>\nhello\n</FILE>"
+    )
+
+
 def test_a_message_that_is_only_an_upload_is_a_body_with_only_a_blob():
     """No prose explaining it: the blob already says what happened, and
     anything the harness writes into a body is attributed to its author."""

@@ -22,7 +22,7 @@ from .knowledge_tools import (
     recall,
     remember,
 )
-from .history_tools import recall_attachment, recall_history, reload_image as reload_image
+from .history_tools import ocr_image, recall_attachment, recall_history, reload_image as reload_image
 from .search_tools import (
     find_channel,
     find_member,
@@ -79,6 +79,7 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     # ── Discord Navigation & History ──
     "polls": [create_poll],
     "history": [recall_attachment, recall_history],
+    "ocr": [ocr_image],
     "search": [search_discord, find_member, find_channel, find_role],
 
     # ── Execution Sandbox ──
@@ -111,7 +112,4 @@ def get_all_tools(
     """
     tools = enabled_tools(TOOL_FAMILIES)
 
-    # reload_image spliced base64 images into multi-round prompts, which LM Studio's
-    # act() loop could not support. recall_attachment is safe everywhere because it
-    # returns text content directly (and provides OCR for images).
     return tools + (get_mcp_tools(mcp_servers) if include_mcp else [])

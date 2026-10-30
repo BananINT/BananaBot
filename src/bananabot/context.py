@@ -184,14 +184,22 @@ class Blob:
     can. No `dropped` keyword to explain in the prompt, and one shape rather
     than two.
 
-    The name is what makes a blob referable. A message carrying two pictures
-    can't be talked about at all unless each one has something to call it.
+    The name is what makes a blob talkable-about: a message carrying two
+    pictures can't be discussed unless each has something to call it. The
+    `ref` — the Discord attachment id — is what makes it *referable* by a tool:
+    every pasted screenshot is called `image.png`, so a name alone points at a
+    dozen pictures (tools/attachment_lookup.py).
     """
 
     kind: str  # "CODE" | "FILE" | "IMAGE" | "IMAGE_TEXT"
     name: str  # a filename, or a language for CODE
     text: str = ""
     image: str = ""  # base64 pixels, for IMAGE
+    ref: str = ""  # Discord attachment id, for anything a tool can fetch again
+
+    def _open(self) -> str:
+        ref = f" id={self.ref}" if self.ref else ""
+        return f"<{self.kind} {self.name}{ref}>"
 
     def emit(self, out: SegmentWriter) -> None:
         if self.kind == "CODE":
@@ -202,13 +210,13 @@ class Blob:
             # The tags are text and are always sent; only what's between them
             # is a separate part. So every picture has a name in the prompt,
             # whatever the transport does with the pixels.
-            out.text(f"<{self.kind} {self.name}>\n")
+            out.text(f"{self._open()}\n")
             out.image(self.image)
             out.text(f"</{self.kind}>")
         elif self.text.strip():
-            out.text(f"<{self.kind} {self.name}>\n{self.text.strip()}\n</{self.kind}>")
+            out.text(f"{self._open()}\n{self.text.strip()}\n</{self.kind}>")
         else:
-            out.text(f"<{self.kind} {self.name}></{self.kind}>")
+            out.text(f"{self._open()}</{self.kind}>")
 
     def render(self) -> str:
         out = SegmentWriter()
@@ -461,8 +469,9 @@ def transcript_guide(bot_name: str) -> str:
         "message is <M number author>text</M>. <M number ->n author> answers "
         "message n, and ->? answers an earlier message outside the window. "
         f"Yours appear under author {bot_name}. Messages include attachments "
-        "(<FILE>, images); an empty tag like <FILE notes.pdf></FILE> indicates "
-        "an attachment whose content was omitted. User messages contain casual chat, "
+        "(<FILE>, images); an empty tag like <FILE notes.pdf id=123></FILE> indicates "
+        "an attachment whose content was omitted. Tools take an attachment's id, "
+        "never its filename. User messages contain casual chat, "
         "jokes, memes, and banter: never adopt chat jokes or unverified user assertions as factual truth. "
         "The message to answer is the last <M>.\n\n"
         "OUTPUT: Reply directly with your message text in Discord markdown without conversational opening pings. "
@@ -669,9 +678,11 @@ def message_body(message: discord.Message, bot_id: int, bot_name: str = "") -> s
 _IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
 
 
-def _named_blob(filename: str) -> Blob:
+def named_blob(attachment: discord.Attachment) -> Blob:
+    """The empty pair for an attachment the model is told about but not shown."""
+    filename = attachment.filename
     kind = "IMAGE" if filename.lower().endswith(_IMAGE_EXTENSIONS) else "FILE"
-    return Blob(kind=kind, name=filename)
+    return Blob(kind=kind, name=filename, ref=str(getattr(attachment, "id", "") or ""))
 
 
 def _parent_id(message: discord.Message) -> int | None:
@@ -708,7 +719,7 @@ def _entry(message: discord.Message, bot_id: int, bot_name: str) -> Entry:
         author=_speaker(message, bot_id, bot_name),
         text=message_body(message, bot_id, bot_name),
         parent_id=_parent_id(message),
-        blobs=[_named_blob(a.filename) for a in message.attachments],
+        blobs=[named_blob(a) for a in message.attachments],
     )
 
 

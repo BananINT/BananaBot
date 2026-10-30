@@ -143,6 +143,17 @@ def is_tool_failure(tool_name: str, result: str) -> bool:
     return False
 
 
+def is_shell_exit_failure(result: str) -> bool:
+    """A sandbox result whose only problem is a non-zero exit status."""
+    lowered = result.lower()
+    return (
+        "[workspace:" in lowered
+        and "[timed out]" not in lowered
+        and "not authorized" not in lowered
+        and _EXIT_CODE_NONZERO.search(result) is not None
+    )
+
+
 async def run_tool(
     tool: Callable | None,
     name: str,

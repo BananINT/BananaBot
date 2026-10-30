@@ -28,7 +28,7 @@ from typing import Any, Literal
 
 import discord
 
-from bananabot.context import tag, truncate
+from bananabot.context import named_blob, tag, truncate
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -141,8 +141,8 @@ async def search_discord(
             continue
 
         snippet = truncate(body, MAX_SNIPPET_CHARS) or "(no text — attachment only)"
-        att_names = [f"<{a.filename}>" for a in message.attachments]
-        extra = f" [{', '.join(att_names)}]" if att_names else ""
+        # The same empty pairs the window uses, so the ids work with recall_attachment.
+        extra = "".join(" " + named_blob(a).render() for a in message.attachments)
         pin_tag = " 📌" if message.pinned else ""
         matches.append(f"<M {message.id} {message.author.display_name}{pin_tag}>{snippet}{extra}</M>")
         if len(matches) >= want:

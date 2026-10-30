@@ -237,11 +237,11 @@ def test_payload_add_image_message_uses_clean_tool_attachment_tag():
     msg = payload.messages[-1]
     assert msg["role"] == "user"
     assert len(msg["content"]) == 2
-    assert msg["content"][0]["type"] == "image_url"
-    assert msg["content"][0]["image_url"]["url"].startswith("data:image/")
-    assert msg["content"][1] == {
-        "type": "text",
-        "text": '<TOOL_ATTACHMENT name="chart.png"/>',
-    }
-    assert "[Attachment data:" not in msg["content"][1]["text"]
+    label, image = msg["content"]
+    assert label["type"] == "text"
+    assert label["text"].startswith('<TOOL_ATTACHMENT name="chart.png">')
+    assert "not a new message from the user" in label["text"]
+    assert "[Attachment data:" not in label["text"]
+    assert image["type"] == "image_url"
+    assert image["image_url"]["url"].startswith("data:image/")
 

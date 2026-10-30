@@ -63,10 +63,6 @@ log = get_logger(__name__)
 MAX_RECALL_RESULTS = 3
 MAX_ENTRY_CHARS = 1000
 
-# How far back to look for a named attachment `remember` is asked to store —
-# same bound and same reasoning as history_tools.reload_image.
-HISTORY_SEARCH_LIMIT = 200
-
 # Fallback when a generation runs outside run_managed_request — nothing does
 # today, but an unattributed entry is worse than one credited to the bot.
 DEFAULT_ATTRIBUTION = "BananaBot"
@@ -138,72 +134,60 @@ def _read_media(path: str) -> bytes | None:
         return None
 
 
-async def _resolve_attachment(filename: str) -> tuple[bytes, str, str, str | None] | str:
-    """Find a named attachment in this channel and download it.
+async def _resolve_attachment(attachment_id: str) -> tuple[bytes, str, str, str | None] | str:
+    """Find an attachment in this channel by id and download it.
 
     Returns (data, filename, kind, mime), or an error string for the caller
-    to relay as-is. Same lookup history_tools.reload_image uses — scan recent
-    history for a matching filename — since that's the only handle a tool
-    call has on a file: an attachment tag, not the bytes themselves.
+    to relay as-is. The lookup is attachment_lookup's, shared with
+    recall_attachment, since that's the only handle a tool call has on a
+    file: the id in its tag, not the bytes themselves.
     """
     from bananabot.attachments import download_attachment_bytes
+    from bananabot.tools.attachment_lookup import find_attachment
     from bananabot.tools.discord_context import current
 
-    ctx = current()
-    if ctx.channel is None:
-        return "Error: no channel to search from here."
-
-    filename = (filename or "").strip()
-    if not filename:
-        return "Error: no filename given — use the name from the file's tag."
-
-    async for message in ctx.channel.history(limit=HISTORY_SEARCH_LIMIT):
-        for attachment in message.attachments:
-            if attachment.filename != filename:
-                continue
-            data = await download_attachment_bytes(attachment)
-            if data is None:
-                return f"Error: '{filename}' could not be downloaded."
-            content_type = attachment.content_type or ""
-            kind = (
-                "image" if content_type.startswith("image/")
-                else "audio" if content_type.startswith("audio/")
-                else "file"
-            )
-            return data, filename, kind, content_type or None
-
-    return (
-        f"Error: no attachment named '{filename}' found in the last "
-        f"{HISTORY_SEARCH_LIMIT} messages of this channel."
+    found = await find_attachment(current().channel, attachment_id)
+    if isinstance(found, str):
+        return found
+    attachment = found.attachment
+    data = await download_attachment_bytes(attachment)
+    if data is None:
+        return f"Error: '{attachment.filename}' could not be downloaded."
+    content_type = attachment.content_type or ""
+    kind = (
+        "image" if content_type.startswith("image/")
+        else "audio" if content_type.startswith("audio/")
+        else "file"
     )
+    return data, attachment.filename, kind, content_type or None
 
 
 async def remember(
     content: str,
     collection: str = "general",
-    attachment_name: str | None = None,
+    attachment_id: str | None = None,
     unprompted: bool = False,
 ) -> str:
     """
     Store anything worth keeping past this conversation — a preference, a
     decision, a link, a snippet, a running joke, an image, an audio clip, any
-    data. To remember a file, pass its exact name from its <IMAGE name> or
-    <FILE name> tag as attachment_name; content is then its caption, which is
-    what recall searches — not the file itself.
+    data. To remember a file, pass the id from its <IMAGE name id=…> or
+    <FILE name id=…> tag as attachment_id; content is then its caption, which
+    is what recall searches — not the file itself.
 
     Args:
-        content: What to store, or a caption for attachment_name.
+        content: What to store, or a caption for the attachment.
         collection: Which collection to store it in. Defaults to "general" —
             call list_knowledge_collections to see existing collections, or
             create_knowledge_collection to create a new one.
-        attachment_name: Exact filename from an <IMAGE name> or <FILE name>
+        attachment_id: The id from an <IMAGE name id=…> or <FILE name id=…>
             tag, to store that file alongside the caption. Omit for text only.
         unprompted: True when storing this was your own idea, False when
             someone asked you to remember it.
     """
     try:
-        if attachment_name:
-            resolved = await _resolve_attachment(attachment_name)
+        if attachment_id:
+            resolved = await _resolve_attachment(attachment_id)
             if isinstance(resolved, str):
                 return resolved
             data, filename, kind, mime = resolved
@@ -333,7 +317,7 @@ async def recall(query: str, collection: str = "general", max_results: int = MAX
                 data = _read_media(r.media_path)
                 if data is not None:
                     _hold_media(RecalledMedia(r.media_filename or f"entry-{r.id}", data))
-                    attached = f" [{r.kind} attached]"
+                    attached = f" [{r.kind} will be attached to your reply — you can't see or hear it, only this caption]"
             elif r.kind != "text":
                 attached = f" [{r.kind}, not attached — not the closest match]"
             lines.append(f"#{r.id}{coll_str}{title_str}{source_str}{attached}: {truncate(r.content, MAX_ENTRY_CHARS)}")

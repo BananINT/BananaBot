@@ -431,6 +431,9 @@ class OpenAIEngine(InferenceEngine):
     def describe(self) -> str:
         return f"OpenAI API ({config.chat.base_url})"
 
+    def shows_tool_images(self) -> bool:
+        return True  # spliced as a user turn, see _Payload.add_image_message
+
     # ── Generation ────────────────────────────────────────────────────────
 
     def thinking_fields(self, enable_thinking: bool | None) -> dict[str, Any]:
@@ -454,7 +457,7 @@ class OpenAIEngine(InferenceEngine):
     async def _generate(
         self, request: GenerationRequest, acc: StreamAccumulator
     ) -> None:
-        from bananabot.tools.history_tools import take_pending as take_reloaded_images
+        from bananabot.tools.history_tools import resolve_alias, take_pending as take_reloaded_images
 
         payload = self.payload_cls(request, self.thinking_fields(request.enable_thinking))
         # What was actually put on the wire, not what was attached: an image
@@ -486,9 +489,7 @@ class OpenAIEngine(InferenceEngine):
                     payload.add_tool_result(call["id"], result)
                     continue
 
-                tool_fn = tool_map.get(tool_name)
-                if tool_fn is None and tool_name in ("reload_image", "read_file", "reload_file", "read_attachment"):
-                    tool_fn = tool_map.get("recall_attachment")
+                tool_fn = resolve_alias(tool_map, tool_name)
                 result = await run_tool(
                     tool_fn, tool_name, call["args"]
                 )
@@ -834,21 +835,26 @@ class _Payload:
         being no strict role-alternation rule here unlike Anthropic's — is
         the one shape guaranteed to actually reach the model as a picture.
         """
-        parts: list[dict[str, Any]] = []
+        image_parts: list[dict[str, Any]] = []
         names: list[str] = []
         for image in images:
             if (url := _image_data_url(image.data)) is not None:
-                parts.append({"type": "image_url", "image_url": {"url": url}})
+                image_parts.append({"type": "image_url", "image_url": {"url": url}})
                 names.append(image.name)
-        if not parts:
+        if not image_parts:
             return
-        parts.append(
-            {
-                "type": "text",
-                "text": f'<TOOL_ATTACHMENT name="{", ".join(names)}"/>',
-            }
-        )
-        self.messages.append({"role": "user", "content": parts})
+        # The framing comes *before* the pixels and says outright that this
+        # turn is tool output: a bare user-role image mid-round otherwise reads
+        # as the user posting something new, and the model answers that.
+        label = {
+            "type": "text",
+            "text": (
+                f'<TOOL_ATTACHMENT name="{", ".join(names)}">'
+                "Image(s) returned by your tool call, not a new message from the user. "
+                "Continue answering the original request.</TOOL_ATTACHMENT>"
+            ),
+        }
+        self.messages.append({"role": "user", "content": [label, *image_parts]})
         self.has_images = True
 
 

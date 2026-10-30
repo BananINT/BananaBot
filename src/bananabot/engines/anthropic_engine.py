@@ -163,6 +163,9 @@ class AnthropicEngine(InferenceEngine):
     def describe(self) -> str:
         return f"Anthropic ({config.chat.root_url})"
 
+    def shows_tool_images(self) -> bool:
+        return True  # spliced into the tool_result block, see _generate
+
     # ── Generation ────────────────────────────────────────────────────────
 
     def _thinking_config(self, enable_thinking: bool | None) -> dict[str, Any] | None:
@@ -180,7 +183,11 @@ class AnthropicEngine(InferenceEngine):
     async def _generate(
         self, request: GenerationRequest, acc: StreamAccumulator
     ) -> None:
-        from bananabot.tools.history_tools import take_pending as take_reloaded_images
+        from bananabot.tools.history_tools import (
+            IMAGE_SPLICING_TOOLS,
+            resolve_alias,
+            take_pending as take_reloaded_images,
+        )
 
         acc.used_vision = request.has_images
 
@@ -237,9 +244,7 @@ class AnthropicEngine(InferenceEngine):
                     )
                     continue
 
-                tool_fn = tool_map.get(tool_name)
-                if tool_fn is None and tool_name in ("reload_image", "read_file", "reload_file", "read_attachment"):
-                    tool_fn = tool_map.get("recall_attachment")
+                tool_fn = resolve_alias(tool_map, tool_name)
                 output = await run_tool(
                     tool_fn, tool_name, call["args"]
                 )
@@ -289,13 +294,7 @@ class AnthropicEngine(InferenceEngine):
                 acc.used_vision = True
                 target_result = None
                 for res, call in zip(results, calls):
-                    if call.get("name") in (
-                        "recall_attachment",
-                        "reload_image",
-                        "read_file",
-                        "reload_file",
-                        "read_attachment",
-                    ):
+                    if call.get("name") in IMAGE_SPLICING_TOOLS:
                         target_result = res
                         break
                 if target_result is None and results:
