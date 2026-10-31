@@ -11,6 +11,7 @@ from .web_tools import web_search, fetch_webpage
 from .funny_tools import FUNNY_TOOLS
 from .image_tools import attach_image, generate_image
 from .meme_tools import create_meme, fetch_meme
+from .gif_tools import caption_gif
 from .chart_tools import render_chart
 from .speech_tools import speak
 from .music_tools import list_music_tracks, play_music
@@ -71,7 +72,7 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     # ── Visual & Media ──
     "image_generation": [generate_image],
     "media": [attach_image],
-    "memes": [fetch_meme, create_meme],
+    "memes": [fetch_meme, create_meme, caption_gif],
     "charts": [render_chart],
     "music": [list_music_tracks, play_music],
     "speech": [speak],
@@ -113,3 +114,20 @@ def get_all_tools(
     tools = enabled_tools(TOOL_FAMILIES)
 
     return tools + (get_mcp_tools(mcp_servers) if include_mcp else [])
+
+
+def for_request(tools: list[Callable] | None, channel_id: int | None) -> list[Callable] | None:
+    """`tools` with each per-request tool swapped for this request's copy.
+
+    A tool whose description should change between requests (create_meme's
+    rotating template shortlist) carries `__per_request__`, a factory taking
+    the channel id. Schemas are memoised per callable, so the variation has to
+    be a fresh callable rather than an edited docstring — and a copy that
+    was already made for a request (/automeme's) carries no factory and stays.
+    """
+    if not tools:
+        return tools
+    return [
+        factory(channel_id) if (factory := getattr(tool, "__per_request__", None)) else tool
+        for tool in tools
+    ]

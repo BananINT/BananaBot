@@ -14,6 +14,7 @@ from bananabot.tools.families import (
     list_families,
 )
 from bananabot.tools.image_tools import attach_image, generate_image
+from bananabot.tools.gif_tools import caption_gif
 from bananabot.tools.meme_tools import create_meme, fetch_meme
 from bananabot.tools.chart_tools import render_chart
 from bananabot.tools.speech_tools import speak
@@ -37,7 +38,7 @@ def test_tool_families_structure():
     assert TOOL_FAMILIES["media"] == [attach_image]
 
     assert "memes" in TOOL_FAMILIES
-    assert set(TOOL_FAMILIES["memes"]) == {fetch_meme, create_meme}
+    assert set(TOOL_FAMILIES["memes"]) == {fetch_meme, create_meme, caption_gif}
 
     assert "charts" in TOOL_FAMILIES
     assert TOOL_FAMILIES["charts"] == [render_chart]

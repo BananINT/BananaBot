@@ -237,19 +237,31 @@ def test_create_meme_schema():
     schema = describe_tool(create_meme)
     props = schema.parameters["properties"]
 
-    assert "template" in props
     assert props["template"]["type"] == "string"
-    assert "enum" in props["template"]
-    assert "distracted_boyfriend" in props["template"]["enum"]
-    assert "two_buttons" in props["template"]["enum"]
-    assert "drake" in props["template"]["enum"]
+    assert props["captions"]["type"] == "array"
+    assert props["captions"]["items"]["properties"]["slot"]["type"] == "string"
+    assert "extra" not in props
+    assert schema.parameters["required"] == ["template", "captions"]
 
-    assert "texts" in props
-    assert props["texts"]["type"] == "array"
-    assert props["texts"]["items"]["type"] == "string"
 
-    assert "kwargs" not in props
-    assert schema.parameters["required"] == ["template", "texts"]
+def test_typeddict_schema():
+    from typing import Annotated, TypedDict
+
+    from bananabot.engines.payloads import json_schema_for_annotation
+
+    class Item(TypedDict):
+        name: Annotated[str, "The name."]
+        count: int
+
+    schema = json_schema_for_annotation(list[Item])
+    assert schema["items"] == {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": "The name."},
+            "count": {"type": "integer"},
+        },
+        "required": ["name", "count"],
+    }
 
 
 def test_hardened_tool_schemas():

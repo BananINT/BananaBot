@@ -15,33 +15,17 @@ from bananabot.log import get_logger
 from bananabot.tools.meme_tools import (
     FETCH_TIMEOUT_SECONDS,
     MEME_SPECS,
-    SUPPORTED_TEMPLATES,
     USER_AGENT,
     download_image_bytes,
     fetch_meme_data,
-    recent_templates,
     sanitize_subreddit,
-    suggest_templates,
-    template_guide,
 )
 
 log = get_logger(__name__)
 
 MEME_CHOICES = [
-    app_commands.Choice(name="Woman Yelling at Cat (Accusation vs Confused Cat)", value="woman_yelling_at_cat"),
-    app_commands.Choice(name="Change My Mind (Bold hot-take on desk sign)", value="change_my_mind"),
-    app_commands.Choice(name="Two Buttons (Sweating dilemma)", value="two_buttons"),
-    app_commands.Choice(name="Distracted Boyfriend (Shiny distraction)", value="distracted_boyfriend"),
-    app_commands.Choice(name="Panik Kalm Panik (Emotional rollercoaster)", value="panik_kalm_panik"),
-    app_commands.Choice(name="Always Has Been (Astronaut conspiracy)", value="always_has_been"),
-    app_commands.Choice(name="Spider-Man Pointing (Mutual accusation/twins)", value="spiderman_pointing"),
-    app_commands.Choice(name="This Is Fine (Dog in burning room)", value="this_is_fine"),
-    app_commands.Choice(name="Disaster Girl (Smirking at chaos)", value="disaster_girl"),
-    app_commands.Choice(name="Tuxedo Pooh (Casual vs Sophisticated)", value="tuxedo_pooh"),
-    app_commands.Choice(name="Buff Doge vs Cheems (Past glory vs Present weak)", value="buff_doge"),
-    app_commands.Choice(name="Drake (Disapproval vs Approval)", value="drake"),
-    app_commands.Choice(name="Expanding Brain (4-stage galaxy brain)", value="expanding_brain"),
-    app_commands.Choice(name="Clown Makeup (4-stage delusion)", value="clown_makeup"),
+    app_commands.Choice(name=f"{spec.name} ({spec.use})"[:100], value=key)
+    for key, spec in MEME_SPECS.items()
 ]
 
 async def meme_template_autocomplete(
@@ -172,7 +156,8 @@ class MemeCog(commands.Cog):
         from bananabot.context import build_conversation
         from bananabot.generation import run_managed_request
         from bananabot.persona_manager import resolve_persona
-        from bananabot.tools.meme_tools import create_meme
+        from bananabot.tools.gif_tools import caption_gif
+        from bananabot.tools.meme_tools import meme_tool_for
 
         user_messages = await build_conversation(
             interaction.channel,
@@ -185,43 +170,34 @@ class MemeCog(commands.Cog):
 
         resolved_persona = resolve_persona(channel_id=interaction.channel_id)
 
-        clean_template = None
-        if template:
-            key = template.strip().lower().replace(" ", "_").replace("-", "_")
-            if key in SUPPORTED_TEMPLATES:
-                clean_template = key
+        key = (template or "").strip().lower().replace(" ", "_").replace("-", "_")
+        chosen = key if key in MEME_SPECS else None
 
-        if clean_template:
-            template_section = (
-                f"The user explicitly selected the '{clean_template}' template. "
-                f"Call the `create_meme` tool with template='{clean_template}'.\n"
-                f"{template_guide(clean_template)}"
+        # The template list lives in create_meme's own description: this
+        # request's copy shows the chosen template, or the channel's fresh
+        # shortlist. Repeating it here would be a second list that can
+        # disagree with the first.
+        meme_tool = meme_tool_for(interaction.channel_id, [chosen] if chosen else None)
+        if chosen:
+            task = (
+                f"The user picked the '{chosen}' template. Make exactly one real `create_meme` "
+                f"call with template='{chosen}'."
             )
+            tools = [meme_tool]
         else:
-            channel_id = interaction.channel_id
-            shortlist = suggest_templates(channel_id)
-            recent = recent_templates(channel_id)
-            others = [k for k in MEME_SPECS if k not in shortlist]
-            avoid = (
-                f"Used recently in this channel, so avoid unless perfect: {', '.join(recent)}.\n"
-                if recent else ""
+            task = (
+                "Make exactly one real tool call: `create_meme` with the template whose joke SHAPE "
+                "fits what happened, or `caption_gif` if the moment is better as a captioned "
+                "reaction GIF."
             )
-            template_section = (
-                "Pick the template whose joke SHAPE fits what happened. Start from this "
-                "shortlist, and only go to the others if none of these fits:\n"
-                + "\n".join(template_guide(k) for k in shortlist)
-                + "\n\nOther templates:\n"
-                + "\n".join(template_guide(k) for k in others)
-                + f"\n\n{avoid}"
-            )
+            tools = [meme_tool, caption_gif]
 
         sys_prompt = (
             f"{resolved_persona.system_prompt}\n\n"
             "You are the server's Meme Lord. Carefully examine the recent conversation history in this channel. "
             "Identify the funniest quote, contradiction, obsession, or absurd exchange between members.\n\n"
-            f"{template_section}\n\n"
-            "Make exactly one real `create_meme` tool call: `template` is the id, and `texts` is an array "
-            "of strings, one caption per slot in the order listed. Never write the call out as text.\n"
+            f"{task} Give every caption its slot name, and put each caption on the character or "
+            "panel its slot describes. Never write the call out as text.\n"
             "Captions are short and punchy, use the members' names and the real chat moments. "
             "After the tool call, add one short, witty sentence of commentary."
         )
@@ -232,7 +208,7 @@ class MemeCog(commands.Cog):
             system_prompt=sys_prompt,
             messages=user_messages,
             extra_info="",
-            tools=[create_meme],
+            tools=tools,
             show_tools=False,
             enable_thinking=True,
             show_thinking=False,

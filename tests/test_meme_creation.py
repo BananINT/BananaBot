@@ -9,8 +9,15 @@ import pytest
 os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")
 
+from bananabot.engines.payloads import describe_tool
 from bananabot.tools.image_tools import start_collecting, take_pending
-from bananabot.tools.meme_tools import MEME_SPECS, SUPPORTED_TEMPLATES, create_meme
+from bananabot.tools.meme_tools import (
+    MEME_SPECS,
+    _complete,
+    _parse_captions,
+    create_meme,
+    meme_tool_for,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -20,26 +27,30 @@ def image_collector():
     take_pending()
 
 
+def caps(**by_slot: str) -> list[dict[str, str]]:
+    return [{"slot": k, "text": v} for k, v in by_slot.items()]
+
+
 @pytest.mark.asyncio
 async def test_create_meme_invalid_template():
-    res = await create_meme("non_existent_meme", "top", "bottom")
+    res = await create_meme("non_existent_meme", caps(top="x"))
     assert "Error: Unknown meme template" in res
     assert take_pending() == []
 
 
 @pytest.mark.asyncio
-async def test_create_meme_empty_text():
-    res = await create_meme("drake", [])
-    assert "Error: Please provide the captions as texts=[...]" in res
-    # The refusal repeats the template's slots so the retry lands.
-    assert "what Drake rejects" in res
-    assert take_pending() == []
+async def test_unknown_template_suggests_close_ids():
+    res = await create_meme("drakee", caps(rejected="a", preferred="b"))
+    assert "Did you mean: drake" in res
 
 
 @pytest.mark.asyncio
 async def test_create_meme_drake():
-    res = await create_meme("drake", "Writing tests", "Testing in prod 🔥")
+    res = await create_meme("drake", caps(rejected="Writing tests", preferred="Testing in prod 🔥"))
     assert "[Meme 'drake' created and attached to reply]" in res
+    # The result says where each caption went, so the model's commentary
+    # can't contradict the picture.
+    assert "rejected (what Drake pushes away" in res and "Writing tests" in res
 
     pending = take_pending()
     assert len(pending) == 1
@@ -49,32 +60,150 @@ async def test_create_meme_drake():
 
 
 @pytest.mark.asyncio
-async def test_create_meme_all_supported_templates():
-    expected_templates = {
-        "drake",
-        "distracted_boyfriend",
-        "two_buttons",
-        "buff_doge",
-        "expanding_brain",
-        "clown_makeup",
-        "woman_yelling_at_cat",
-        "change_my_mind",
-        "panik_kalm_panik",
-        "always_has_been",
-        "spiderman_pointing",
-        "this_is_fine",
-        "disaster_girl",
-        "tuxedo_pooh",
-    }
-    assert expected_templates.issubset(SUPPORTED_TEMPLATES.keys())
-
-    for tpl, spec in MEME_SPECS.items():
-        res = await create_meme(tpl, [f"Caption {i}" for i in range(len(spec.slots))])
-        assert f"[Meme '{tpl}' created and attached to reply]" in res
+async def test_create_meme_renders_every_template():
+    for key, spec in MEME_SPECS.items():
+        res = await create_meme(key, caps(**spec.example))
+        assert f"[Meme '{key}' created and attached to reply]" in res, res
         pending = take_pending()
         assert len(pending) == 1
-        assert pending[0].filename == f"meme_{tpl}.png"
+        assert pending[0].filename == f"meme_{key}.png"
         assert pending[0].data.startswith(b"\x89PNG")
+
+
+def test_every_spec_is_consistent():
+    from bananabot.tools.meme_tools import MEME_TEMPLATES_DIR, template_guide
+
+    assert len(MEME_SPECS) >= 60
+    for key, spec in MEME_SPECS.items():
+        assert (MEME_TEMPLATES_DIR / spec.file).is_file(), key
+        names = [s.name for s in spec.slots]
+        assert len(names) == len(set(names)), key
+        assert any(s.required for s in spec.slots), key
+        for slot in spec.slots:
+            assert slot.same_as in ("", *names) and slot.same_as != slot.name, key
+            b = slot.box
+            assert 0 <= b.x < 1 and 0 <= b.y < 1 and 0 < b.w <= 1 and 0 < b.h <= 1, (key, slot.name)
+        # Examples name real slots and fill every required one.
+        assert set(spec.example) <= set(names), key
+        assert {s.name for s in spec.slots if s.required} <= set(spec.example), key
+        guide = template_guide(key)
+        assert key in guide and all(n in guide for n in names)
+
+
+# ── Caption placement ────────────────────────────────────────────────────────
+
+
+def test_captions_land_by_slot_name_not_order():
+    # Listed in the "wrong" order: placement follows the names.
+    filled = _parse_captions("drake", caps(preferred="B", rejected="A"))
+    assert filled == {"rejected": "A", "preferred": "B"}
+
+
+def test_mapping_and_stringly_shapes_are_accepted():
+    assert _parse_captions("drake", {"rejected": "A", "preferred": "B"}) == {"rejected": "A", "preferred": "B"}
+    assert _parse_captions("drake", '[{"slot": "rejected", "text": "A"}, {"slot": "preferred", "text": "B"}]') == {
+        "rejected": "A",
+        "preferred": "B",
+    }
+    # A label written into the string instead of the slot field.
+    assert _parse_captions("drake", ["rejected: A", "preferred: B"]) == {"rejected": "A", "preferred": "B"}
+
+
+def test_slot_names_are_forgiving_about_spelling():
+    filled = _parse_captions("panik_kalm_panik", caps(Scare="A", **{"false relief": "B", "worse_realisation": "C"}))
+    assert filled == {"scare": "A", "false_relief": "B", "worse_realization": "C"}
+
+
+def test_a_colon_that_isnt_a_slot_stays_in_the_caption():
+    filled = _parse_captions("types_of_headaches", ["MOM: ARE YOU OK"])
+    assert filled == {"worst": "MOM: ARE YOU OK"}
+
+
+def test_unlabelled_captions_are_refused_when_placement_is_ambiguous():
+    res = _parse_captions("drake", ["A", "B"])
+    assert isinstance(res, str)
+    assert "needs its slot name" in res
+    assert '{"slot": "rejected", "text": "..."}' in res
+    assert "what Drake pushes away" in res
+
+
+def test_single_unlabelled_caption_goes_to_the_only_required_slot():
+    # this_is_fine's reaction has a default, so the disaster is the only
+    # place one bare caption can go.
+    assert _parse_captions("this_is_fine", "Production on fire") == {"disaster": "Production on fire"}
+
+
+def test_unknown_duplicate_and_missing_slots_are_refused():
+    unknown = _parse_captions("drake", caps(top="A", preferred="B"))
+    assert "has no slot 'top'" in unknown and "rejected, preferred" in unknown
+    dup = _parse_captions("drake", caps(rejected="A") + caps(rejected="B"))
+    assert "Two captions for slot 'rejected'" in dup
+    missing = _parse_captions("expanding_brain", caps(small_brain="A", glowing_brain="B"))
+    assert "needs a caption for: shining_brain, cosmic_brain" in missing
+    empty = _parse_captions("drake", [])
+    assert "No captions given" in empty
+
+
+def test_defaults_and_repeated_panels():
+    assert _complete("this_is_fine", {"disaster": "X"}) == {"disaster": "X", "reaction": "THIS IS FINE"}
+    assert _complete("grus_plan", {"step_1": "A", "step_2": "B", "flaw": "C"})["flaw_noticed"] == "C"
+    # A caption the model did give wins over the default.
+    assert _complete("this_is_fine", {"disaster": "X", "reaction": "SHIP IT"})["reaction"] == "SHIP IT"
+
+
+@pytest.mark.asyncio
+async def test_old_call_shape_gets_the_slots_back_not_a_crash():
+    res = await create_meme("drake", texts=["A", "B"])
+    assert "needs its slot name" in res
+    assert take_pending() == []
+
+
+# ── Per-request shortlist ────────────────────────────────────────────────────
+
+
+def test_schema_asks_for_labelled_captions():
+    schema = describe_tool(meme_tool_for(1))
+    props = schema.parameters["properties"]
+    assert props["template"]["type"] == "string"
+    items = props["captions"]["items"]
+    assert items["type"] == "object"
+    assert set(items["properties"]) == {"slot", "text"}
+    assert items["required"] == ["slot", "text"]
+    assert schema.parameters["required"] == ["template", "captions"]
+
+
+def test_each_request_gets_a_fresh_shortlist_without_recent_templates():
+    from bananabot.tools import meme_tools
+
+    meme_tools._recent_templates.clear()
+    for key in ("tuxedo_pooh", "buff_doge"):
+        meme_tools._remember_template(42, key)
+    descriptions = set()
+    for _ in range(10):
+        tool = meme_tool_for(42)
+        assert tool.__name__ == "create_meme"
+        picks = meme_tools.suggest_templates(42)
+        assert len(picks) == meme_tools.SHORTLIST_SIZE
+        assert not {"tuxedo_pooh", "buff_doge"} & set(picks)
+        descriptions.add(describe_tool(tool).description)
+    assert len(descriptions) > 1
+
+
+def test_explicit_template_shows_only_that_template():
+    desc = describe_tool(meme_tool_for(1, ["grus_plan"])).description
+    assert "- grus_plan:" in desc
+    assert "- drake:" not in desc and "Other template ids" not in desc
+
+
+def test_for_request_swaps_only_per_request_tools():
+    from bananabot.tools import for_request
+    from bananabot.tools.meme_tools import fetch_meme
+
+    pinned = meme_tool_for(1, ["drake"])
+    swapped = for_request([fetch_meme, create_meme, pinned], 7)
+    assert swapped[0] is fetch_meme
+    assert swapped[1] is not create_meme and swapped[1].__name__ == "create_meme"
+    assert swapped[2] is pinned
 
 
 @pytest.mark.asyncio
@@ -83,113 +212,9 @@ async def test_meme_template_autocomplete():
     from bananabot.cogs.meme import meme_template_autocomplete
 
     mock_interaction = MagicMock()
-    # Empty query should return all choices up to 25
     all_choices = await meme_template_autocomplete(mock_interaction, "")
-    assert len(all_choices) >= 14
-    choice_values = [c.value for c in all_choices]
-    assert "woman_yelling_at_cat" in choice_values
-    assert "this_is_fine" in choice_values
-    assert "change_my_mind" in choice_values
+    assert len(all_choices) == 25
 
-    # Query matching specific term
     filtered = await meme_template_autocomplete(mock_interaction, "cat")
-    assert any("cat" in c.value.lower() or "cat" in c.name.lower() for c in filtered)
+    assert "woman_yelling_at_cat" in [c.value for c in filtered]
     assert not any("drake" == c.value for c in filtered)
-
-
-def test_resolve_meme_slots():
-    from bananabot.tools.meme_tools import _resolve_meme_slots
-
-    # 1. Indefinite list texts
-    slots = _resolve_meme_slots("drake", texts=["No tests", "All green"])
-    assert slots == ["No tests", "All green"]
-
-    # 2. Template slot kwargs
-    slots = _resolve_meme_slots(
-        "panik_kalm_panik",
-        initial_panik="Server down",
-        kalm_relief="It was staging",
-        realization_panik="Staging is prod",
-    )
-    assert slots == ["Server down", "It was staging", "Staging is prod"]
-
-    # 3. Panik-Kalm-Panik calm protection
-    slots1 = _resolve_meme_slots("panik_kalm_panik", top_text="Deploying", bottom_text="It is safe", extra_text="Database wiped")
-    assert slots1 == ["Deploying", "It is safe", "Database wiped"]
-
-    slots2 = _resolve_meme_slots("panik_kalm_panik", top_text="Deploying", bottom_text="Database wiped", extra_text="It is safe")
-    assert slots2 == ["Deploying", "It is safe", "Database wiped"]
-
-    # 4. Positional with middle_text
-    slots3 = _resolve_meme_slots("panik_kalm_panik", top_text="P1", middle_text="K2", bottom_text="P3")
-    assert slots3 == ["P1", "K2", "P3"]
-
-    # 5. Smart fallbacks
-    # Distracted boyfriend with 2 items defaults boyfriend (slot 2) to ME
-    db_slots = _resolve_meme_slots("distracted_boyfriend", texts=["New Framework", "Current Project"])
-    assert db_slots == ["New Framework", "ME", "Current Project"]
-
-    db_slots_legacy = _resolve_meme_slots("distracted_boyfriend", top_text="Shiny Thing", bottom_text="Old Code")
-    assert db_slots_legacy == ["Shiny Thing", "ME", "Old Code"]
-
-    # Always has been with 1 item defaults second astronaut to ALWAYS HAS BEEN.
-    ahb_slots = _resolve_meme_slots("always_has_been", texts=["Wait, it's all Python?"])
-    assert ahb_slots == ["Wait, it's all Python?", "ALWAYS HAS BEEN."]
-
-    # This is fine with 1 item defaults to THIS IS FINE
-    tif_slots = _resolve_meme_slots("this_is_fine", texts=["Production on fire"])
-    assert tif_slots == ["Production on fire", "THIS IS FINE"]
-
-    # Panik-kalm-panik with 2 items defaults middle to KALM
-    pkp_slots = _resolve_meme_slots("panik_kalm_panik", texts=["Bug reported", "It's on prod"])
-    assert pkp_slots == ["Bug reported", "KALM", "It's on prod"]
-
-
-
-@pytest.mark.asyncio
-async def test_create_meme_with_texts_list():
-    res = await create_meme("expanding_brain", texts=["Brain 1", "Brain 2", "Brain 3", "Brain 4"])
-    assert "[Meme 'expanding_brain' created and attached to reply]" in res
-    pending = take_pending()
-    assert len(pending) == 1
-    assert pending[0].filename == "meme_expanding_brain.png"
-
-
-
-
-@pytest.mark.asyncio
-async def test_create_meme_rejects_wrong_caption_count():
-    too_many = await create_meme("drake", ["A", "B", "C"])
-    assert "has 2 caption slots but got 3" in too_many
-    too_few = await create_meme("expanding_brain", ["A", "B"])
-    assert "needs a caption for" in too_few and "shining brain" in too_few
-    assert take_pending() == []
-
-
-@pytest.mark.asyncio
-async def test_create_meme_accepts_stringly_texts():
-    res = await create_meme("buff_doge", '["THEN", "NOW"]')
-    assert "[Meme 'buff_doge' created" in res
-    assert len(take_pending()) == 1
-
-
-def test_every_spec_is_consistent():
-    from bananabot.tools.meme_tools import MEME_TEMPLATES_DIR, TEMPLATE_SLOTS, template_guide
-
-    for key, spec in MEME_SPECS.items():
-        assert (MEME_TEMPLATES_DIR / spec.file).is_file()
-        assert 1 <= spec.required <= len(spec.slots) == len(TEMPLATE_SLOTS[key])
-        assert spec.required <= len(spec.example) <= len(spec.slots)
-        assert key in template_guide(key)
-
-
-def test_suggestions_skip_recent_and_drake():
-    from bananabot.tools import meme_tools
-
-    meme_tools._recent_templates.clear()
-    for key in ("tuxedo_pooh", "buff_doge"):
-        meme_tools._remember_template(42, key)
-    for _ in range(20):
-        picks = meme_tools.suggest_templates(42)
-        assert len(picks) == 4
-        assert not {"tuxedo_pooh", "buff_doge", "drake"} & set(picks)

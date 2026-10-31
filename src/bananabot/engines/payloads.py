@@ -34,6 +34,7 @@ from typing import (
     get_args,
     get_origin,
     get_type_hints,
+    is_typeddict,
 )
 
 from bananabot.log import get_logger
@@ -87,6 +88,27 @@ def json_schema_for_annotation(annotation: Any) -> dict[str, Any]:
         item_type = type(members[0].value) if members else str
         json_type = _TYPE_TO_JSON_TYPE.get(item_type, "string")
         return {"type": json_type, "enum": [m.value for m in members]}
+
+    # A TypedDict is an object with named, typed fields — what an array of
+    # structured items (create_meme's [{"slot", "text"}]) needs, and what a
+    # bare dict can't say. Field descriptions come from Annotated metadata.
+    if is_typeddict(annotation):
+        hints = get_type_hints(annotation, include_extras=True)
+        properties: dict[str, Any] = {}
+        for field_name, field_type in hints.items():
+            field_desc = None
+            if get_origin(field_type) is Annotated:
+                field_type, *meta = get_args(field_type)
+                field_desc = next((m for m in meta if isinstance(m, str)), None)
+            prop = json_schema_for_annotation(field_type)
+            if field_desc:
+                prop["description"] = field_desc
+            properties[field_name] = prop
+        return {
+            "type": "object",
+            "properties": properties,
+            "required": [k for k in hints if k in annotation.__required_keys__],
+        }
 
     base = origin if origin in (list, dict) else annotation
 

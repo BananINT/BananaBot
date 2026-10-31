@@ -279,6 +279,12 @@ async def run_managed_request(
             )
         return
 
+    # Before anything measures or sends them: a tool whose description varies
+    # per request (create_meme's template shortlist) gets this channel's copy.
+    from bananabot.tools import for_request
+
+    tools = for_request(tools, channel_id)
+
     # Inject environment context into the system prompt. A ChannelTarget is
     # not a thing environment_tag can read a channel off, so it is handed the
     # channel itself — the branch it already has for a bare Messageable.
