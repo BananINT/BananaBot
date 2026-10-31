@@ -260,7 +260,8 @@ class KnowledgeCog(commands.Cog):
         name="knowledge",
         description="Manage BananaBot's long-term knowledge base",
         default_permissions=discord.Permissions(administrator=True),
-        guild_only=True,
+        allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True),
+        allowed_installs=app_commands.AppInstallationType(guild=True),
     )
 
     @knowledge.command(name="add", description="[Admin] Store an entry in the knowledge base")

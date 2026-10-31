@@ -67,8 +67,8 @@ class TldrCog(commands.Cog):
         count="Number of messages to summarize (default: 15, max: 50)",
         private=SHARED_DESCRIBES["private"],
     )
-    @app_commands.allowed_installs(guilds=True, users=True)
-    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
+    @app_commands.allowed_installs(guilds=True, users=False)
+    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=False)
     async def tldr(
         self,
         interaction: discord.Interaction,

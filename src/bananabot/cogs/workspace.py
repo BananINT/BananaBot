@@ -24,7 +24,8 @@ log = get_logger(__name__)
 
 
 @app_commands.default_permissions(administrator=True)
-@app_commands.guild_only()
+@app_commands.allowed_installs(guilds=True, users=False)
+@app_commands.allowed_contexts(guilds=True, dms=True, private_channels=False)
 class WorkspaceCog(commands.GroupCog, name="workspace"):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot

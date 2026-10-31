@@ -73,14 +73,19 @@ def test_admin_slash_command_groups_default_permissions() -> None:
     # WorkspaceCog
     ws_cog = WorkspaceCog(bot)
     assert ws_cog.app_command.default_permissions == discord.Permissions(administrator=True)
-    assert ws_cog.app_command.guild_only is True
+    ws_ctx = ws_cog.app_command.allowed_contexts
+    assert (ws_ctx.guild, ws_ctx.dm_channel, ws_ctx.private_channel) == (True, True, False)
 
     # AdminCog
     admin_cog = AdminCog(bot)
     assert admin_cog.admin.default_permissions == discord.Permissions(administrator=True)
-    assert admin_cog.admin.guild_only is True
+    # /admin works in any DM (user install) so the admin can /admin load from anywhere
+    admin_ctx = admin_cog.admin.allowed_contexts
+    assert (admin_ctx.guild, admin_ctx.dm_channel, admin_ctx.private_channel) == (True, True, True)
+    assert admin_cog.admin.allowed_installs.user is True
 
     # KnowledgeCog
     knowledge_cog = KnowledgeCog(bot)
     assert knowledge_cog.knowledge.default_permissions == discord.Permissions(administrator=True)
-    assert knowledge_cog.knowledge.guild_only is True
+    kb_ctx = knowledge_cog.knowledge.allowed_contexts
+    assert (kb_ctx.guild, kb_ctx.dm_channel, kb_ctx.private_channel) == (True, True, False)

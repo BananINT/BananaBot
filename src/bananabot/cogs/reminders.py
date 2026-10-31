@@ -211,12 +211,14 @@ class RemindersCog(commands.Cog):
     # needs the one verb.
 
     reminders_group = app_commands.Group(
-        name="reminders", description="See or cancel the reminders you've asked for"
+        name="reminders",
+        description="See or cancel the reminders you've asked for",
+        # Discord only reads contexts/installs on the top-level command, not on subcommands
+        allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
+        allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
     )
 
     @reminders_group.command(name="list", description="Show your pending reminders")
-    @app_commands.allowed_installs(guilds=True, users=True)
-    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     async def list_cmd(self, interaction: discord.Interaction) -> None:
         pending = reminders.pending(user_id=interaction.user.id)
         if not pending:
@@ -241,8 +243,6 @@ class RemindersCog(commands.Cog):
 
     @reminders_group.command(name="cancel", description="Cancel one of your reminders")
     @app_commands.describe(reminder_id="The id shown by /reminders list")
-    @app_commands.allowed_installs(guilds=True, users=True)
-    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     async def cancel_cmd(self, interaction: discord.Interaction, reminder_id: int) -> None:
         # Scoped to the caller, so one person can't cancel another's — and a
         # miss says the same thing either way.

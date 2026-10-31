@@ -46,6 +46,8 @@ class MemeCog(commands.Cog):
         self.bot = bot
 
     @app_commands.command(name="meme", description="Fetch a random meme from Reddit (via Meme-Api).")
+    @app_commands.allowed_installs(guilds=True, users=True)
+    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     @app_commands.describe(
         subreddit="Optional subreddit name or topic (e.g. ProgrammerHumor, wholesomememes, me_irl).",
         private="Only you can see the meme.",
@@ -134,6 +136,8 @@ class MemeCog(commands.Cog):
         name="automeme",
         description="Turn recent chat moments into a hilarious captioned meme.",
     )
+    @app_commands.allowed_installs(guilds=True, users=False)
+    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=False)
     @app_commands.describe(
         template="Optional meme template to use. Leave empty for automatic selection.",
         ambient="How many recent chat messages to examine (default: 15)",

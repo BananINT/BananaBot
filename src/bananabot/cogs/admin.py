@@ -55,7 +55,10 @@ class AdminCog(commands.Cog):
         name="admin",
         description="Admin-only model control",
         default_permissions=discord.Permissions(administrator=True),
-        guild_only=True,
+        # Usable in any DM too (user install) so the admin can e.g. /admin load
+        # from anywhere; the real gate is ADMIN_USER_ID, checked per command.
+        allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
+        allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
     )
 
     @admin.command(name="load", description="[Admin] Load a model into a slot")

@@ -88,6 +88,8 @@ class DossierCog(commands.Cog):
         name="dossier",
         description="Compile a classified BIA intelligence dossier that playfully frames a server member.",
     )
+    @app_commands.guild_only()
+    @app_commands.allowed_installs(guilds=True, users=False)
     @app_commands.describe(
         user="The server member to investigate",
         private="Only you can see the dossier (default: false)",

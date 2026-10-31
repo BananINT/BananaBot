@@ -24,6 +24,8 @@ class SpeechCog(commands.Cog):
         name="speak",
         description="Speak text aloud with a Piper TTS voice",
     )
+    @app_commands.allowed_installs(guilds=True, users=True)
+    @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     @app_commands.describe(
         text="The exact words or sentence to speak aloud",
         voice="Who speaks it (default: Gilles)",
