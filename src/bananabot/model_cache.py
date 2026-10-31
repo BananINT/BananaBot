@@ -21,7 +21,7 @@ import time
 from typing import Any
 
 from bananabot.log import get_logger
-from bananabot.model_state import get_vision_capable_models, model_supports_vision
+from bananabot.model_state import get_vision_capable_models
 
 log = get_logger(__name__)
 
@@ -268,7 +268,7 @@ class ModelCatalogCache:
             elif reports_loaded and (m in loaded):
                 badges.append("✅ loaded")
 
-            if m in vision_capable or model_supports_vision(m):
+            if m in vision_capable:
                 badges.append("👁️ vision")
 
             badge_str = f" ({', '.join(badges)})" if badges else ""

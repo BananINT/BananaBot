@@ -249,3 +249,69 @@ async def test_circuit_breaker_trips_on_sandbox_exit_code_failure():
     assert payload.tools == [] or payload.want_tools is False
 
 
+
+
+@pytest.mark.asyncio
+async def test_openai_engine_asks_for_reply_when_tool_chain_ends_silent():
+    from bananabot.engines.openai_engine import OpenAIEngine
+    from bananabot.engines import GenerationRequest, StreamAccumulator
+
+    engine = OpenAIEngine()
+
+    async def lookup() -> str:
+        """A tool that works."""
+        return "older messages"
+
+    req = GenerationRequest(
+        client=MagicMock(),
+        model_id="test-model",
+        system_prompt="sys",
+        messages=[],
+        username="Tester",
+        tools=[lookup],
+    )
+    acc = StreamAccumulator(model_id="test-model", on_update=None)
+    seen_want_tools = []
+
+    async def mock_run_round(acc, payload, round_index):
+        seen_want_tools.append(payload.want_tools)
+        if round_index == 1:
+            return [{"id": "call_1", "name": "lookup", "args": {}}]
+        if round_index == 3:
+            acc.add_reply("lol")
+        return []
+
+    engine._run_round = mock_run_round
+    payload = engine.payload_cls(req, {})
+    engine.payload_cls = MagicMock(return_value=payload)
+
+    await engine._generate(req, acc)
+
+    assert acc.reply == "lol"
+    assert seen_want_tools == [True, True, False]
+    assert "Tool calls are finished" in payload.messages[-1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_openai_engine_no_extra_round_without_tools():
+    from bananabot.engines.openai_engine import OpenAIEngine
+    from bananabot.engines import GenerationRequest, StreamAccumulator
+
+    engine = OpenAIEngine()
+    req = GenerationRequest(
+        client=MagicMock(), model_id="m", system_prompt="sys",
+        messages=[], username="Tester", tools=[],
+    )
+    acc = StreamAccumulator(model_id="m", on_update=None)
+    rounds = []
+
+    async def mock_run_round(acc, payload, round_index):
+        rounds.append(round_index)
+        return []
+
+    engine._run_round = mock_run_round
+    payload = engine.payload_cls(req, {})
+    engine.payload_cls = MagicMock(return_value=payload)
+
+    await engine._generate(req, acc)
+    assert rounds == [1]

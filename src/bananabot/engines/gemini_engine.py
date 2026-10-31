@@ -61,12 +61,8 @@ class GeminiEngine(OpenAIEngine):
 
         return f"Gemini API ({config.chat.base_url})"
 
-    async def discover_vision_models(self, client: Any) -> set[str]:
+    async def discover_model_vision(self, client: Any) -> dict[str, bool]:
+        # Every Gemini model takes images; the OpenAI-compat model list just
+        # doesn't say so.
         from bananabot.engines.openai_engine import list_openai_models
-        models = await list_openai_models(client)
-        if not models:
-            from bananabot.config import config
-            if config.model:
-                return {config.model}
-            return {"gemini-2.0-flash", "gemini-1.5-pro", "gemini-1.5-flash"}
-        return set(models)
+        return dict.fromkeys(await list_openai_models(client), True)

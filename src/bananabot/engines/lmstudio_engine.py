@@ -341,17 +341,17 @@ class LMStudioEngine(InferenceEngine):
                 await owned.__aexit__(None, None, None)
 
     @staticmethod
-    def _vision_models(models: list[Any]) -> set[str]:
-        # The SDK reports this per downloaded model, so LM Studio is the one
-        # backend that needs no configuration to get image routing right.
+    def _model_vision(models: list[Any]) -> dict[str, bool]:
+        # The SDK reports this per downloaded model, both ways, so nothing is
+        # left unknown here.
         return {
-            mid
+            mid: bool(getattr(m, "vision", False))
             for m in models
-            if getattr(m, "vision", False) and (mid := LMStudioEngine._model_id(m))
+            if (mid := LMStudioEngine._model_id(m))
         }
 
-    async def discover_vision_models(self, client: Any) -> set[str]:
-        return self._vision_models(await self._downloaded(client))
+    async def discover_model_vision(self, client: Any) -> dict[str, bool]:
+        return self._model_vision(await self._downloaded(client))
 
     # No `default_model` override: `list_loaded_models` already reports what
     # LM Studio has resident, which is all generation.resolve_model wants.

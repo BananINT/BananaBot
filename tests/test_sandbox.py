@@ -332,3 +332,27 @@ async def test_server_handle_list_files_max_entries_cap(tmp_path: Path) -> None:
 
 
 
+
+
+async def test_server_hands_created_paths_to_sandboxuser(tmp_path: Path, monkeypatch) -> None:
+    import types
+
+    chowned: list[Path] = []
+    monkeypatch.setattr(server_module, "WORKSPACES_ROOT", tmp_path)
+    monkeypatch.setattr(server_module.os, "geteuid", lambda: 0)
+    monkeypatch.setattr(server_module.os, "chown", lambda p, uid, gid: chowned.append(Path(p)))
+    monkeypatch.setattr(
+        server_module.pwd, "getpwnam",
+        lambda name: types.SimpleNamespace(pw_uid=1000, pw_gid=1000),
+    )
+
+    request = AsyncMock()
+    request.json.return_value = {"workspace": "scan", "path": "out/sample.txt", "content": "x"}
+    response = await server_module.handle_write_file(request)
+
+    assert response.status == 200
+    ws = tmp_path / "scan"
+    assert ws in chowned
+    assert ws / "out" in chowned
+    assert ws / "out" / "sample.txt" in chowned
+    assert tmp_path not in chowned

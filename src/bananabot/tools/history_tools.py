@@ -278,6 +278,10 @@ async def ocr_image(attachment_id: str) -> str:
 async def recall_history(limit: int = 20) -> str:
     """Recall earlier messages from this channel before your current conversation window.
 
+    Only for when the conversation depends on something you can't see: a message
+    marked ->? or a question about what was said earlier. A reply marked ->n
+    answers message n, which is already in your window.
+
     Returns older messages ordered chronologically with negative numbering (<M -N> to <M -1>)
     preceding message <M 1> of your current prompt.
 

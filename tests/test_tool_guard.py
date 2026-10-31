@@ -174,7 +174,8 @@ async def test_engine_removes_only_looping_tool_and_blocks_late_calls(backend):
 
         async def round(acc, payload, index):
             offered.append([t["function"]["name"] for t in (payload.tools or [])])
-            return batches.pop(0)
+            # Past the script is the silent-chain reply round; nothing to call.
+            return batches.pop(0) if batches else []
     else:
         engine = AnthropicEngine()
 

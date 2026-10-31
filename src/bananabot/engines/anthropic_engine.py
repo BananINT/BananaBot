@@ -134,8 +134,11 @@ class AnthropicEngine(InferenceEngine):
     # models.list is ordered newest first, so with nothing loaded by an
     # admin, resolve_model lands on the newest Claude.
 
-    async def discover_vision_models(self, client: Any) -> set[str]:
-        return {m for m in await self._models(client) if m not in _TEXT_ONLY_MODELS}
+    # Every current Claude model takes images, including any the list misses.
+    vision_when_unknown = True
+
+    async def discover_model_vision(self, client: Any) -> dict[str, bool]:
+        return {m: m not in _TEXT_ONLY_MODELS for m in await self._models(client)}
 
     async def load_model(self, client: Any, model: str) -> None:
         # No loading to do — just confirm the id is real, so /admin load

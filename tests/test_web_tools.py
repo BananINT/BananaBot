@@ -424,3 +424,33 @@ async def test_fetch_webpage_offset_pagination():
 
     assert "Showing characters 3,000 to" in result
 
+
+
+def test_structure_document_focus_on_flat_list_returns_matching_lines():
+    domains = "\n".join(f"domain-{i}x.fr" for i in range(5000))
+    flat = f"# Création : 01/10/2026\n# TLD : .fr\n#BOF\n{domains}\nincendies2026.fr\nnetra2026.fr\n#EOF"
+    structured = _structure_document(
+        clean_text=flat, meta_header="", focus="2026.fr", max_chars=5000
+    )
+    assert "incendies2026.fr" in structured
+    assert "netra2026.fr" in structured
+    assert "2 matching line(s)" in structured
+    assert "domain-42x.fr" not in structured
+    assert len(structured) < 6000
+
+
+def test_structure_document_focus_says_when_nothing_matches():
+    flat = "# Création : 28/10/2026\n#BOF\n" + "\n".join(f"site-{i}x.fr" for i in range(3000))
+    structured = _structure_document(
+        clean_text=flat, meta_header="", focus="2026.fr", max_chars=5000
+    )
+    assert "No section or line contains '2026.fr'" in structured
+
+
+def test_normalize_url_github_repo_root_reads_readme():
+    expected = "https://raw.githubusercontent.com/Hypnoz2026/banana-crawler/HEAD/README.md"
+    assert normalize_url("https://github.com/Hypnoz2026/banana-crawler") == expected
+    assert normalize_url("https://github.com/Hypnoz2026/banana-crawler/") == expected
+    assert normalize_url("https://github.com/Hypnoz2026/banana-crawler.git") == expected
+    tree = "https://github.com/Hypnoz2026/banana-crawler/tree/main/src"
+    assert normalize_url(tree) == tree

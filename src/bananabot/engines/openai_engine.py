@@ -93,6 +93,17 @@ def _image_data_url(b64: str) -> str | None:
     return f"data:{image.media_type};base64,{image.data}"
 
 
+def _data_url_bytes(part: dict[str, Any]) -> bytes:
+    """The image bytes of an `image_url` content part built by `_image_data_url`."""
+    import base64
+
+    url = (part.get("image_url") or {}).get("url", "")
+    try:
+        return base64.b64decode(url.split(",", 1)[1])
+    except Exception:
+        return b""
+
+
 def _response_format(schema: dict | None) -> dict | None:
     """Build the requested structured response format without fallback attempts."""
     if not schema:
@@ -123,36 +134,179 @@ def _safe_args(raw: Any) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {}
 
 
-# Best-effort vision detection from model ids. Split into whole-word markers
-# (matched against the id's tokens, so "vl" doesn't fire on "mixtral") and
-# family prefixes whose every variant sees images. Deliberately conservative:
-# a false negative costs a re-route that VISION_MODELS can restore, while a
-# false positive sends images to a model that will error on them.
-_VISION_WORD_MARKERS = frozenset(
-    {"vl", "vision", "visual", "multimodal", "mmproj", "omni"}
-)
-_VISION_FAMILIES = (
-    "llava", "pixtral", "internvl", "minicpm-v", "moondream", "idefics",
-    # Both spellings of the Gemma generations: quant repos are inconsistent
-    # about the hyphen ("gemma-4-26b-it", "Gemma4-26B"), and a miss here is
-    # an image silently dropped before the backend ever sees it.
-    "cogvlm", "molmo", "smolvlm", "gemma-3", "gemma3", "gemma-4", "gemma4",
-    "qwen-vl", "qwen2-vl",
-    "qwen2.5-vl", "qwen3-vl", "gpt-4o", "gpt-4.1", "gpt-5", "claude-",
-    "gemini-", "aya-vision", "granite-vision", "phi-3-vision",
-    "phi-4-multimodal", "mistral-small-3", "mistral-medium-3",
-    "llama-4", "llama4", "grok-4", "glm-4v", "glm-4.5v", "glm-4.6v",
-    "kimi-vl", "ui-tars",
-)
+# ── Vision capability metadata ───────────────────────────────────────────────
+#
+# The OpenAI spec's `GET /v1/models` says nothing about capabilities, but many
+# servers add it anyway, each in its own shape. Read whatever is there; where
+# nothing is, ask the two local servers that have a dedicated endpoint for it.
+# A model none of this covers is left unknown — never guessed from its name —
+# and gets pixels anyway, with the refusal fallback in `_open_stream` behind it.
+
+_IMAGE_WORDS = frozenset({"image", "images", "vision", "multimodal"})
+_PROBE_TIMEOUT = 5.0
+_MAX_PER_MODEL_PROBES = 20
 
 
-def _looks_like_vision(model_id: str) -> bool:
-    name = model_id.lower()
-    if any(family in name for family in _VISION_FAMILIES):
-        return True
-    # Tokenise on separators so a marker only matches as a whole segment.
-    tokens = set(re.split(r"[^a-z0-9.]+", name))
-    return bool(tokens & _VISION_WORD_MARKERS)
+def _mentions_image(values: Any) -> bool:
+    return any(str(v).lower() in _IMAGE_WORDS for v in values)
+
+
+def _vision_from_entry(entry: dict[str, Any]) -> bool | None:
+    """Read one `/v1/models` entry's vision capability, if it states one.
+
+    Shapes seen in the wild:
+      OpenRouter and gateways copying it: architecture.input_modalities /
+        architecture.modality ("text+image->text")
+      llama.cpp, Ollama-style: capabilities ["completion", "multimodal"]
+      LiteLLM and others: supports_vision, model_info.supports_vision
+      a few servers: top-level input_modalities / modalities
+    A list that is present and has no image in it is a real "no".
+    """
+    places = [entry, entry.get("architecture") or {}, entry.get("model_info") or {}]
+    for place in places:
+        if not isinstance(place, dict):
+            continue
+        if isinstance(place.get("supports_vision"), bool):
+            return place["supports_vision"]
+        for key in ("input_modalities", "modalities", "capabilities"):
+            value = place.get(key)
+            if isinstance(value, list):
+                return _mentions_image(value)
+            if isinstance(value, dict):
+                flags = [v for k, v in value.items() if str(k).lower() in _IMAGE_WORDS]
+                if flags:
+                    return any(bool(v) for v in flags)
+        modality = place.get("modality")
+        if isinstance(modality, str) and "->" in modality:
+            inputs = modality.split("->", 1)[0]
+            return _mentions_image(re.split(r"[^a-z]+", inputs.lower()))
+    return None
+
+
+def _entry_dict(model: Any) -> dict[str, Any]:
+    """A `client.models.list()` item as a plain dict, extra fields included."""
+    for method in ("to_dict", "model_dump"):
+        dump = getattr(model, method, None)
+        if callable(dump):
+            try:
+                result = dump()
+            except Exception:
+                continue
+            if isinstance(result, dict):
+                return result
+    return {"id": getattr(model, "id", "")}
+
+
+def _server_root(base_url: str) -> str:
+    """The server's own root, below the OpenAI-compatible `/v1` prefix,
+    which is where llama.cpp's `/props` and Ollama's `/api/show` live."""
+    root = str(base_url).rstrip("/")
+    return root[: -len("/v1")] if root.endswith("/v1") else root
+
+
+async def _probe_server_vision(
+    base_url: str, api_key: str | None, model_ids: list[str], total: int
+) -> dict[str, bool]:
+    """Ask llama.cpp (`/props`) and Ollama (`/api/show`) directly.
+
+    Each is tried once and abandoned on the first answer that isn't its own
+    format, so a server that is neither costs two failed requests per refresh.
+    """
+    import httpx
+
+    root = _server_root(base_url)
+    headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+    found: dict[str, bool] = {}
+    async with httpx.AsyncClient(timeout=_PROBE_TIMEOUT, headers=headers) as http:
+        # llama.cpp: one model per server, or router mode with ?model=.
+        targets = [None] if total == 1 else model_ids[:_MAX_PER_MODEL_PROBES]
+        for model_id in targets:
+            try:
+                params = {"model": model_id} if model_id else None
+                response = await http.get(f"{root}/props", params=params)
+                vision = response.json().get("modalities", {}).get("vision")
+            except Exception:
+                break
+            if not isinstance(vision, bool):
+                break
+            if model_id is None:
+                found.update(dict.fromkeys(model_ids, vision))
+            else:
+                found[model_id] = vision
+
+        remaining = [m for m in model_ids if m not in found]
+        for model_id in remaining[:_MAX_PER_MODEL_PROBES]:
+            try:
+                response = await http.post(f"{root}/api/show", json={"model": model_id})
+                capabilities = response.json().get("capabilities")
+            except Exception:
+                break
+            if not isinstance(capabilities, list):
+                break
+            found[model_id] = _mentions_image(capabilities)
+    return found
+
+
+async def discover_openai_model_vision(client: Optional[AsyncOpenAI] = None) -> dict[str, bool]:
+    """Every capability report the endpoint offers, by model id."""
+    own_client = client is None
+    if own_client:
+        client = AsyncOpenAI(
+            api_key=config.chat.api_key,
+            base_url=config.chat.base_url,
+            timeout=30.0,
+            max_retries=0,
+        )
+    try:
+        try:
+            response = await client.models.list()
+        except Exception as exc:
+            log.error(f"Could not list OpenAI models: {exc}")
+            return {}
+        report: dict[str, bool] = {}
+        unknown: list[str] = []
+        entries = [_entry_dict(m) for m in response.data]
+        for entry in entries:
+            model_id = entry.get("id")
+            if not model_id:
+                continue
+            vision = _vision_from_entry(entry)
+            if vision is None:
+                unknown.append(model_id)
+            else:
+                report[model_id] = vision
+        if unknown:
+            report.update(await _probe_server_vision(
+                str(client.base_url), client.api_key, unknown, len(entries)
+            ))
+        return report
+    finally:
+        if own_client:
+            try:
+                await client.close()
+            except Exception:
+                pass
+
+
+# ── Image refusal fallback ────────────────────────────────────────────────────
+#
+# A model that can't take images makes its server refuse the whole request.
+# llama.cpp answers 500 "image input is not supported" (no projector loaded),
+# vLLM 400 "... is not a multimodal model", OpenAI 400 "image_url is only
+# supported by certain models". The fallback is narrow on purpose: only a
+# request that carried images, only an error that is about them, and only at
+# open, before anything streamed or any tool ran — so what is resent is the
+# same request with each picture's OCR text where its pixels were, and no
+# side effect is ever replayed.
+
+_IMAGE_REFUSAL = re.compile(r"image|vision|multi-?modal|mmproj", re.IGNORECASE)
+
+
+def _is_image_refusal(exc: Exception) -> bool:
+    status = getattr(exc, "status_code", None)
+    if status not in (400, 415, 422, 500):
+        return False
+    return bool(_IMAGE_REFUSAL.search(str(exc)))
 
 
 async def list_openai_models(client: Optional[AsyncOpenAI] = None) -> list[str]:
@@ -245,18 +399,11 @@ class OpenAIEngine(InferenceEngine):
         return await list_openai_models(client)
 
 
-    async def discover_vision_models(self, client: Any) -> set[str]:
-        """Guess from model ids, because the spec offers nothing better.
+    # Unknown models get pixels: `_open_stream` turns a refusal into OCR text.
+    vision_when_unknown = True
 
-        `GET /v1/models` returns ids and nothing about capabilities, so the
-        only signal available without configuration is the naming convention
-        every vision family happens to follow. That is genuinely a guess —
-        it will miss a model with an unusual name, and `VISION_MODELS` is
-        the documented way to correct it. It is still much better than the
-        alternative of reporting nothing, which leaves generation.warn_if_blind
-        unable to tell a text-only model from one that can see.
-        """
-        return {m for m in await list_openai_models(client) if _looks_like_vision(m)}
+    async def discover_model_vision(self, client: Any) -> dict[str, bool]:
+        return await discover_openai_model_vision(client)
 
     async def refresh_model_capabilities(self, client: Any) -> None:
         await super().refresh_model_capabilities(client)
@@ -510,6 +657,14 @@ class OpenAIEngine(InferenceEngine):
                 payload.add_image_message(reloaded)
                 acc.used_vision = True
 
+        # A model can read its last tool result and stop without a word, which
+        # sends the channel nothing at all. One more round, tools withdrawn so
+        # the only thing left to do is answer, turns that into a reply.
+        if round_index > 1 and not acc.timed_out and not acc.reply.strip():
+            payload.add_reply_prompt()
+            payload.want_tools = False
+            await self._run_round(acc, payload, round_index + 1)
+
     async def _run_round(
         self,
         acc: StreamAccumulator,
@@ -688,7 +843,32 @@ class OpenAIEngine(InferenceEngine):
     async def _open_stream(
         self, acc: StreamAccumulator, payload: "_Payload"
     ) -> Any | None:
-        """Open one request; report timeouts and propagate provider errors."""
+        """Open one request; report timeouts and propagate provider errors.
+
+        The one exception is a refusal of the request's images (see
+        `_is_image_refusal`): the model is recorded as text-only, so later
+        requests send OCR text from the start, and this request is resent
+        once with that text where the pictures were.
+        """
+        try:
+            return await self._open_once(acc, payload)
+        except Exception as exc:
+            if not (payload.has_images and _is_image_refusal(exc)):
+                raise
+            from bananabot.model_state import mark_text_only
+
+            log.warning(
+                f"{acc.model_id} refused image input ({exc}); recording it as "
+                "text-only and resending with OCR text."
+            )
+            mark_text_only(acc.model_id)
+            await payload.replace_images_with_text()
+            acc.used_vision = False
+            return await self._open_once(acc, payload)
+
+    async def _open_once(
+        self, acc: StreamAccumulator, payload: "_Payload"
+    ) -> Any | None:
         try:
             return await asyncio.wait_for(
                 payload.create(acc.model_id), timeout=acc.idle_timeout
@@ -817,6 +997,54 @@ class _Payload:
         self.messages.append(
             {"role": "tool", "tool_call_id": call_id, "content": content}
         )
+
+    async def replace_images_with_text(self) -> None:
+        """Swap every picture in the conversation for its OCR transcription.
+
+        In place, at the pixels' own position: each image part sits between
+        the `<IMAGE name>` tags that name it, so its text lands there too. A
+        message left with only text parts is flattened back to a string,
+        because a text-only chat template is the likeliest to choke on the
+        list form.
+        """
+        from bananabot.attachments import MAX_EXTRACTED_CHARS, _ocr_text
+        from bananabot.context import neutralise_tags, truncate
+
+        for message in self.messages:
+            content = message.get("content")
+            if not isinstance(content, list):
+                continue
+            parts = []
+            for part in content:
+                if part.get("type") != "image_url":
+                    parts.append(part)
+                    continue
+                text = await asyncio.to_thread(_ocr_text, _data_url_bytes(part))
+                text = truncate(neutralise_tags(text), MAX_EXTRACTED_CHARS, label="text truncated")
+                parts.append({
+                    "type": "text",
+                    "text": text or "[Image not shown: this model can't take images, and it has no readable text.]",
+                })
+            if all(p.get("type") == "text" for p in parts):
+                message["content"] = "".join(p.get("text", "") for p in parts)
+            else:
+                message["content"] = parts
+        self.has_images = False
+
+    def add_reply_prompt(self) -> None:
+        """Ask for the reply after a tool chain that ended in silence.
+
+        Framed as harness text, not the user speaking, for the same reason
+        add_image_message frames its pixels: a bare user turn mid-round reads
+        as someone posting something new, and the model answers that instead.
+        """
+        self.messages.append({
+            "role": "user",
+            "content": (
+                "<TOOLS>Tool calls are finished. Write your reply to the last <M> "
+                "now, using what the tools returned.</TOOLS>"
+            ),
+        })
 
     def add_image_message(self, images: list) -> None:
         """Splice reload_image's bytes in as a fresh user turn.

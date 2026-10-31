@@ -111,6 +111,31 @@ def _sanitize_workspace_name(name: str) -> str:
     return cleaned or "default"
 
 
+def _give_to_sandbox_user(path: Path) -> None:
+    """Hand a path the root control plane created over to sandboxuser.
+
+    Commands run as sandboxuser (see `_drop_to_sandbox_user`), so a workspace
+    directory or file this process made as root would be readable but not
+    writable by them: `curl -o` fails with exit 23 and `open(..., "w")` with
+    EACCES. Every ancestor up to WORKSPACES_ROOT is handed over too, since
+    `mkdir(parents=True)` may have created several at once. A no-op when not
+    running as root (tests, local runs), where there is nothing to hand over.
+    """
+    if os.geteuid() != 0:
+        return
+    try:
+        user = pwd.getpwnam("sandboxuser")
+    except KeyError:
+        return
+    current = path
+    while current != WORKSPACES_ROOT and WORKSPACES_ROOT in current.parents:
+        try:
+            os.chown(current, user.pw_uid, user.pw_gid)
+        except OSError as exc:
+            logging.getLogger(__name__).warning(f"Could not chown {current}: {exc}")
+        current = current.parent
+
+
 def _get_workspace_dir(name: str) -> Path:
     ws_name = _sanitize_workspace_name(name)
     target = (WORKSPACES_ROOT / ws_name).resolve()
@@ -120,6 +145,7 @@ def _get_workspace_dir(name: str) -> Path:
     except ValueError:
         raise web.HTTPForbidden(reason="Invalid workspace path (traversal attempt detected).")
     target.mkdir(parents=True, exist_ok=True)
+    _give_to_sandbox_user(target)
     return target
 
 
@@ -703,6 +729,7 @@ async def handle_write_file(request: web.Request) -> web.Response:
             with open(target, mode, encoding="utf-8") as f:
                 f.write(content)
             bytes_written = len(content.encode("utf-8"))
+        _give_to_sandbox_user(target)
 
         return web.json_response({
             "status": "ok",
@@ -864,6 +891,7 @@ async def handle_create_workspace(request: web.Request) -> web.Response:
         "created_by": data.get("created_by", "user"),
     }
     meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+    _give_to_sandbox_user(meta_file)
 
     return web.json_response({
         "status": "created",

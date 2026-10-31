@@ -32,7 +32,10 @@ def test_tools_injects_resilience_guidance():
     assert "<TOOLS>" in result
     assert "</TOOLS>" in result
     assert "If a tool fails, times out, or returns an error, do not repeat the identical call." in result
-    assert "Formulate your final response only after all required tool calls have completed." in result
+    assert "Formulate your final response only after all required tool calls have completed" in result
+    assert "always finish with a reply to the last <M>" in result
+    assert "Banter, jokes and casual chat get a direct reply with no tool calls" in result
+    assert "fetch that attachment by its id" in result
 
 
 def test_mcp_tools_receive_tool_guidance():

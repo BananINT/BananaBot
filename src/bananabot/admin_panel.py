@@ -1489,13 +1489,13 @@ class _ModelGroupSelect(discord.ui.Select):
 class _ModelSelect(discord.ui.Select):
     def __init__(self, target: str, models: list[str], current_model: str | None) -> None:
         self.target = target
-        from bananabot.model_state import get_vision_capable_models, model_supports_vision
+        from bananabot.model_state import get_vision_capable_models
 
         vision_capable = get_vision_capable_models()
         options = []
         for m in models[:25]:
             is_active = (m == current_model)
-            is_vision = m in vision_capable or model_supports_vision(m)
+            is_vision = m in vision_capable
             desc_parts = []
             if is_active:
                 desc_parts.append("⭐ Active")

@@ -8,11 +8,7 @@ from typing import Any, Optional
 from urllib.parse import urlparse
 
 from bananabot.config import config
-from bananabot.engines.openai_engine import (
-    OpenAIEngine,
-    _looks_like_vision,
-    list_openai_models,
-)
+from bananabot.engines.openai_engine import OpenAIEngine
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -78,9 +74,3 @@ class BaseGatewayEngine(OpenAIEngine):
             f"Upstream providers and quotas remain managed in your {self.gateway_name} dashboard."
         )
 
-    async def discover_vision_models(self, client: Any) -> set[str]:
-        """Discover vision-capable models from the gateway's model list."""
-        mod = sys.modules.get(self.__module__)
-        lister = getattr(mod, "list_openai_models", list_openai_models)
-        models = await lister(client)
-        return {m for m in models if _looks_like_vision(m)}

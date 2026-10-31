@@ -801,16 +801,15 @@ def warn_if_blind(model_id: str) -> None:
     exactly like the bot losing the picture, and that is worth a line in the
     log to tell the two apart.
     """
-    from bananabot.model_state import get_vision_capable_models
+    from bananabot.model_state import known_vision
 
-    vision_capable = get_vision_capable_models()
-    if model_id in vision_capable:
+    if known_vision(model_id):
         return
 
     log.warning(
-        f"Sending images to '{model_id}', which is not known to be "
-        "vision-capable. If it can't see them, load a model that can — or "
-        "add it to VISION_MODELS if it can and the backend can't say so."
+        f"Sending images to '{model_id}', which the backend doesn't report as "
+        "vision-capable. A refusal falls back to OCR text; a model that accepts "
+        "the request but ignores the picture can't be detected."
     )
 
 

@@ -74,28 +74,28 @@ async def test_omniroute_unload_model() -> None:
 
 
 @pytest.mark.asyncio
-async def test_omniroute_vision_discovery() -> None:
-    """Identifies vision models across provider prefixes and families."""
+async def test_omniroute_vision_discovery_reads_model_metadata() -> None:
+    """Gateways report modalities per model; names alone decide nothing."""
+    from unittest.mock import MagicMock
+
     engine = OmniRouteEngine()
-    models = [
-        "anthropic/claude-3-7-sonnet",
-        "openai/gpt-4o",
-        "deepseek/deepseek-chat",
-        "google/gemini-2.5-flash",
-        "meta/llama-3.3-70b-instruct",
-        "qwen/qwen2.5-vl-72b",
+    entries = [
+        {"id": "openai/gpt-4o", "architecture": {"input_modalities": ["text", "image"]}},
+        {"id": "deepseek/deepseek-chat", "architecture": {"input_modalities": ["text"]}},
+        {"id": "custom/renamed-qwen-vl", "architecture": {"modality": "text->text"}},
     ]
+    client = MagicMock()
+    client.models.list = AsyncMock(return_value=MagicMock(data=[
+        MagicMock(to_dict=MagicMock(return_value=e)) for e in entries
+    ]))
 
-    with patch("bananabot.engines.omniroute_engine.list_openai_models", new_callable=AsyncMock) as mock_list:
-        mock_list.return_value = models
-        vision_models = await engine.discover_vision_models(None)
+    report = await engine.discover_model_vision(client)
 
-        assert "anthropic/claude-3-7-sonnet" in vision_models
-        assert "openai/gpt-4o" in vision_models
-        assert "google/gemini-2.5-flash" in vision_models
-        assert "qwen/qwen2.5-vl-72b" in vision_models
-        assert "deepseek/deepseek-chat" not in vision_models
-        assert "meta/llama-3.3-70b-instruct" not in vision_models
+    assert report == {
+        "openai/gpt-4o": True,
+        "deepseek/deepseek-chat": False,
+        "custom/renamed-qwen-vl": False,
+    }
 
 
 @pytest.mark.asyncio

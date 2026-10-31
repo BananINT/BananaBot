@@ -638,43 +638,44 @@ class InferenceEngine(abc.ABC):
     # nominated a model would be asking the backend to load something no admin
     # asked for.
 
-    async def discover_vision_models(self, client: Any) -> set[str]:
-        """Which of this backend's models can actually see images.
+    # Whether a model the backend said nothing about gets image pixels. Only
+    # an engine that recovers from a refusal (openai_engine falls back to OCR
+    # text) can afford to say yes; for the rest an unknown model stays on OCR.
+    vision_when_unknown: bool = False
 
-        The default is "no idea", which is honest for a backend with no
-        capability endpoint. Nothing is re-routed on the strength of this —
-        the loaded model answers regardless — but it decides whether an image
-        request is logged as suspect (generation.warn_if_blind), so a backend
-        that can tell should say so. `VISION_MODELS` in the config fills the
-        gap by hand wherever discovery can't.
+    async def discover_model_vision(self, client: Any) -> dict[str, bool]:
+        """What the backend reports about which of its models see images.
+
+        Only what it actually reports: a model missing from the result is
+        "the backend didn't say", which model_state treats per
+        `vision_when_unknown`. Nothing is inferred from a model's name — a
+        renamed or fine-tuned model would defeat it, and quietly.
         """
-        return set()
+        return {}
 
     async def refresh_model_capabilities(self, client: Any) -> None:
-        """Refresh the shared vision-capable model set (bananabot.model_state).
-
-        Whatever the engine discovers is the whole answer. There used to be a
-        `VISION_MODELS` config to union in by hand; it existed to correct a
-        bad guess back when the guess decided *routing*, and now that it only
-        decides whether a line is logged, a config knob is more upkeep than
-        the mistake it prevents.
-        """
-        from bananabot.model_state import set_vision_capable_models
+        """Refresh the shared vision report (bananabot.model_state)."""
+        from bananabot.model_state import set_model_vision
 
         try:
-            vision_capable = await self.discover_vision_models(client)
+            report = await self.discover_model_vision(client)
         except Exception as exc:
-            log.warning(f"Could not discover vision-capable models: {exc}")
-            vision_capable = set()
+            log.warning(f"Could not discover model vision capabilities: {exc}")
+            report = {}
 
-        set_vision_capable_models(vision_capable)
+        set_model_vision(report)
 
-        if vision_capable:
-            log.info(f"Vision-capable models: {sorted(vision_capable)}")
-        else:
+        sees = sorted(m for m, v in report.items() if v)
+        blind = sorted(m for m, v in report.items() if not v)
+        if sees:
+            log.info(f"Vision-capable models: {sees}")
+        if blind:
+            log.info(f"Text-only models: {blind}")
+        if not report:
             log.info(
-                "No vision-capable models identified. Image requests go to the "
-                "loaded model as-is."
+                "The backend reports no vision capabilities. Images go to "
+                + ("models as pixels, falling back to OCR text if refused."
+                   if self.vision_when_unknown else "models as OCR text.")
             )
 
     # ── Image generation ──────────────────────────────────────────────────

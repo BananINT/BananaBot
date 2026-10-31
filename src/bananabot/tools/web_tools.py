@@ -67,8 +67,21 @@ def normalize_url(url: str) -> str:
     E.g. GitHub file view:
       https://github.com/user/repo/blob/branch/path/to/file.py
       -> https://raw.githubusercontent.com/user/repo/branch/path/to/file.py
+
+    A repository's front page extracts as a wall of GitHub feature-flag names
+    rather than anything about the repository, so it becomes its README:
+      https://github.com/user/repo
+      -> https://raw.githubusercontent.com/user/repo/HEAD/README.md
     """
     clean = (url or "").strip()
+    repo_match = re.match(
+        r"^https?://(?:www\.)?github\.com/([^/?#]+)/([^/?#]+?)(?:\.git)?/?(?:[?#].*)?$",
+        clean,
+        re.IGNORECASE,
+    )
+    if repo_match:
+        user, repo = repo_match.groups()
+        return f"https://raw.githubusercontent.com/{user}/{repo}/HEAD/README.md"
     gh_match = re.match(
         r"^https?://github\.com/([^/]+)/([^/]+)/blob/(.+)$",
         clean,
@@ -420,6 +433,22 @@ def _score_section(title: str, body: str, focus_terms: list[str]) -> float:
     return score
 
 
+def _matching_lines(text: str, focus_clean: str, focus_terms: list[str]) -> list[str]:
+    """Lines containing the whole focus phrase, or every one of its terms.
+
+    For documents that are one long list (a domain dump, a log, a CSV), where
+    heading-based sections can't narrow anything: the single section either
+    matches and is far over budget, or doesn't and nothing is returned.
+    """
+    found = []
+    for line in text.splitlines():
+        low = line.lower()
+        if focus_clean in low or (focus_terms and all(t in low for t in focus_terms)):
+            if stripped := line.strip():
+                found.append(stripped)
+    return found
+
+
 def _close_code_fences(text: str) -> str:
     """Ensure any unclosed markdown code fences (```) are cleanly terminated."""
     fences = len(re.findall(r"^```", text, flags=re.MULTILINE))
@@ -486,15 +515,39 @@ def _structure_document(
 
         omitted_sections = []
         for title, body, score in candidates:
-            if chars_used + len(body) < max_chars or not selected:
+            if chars_used + len(body) < max_chars or (not selected and len(body) <= max_chars):
                 selected.append(body)
                 chars_used += len(body)
+            elif not selected:
+                # The best match alone is bigger than the whole budget: a flat
+                # list, or one enormous section. Hand back only its matching
+                # lines, which is what a focused read of a list means, and say
+                # how many — never the whole thing.
+                lines = _matching_lines(body, focus_clean, focus_terms)
+                shown: list[str] = []
+                for line in lines:
+                    if shown and chars_used + len(line) + 1 >= max_chars:
+                        break
+                    shown.append(line)
+                    chars_used += len(line) + 1
+                note = f"[{len(lines)} matching line(s) in section '{title}'"
+                if len(shown) < len(lines):
+                    note += f"; first {len(shown)} shown, narrow the focus or use offset for the rest"
+                selected.append("\n".join([*shown, note + ".]"]))
             else:
                 omitted_sections.append(title)
 
         if intro and intro not in candidates and chars_used + len(intro[1]) < max_chars:
             intro_text = truncate(intro[1], 1000)
             selected.insert(0, f"### {intro[0]}\n{intro_text}")
+
+        if not candidates:
+            # Said outright: a header with nothing under it reads as a page
+            # that failed to load, and a model will guess rather than trust it.
+            selected.append(
+                f"[No section or line contains '{focus}' in characters "
+                f"{offset:,} to {total_len:,}.]"
+            )
 
         content_body = "\n\n---\n\n".join(selected)
         parts = [meta_header] if meta_header else []
@@ -552,9 +605,12 @@ async def fetch_webpage(
     Extracts article content, metadata, and tables while stripping ads, navbars, and cookie modals.
 
     Args:
-        url: The full http(s) URL to read. Automatically rewrites GitHub blob URLs to raw files.
+        url: The full http(s) URL to read. GitHub blob URLs become raw files, and a
+            repository's front page becomes its README.
         focus: Optional topic or keywords to extract the most relevant sections for
-            (e.g., "benchmarks", "installation", or a specific function/feature).
+            (e.g., "benchmarks", "installation", or a specific function/feature). On a
+            long flat list (logs, dumps, CSV) it returns only the lines containing it,
+            with a count, and says so when nothing matches.
         force_js_fallback: Set True to force rendering in a headless browser (Playwright or
             Jina Reader). Use this when a previous read came back empty or suspiciously thin.
         max_chars: Maximum character budget for the returned content. Defaults to 5000.

@@ -94,9 +94,18 @@ def system_block(persona: str, bot_name: str) -> str:
 
 
 TOOL_GUIDANCE = (
+    "Call a tool only when the reply needs something you don't have. Banter, jokes "
+    "and casual chat get a direct reply with no tool calls. If the message is about "
+    "an attachment whose content was omitted, fetch that attachment by its id first "
+    "rather than guessing what it shows. Look further back in the channel only when "
+    "the message answers something outside the window (->?). "
+    "For bulk data (long lists, files, many pages), filter and count with code "
+    "instead of reading it by eye, say which rule you applied, and before trusting "
+    "an empty result check that the rule catches an example you know should match. "
     "If a tool fails, times out, or returns an error, do not repeat the identical call. "
     "Adjust arguments, attempt an alternative approach, or explain what is missing. "
-    "Formulate your final response only after all required tool calls have completed."
+    "Formulate your final response only after all required tool calls have completed, "
+    "and always finish with a reply to the last <M>."
 )
 
 
