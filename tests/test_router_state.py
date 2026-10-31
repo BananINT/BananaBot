@@ -13,7 +13,6 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.config import Endpoint, config
 from bananabot.engines import _EngineProxy, engine, get_engine, set_active_engine
-from bananabot.engines.ninerouter_engine import NineRouterEngine
 from bananabot.engines.omniroute_engine import OmniRouteEngine
 from bananabot.engines.openai_engine import OpenAIEngine
 from bananabot.router_state import (
@@ -80,58 +79,13 @@ def test_engine_proxy_delegation() -> None:
     assert isinstance(engine, OpenAIEngine)
     assert "OpenAI" in engine.describe()
 
-    # Switch to 9router
-    ninerouter = get_engine("9router")
-    set_active_engine(ninerouter)
+    # Switch to omniroute
+    omniroute = get_engine("omniroute")
+    set_active_engine(omniroute)
 
-    assert isinstance(engine, NineRouterEngine)
-    assert "9Router" in engine.describe()
+    assert isinstance(engine, OmniRouteEngine)
+    assert "OmniRoute" in engine.describe()
     assert hasattr(engine, "dashboard_url")
-
-
-@pytest.mark.asyncio
-async def test_switch_router_updates_config_and_persists() -> None:
-    """switch_router updates config.chat, replaces engine, and saves to config.json."""
-    mock_bot = MagicMock()
-    mock_bot.client = AsyncMock()
-    mock_bot.loop.create_task = MagicMock()
-
-    with patch("bananabot.router_state.save_dict") as mock_save, \
-         patch.object(NineRouterEngine, "create_client", new_callable=AsyncMock) as mock_create_client, \
-         patch.object(NineRouterEngine, "is_reachable", new_callable=AsyncMock) as mock_reachable, \
-         patch.object(NineRouterEngine, "refresh_model_capabilities", new_callable=AsyncMock):
-        
-        mock_client = AsyncMock()
-        mock_create_client.return_value = mock_client
-        mock_reachable.return_value = True
-
-        success, msg = await switch_router(
-            mock_bot,
-            engine_name="9router",
-            host="http://localhost:20128",
-            api_key="9router",
-        )
-
-        assert success is True
-        assert "9Router Gateway" in msg
-        assert config.chat.engine == "9router"
-        assert config.chat.host == "localhost:20128"
-        assert config.chat.scheme == "http"
-        assert config.chat.api_key == "9router"
-
-        # Check proxy is now NineRouterEngine
-        assert isinstance(engine, NineRouterEngine)
-
-        # Check bot.client was updated
-        assert mock_bot.client is mock_client
-
-        # Check persistence
-        mock_save.assert_called_once_with(_KEY, {
-            "engine": "9router",
-            "host": "localhost:20128",
-            "scheme": "http",
-            "api_key": "9router",
-        })
 
 
 @pytest.mark.asyncio
@@ -183,16 +137,16 @@ async def test_switch_router_engine_defaults() -> None:
     mock_bot.loop = None
 
     with patch("bananabot.router_state.save_dict"), \
-         patch.object(NineRouterEngine, "create_client", new_callable=AsyncMock), \
-         patch.object(NineRouterEngine, "is_reachable", new_callable=AsyncMock) as mock_reachable:
+         patch.object(OmniRouteEngine, "create_client", new_callable=AsyncMock), \
+         patch.object(OmniRouteEngine, "is_reachable", new_callable=AsyncMock) as mock_reachable:
         
         mock_reachable.return_value = True
-        success, _ = await switch_router(mock_bot, engine_name="9router")
+        success, _ = await switch_router(mock_bot, engine_name="omniroute")
 
         assert success is True
-        assert config.chat.engine == "9router"
-        assert config.chat.host == "9router:20128"
-        assert config.chat.api_key == "9router"
+        assert config.chat.engine == "omniroute"
+        assert config.chat.host == "omniroute:20128"
+        assert config.chat.api_key == "omniroute"
 
 
 @pytest.mark.asyncio
@@ -212,12 +166,12 @@ async def test_reset_router_reverts_to_env() -> None:
 
     # First switch away
     with patch("bananabot.router_state.save_dict"), \
-         patch.object(NineRouterEngine, "create_client", new_callable=AsyncMock), \
-         patch.object(NineRouterEngine, "is_reachable", new_callable=AsyncMock) as mock_reachable:
+         patch.object(OmniRouteEngine, "create_client", new_callable=AsyncMock), \
+         patch.object(OmniRouteEngine, "is_reachable", new_callable=AsyncMock) as mock_reachable:
         mock_reachable.return_value = True
-        await switch_router(mock_bot, engine_name="9router", host="http://localhost:20128")
+        await switch_router(mock_bot, engine_name="omniroute", host="http://localhost:20128")
 
-    assert config.chat.engine == "9router"
+    assert config.chat.engine == "omniroute"
 
     # Reset
     with patch("bananabot.router_state.load_dict") as mock_load, \
@@ -226,7 +180,7 @@ async def test_reset_router_reverts_to_env() -> None:
          patch.object(OpenAIEngine, "is_reachable", new_callable=AsyncMock) as mock_reachable, \
          patch.object(OpenAIEngine, "refresh_model_capabilities", new_callable=AsyncMock):
         
-        mock_load.return_value = {"engine": "9router"}
+        mock_load.return_value = {"engine": "omniroute"}
         mock_reachable.return_value = True
 
         success, msg = await reset_router(mock_bot)
@@ -239,16 +193,16 @@ async def test_reset_router_reverts_to_env() -> None:
 def test_apply_persisted_at_startup() -> None:
     """_apply_persisted overlays saved JSON configuration onto config.chat."""
     saved_state = {
-        "engine": "9router",
+        "engine": "omniroute",
         "host": "localhost:20128",
         "scheme": "http",
-        "api_key": "9router",
+        "api_key": "omniroute",
     }
     with patch("bananabot.router_state.load_dict", return_value=saved_state):
         _apply_persisted()
-        assert config.chat.engine == "9router"
+        assert config.chat.engine == "omniroute"
         assert config.chat.host == "localhost:20128"
-        assert isinstance(engine, NineRouterEngine)
+        assert isinstance(engine, OmniRouteEngine)
 
 
 @pytest.mark.asyncio
@@ -346,14 +300,14 @@ async def test_cascading_inheritance_from_chat() -> None:
     assert is_target_inherited("embedding") is True
 
     with patch("bananabot.router_state.save_dict"), \
-         patch.object(NineRouterEngine, "create_client", new_callable=AsyncMock), \
-         patch.object(NineRouterEngine, "is_reachable", new_callable=AsyncMock) as mock_reach:
+         patch.object(OmniRouteEngine, "create_client", new_callable=AsyncMock), \
+         patch.object(OmniRouteEngine, "is_reachable", new_callable=AsyncMock) as mock_reach:
         mock_reach.return_value = True
-        await switch_provider(mock_bot, "chat", engine_name="9router", host="http://localhost:20128")
+        await switch_provider(mock_bot, "chat", engine_name="omniroute", host="http://localhost:20128")
 
-        assert config.chat.engine == "9router"
-        assert config.images.engine == "9router"
-        assert config.embeddings.engine == "9router"
+        assert config.chat.engine == "omniroute"
+        assert config.images.engine == "omniroute"
+        assert config.embeddings.engine == "omniroute"
 
     # Now make image dedicated
     with patch("bananabot.router_state.save_dict"), \
@@ -399,9 +353,6 @@ async def test_reset_provider_image_and_embedding() -> None:
 def test_engine_defaults_use_container_hosts() -> None:
     """ENGINE_DEFAULTS point to container service names."""
     assert ENGINE_DEFAULTS["omniroute"][0] == "omniroute:20128"
-    assert ENGINE_DEFAULTS["omnirouter"][0] == "omniroute:20128"
-    assert ENGINE_DEFAULTS["9router"][0] == "9router:20128"
-    assert ENGINE_DEFAULTS["ninerouter"][0] == "9router:20128"
     assert ENGINE_DEFAULTS["llamacpp"][0] == "llamacpp:8080"
 
 

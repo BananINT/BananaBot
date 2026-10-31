@@ -147,7 +147,7 @@ def _build_container(
         }.get(selected_target, selected_target.title())
 
         mode_badge = " · 🔗 Inheriting from Chat" if info["is_inherited"] else ""
-        is_gateway = str(info.get("engine", "")).lower() in ("omniroute", "9router", "ninerouter")
+        is_gateway = str(info.get("engine", "")).lower() == "omniroute"
         dashboard_str = f" · [Gateway Dashboard]({info['dashboard_url']})" if (info.get("dashboard_url") and is_gateway) else ""
 
         container.add_item(
@@ -1259,12 +1259,6 @@ class _TargetEngineSelect(discord.ui.Select):
                     default=(current_engine == "omniroute"),
                 ),
                 discord.SelectOption(
-                    label="9Router Gateway (:20128)",
-                    value="9router",
-                    description="Legacy 9Router AI gateway",
-                    default=(current_engine in ("9router", "ninerouter")),
-                ),
-                discord.SelectOption(
                     label="OpenAI-compatible REST",
                     value="openai",
                     description="LM Studio, Ollama, vLLM, llama.cpp, etc.",
@@ -1281,12 +1275,6 @@ class _TargetEngineSelect(discord.ui.Select):
                     value="ollama",
                     description="Local Ollama instance",
                     default=(current_engine == "ollama"),
-                ),
-                discord.SelectOption(
-                    label="GPT4Free / g4f (:1337)",
-                    value="g4f",
-                    description="Local g4f proxy container",
-                    default=(current_engine == "g4f"),
                 ),
             ]
         elif target == "image":

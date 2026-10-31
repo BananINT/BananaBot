@@ -1,6 +1,5 @@
 """
-Tests for loaded model in config and persistence across restarts,
-as well as verifying Gemini API key auto-seeding is removed from 9Router.
+Tests for loaded model in config and persistence across restarts.
 """
 from __future__ import annotations
 
@@ -143,16 +142,6 @@ def test_apply_persisted_restores_model() -> None:
     finally:
         config.model = orig_model
         config.chat = orig_chat
-
-
-def test_no_gemini_api_key_autoseed_in_custom_server() -> None:
-    """Ensure docker/9router/custom-server.js does not auto-seed GEMINI_API_KEY into SQLite."""
-    server_js_path = Path(__file__).resolve().parent.parent / "docker" / "9router" / "custom-server.js"
-    assert server_js_path.is_file(), f"Expected {server_js_path} to exist"
-    content = server_js_path.read_text(encoding="utf-8")
-
-    assert "GEMINI_API_KEY" not in content, "GEMINI_API_KEY auto-seed reference found in custom-server.js"
-    assert "providerConnections" not in content, "providerConnections insertion found in custom-server.js"
 
 
 def test_log_level_mandatory(monkeypatch) -> None:

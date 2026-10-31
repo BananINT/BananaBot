@@ -6,7 +6,7 @@ When paired with BananaBot, OmniRoute provides:
 * **Smart Auto-Fallback & 17+ Routing Strategies**: Fallback across subscriptions, low-cost models (DeepSeek, GLM, MiniMax), and free tiers when quotas or rate limits hit.
 * **RTK & Caveman Token Compression**: Compresses prompt and tool-calling outputs (git diffs, RAG search results, execution logs, code snippets) to reduce outbound token usage by **20–50%** or more.
 * **Multi-Account Round-Robin & Combos**: Balance usage across multiple accounts and providers, or cascade local GPUs (Ollama/LM Studio) to cloud models automatically.
-* **Unified Web Dashboard**: Real-time traffic monitoring, provider health, token metrics, and route management at `http://localhost:20129` (or `http://<your-ip>:20129`).
+* **Unified Web Dashboard**: Real-time traffic monitoring, provider health, token metrics, and route management at `http://localhost:20128` (or `http://<your-ip>:20128`).
 * **Complete Local Privacy**: Your keys, custom combos, and request payloads remain self-hosted on your machine or private Docker network.
 
 ---
@@ -34,7 +34,7 @@ BananaBot's default `compose.yaml` starts BananaBot and OmniRoute together with 
    ```
 
 3. **Open the OmniRoute Dashboard**:
-   Open [http://localhost:20129](http://localhost:20129) (or from any machine on your network: `http://<machine-ip>:20129`) in your browser to log in (default initial password: `bananabot`, or whatever you set for `ROUTER_ADMIN_PASSWORD`). Connect your cloud providers or enable free-tier providers.
+   Open [http://localhost:20128](http://localhost:20128) (or from any machine on your network: `http://<machine-ip>:20128`) in your browser to log in (default initial password: `bananabot`, or whatever you set for `ROUTER_ADMIN_PASSWORD`). Connect your cloud providers or enable free-tier providers.
 
 ---
 
@@ -67,7 +67,7 @@ If you already run OmniRoute locally or on another machine:
 
 You can plug your local models into OmniRoute so BananaBot can use them alongside cloud models:
 
-1. Open the OmniRoute dashboard at `http://localhost:20129`.
+1. Open the OmniRoute dashboard at `http://localhost:20128`.
 2. Ensure your local engine is listening:
    * **Ollama**: default port `11434`
      * If running BananaBot & OmniRoute in Docker: `http://host.docker.internal:11434`
@@ -102,7 +102,7 @@ BananaBot will now send requests to `smart-coder`, and OmniRoute handles automat
 ## 🍌 Discord Bot Commands with OmniRoute
 
 * **/admin panel**:
-  Open the interactive admin panel to view provider status, model routes, and **change the router on the fly** without modifying `.env` or restarting BananaBot. Switch between OmniRoute Gateway, 9Router, and other backends, edit endpoint host and API keys, run connection tests, or revert to `.env` defaults directly. Also provides direct clickable links to the **OmniRoute Dashboard**.
+  Open the interactive admin panel to view provider status, model routes, and **change the router on the fly** without modifying `.env` or restarting BananaBot. Switch between OmniRoute Gateway and other backends, edit endpoint host and API keys, run connection tests, or revert to `.env` defaults directly. Also provides direct clickable links to the **OmniRoute Dashboard**.
 * **/admin load `model:<name>`**:
   Sets the active route in BananaBot. OmniRoute switches the upstream routing target instantly without wasting dummy completion tokens.
 * **/admin unload `slot:chat`**:
@@ -113,8 +113,6 @@ BananaBot will now send requests to `smart-coder`, and OmniRoute handles automat
 ## 🔒 Security Best Practices
 
 1. **Docker Network Isolation**:
-   In `compose.yaml`, BananaBot communicates with OmniRoute over the private internal bridge network (`http://omniroute:20128`). The host port `20129` only exposes the management UI.
+   In `compose.yaml`, BananaBot communicates with OmniRoute over the private internal bridge network (`http://omniroute:20128`). The host port `20128` serves both the API and the management UI.
 2. **Dashboard Password**:
    Set `ROUTER_ADMIN_PASSWORD` in your `.env` to secure the web UI from unauthorized changes on your network.
-3. **9Router Legacy Access**:
-   If you ever need to test against 9Router instead of OmniRoute, 9Router is preserved in `compose.yaml` under `docker compose --profile 9router up -d`.

@@ -261,7 +261,7 @@ class OpenAIEngine(InferenceEngine):
     async def refresh_model_capabilities(self, client: Any) -> None:
         await super().refresh_model_capabilities(client)
         await self._suggest_unsloth_engine()
-        await self._suggest_9router_engine()
+        await self._suggest_omniroute_engine()
 
     # ── Image generation ──────────────────────────────────────────────────
 
@@ -358,22 +358,22 @@ class OpenAIEngine(InferenceEngine):
             "server-side cancellation instead of the generic fallbacks."
         )
 
-    async def _suggest_9router_engine(self) -> None:
-        """Notice a backend that is really 9Router.
+    async def _suggest_omniroute_engine(self) -> None:
+        """Notice a backend that is really OmniRoute.
 
-        If the port is 20128 or the server reports 9Router headers, inform
-        the user that setting INFERENCE_ENGINE=9router enables dashboard links
+        If the port is 20128 or the server reports OmniRoute headers, inform
+        the user that selecting the OmniRoute engine enables dashboard links
         and optimized gateway routing.
         """
         if type(self) is not OpenAIEngine:
             return
 
+        hint = (
+            "Selecting the OmniRoute engine in /admin enables dashboard links in the admin panel and "
+            "optimized gateway route management."
+        )
         if ":20128" in config.chat.host:
-            log.info(
-                f"{config.chat.base_url} appears to be an OmniRoute / 9Router gateway (port 20128). Setting "
-                "INFERENCE_ENGINE=omniroute or INFERENCE_ENGINE=9router enables dashboard links in the admin panel and "
-                "optimized gateway route management."
-            )
+            log.info(f"{config.chat.base_url} appears to be an OmniRoute gateway (port 20128). {hint}")
             return
 
         import httpx
@@ -387,17 +387,7 @@ class OpenAIEngine(InferenceEngine):
             server_header = response.headers.get("server", "").lower()
             text = (response.text or "").lower()
             if "omniroute" in server_header or "omniroute" in text:
-                log.info(
-                    f"{config.chat.base_url} looks like OmniRoute. Setting "
-                    "INFERENCE_ENGINE=omniroute enables dashboard links in the admin panel and "
-                    "optimized gateway route management."
-                )
-            elif "9router" in server_header or "9router" in text:
-                log.info(
-                    f"{config.chat.base_url} looks like 9Router. Setting "
-                    "INFERENCE_ENGINE=9router enables dashboard links in the admin panel and "
-                    "optimized gateway route management."
-                )
+                log.info(f"{config.chat.base_url} looks like OmniRoute. {hint}")
         except Exception:
             return
 

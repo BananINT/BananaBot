@@ -5,7 +5,7 @@ A Provider is a complete endpoint configuration:
   - id: unique slug (e.g. 'omniroute_local', 'ollama_local')
   - name: friendly display name
   - icon: visual emoji
-  - engine: engine driver ('omniroute', 'openai', 'anthropic', 'gemini', 'unsloth', 'g4f', 'llamacpp')
+  - engine: engine driver ('omniroute', 'openai', 'anthropic', 'gemini', 'unsloth', 'llamacpp')
   - host: hostname with port or base URL
   - scheme: 'http' or 'https'
   - api_key: token/key
@@ -96,17 +96,6 @@ BUILTIN_PROVIDERS: dict[str, Provider] = {
         default_model=None,
         is_builtin=True,
     ),
-    "9router": Provider(
-        id="9router",
-        name="9Router Gateway (:20128)",
-        icon="🔀",
-        engine="ninerouter",
-        host="9router:20128",
-        scheme="http",
-        api_key="9router",
-        default_model=None,
-        is_builtin=True,
-    ),
     "openai": Provider(
         id="openai",
         name="OpenAI API",
@@ -155,7 +144,6 @@ BUILTIN_PROVIDERS: dict[str, Provider] = {
 
 LEGACY_PROVIDER_ALIASES: dict[str, str] = {
     "omniroute_local": "omniroute",
-    "omnirouter": "omniroute",
     "lms_local": "openai",
     "ollama_local": "llamacpp",
     "anthropic_cloud": "anthropic",

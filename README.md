@@ -43,7 +43,7 @@ docker compose up -d
 
 This starts:
 - **BananaBot** — The Discord bot service
-- **OmniRoute Gateway** — Multi-provider inference proxy (dashboard at `http://localhost:20129`)
+- **OmniRoute Gateway** — Multi-provider inference proxy (dashboard at `http://localhost:20128`)
 - **Llama.cpp** — Embeddings service for RAG memory
 - **SearXNG** — Privacy-first metasearch engine
 - **Sandbox** — Isolated workspace and code execution environment

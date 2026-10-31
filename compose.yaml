@@ -52,8 +52,6 @@ services:
         condition: service_started
       sandbox:
         condition: service_started
-      g4f:
-        condition: service_started
 
   llamacpp:
     image: ghcr.io/ggml-org/llama.cpp:server
@@ -76,27 +74,12 @@ services:
     networks:
       - bananabot_net
 
-  g4f:
-    image: hlohaus789/g4f:latest
-    container_name: g4f
-    restart: unless-stopped
-    shm_size: 2gb
-    ports:
-      - "1337:8080"
-      - "7900:7900"
-    networks:
-      - bananabot_net
-
   omniroute:
     image: diegosouzapw/omniroute:latest
     container_name: omniroute
     restart: unless-stopped
     ports:
-      - "20129:20128"
       - "20128:20128"
-    env_file:
-      - path: .env
-        required: false
     environment:
       DATA_DIR: /app/data
       PORT: 20128
@@ -108,32 +91,6 @@ services:
       - type: volume
         source: omniroute_data
         target: /app/data
-    networks:
-      bananabot_net:
-        aliases:
-          - omnirouter
-
-  9router:
-    profiles:
-      - 9router
-      - legacy-9router
-    image: decolua/9router:latest
-    container_name: 9router
-    restart: unless-stopped
-    ports:
-      - "20129:20129"
-    environment:
-      DATA_DIR: /app/data
-      PORT: 20128
-      UI_PORT: 20129
-      INITIAL_PASSWORD: bananabot
-    volumes:
-      - type: volume
-        source: 9router_data
-        target: /app/data
-      - type: bind
-        source: ./docker/9router/custom-server.js
-        target: /app/custom-server.js
     networks:
       - bananabot_net
 
@@ -185,6 +142,5 @@ networks:
 
 volumes:
   omniroute_data:
-  9router_data:
   bananabot_config:
   llamacpp_cache:

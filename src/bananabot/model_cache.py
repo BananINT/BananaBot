@@ -1,7 +1,7 @@
 """
 model_cache.py — High-performance in-memory cache and search for model catalogs.
 
-Designed for AI routers (OmniRoute, 9Router, OpenRouter, LiteLLM) and local engines
+Designed for AI routers (OmniRoute, OpenRouter, LiteLLM) and local engines
 that serve large or multi-provider model libraries.
 
 Key capabilities:

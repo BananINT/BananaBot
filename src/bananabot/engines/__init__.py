@@ -575,14 +575,14 @@ class InferenceEngine(abc.ABC):
     def reports_loaded_status(self) -> bool:
         """Whether this engine reliably tracks and reports models resident in GPU VRAM.
 
-        Returns False for routers (OmniRoute, 9Router) and generic APIs (OpenAI, Anthropic)
+        Returns False for routers (OmniRoute) and generic APIs (OpenAI, Anthropic)
         where requests route dynamically on demand rather than keeping models loaded in VRAM.
         """
         return False
 
     def is_router(self) -> bool:
         """Whether this engine functions as an AI gateway or router across multiple providers."""
-        return hasattr(self, "gateway_name") or type(self).__name__ in ("OmniRouteEngine", "NineRouterEngine")
+        return hasattr(self, "gateway_name") or type(self).__name__ == "OmniRouteEngine"
 
     @abc.abstractmethod
     async def is_reachable(self, client: Any) -> bool: ...
@@ -943,10 +943,6 @@ _ENGINES: dict[str, tuple[str, str]] = {
     "anthropic": ("bananabot.engines.anthropic_engine", "AnthropicEngine"),
     "gemini": ("bananabot.engines.gemini_engine", "GeminiEngine"),
     "omniroute": ("bananabot.engines.omniroute_engine", "OmniRouteEngine"),
-    "omnirouter": ("bananabot.engines.omniroute_engine", "OmniRouteEngine"),
-    "9router": ("bananabot.engines.ninerouter_engine", "NineRouterEngine"),
-    "ninerouter": ("bananabot.engines.ninerouter_engine", "NineRouterEngine"),
-    "g4f": ("bananabot.engines.openai_engine", "OpenAIEngine"),
     "llamacpp": ("bananabot.engines.openai_engine", "OpenAIEngine"),
     "ollama": ("bananabot.engines.openai_engine", "OpenAIEngine"),
     "openrouter": ("bananabot.engines.openai_engine", "OpenAIEngine"),
@@ -1023,7 +1019,6 @@ def __getattr__(name: str) -> Any:
         "AnthropicEngine": ("bananabot.engines.anthropic_engine", "AnthropicEngine"),
         "GeminiEngine": ("bananabot.engines.gemini_engine", "GeminiEngine"),
         "LMStudioEngine": ("bananabot.engines.lmstudio_engine", "LMStudioEngine"),
-        "NineRouterEngine": ("bananabot.engines.ninerouter_engine", "NineRouterEngine"),
         "OmniRouteEngine": ("bananabot.engines.omniroute_engine", "OmniRouteEngine"),
         "UnslothEngine": ("bananabot.engines.unsloth_engine", "UnslothEngine"),
     }

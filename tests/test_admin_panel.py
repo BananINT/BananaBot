@@ -726,7 +726,7 @@ def test_gateway_dashboard_header_gating() -> None:
         mock_info.return_value = {
             "is_inherited": False,
             "engine": "openai",
-            "dashboard_url": "http://localhost:20129",  # even if stale URL is present
+            "dashboard_url": "http://localhost:20128",  # even if stale URL is present
         }
         container = _build_container("providers", "chat")
         text_displays = [item.content for item in container.children if isinstance(item, discord.ui.TextDisplay)]
@@ -738,7 +738,7 @@ def test_gateway_dashboard_header_gating() -> None:
         mock_info.return_value = {
             "is_inherited": False,
             "engine": "omniroute",
-            "dashboard_url": "http://localhost:20129",
+            "dashboard_url": "http://localhost:20128",
         }
         container_router = _build_container("providers", "chat")
         text_displays_router = [item.content for item in container_router.children if isinstance(item, discord.ui.TextDisplay)]

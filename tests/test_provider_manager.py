@@ -20,7 +20,6 @@ from bananabot.provider_manager import (
 def test_builtin_providers_loaded() -> None:
     """Core built-in providers are present and marked is_builtin=True."""
     assert "omniroute" in BUILTIN_PROVIDERS
-    assert "9router" in BUILTIN_PROVIDERS
     assert "openai" in BUILTIN_PROVIDERS
     assert "anthropic" in BUILTIN_PROVIDERS
     assert "gemini" in BUILTIN_PROVIDERS
@@ -28,12 +27,12 @@ def test_builtin_providers_loaded() -> None:
 
     # Legacy aliases resolve
     assert get_provider("omniroute_local") is not None
-    assert get_provider("omnirouter") is not None
+    assert get_provider("omnirouter") is None
     assert get_provider("anthropic_cloud") is not None
 
     # Default hosts use container networking
     assert BUILTIN_PROVIDERS["omniroute"].host == "omniroute:20128"
-    assert BUILTIN_PROVIDERS["9router"].host == "9router:20128"
+    assert "9router" not in BUILTIN_PROVIDERS
     assert BUILTIN_PROVIDERS["llamacpp"].host == "llamacpp:8080"
 
     for p in BUILTIN_PROVIDERS.values():

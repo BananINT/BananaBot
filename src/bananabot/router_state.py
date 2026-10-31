@@ -38,17 +38,6 @@ log = get_logger(__name__)
 _KEY = "router"
 _PROVIDERS_KEY = "providers"
 
-def _resolve_g4f_default() -> tuple[str, str, str]:
-    g4f_env = os.getenv("G4F_HOST") or os.getenv("G4F_URL")
-    if g4f_env:
-        p = urlparse(g4f_env)
-        host = f"{p.hostname}:{p.port}" if p.port else (p.hostname or "localhost:1337")
-        return (host, p.scheme or "http", "g4f")
-    if "omniroute" in os.getenv("INFERENCE_HOST", ""):
-        return ("g4f:8080", "http", "g4f")
-    return ("localhost:1337", "http", "g4f")
-
-
 def _resolve_llamacpp_default() -> tuple[str, str, str]:
     llamacpp_env = os.getenv("LLAMACPP_HOST") or os.getenv("LLAMACPP_URL")
     if llamacpp_env:
@@ -61,15 +50,11 @@ def _resolve_llamacpp_default() -> tuple[str, str, str]:
 # Sensible out-of-the-box defaults for each engine family
 ENGINE_DEFAULTS: dict[str, tuple[str, str, str]] = {
     "omniroute": ("omniroute:20128", "http", "omniroute"),
-    "omnirouter": ("omniroute:20128", "http", "omniroute"),
-    "9router": ("9router:20128", "http", "9router"),
-    "ninerouter": ("9router:20128", "http", "9router"),
     "openai": ("localhost:1234", "http", "lm-studio"),
     "lms": ("localhost:1234", "http", "lm-studio"),
     "unsloth": ("localhost:8000", "http", "unsloth"),
     "anthropic": ("api.anthropic.com", "https", ""),
     "gemini": ("generativelanguage.googleapis.com", "https", ""),
-    "g4f": _resolve_g4f_default(),
     "llamacpp": _resolve_llamacpp_default(),
 }
 
@@ -230,7 +215,7 @@ def get_provider_info(target: str) -> dict[str, Any]:
         active_model = engine.slots["chat"].active or config.model or "(none loaded)"
         is_inherited = False
         desc = engine.describe()
-        is_gateway = endpoint.engine.lower() in ("omniroute", "omnirouter", "9router", "ninerouter") or engine.is_router()
+        is_gateway = endpoint.engine.lower() == "omniroute" or engine.is_router()
         dashboard_url = getattr(engine, "dashboard_url", None) if is_gateway else None
     elif target == "image":
         endpoint = config.images
@@ -308,10 +293,7 @@ async def switch_provider(
         if host is not None and host.strip():
             scheme, host_str = _split_scheme(host.strip(), default_scheme=config.chat.scheme)
         elif engine_name is not None and target_engine in ENGINE_DEFAULTS:
-            if target_engine == "g4f":
-                default_host, default_scheme, default_key = _resolve_g4f_default()
-            else:
-                default_host, default_scheme, default_key = ENGINE_DEFAULTS[target_engine]
+            default_host, default_scheme, default_key = ENGINE_DEFAULTS[target_engine]
             host_str = default_host
             scheme = default_scheme
             if api_key is None:
@@ -328,8 +310,8 @@ async def switch_provider(
         else:
             key = config.chat.api_key
 
-        if target_engine in ("omniroute", "omnirouter", "9router", "ninerouter") and not key:
-            key = "omniroute" if target_engine in ("omniroute", "omnirouter") else "9router"
+        if target_engine == "omniroute" and not key:
+            key = "omniroute"
 
         # Determine Model
         if model is not None:

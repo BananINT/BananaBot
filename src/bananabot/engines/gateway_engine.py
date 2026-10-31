@@ -19,11 +19,11 @@ log = get_logger(__name__)
 
 
 class BaseGatewayEngine(OpenAIEngine):
-    """Base class for proxy gateways (OmniRoute, 9Router, etc.)."""
+    """Base class for proxy gateways (e.g. OmniRoute)."""
 
     gateway_name: str = "Gateway"
     default_port: int = 20128
-    default_ui_port: int = 20129
+    default_ui_port: int = 20128
     dashboard_path: str = ""
 
     def _get_config(self) -> Any:
@@ -36,7 +36,7 @@ class BaseGatewayEngine(OpenAIEngine):
         cfg = self._get_config()
         parsed = urlparse(cfg.chat.root_url)
         host = parsed.hostname or "localhost"
-        if host in (self.gateway_name.lower(), "omniroute", "9router", "127.0.0.1"):
+        if host in (self.gateway_name.lower(), "omniroute", "127.0.0.1"):
             host = "localhost"
         port = (
             self.default_ui_port
