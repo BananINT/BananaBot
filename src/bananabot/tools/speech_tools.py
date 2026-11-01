@@ -9,6 +9,11 @@ Voices are real Piper models (French by default, plus English, German and
 Spanish) and a few "effect" voices built on top of them by bending speed
 and pitch. Each model is downloaded from Hugging Face the first time it's
 used, so an unused voice costs nothing.
+
+When the admin panel's speech backend is "provider", the words are spoken
+by the Speech provider target instead (audio.synthesize_with_provider), in
+the admin's provider voice; effect voices still bend that audio the same
+way. A provider that fails falls back to Piper rather than to silence.
 """
 from __future__ import annotations
 
@@ -154,8 +159,11 @@ def get_voice(spec: VoiceSpec):
 
 
 def resolve_voice(name: str | None) -> VoiceSpec | None:
-    """The spec for a voice name, case- and space-insensitive; None if unknown."""
-    key = (name or DEFAULT_VOICE).strip().lower().replace(" ", "_").replace("-", "_")
+    """The spec for a voice name, case- and space-insensitive; None if unknown.
+    No name means the admin's default voice."""
+    from bananabot.audio_state import get_default_voice
+
+    key = (name or get_default_voice()).strip().lower().replace(" ", "_").replace("-", "_")
     return VOICES.get(key)
 
 
@@ -193,15 +201,50 @@ def _shift_pitch(wav_bytes: bytes, factor: float) -> bytes:
     return out.getvalue()
 
 
+def _provider_wav(data: bytes, pitch: float) -> bytes:
+    """Provider audio as plain 16-bit WAV, pitch-shifted like Piper's.
+
+    Re-encoded rather than passed through: providers' WAVs are often
+    streamed with placeholder sizes in the header, which `wave` and some
+    Discord clients refuse, and the pitch trick needs PCM to relabel anyway.
+    """
+    import numpy as np
+
+    from bananabot.audio import decode
+
+    decoded = decode(data, rate=24_000, channels=1)
+    pcm = (np.clip(decoded.samples[0], -1.0, 1.0) * 32767).astype("<i2").tobytes()
+    out = io.BytesIO()
+    with wave.open(out, "wb") as dst:
+        dst.setnchannels(1)
+        dst.setsampwidth(2)
+        dst.setframerate(int(decoded.rate * pitch))
+        dst.writeframes(pcm)
+    return out.getvalue()
+
+
 async def synthesize_speech(text: str, voice: str | None = None) -> bytes:
     """Synthesize text to WAV audio bytes asynchronously."""
+    from bananabot.audio import AudioError, synthesize_with_provider
+    from bananabot.audio_state import get_provider_voice, get_speech_backend
+
     spec = resolve_voice(voice)
     if spec is None:
         raise ValueError(f"unknown voice '{voice}'. Available: {', '.join(VOICES)}")
+    if get_speech_backend() == "provider":
+        try:
+            # Piper's length_scale is "slower when bigger"; the provider's
+            # speed is the opposite, and the pitch compensation is the same.
+            data = await synthesize_with_provider(
+                text, get_provider_voice(), speed=1.0 / (spec.speed * spec.pitch)
+            )
+            return await asyncio.to_thread(_provider_wav, data, spec.pitch)
+        except AudioError as exc:
+            log.warning(f"Speech provider failed, falling back to Piper: {exc}")
     return await asyncio.to_thread(_synthesize_sync, text, spec)
 
 
-async def speak(text: str, voice: VoiceName = DEFAULT_VOICE) -> str:
+async def speak(text: str, voice: VoiceName | None = None) -> str:
     # Docstring is generated from VOICES below the function.
     cleaned = (text or "").strip()
     if not cleaned:
@@ -233,12 +276,12 @@ Speak text aloud with a synthesized voice and attach it to your reply as a voice
 
 Use it to say something out loud, deliver a punchline with audio, or do a
 character voice. Pick the voice that fits the language of the text and the
-joke; the default is gilles. Effect voices read French best.
+joke, or leave it out for the server's default. Effect voices read French best.
 
 Voices:
 {chr(10).join(f"- {name}: {spec.label}" for name, spec in VOICES.items())}
 
 Args:
     text: The exact sentence or dialogue to speak aloud (max 1000 characters), in the voice's language.
-    voice: Which voice speaks it (default gilles).
+    voice: Which voice speaks it (omit for the server's default voice).
 """

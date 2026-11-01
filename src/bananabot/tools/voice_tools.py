@@ -15,7 +15,6 @@ from bananabot.log import get_logger
 from bananabot.tools.discord_context import current
 from bananabot.tools.music_tools import download_track, resolve_track
 from bananabot.tools.speech_tools import (
-    DEFAULT_VOICE,
     MAX_SPEECH_CHARS,
     VOICES,
     VoiceName,
@@ -41,7 +40,7 @@ async def _requester_voice_client() -> discord.VoiceClient | str:
     return f"Error: {vc}" if isinstance(vc, str) else vc
 
 
-async def speak_in_voice(text: str, voice: VoiceName = DEFAULT_VOICE) -> str:
+async def speak_in_voice(text: str, voice: VoiceName | None = None) -> str:
     # Docstring is generated from VOICES below the function.
     cleaned = (text or "").strip()
     if not cleaned:
@@ -73,7 +72,7 @@ Voices:
 
 Args:
     text: The exact words to say (max 1000 characters), in the voice's language.
-    voice: Which voice says it (default gilles).
+    voice: Which voice says it (omit for the server's default voice).
 """
 
 

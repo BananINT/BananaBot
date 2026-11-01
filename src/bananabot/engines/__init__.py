@@ -288,57 +288,87 @@ class EmbeddingSlot(ModelSlot):
         )
 
 
-class TranscriptionSlot(ModelSlot):
-    """The speech-to-text model position.
+class _AudioModelSlot(ModelSlot):
+    """A speech model position: transcription or text-to-speech.
 
     Same shape as EmbeddingSlot: nothing to load, only a name to send with
-    each /v1/audio/transcriptions request, kept here so the admin panel can
-    list and pick it like any other model.
+    each request, kept here so the admin panel can list and pick it like any
+    other model.
     """
 
-    kind = "transcription"
-    label = "Transcription model"
+    endpoint_attr = ""
+    model_attr = ""
+    hints: tuple[str, ...] = ()
 
     @property
     def endpoint(self) -> Any:
-        return config.transcription
+        return getattr(config, self.endpoint_attr)
+
+    @property
+    def default_model(self) -> str:
+        raise NotImplementedError
 
     def set_active(self, model: Optional[str]) -> None:
         super().set_active(model)
         if model:
-            config.transcription_model = model
+            setattr(config, self.model_attr, model)
 
     async def list_available(self, client: Any = None) -> list[str]:
-        """List /v1/models from the transcription endpoint, preferring speech-to-text models."""
+        """List /v1/models from this slot's endpoint, preferring the ones named like speech models."""
         from openai import AsyncOpenAI
         try:
-            stt_client = AsyncOpenAI(
+            audio_client = AsyncOpenAI(
                 max_retries=0,
-                api_key=config.transcription.api_key or "none",
-                base_url=config.transcription.base_url,
+                api_key=self.endpoint.api_key or "none",
+                base_url=self.endpoint.base_url,
                 timeout=10.0,
             )
-            resp = await stt_client.models.list()
+            resp = await audio_client.models.list()
             all_models = [m.id for m in resp.data]
-            hints = ("whisper", "transcri", "stt", "asr", "parakeet", "voxtral", "canary")
-            stt_models = [m for m in all_models if any(h in m.lower() for h in hints)]
-            return stt_models or all_models
+            matching = [m for m in all_models if any(h in m.lower() for h in self.hints)]
+            return matching or all_models
         except Exception:
-            current = config.transcription_model
+            current = getattr(config, self.model_attr)
             return [current] if current else []
 
     async def list_loaded(self, client: Any = None) -> list[str]:
-        current = config.transcription_model
+        current = getattr(config, self.model_attr)
         return [current] if current else []
 
     async def load(self, model: str, client: Any = None) -> None:
         self.set_active(model)
 
     async def unload(self, client: Any = None) -> Optional[str]:
+        self.set_active(self.default_model)
+        return f"{self.label} reset to its default, `{self.default_model}`."
+
+
+class TranscriptionSlot(_AudioModelSlot):
+    kind = "transcription"
+    label = "Transcription model"
+    endpoint_attr = "transcription"
+    model_attr = "transcription_model"
+    hints = ("whisper", "transcri", "stt", "asr", "parakeet", "voxtral", "canary")
+
+    @property
+    def default_model(self) -> str:
         from bananabot.config import DEFAULT_TRANSCRIPTION_MODEL
 
-        self.set_active(DEFAULT_TRANSCRIPTION_MODEL)
-        return f"Transcription model reset to its default, `{DEFAULT_TRANSCRIPTION_MODEL}`."
+        return DEFAULT_TRANSCRIPTION_MODEL
+
+
+class SpeechSlot(_AudioModelSlot):
+    kind = "speech"
+    label = "Speech model"
+    endpoint_attr = "speech"
+    model_attr = "speech_model"
+    hints = ("tts", "speech", "kokoro", "piper", "orpheus", "voice", "xtts", "chatterbox")
+
+    @property
+    def default_model(self) -> str:
+        from bananabot.config import DEFAULT_SPEECH_MODEL
+
+        return DEFAULT_SPEECH_MODEL
 
 
 class GenerationResult(NamedTuple):
@@ -666,6 +696,8 @@ class InferenceEngine(abc.ABC):
                 cached["embedding"].set_active(config.embedding_model)
             cached["transcription"] = TranscriptionSlot(self)
             cached["transcription"].set_active(config.transcription_model)
+            cached["speech"] = SpeechSlot(self)
+            cached["speech"].set_active(config.speech_model)
             self._slots = cached
         return cached
 

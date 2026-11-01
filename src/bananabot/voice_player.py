@@ -25,10 +25,9 @@ from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
-# Leave a voice channel this long after the queue runs dry, so a follow-up
-# request doesn't pay for a reconnect, and an idle bot doesn't sit in the
-# channel forever.
-IDLE_DISCONNECT_SECONDS = 300
+# How long to linger after the queue runs dry is config.voice_idle_disconnect_seconds
+# (admin panel): long enough that a follow-up request doesn't pay for a
+# reconnect, short enough that an idle bot doesn't sit in the channel forever.
 
 OPUS_FRAME_SECONDS = 0.02
 
@@ -104,7 +103,8 @@ async def enqueue(vc: discord.VoiceClient, label: str, data: bytes) -> str:
     """Encode `data` and queue it; returns a line saying what happened."""
     try:
         packets, truncated = await asyncio.to_thread(
-            opus_packets, data, config.max_voice_playback_seconds
+            opus_packets, data, config.max_voice_playback_seconds,
+            config.voice_volume_percent / 100.0,
         )
     except AudioError as exc:
         return f"Could not play {label}: {exc}"
@@ -132,7 +132,8 @@ def _play_next(vc: discord.VoiceClient) -> None:
         return
     if not player.queue:
         player.current = None
-        player.idle_task = asyncio.get_running_loop().create_task(_idle_disconnect(vc))
+        if config.voice_idle_disconnect_seconds > 0:
+            player.idle_task = asyncio.get_running_loop().create_task(_idle_disconnect(vc))
         return
 
     player.current = player.queue.popleft()
@@ -148,14 +149,15 @@ def _play_next(vc: discord.VoiceClient) -> None:
 
 
 async def _idle_disconnect(vc: discord.VoiceClient) -> None:
+    seconds = config.voice_idle_disconnect_seconds
     try:
-        await asyncio.sleep(IDLE_DISCONNECT_SECONDS)
+        await asyncio.sleep(seconds)
     except asyncio.CancelledError:
         return
     player = player_for(vc.guild)
     if vc.is_connected() and not vc.is_playing() and not player.queue:
         await vc.disconnect()
-        log.info(f"🔇 Left voice in {vc.guild.name} after {IDLE_DISCONNECT_SECONDS}s idle.")
+        log.info(f"🔇 Left voice in {vc.guild.name} after {seconds}s idle.")
 
 
 def skip(guild: discord.Guild) -> str:
@@ -205,3 +207,44 @@ def describe_queue(guild: discord.Guild) -> str:
         for i, clip in enumerate(player.queue, 1)
     ]
     return "\n".join(lines)
+
+
+@dataclass
+class Session:
+    guild: str
+    channel: str
+    now_playing: str | None
+    queued: int
+
+
+def sessions(bot: discord.Client) -> list[Session]:
+    """Every voice channel the bot is in right now, for the admin panel."""
+    out = []
+    for vc in bot.voice_clients:
+        if not isinstance(vc, discord.VoiceClient) or not vc.is_connected():
+            continue
+        player = player_for(vc.guild)
+        out.append(Session(
+            guild=vc.guild.name,
+            channel=getattr(vc.channel, "name", "?"),
+            now_playing=player.current.label if player.current else None,
+            queued=len(player.queue),
+        ))
+    return out
+
+
+async def leave_all(bot: discord.Client) -> int:
+    """Leave every voice channel; returns how many were left."""
+    left = 0
+    for vc in list(bot.voice_clients):
+        guild = getattr(vc, "guild", None)
+        if guild is not None:
+            await leave(guild)
+            left += 1
+    return left
+
+
+def is_alone(vc: discord.VoiceClient) -> bool:
+    """Nobody but bots left listening in the bot's channel."""
+    members = getattr(vc.channel, "members", None) or []
+    return not any(not m.bot for m in members)

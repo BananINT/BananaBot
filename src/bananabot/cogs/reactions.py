@@ -1,5 +1,6 @@
 """
-cogs/reactions.py — 🍌 (banana), 📝 (notepad), 🗑️ (delete) reaction handlers.
+cogs/reactions.py — 🍌 (banana), 📝 (notepad), 🗑️ (delete), 🎧 (transcribe)
+and 🔊 (read aloud) reaction handlers.
 """
 from __future__ import annotations
 
@@ -30,6 +31,8 @@ log = get_logger(__name__)
 BANANA = "🍌"
 NOTEPAD = "📝"
 DELETE = "🗑️"
+HEADPHONES = "🎧"
+SPEAKER = "🔊"
 
 # Content-result color (see helpers.py's "Embed conventions" section) — its
 # own color rather than the bot-identity gold, distinct from tldr's blue and
@@ -80,7 +83,7 @@ class ReactionsCog(commands.Cog):
             )
             return
 
-        if emoji not in (BANANA, NOTEPAD, DELETE):
+        if emoji not in (BANANA, NOTEPAD, DELETE, HEADPHONES, SPEAKER):
             return
 
         channel = self.bot.get_channel(payload.channel_id)
@@ -126,12 +129,37 @@ class ReactionsCog(commands.Cog):
 
         log.info(f"Reaction {emoji} from {payload.member or payload.user_id} on: {message.content[:50]}…")
 
+        requester_name = payload.member.display_name if payload.member else str(payload.user_id)
+        if emoji in (HEADPHONES, SPEAKER):
+            from bananabot.lockdown_state import is_locked
+            from bananabot.permissions import is_admin
+
+            if is_locked() and not is_admin(payload.user_id):
+                return
+            try:
+                if emoji == HEADPHONES:
+                    await self._handle_transcribe(message, requester_name)
+                else:
+                    await self._handle_read_aloud(message)
+            except Exception as err:
+                log.error(f"Error in {emoji} reaction: {err}", exc_info=True)
+                try:
+                    await message.reply(f"⚠️ {err}", mention_author=False)
+                except Exception:
+                    pass
+            return
+
         request_content = message.content if message.content else ""
         img_atts = [a for a in message.attachments if a.content_type and a.content_type.startswith("image/")]
         has_images = bool(img_atts)
 
         try:
             content_for_llm = request_content or ("(User sent an image with no text)" if has_images else "")
+            # A voice message is all sound and no text: what was said is the
+            # message, for a roast or a summary alike.
+            transcripts = await self._transcripts_for_prompt(message)
+            if transcripts:
+                content_for_llm = "\n\n".join(filter(None, [request_content, transcripts]))
             user_msg = ChatMessage(role="user", content=content_for_llm)
 
             if has_images and not model_supports_vision():
@@ -153,7 +181,6 @@ class ReactionsCog(commands.Cog):
                     except Exception:
                         pass
 
-            requester_name = payload.member.display_name if payload.member else str(payload.user_id)
             if emoji == BANANA:
                 await self._handle_banana(
                     message=message,
@@ -201,6 +228,54 @@ class ReactionsCog(commands.Cog):
             await message.delete()
         except Exception as exc:
             log.warning(f"Could not delete message {message.id}: {exc}")
+
+    # ── Transcribe 🎧 / Read aloud 🔊 ──────────────────────────────────────────
+
+    async def _transcripts_for_prompt(self, message: discord.Message) -> str:
+        from bananabot.audio_state import is_transcription_enabled
+        from bananabot.audio_ui import sound_attachments, transcribe_all
+
+        clips = sound_attachments(message)
+        if not clips or not is_transcription_enabled():
+            return ""
+        return "\n\n".join(
+            f"<AUDIO_TEXT {r.attachment.filename}>\n{r.transcript.text}\n</AUDIO_TEXT>"
+            for r in await transcribe_all(clips)
+            if r.transcript is not None and r.transcript.text
+        )
+
+    async def _handle_transcribe(self, message: discord.Message, requester_name: str) -> None:
+        from bananabot.audio_state import is_transcription_enabled
+        from bananabot.audio_ui import (
+            sound_attachments,
+            transcribe_all,
+            transcript_embed,
+            transcript_file,
+            transcription_off_note,
+        )
+
+        clips = sound_attachments(message)
+        if not clips:
+            return
+        if not is_transcription_enabled():
+            await message.reply(transcription_off_note(), mention_author=False)
+            return
+        async with message.channel.typing():
+            results = await transcribe_all(clips)
+        file = transcript_file(results)
+        await message.reply(
+            embed=transcript_embed(results, by=requester_name),
+            **({"file": file} if file else {}),
+            mention_author=False,
+        )
+
+    async def _handle_read_aloud(self, message: discord.Message) -> None:
+        from bananabot.audio_ui import message_text, read_aloud
+
+        async with message.channel.typing():
+            file = await read_aloud(message_text(message))
+        if file is not None:
+            await message.reply(file=file, mention_author=False)
 
     # ── Banana 🍌 ─────────────────────────────────────────────────────────────
 

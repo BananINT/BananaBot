@@ -9,7 +9,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot.log import get_logger
-from bananabot.tools.speech_tools import DEFAULT_VOICE, MAX_SPEECH_CHARS, VOICES, synthesize_speech
+from bananabot.tools.speech_tools import MAX_SPEECH_CHARS, VOICES, resolve_voice, synthesize_speech
 
 log = get_logger(__name__)
 
@@ -28,7 +28,7 @@ class SpeechCog(commands.Cog):
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     @app_commands.describe(
         text="The exact words or sentence to speak aloud",
-        voice="Who speaks it (default: Gilles)",
+        voice="Who speaks it (default: the server's default voice)",
         private="Only you can see this response (default: false)",
     )
     @app_commands.choices(voice=VOICE_CHOICES)
@@ -36,7 +36,7 @@ class SpeechCog(commands.Cog):
         self,
         interaction: discord.Interaction,
         text: str,
-        voice: str = DEFAULT_VOICE,
+        voice: str | None = None,
         private: bool = False,
     ) -> None:
         cleaned = text.strip()
@@ -60,7 +60,7 @@ class SpeechCog(commands.Cog):
             file = discord.File(io.BytesIO(audio_bytes), filename="speech.wav")
             preview = cleaned if len(cleaned) <= 120 else cleaned[:117] + "..."
             await interaction.followup.send(
-                content=f"🎙️ **{VOICES[voice].label.split(' (')[0]}** says: *\"{preview}\"*",
+                content=f"🎙️ **{resolve_voice(voice).label.split(' (')[0]}** says: *\"{preview}\"*",
                 file=file,
                 ephemeral=private,
             )

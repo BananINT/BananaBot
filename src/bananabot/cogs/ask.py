@@ -11,6 +11,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot.attachments import attachment_blobs
+from bananabot.audio_state import is_voice_replies_enabled
 from bananabot.config import config
 from bananabot.context import (
     MAX_AMBIENT_MESSAGES,
@@ -158,7 +159,7 @@ class AskCog(commands.Cog):
     @app_commands.describe(
         prompt="Your question or message",
         persona="Persona to answer as (default: channel or global default)",
-        file="Optional file attachment (image, PDF, text, etc.)",
+        file="Optional file attachment (image, video, audio, PDF, text, etc.)",
         context="How many previous messages to include as context — 0 for none (default from config)",
         private=SHARED_DESCRIBES["private"],
         thinking="Allow the model to reason before answering? (default: model's own setting)",
@@ -345,7 +346,14 @@ class AskCog(commands.Cog):
             or f"<@!{self.bot.user.id}>" in message.content
         )
 
-        if not is_dm and not is_mentioned:
+        # A voice message can't hold an @mention, so replying to one of ours
+        # with a voice note has to count as addressing us — otherwise there
+        # is no way to talk to the bot by voice in a server at all.
+        is_voice = any(a.is_voice_message() for a in message.attachments)
+        resolved = getattr(message.reference, "resolved", None) if message.reference else None
+        is_voice_reply = is_voice and getattr(getattr(resolved, "author", None), "id", None) == self.bot.user.id
+
+        if not is_dm and not is_mentioned and not is_voice_reply:
             return
 
         # The body the model would see for this message as scroll-back —
@@ -417,6 +425,7 @@ class AskCog(commands.Cog):
                 enable_thinking=None,
                 show_thinking=None,
                 show_artifacts=None,
+                speak_reply=is_voice and is_voice_replies_enabled(),
             )
 
         except Exception as err:

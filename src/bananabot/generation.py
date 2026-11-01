@@ -136,6 +136,23 @@ async def _keep_typing(channel: discord.abc.Messageable) -> None:
         pass
 
 
+async def _spoken_reply(reply: str) -> bytes | None:
+    """The reply read aloud in the default voice; None when there's nothing
+    sayable or synthesis fails — the text reply stands either way."""
+    from bananabot.audio import speakable
+    from bananabot.helpers import FOOTER_DELIMITER
+    from bananabot.tools.speech_tools import MAX_SPEECH_CHARS, synthesize_speech
+
+    text = speakable(reply.split(FOOTER_DELIMITER, 1)[0], MAX_SPEECH_CHARS)
+    if not text:
+        return None
+    try:
+        return await synthesize_speech(text)
+    except Exception as exc:
+        log.warning(f"Could not speak the reply aloud: {exc}")
+        return None
+
+
 async def run_managed_request(
     *,
     bot: discord.Client,
@@ -162,6 +179,9 @@ async def run_managed_request(
     requester_id: int | None = None,
     requester_name: str | None = None,
     persona: Any = None,
+    # Attach a spoken copy of the reply: set when the request was itself a
+    # voice message, so a voice note is answered in kind.
+    speak_reply: bool = False,
     # Hooks for customization
     on_update_callback: Optional[Callable[[str, str, str, Optional[discord.Message]], Awaitable[Optional[discord.Message]]]] = None,
     on_finalize_callback: Optional[Callable[[str, str, bool, int, float, str, Optional[discord.Message], Optional[list[dict]]], Awaitable[None]]] = None,
@@ -658,6 +678,13 @@ async def run_managed_request(
                             f"Generated attachment '{filename[:40]}' but this "
                             "request renders without a LiveView; it can't be attached."
                         )
+
+            # A spoken copy, unless the model already spoke for itself.
+            if speak_reply and live and reply and "speech.wav" not in attached_filenames:
+                spoken = await _spoken_reply(reply)
+                if spoken:
+                    attached_filenames.add("reply.wav")
+                    live.attach("reply.wav", spoken)
 
             # Auto-attach safety net: if the model wrote `<FILE filename></FILE>` in reply text
             # instead of calling sandbox_attach_file, retrieve and attach it from sandbox.

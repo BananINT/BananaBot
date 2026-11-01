@@ -58,9 +58,14 @@ All runtime configuration (switching inference engines, loading models, adding c
 
 ### Audio
 
-- **Transcription**: voice messages, audio files and video soundtracks are transcribed and given to the model as text. Speech-to-text goes through the **🎧 Transcription** provider target in `/admin panel` (any OpenAI-compatible `/v1/audio/transcriptions` server, such as OpenAI, speaches, whisper.cpp or LocalAI). It inherits the Chat provider until you point it at another one. Turn it off, or change the length cap, under Features.
-- **Effects and tunes**: the model can remix any clip in the channel (nightcore, reverb, robot, reverse, bass boost, …) and compose short melodies.
-- **Voice channels**: `/voice join | say | play | skip | stop | queue | leave`, or ask the bot to talk or play music "in vc". Audio is encoded to Opus in-process, so the host needs no ffmpeg or libopus.
+Everything audio is set up in `/admin panel` → **🔊 Audio**: status and a test button for each backend, toggles, default voice, voice-channel sessions, volume and limits.
+
+- **Transcription**: voice messages, audio files and video soundtracks reach the model as transcripts. Speech-to-text runs on the **🎧 Transcription** provider target (any OpenAI-compatible `/v1/audio/transcriptions`, e.g. OpenAI, speaches, whisper.cpp, LocalAI). It inherits Chat until you point it elsewhere. Optionally, every voice message in a server gets its transcript posted under it.
+- **Text-to-speech**: local Piper voices by default, or the **🗣️ Speech** provider target (any OpenAI-compatible `/v1/audio/speech`, e.g. OpenAI, Kokoro-FastAPI, speaches) with a voice of your choice. Effect voices work on both, and a failing provider falls back to Piper.
+- **Talking by voice**: reply to the bot with a voice message and it answers, out loud as well as in text.
+- **Commands**: `/speak`, `/audio transcribe | effects | tune`, the **Transcribe audio** and **Read aloud** message actions, and 🎧 / 🔊 reactions. 🍌 and 📝 also work on voice messages.
+- **Model tools**: transcribe, remix (nightcore, reverb, robot, reverse, bass boost, … 22 effects), compose melodies, and speak or play music in the requester's voice channel.
+- **Voice channels**: `/voice join | say | play | skip | stop | queue | leave`, one queue per server. The bot leaves when idle or when everyone else leaves. Audio is encoded to Opus in-process, so the host needs no ffmpeg or libopus.
 
 To stop the stack:
 

@@ -93,6 +93,12 @@ SETTINGS: dict[str, Setting] = {
     "max_voice_playback_seconds": Setting(
         "max_voice_playback_seconds", "Max voice playback (s)", int, 10, 14400,
     ),
+    "voice_volume_percent": Setting(
+        "voice_volume_percent", "Voice channel volume (%)", int, 0, 200,
+    ),
+    "voice_idle_disconnect_seconds": Setting(
+        "voice_idle_disconnect_seconds", "Voice idle disconnect (s, 0=never)", int, 0, 86400,
+    ),
 }
 
 
@@ -134,6 +140,8 @@ _DEFAULTS_BY_ATTR: dict[str, Union[int, float]] = {
     "banter_cooldown_seconds": 1800,
     "max_transcription_seconds": 600,
     "max_voice_playback_seconds": 900,
+    "voice_volume_percent": 100,
+    "voice_idle_disconnect_seconds": 300,
 }
 
 

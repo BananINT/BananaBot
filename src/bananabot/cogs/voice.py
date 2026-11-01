@@ -19,9 +19,13 @@ from bananabot.audio import AudioError, apply_effects, parse_effects
 from bananabot.config import config
 from bananabot.log import get_logger
 from bananabot.tools.music_tools import download_track, resolve_track
-from bananabot.tools.speech_tools import DEFAULT_VOICE, MAX_SPEECH_CHARS, VOICES, synthesize_speech
+from bananabot.tools.speech_tools import MAX_SPEECH_CHARS, VOICES, resolve_voice, synthesize_speech
 
 log = get_logger(__name__)
+
+# Grace period before leaving a channel everyone else has left: someone
+# dropping out and straight back in shouldn't end their music.
+ALONE_GRACE_SECONDS = 30
 
 VOICE_CHOICES = [app_commands.Choice(name=spec.label, value=name) for name, spec in VOICES.items()]
 
@@ -34,6 +38,23 @@ def _preview(text: str, width: int = 60) -> str:
 class VoiceCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
+
+    @commands.Cog.listener()
+    async def on_voice_state_update(
+        self, member: discord.Member, before: discord.VoiceState, after: discord.VoiceState
+    ) -> None:
+        """Leave once the bot is the only one left listening."""
+        if member.bot or before.channel is None or before.channel == after.channel:
+            return
+        vc = member.guild.voice_client
+        if not isinstance(vc, discord.VoiceClient) or vc.channel != before.channel:
+            return
+        if not voice_player.is_alone(vc):
+            return
+        await asyncio.sleep(ALONE_GRACE_SECONDS)
+        if vc.is_connected() and voice_player.is_alone(vc):
+            await voice_player.leave(member.guild)
+            log.info(f"🔇 Left voice in {member.guild.name}: everyone else left.")
 
     voice = app_commands.Group(
         name="voice",
@@ -69,11 +90,11 @@ class VoiceCog(commands.Cog):
     @voice.command(name="say", description="Speak text aloud in your voice channel")
     @app_commands.describe(
         text="The exact words to speak",
-        voice="Who speaks it (default: Gilles)",
+        voice="Who speaks it (default: the server's default voice)",
     )
     @app_commands.choices(voice=VOICE_CHOICES)
     async def say_cmd(
-        self, interaction: discord.Interaction, text: str, voice: str = DEFAULT_VOICE
+        self, interaction: discord.Interaction, text: str, voice: str | None = None
     ) -> None:
         cleaned = text.strip()
         if not cleaned or len(cleaned) > MAX_SPEECH_CHARS:
@@ -91,7 +112,7 @@ class VoiceCog(commands.Cog):
             log.error(f"/voice say synthesis failed: {exc}", exc_info=True)
             await interaction.followup.send(f"⚠️ Failed to synthesize speech: {exc}")
             return
-        name = VOICES[voice].label.split(" (")[0]
+        name = resolve_voice(voice).label.split(" (")[0]
         status = await voice_player.enqueue(vc, f'{name}: "{_preview(cleaned)}"', wav)
         await interaction.followup.send(f"🎙️ {status}")
 

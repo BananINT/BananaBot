@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import av
+import discord
 import numpy as np
 import openai
 import pytest
@@ -18,6 +19,13 @@ from bananabot.config import config
 from bananabot.context import named_blob
 from bananabot.router_state import is_target_inherited, switch_provider
 from bananabot.tools import audio_tools
+
+
+@pytest.fixture(autouse=True)
+def fresh_transcripts():
+    audio.clear_transcript_cache()
+    yield
+    audio.clear_transcript_cache()
 
 
 def _tone(seconds: float = 1.0, rate: int = 48_000) -> bytes:
@@ -267,7 +275,7 @@ async def test_compose_tune_attaches(collecting) -> None:
 async def test_transcribe_audio_tool_tags_the_result() -> None:
     transcript = audio.Transcript("en", 2.0, False, [audio.Segment(0, 1, "hi"), audio.Segment(1, 2, "there")])
     with patch.object(audio_tools, "_find_clip", AsyncMock(return_value=(_found(), b"x"))), \
-         patch.object(audio_tools, "transcribe", AsyncMock(return_value=transcript)):
+         patch.object(audio_tools, "transcribe_cached", AsyncMock(return_value=transcript)):
         result = await audio_tools.transcribe_audio("123456789012345678")
     assert result.startswith("<AUDIO_TEXT")
     assert "[0:00] hi\n[0:01] there" in result and "Alice" in result
@@ -302,3 +310,224 @@ async def test_voice_queue_plays_in_order() -> None:
     assert len(played) == 2
     assert voice_player.player_for(vc.guild).current.label == "two"
     voice_player._players.clear()
+
+
+# ── Transcript cache ──────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_one_clip_is_transcribed_once() -> None:
+    transcript = audio.Transcript("fr", 1.0, False, [audio.Segment(0, 1, "salut")])
+    mock = AsyncMock(return_value=transcript)
+    with patch.object(audio, "transcribe", mock):
+        assert await audio.transcribe_cached("42", b"x") is transcript
+        assert await audio.transcribe_cached("42", b"x") is transcript
+        await audio.transcribe_cached("42", b"x", "en")  # another language is another transcript
+    assert mock.await_count == 2
+
+
+# ── Speech: provider backend ──────────────────────────────────────────────────
+
+
+def _wav(seconds: float = 0.5, rate: int = 22_050) -> bytes:
+    import io
+    import wave
+
+    t = np.arange(int(seconds * rate)) / rate
+    pcm = (0.3 * np.sin(2 * np.pi * 220 * t) * 32767).astype("<i2").tobytes()
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(pcm)
+    return buf.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_provider_speech_request_shape() -> None:
+    client = MagicMock()
+    client.audio.speech.create = AsyncMock(return_value=SimpleNamespace(content=b"RIFF..."))
+    with patch.object(audio, "_get_speech_client", return_value=client):
+        assert await audio.synthesize_with_provider("hi", "nova", speed=1.5) == b"RIFF..."
+    kwargs = client.audio.speech.create.call_args.kwargs
+    assert kwargs == {
+        "model": config.speech_model, "voice": "nova", "input": "hi",
+        "response_format": "wav", "speed": 1.5,
+    }
+
+
+@pytest.mark.asyncio
+async def test_provider_backend_speaks_with_effect_voices() -> None:
+    import io
+    import wave
+
+    from bananabot.tools import speech_tools
+
+    provider = AsyncMock(return_value=_wav())
+    with patch("bananabot.audio_state.get_speech_backend", return_value="provider"), \
+         patch("bananabot.audio_state.get_provider_voice", return_value="alloy"), \
+         patch("bananabot.audio.synthesize_with_provider", provider):
+        data = await speech_tools.synthesize_speech("salut", "chipmunk")
+    # Chipmunk is pitch 1.6: asked 1/1.6 as fast, then played back 1.6x.
+    assert provider.call_args.kwargs["speed"] == pytest.approx(1 / 1.6)
+    with wave.open(io.BytesIO(data)) as w:
+        assert w.getframerate() == int(24_000 * 1.6)
+
+
+@pytest.mark.asyncio
+async def test_provider_failure_falls_back_to_piper() -> None:
+    from bananabot.tools import speech_tools
+
+    with patch("bananabot.audio_state.get_speech_backend", return_value="provider"), \
+         patch("bananabot.audio.synthesize_with_provider", AsyncMock(side_effect=audio.AudioError("down"))), \
+         patch.object(speech_tools, "_synthesize_sync", return_value=b"piper") as piper:
+        assert await speech_tools.synthesize_speech("salut") == b"piper"
+    assert piper.called
+
+
+def test_default_voice_is_the_admins() -> None:
+    from bananabot.tools.speech_tools import VOICES, resolve_voice
+
+    with patch("bananabot.audio_state.get_default_voice", return_value="ryan"):
+        assert resolve_voice(None) is VOICES["ryan"]
+        assert resolve_voice("siwis") is VOICES["siwis"]
+
+
+@pytest.mark.asyncio
+async def test_speech_target_dedicated_and_reset() -> None:
+    from bananabot.router_state import reset_provider
+
+    with patch("bananabot.router_state.save_dict"), \
+         patch("bananabot.router_state.save_persisted_model"), \
+         patch("bananabot.audio.reset_speech_client") as mock_reset:
+        success, _ = await switch_provider(
+            None, target="speech", engine_name="openai", host="http://kokoro:8880", model="kokoro",
+        )
+        assert success and config.speech.host == "kokoro:8880" and config.speech_model == "kokoro"
+        assert is_target_inherited("speech") is False and mock_reset.called
+
+        success, _ = await reset_provider(None, "speech")
+        assert success and config.speech == config.chat
+        assert config.speech_model == "tts-1"
+
+
+# ── Speakable text ────────────────────────────────────────────────────────────
+
+
+def test_speakable_strips_markup() -> None:
+    reply = (
+        "## Answer\n**Yes**, see [the docs](https://x.y) or https://example.com\n"
+        "```py\nprint(1)\n```\nuse `pip` <@123> <:banana:456>"
+    )
+    text = audio.speakable(reply, 1000)
+    assert text == "Answer\nYes, see the docs or\n(code omitted)\nuse pip"
+    assert audio.speakable("word " * 400, 50).endswith("…")
+
+
+@pytest.mark.asyncio
+async def test_spoken_reply_skips_the_footer() -> None:
+    from bananabot import generation
+    from bananabot.helpers import FOOTER_DELIMITER
+
+    synth = AsyncMock(return_value=b"wav")
+    with patch("bananabot.tools.speech_tools.synthesize_speech", synth):
+        assert await generation._spoken_reply(f"Bonjour !\n-# {FOOTER_DELIMITER}model x") == b"wav"
+        assert await generation._spoken_reply("```\ncode\n```") == b"wav"
+    assert synth.call_args_list[0].args[0] == "Bonjour !"
+
+
+# ── Admin panel ───────────────────────────────────────────────────────────────
+
+
+def _buttons(container):
+    return [
+        child for row in container.children if isinstance(row, discord.ui.ActionRow)
+        for child in row.children
+    ]
+
+
+def test_audio_tab_has_every_control() -> None:
+    from bananabot.admin_panel import (
+        _AudioProviderButton,
+        _AudioTestButton,
+        _DefaultVoiceSelect,
+        _LeaveVoiceButton,
+        _SettingsButton,
+        _ToggleButton,
+        _build_container,
+    )
+
+    container = _build_container(active_tab="audio")
+    items = _buttons(container)
+    toggles = {b.setting for b in items if isinstance(b, _ToggleButton)}
+    assert toggles == {"transcription", "auto_transcribe", "speech_backend", "voice_replies"}
+    assert {b.target for b in items if isinstance(b, _AudioTestButton)} == {"transcription", "speech"}
+    assert {b.target for b in items if isinstance(b, _AudioProviderButton)} == {"transcription", "speech"}
+    assert any(isinstance(b, _DefaultVoiceSelect) for b in items)
+    assert any(isinstance(b, _LeaveVoiceButton) and b.disabled for b in items)
+    settings = next(b for b in items if isinstance(b, _SettingsButton))
+    assert set(settings.keys) == {
+        "max_transcription_seconds", "max_voice_playback_seconds",
+        "voice_volume_percent", "voice_idle_disconnect_seconds",
+    }
+
+
+def test_providers_tab_offers_both_audio_targets() -> None:
+    from bananabot.admin_panel import _TargetSelectButton, _build_container
+
+    container = _build_container(active_tab="providers", selected_target="speech")
+    targets = {b.target for b in _buttons(container) if isinstance(b, _TargetSelectButton)}
+    assert {"transcription", "speech"} <= targets
+    texts = "\n".join(i.content for i in container.children if isinstance(i, discord.ui.TextDisplay))
+    assert "🗣️ Text-to-Speech" in texts
+
+
+@pytest.mark.asyncio
+async def test_provider_button_jumps_to_the_target() -> None:
+    from bananabot.admin_panel import AdminPanelView, _AudioProviderButton
+
+    view = AdminPanelView(admin_id=1, initial_tab="audio")
+    view.refresh = AsyncMock()
+    button = _AudioProviderButton("speech")
+    button._view = view
+    await button.callback(MagicMock())
+    assert view.active_tab == "providers" and view.selected_target == "speech"
+
+
+def test_audio_settings_clear_to_code_defaults() -> None:
+    from bananabot import runtime_settings
+
+    with patch("bananabot.runtime_settings.save_dict"), \
+         patch("bananabot.runtime_settings.load_dict", return_value={}):
+        assert runtime_settings.set_setting("voice_volume_percent", "150") == ""
+        assert config.voice_volume_percent == 150
+        assert runtime_settings.set_setting("voice_volume_percent", "300")  # out of range
+        runtime_settings.clear_setting("voice_volume_percent")
+    assert config.voice_volume_percent == 100
+
+
+# ── Commands ──────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_audio_commands_and_menus_serialize() -> None:
+    from discord.ext import commands
+
+    bot = commands.Bot(command_prefix="!", intents=discord.Intents.default())
+    for cog in ("bananabot.cogs.audio", "bananabot.cogs.voice"):
+        await bot.load_extension(cog)
+    payloads = [c.to_dict(bot.tree) for c in bot.tree.get_commands()]
+    payloads += [c.to_dict(bot.tree) for c in bot.tree.get_commands(type=discord.AppCommandType.message)]
+    names = {p["name"] for p in payloads}
+    assert {"audio", "voice", "Transcribe audio", "Read aloud"} <= names
+    audio_group = next(p for p in payloads if p["name"] == "audio")
+    assert {o["name"] for o in audio_group["options"]} == {"transcribe", "effects", "tune"}
+
+
+@pytest.mark.asyncio
+async def test_effects_autocomplete_extends_a_chain() -> None:
+    from bananabot.cogs.audio import _effects_autocomplete
+
+    choices = await _effects_autocomplete(MagicMock(), "nightcore, rev")
+    assert {c.value for c in choices} == {"nightcore, reverb", "nightcore, reverse"}

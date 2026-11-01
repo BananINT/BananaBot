@@ -525,21 +525,21 @@ async def _handle_video(
     return blobs + soundtrack
 
 
-async def _transcript_blobs(filename: str, data: bytes) -> list[Blob]:
+async def _transcript_blobs(attachment: discord.Attachment, data: bytes) -> list[Blob]:
     """A clip's speech as an `<AUDIO_TEXT>` blob, from the Transcription provider.
 
     Header first — length, detected language, and whether the clip ran past
     the transcription cap — because "what did they say at the end" deserves
     an honest "I only heard the first ten minutes".
     """
-    from bananabot.audio import AudioError, transcribe
+    from bananabot.audio import AudioError, transcribe_cached
 
     try:
-        transcript = await transcribe(data)
+        transcript = await transcribe_cached(_ref(attachment), data)
     except AudioError as exc:
         raise AttachmentError(str(exc))
     body = transcript.text or "(no speech detected)"
-    return [_block("AUDIO_TEXT", filename, f"{transcript.header()}\n{body}")]
+    return [_block("AUDIO_TEXT", attachment.filename, f"{transcript.header()}\n{body}")]
 
 
 async def _handle_audio(attachment: discord.Attachment, data: bytes) -> list[Blob]:
@@ -554,7 +554,7 @@ async def _handle_audio(attachment: discord.Attachment, data: bytes) -> list[Blo
 
     if not is_transcription_enabled():
         return [_block("AUDIO", attachment.filename, "(audio attached; transcription is turned off)")]
-    return await _transcript_blobs(attachment.filename, data)
+    return await _transcript_blobs(attachment, data)
 
 
 async def _soundtrack_blobs(attachment: discord.Attachment, data: bytes) -> list[Blob]:
@@ -569,7 +569,7 @@ async def _soundtrack_blobs(attachment: discord.Attachment, data: bytes) -> list
     if not is_transcription_enabled() or not await asyncio.to_thread(has_audio_stream, data):
         return []
     try:
-        return await _transcript_blobs(attachment.filename, data)
+        return await _transcript_blobs(attachment, data)
     except Exception as exc:
         log.info(f"No transcript for {attachment.filename}'s soundtrack: {exc}")
         return []

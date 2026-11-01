@@ -157,17 +157,17 @@ def load_persisted_model(slot: str = "chat") -> str | None:
         if isinstance(emb, str) and emb.strip():
             return emb.strip()
         return None
-    if slot == "transcription":
+    if slot in ("transcription", "speech"):
         providers = data.get("providers")
-        if isinstance(providers, dict) and isinstance(providers.get("transcription"), dict) and providers["transcription"].get("model"):
-            return str(providers["transcription"]["model"]).strip()
+        if isinstance(providers, dict) and isinstance(providers.get(slot), dict) and providers[slot].get("model"):
+            return str(providers[slot]["model"]).strip()
         return None
     return None
 
 
 def save_persisted_model(slot_or_model: str | None = "chat", model: str | None = None) -> None:
     """Persist the loaded model to data/config.json for a slot or default chat."""
-    if slot_or_model in ("chat", "image", "embedding", "transcription"):
+    if slot_or_model in ("chat", "image", "embedding", "transcription", "speech"):
         slot = slot_or_model
         target_model = model
     else:

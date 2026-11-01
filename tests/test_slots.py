@@ -135,10 +135,10 @@ def test_slots_reach_their_own_endpoints(backend) -> None:
 def test_a_backend_that_cannot_draw_has_no_image_slot() -> None:
     """Absent, not empty — /admin offers what exists rather than
     each re-deriving support from a capability flag.
-    The embedding and transcription slots are always present since every
+    The embedding, transcription and speech slots are always present since every
     engine routes those calls through the same OpenAI-compatible client."""
-    assert set(AnthropicEngine().slots) == {"chat", "embedding", "transcription"}
-    assert set(OpenAIEngine().slots) == {"chat", "image", "embedding", "transcription"}
+    assert set(AnthropicEngine().slots) == {"chat", "embedding", "transcription", "speech"}
+    assert set(OpenAIEngine().slots) == {"chat", "image", "embedding", "transcription", "speech"}
 
 
 def test_slots_are_built_once() -> None:

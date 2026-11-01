@@ -23,6 +23,7 @@ from __future__ import annotations
 import io
 import math
 import re
+from collections import OrderedDict
 from dataclasses import dataclass, field
 from fractions import Fraction
 from typing import Any, Iterator
@@ -175,7 +176,9 @@ def encode_mp3(samples: np.ndarray, rate: int, bitrate: int = 160_000) -> bytes:
     return buf.getvalue()
 
 
-def opus_packets(data: bytes, max_seconds: float | None = None) -> tuple[list[bytes], bool]:
+def opus_packets(
+    data: bytes, max_seconds: float | None = None, volume: float = 1.0
+) -> tuple[list[bytes], bool]:
     """A clip as raw 20 ms Opus packets for a Discord voice socket, and
     whether it was cut at `max_seconds`.
 
@@ -195,7 +198,7 @@ def opus_packets(data: bytes, max_seconds: float | None = None) -> tuple[list[by
     codec.options = {"application": "audio", "frame_duration": "20"}
     codec.open()
 
-    interleaved = np.clip(decoded.samples, -1.0, 1.0).T.reshape(1, -1)
+    interleaved = np.clip(decoded.samples * volume, -1.0, 1.0).T.reshape(1, -1)
     packets: list[bytes] = []
     for start in range(0, decoded.samples.shape[1], OPUS_FRAME_SAMPLES):
         chunk = interleaved[:, start * 2:(start + OPUS_FRAME_SAMPLES) * 2]
@@ -340,6 +343,38 @@ async def transcribe(data: bytes, language: str | None = None) -> Transcript:
     )
 
 
+# One transcript per attachment id. The same voice message is reached by the
+# attachment pipeline, auto-transcription, reactions, context menus and the
+# transcribe_audio tool — often several of them for one clip — and each
+# transcription is a provider round trip worth not paying twice.
+_TRANSCRIPT_CACHE_SIZE = 256
+_transcripts: "OrderedDict[str, Transcript]" = OrderedDict()
+
+
+def cached_transcript(key: str, language: str | None = None) -> Transcript | None:
+    hit = _transcripts.get(f"{key}:{language or ''}")
+    if hit is not None:
+        _transcripts.move_to_end(f"{key}:{language or ''}")
+    return hit
+
+
+async def transcribe_cached(key: str, data: bytes, language: str | None = None) -> Transcript:
+    """transcribe(), remembered under `key` (a Discord attachment id)."""
+    if not key:
+        return await transcribe(data, language)
+    if (hit := cached_transcript(key, language)) is not None:
+        return hit
+    transcript = await transcribe(data, language)
+    _transcripts[f"{key}:{language or ''}"] = transcript
+    while len(_transcripts) > _TRANSCRIPT_CACHE_SIZE:
+        _transcripts.popitem(last=False)
+    return transcript
+
+
+def clear_transcript_cache() -> None:
+    _transcripts.clear()
+
+
 async def test_transcription_probe() -> tuple[bool, str]:
     """Send a second of tone to the transcription endpoint and report back."""
     import time
@@ -361,6 +396,113 @@ async def test_transcription_probe() -> tuple[bool, str]:
         f"🟢 **Transcription OK**: `{endpoint.base_url}` answered in {latency_ms:.0f}ms.\n"
         f"• Model: `{config.transcription_model}`",
     )
+
+
+# ── Speech (provider) ─────────────────────────────────────────────────────────
+#
+# Text-to-speech through the Speech target when the admin's speech backend
+# is "provider": OpenAI's own voices, Kokoro-FastAPI, speaches, LocalAI,
+# Orpheus, or a gateway in front of them — anything that answers
+# /v1/audio/speech. Piper (tools/speech_tools.py) is the local default.
+
+_speech_client: Any = None
+
+
+def _get_speech_client() -> Any:
+    global _speech_client
+    if _speech_client is None:
+        from openai import AsyncOpenAI
+
+        _speech_client = AsyncOpenAI(
+            max_retries=0,
+            api_key=config.speech.api_key or "none",
+            base_url=config.speech.base_url,
+            timeout=120.0,
+        )
+        if config.speech != config.chat:
+            log.info(f"Speech endpoint: {config.speech.base_url}")
+    return _speech_client
+
+
+def reset_speech_client() -> None:
+    """Drop the cached client so a change to config.speech takes effect."""
+    global _speech_client
+    _speech_client = None
+
+
+async def synthesize_with_provider(text: str, voice: str, speed: float = 1.0) -> bytes:
+    """`text` spoken by the Speech provider, as WAV bytes."""
+    import openai
+
+    request: dict[str, Any] = {
+        "model": config.speech_model,
+        "voice": voice,
+        "input": text,
+        "response_format": "wav",
+    }
+    if abs(speed - 1.0) > 1e-3:
+        request["speed"] = max(0.25, min(4.0, speed))
+    try:
+        response = await _get_speech_client().audio.speech.create(**request)
+    except openai.APIError as exc:
+        raise AudioError(f"the speech service failed ({exc})")
+    except Exception as exc:
+        raise AudioError(f"the speech service could not be reached ({type(exc).__name__}: {exc})")
+    data = response.content
+    if not data:
+        raise AudioError("the speech service returned no audio")
+    return data
+
+
+async def test_speech_probe() -> tuple[bool, str]:
+    """Ask the Speech provider for a short line and check it decodes."""
+    import asyncio
+    import time
+
+    from bananabot.audio_state import get_provider_voice
+
+    endpoint = config.speech
+    start = time.perf_counter()
+    try:
+        data = await synthesize_with_provider("BananaBot speech test.", get_provider_voice())
+        seconds = (await asyncio.to_thread(decode, data)).seconds
+    except AudioError as exc:
+        return (
+            False,
+            f"🔴 **Speech Failed** at `{endpoint.base_url}` with model `{config.speech_model}`, "
+            f"voice `{get_provider_voice()}`.\n• Error: {exc}",
+        )
+    latency_ms = (time.perf_counter() - start) * 1000.0
+    return (
+        True,
+        f"🟢 **Speech OK**: `{endpoint.base_url}` answered in {latency_ms:.0f}ms "
+        f"with {seconds:.1f}s of audio.\n• Model: `{config.speech_model}` · Voice: `{get_provider_voice()}`",
+    )
+
+
+# Markdown and markup that read terribly aloud: code is skipped rather than
+# spelled out, links keep their text, emphasis markers and headings go.
+_CODE_BLOCK = re.compile(r"```[\s\S]*?```")
+_INLINE_CODE = re.compile(r"`([^`\n]+)`")
+_LINK = re.compile(r"\[([^\]]+)\]\([^)]+\)")
+_URL = re.compile(r"https?://\S+")
+_DISCORD_MARKUP = re.compile(r"<(?:a?:\w+:\d+|t:\d+(?::\w)?|[@#][!&]?\d+)>")
+_DECORATION = re.compile(r"(\*\*|__|\*|~~|\|\||^#+\s*|^>\s*|^-#\s*|^\s*[-*]\s+)", re.MULTILINE)
+
+
+def speakable(text: str, limit: int) -> str:
+    """A chat reply rewritten for reading aloud, cut to `limit` characters."""
+    text = _CODE_BLOCK.sub(" (code omitted) ", text or "")
+    text = _LINK.sub(r"\1", text)
+    text = _URL.sub("", text)
+    text = _DISCORD_MARKUP.sub("", text)
+    text = _INLINE_CODE.sub(r"\1", text)
+    text = _DECORATION.sub("", text)
+    text = re.sub(r"[ \t]+", " ", text)
+    text = "\n".join(line.strip() for line in text.splitlines() if line.strip())
+    if len(text) > limit:
+        text = text[:limit].rsplit(" ", 1)[0] + "…"
+    return text
 
 
 # ── Effects ───────────────────────────────────────────────────────────────────

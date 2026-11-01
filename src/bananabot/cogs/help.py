@@ -17,6 +17,9 @@ def _build_help_embed(show_admin: bool = False) -> discord.Embed:
         "`/tldr` — Summarize the last N messages. Private by default.",
         "`/translate` — Translate text. Private by default.",
         "`/reminders` — See or cancel the reminders you've asked me for.",
+        "`/speak` — Say something aloud as a voice note.",
+        "`/audio transcribe` · `effects` · `tune` — Transcribe a clip, remix it, or compose a melody.",
+        "`/voice join` · `say` · `play` · `skip` · `stop` · `leave` — Talk and play music in your voice channel.",
         "`/ftg` — Forget This Garbage. Cancel the ongoing operation.",
         "`/help` — This message.",
     ]
@@ -39,14 +42,20 @@ def _build_help_embed(show_admin: bool = False) -> discord.Embed:
         )
         .add_field(
             name="🗣️ Public Chat",
-            value="Mention me `@BananaBot` in a channel to chat publicly! I read recent messages for context.",
+            value=(
+                "Mention me `@BananaBot` in a channel to chat publicly! I read recent messages for context.\n"
+                "Reply to me with a voice message to talk by voice — I'll answer out loud too.\n"
+                "Right-click a message → Apps → **Transcribe audio** or **Read aloud**."
+            ),
             inline=False,
         )
         .add_field(
-            name="🍌/📝 Reactions",
+            name="🍌/📝/🎧/🔊 Reactions",
             value=(
                 "React with 🍌 on a message for a chaotic/funny response.\n"
-                "React with 📝 on a message to summarize it."
+                "React with 📝 on a message to summarize it.\n"
+                "React with 🎧 on a voice message, audio or video to transcribe it.\n"
+                "React with 🔊 on a message to hear it read aloud."
             ),
             inline=False,
         )

@@ -227,6 +227,10 @@ class Config:
     # out as the chat endpoint; the admin panel points it elsewhere.
     transcription: Endpoint
     transcription_model: str
+    # Text-to-speech over an OpenAI-compatible /v1/audio/speech, used when
+    # the admin panel's speech backend is "provider" rather than local Piper.
+    speech: Endpoint
+    speech_model: str
 
     # ── RAG / Knowledge base ──────────────────────────────────────────────
     embedding_model: str
@@ -315,11 +319,15 @@ class Config:
     banter_cooldown_seconds: int
 
     # ── Audio ─────────────────────────────────────────────────────────────
-    # Longest stretch of audio Whisper is asked to transcribe (audio.py), and
-    # longest clip a voice channel will play (cogs/voice.py). Both are CPU or
-    # channel time that one upload shouldn't be able to monopolise.
+    # Longest stretch of audio sent for transcription (audio.py), and
+    # longest clip a voice channel will play (voice_player.py). Both are
+    # provider or channel time that one upload shouldn't monopolise.
     max_transcription_seconds: int
     max_voice_playback_seconds: int
+    # Voice channel playback volume, and how long the bot lingers in a voice
+    # channel with nothing to play (0 = until told to leave).
+    voice_volume_percent: int
+    voice_idle_disconnect_seconds: int
 
     # ── Music ─────────────────────────────────────────────────────────────
     # The library the bot can pick tracks from and attach, as a JSON manifest
@@ -364,6 +372,7 @@ class Config:
 
 # OpenAI's name, and the one most self-hosted Whisper servers alias too.
 DEFAULT_TRANSCRIPTION_MODEL = "whisper-1"
+DEFAULT_SPEECH_MODEL = "tts-1"
 
 
 def load_config() -> Config:
@@ -392,6 +401,8 @@ def load_config() -> Config:
         images=_endpoint("IMAGE", chat),
         transcription=chat,
         transcription_model=DEFAULT_TRANSCRIPTION_MODEL,
+        speech=chat,
+        speech_model=DEFAULT_SPEECH_MODEL,
         embedding_model=_get("EMBEDDING_MODEL", "embeddinggemma-2"),
         rag_db_path=_get("RAG_DB_PATH", "/app/data/rag/knowledge.db" if is_cont else "data/rag/knowledge.db"),
         reminder_db_path=_get("REMINDER_DB_PATH", "/app/data/reminders/reminders.db" if is_cont else "data/reminders/reminders.db"),
@@ -412,6 +423,8 @@ def load_config() -> Config:
         banter_cooldown_seconds=_get_int("BANTER_COOLDOWN_SECONDS", 1800),
         max_transcription_seconds=600,
         max_voice_playback_seconds=900,
+        voice_volume_percent=100,
+        voice_idle_disconnect_seconds=300,
         searxng_host=_get("SEARXNG_HOST", "http://searxng:8080" if is_cont else "http://localhost:8080"),
         playwright_browsers_path=_get("PLAYWRIGHT_BROWSERS_PATH", "/app/data/playwright" if is_cont else "./data/playwright"),
         sandbox_host=_get("SANDBOX_HOST", "http://sandbox:8000" if is_cont else "http://localhost:8000"),

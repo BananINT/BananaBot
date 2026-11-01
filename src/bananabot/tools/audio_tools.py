@@ -25,7 +25,7 @@ from bananabot.audio import (
     is_audio_name,
     parse_effects,
     render_tune,
-    transcribe,
+    transcribe_cached,
 )
 from bananabot.attachments import AttachmentError, VIDEO_EXTENSIONS, download_attachment_bytes
 from bananabot.config import config
@@ -109,7 +109,9 @@ async def transcribe_audio(attachment_id: str, language: str = "", timestamps: b
     found, data = result
     att = found.attachment
     try:
-        transcript = await transcribe(data, (language or "").strip().lower() or None)
+        transcript = await transcribe_cached(
+            str(att.id), data, (language or "").strip().lower() or None
+        )
     except AudioError as exc:
         return f"Error: could not transcribe '{att.filename}': {exc}"
 

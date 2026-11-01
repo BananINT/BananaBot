@@ -6,6 +6,7 @@ Allows an admin to configure providers, hosts, keys, and models for:
   - 🎨 Image Generation (config.images)
   - 🧠 Embeddings & Knowledge RAG (config.embeddings)
   - 🎧 Speech-to-text transcription (config.transcription)
+  - 🗣️ Text-to-speech (config.speech)
 
 All overrides and active models persist to `data/config.json` so they survive
 process restarts while allowing clean reversion back to `.env` or Chat fallback.
@@ -59,7 +60,52 @@ ENGINE_DEFAULTS: dict[str, tuple[str, str, str]] = {
     "llamacpp": _resolve_llamacpp_default(),
 }
 
-SUPPORTED_TARGETS = ("chat", "image", "embedding", "transcription")
+SUPPORTED_TARGETS = ("chat", "image", "embedding", "transcription", "speech")
+
+
+# ── Audio targets ─────────────────────────────────────────────────────────────
+#
+# Transcription and speech are the same shape as embeddings: one
+# OpenAI-compatible endpoint, one model name, no load RPC, inheriting chat
+# until told otherwise. Written once over this table rather than once each.
+
+class _AudioTarget:
+    def __init__(self, name: str, endpoint_attr: str, model_attr: str, label: str, route: str) -> None:
+        self.name = name
+        self.endpoint_attr = endpoint_attr
+        self.model_attr = model_attr
+        self.label = label
+        self.route = route
+
+    @property
+    def endpoint(self) -> Endpoint:
+        return getattr(config, self.endpoint_attr)
+
+    @endpoint.setter
+    def endpoint(self, value: Endpoint) -> None:
+        setattr(config, self.endpoint_attr, value)
+
+    @property
+    def default_model(self) -> str:
+        from bananabot.config import DEFAULT_SPEECH_MODEL, DEFAULT_TRANSCRIPTION_MODEL
+
+        return DEFAULT_TRANSCRIPTION_MODEL if self.name == "transcription" else DEFAULT_SPEECH_MODEL
+
+    def reset_client(self) -> None:
+        from bananabot import audio
+
+        if self.name == "transcription":
+            audio.reset_transcription_client()
+        else:
+            audio.reset_speech_client()
+
+
+AUDIO_TARGETS: dict[str, _AudioTarget] = {
+    "transcription": _AudioTarget(
+        "transcription", "transcription", "transcription_model", "Transcription", "/v1/audio/transcriptions"
+    ),
+    "speech": _AudioTarget("speech", "speech", "speech_model", "Speech", "/v1/audio/speech"),
+}
 
 
 # ── Persistence & Startup ─────────────────────────────────────────────────────
@@ -76,12 +122,13 @@ def _apply_persisted() -> None:
     persisted_chat_model = load_persisted_model("chat")
     persisted_img_model = load_persisted_model("image")
     persisted_emb_model = load_persisted_model("embedding")
-    persisted_stt_model = load_persisted_model("transcription")
 
     if persisted_emb_model:
         config.embedding_model = persisted_emb_model
-    if persisted_stt_model:
-        config.transcription_model = persisted_stt_model
+    for audio_target in AUDIO_TARGETS.values():
+        persisted_audio_model = load_persisted_model(audio_target.name)
+        if persisted_audio_model:
+            setattr(config, audio_target.model_attr, persisted_audio_model)
 
     # 2. Restore Chat endpoint (from active_providers, "providers.chat", or legacy "router")
     providers = load_dict(_PROVIDERS_KEY)
@@ -120,8 +167,9 @@ def _apply_persisted() -> None:
             config.images = new_endpoint
         if config.embeddings is old_chat or config.embeddings == old_chat:
             config.embeddings = new_endpoint
-        if config.transcription is old_chat or config.transcription == old_chat:
-            config.transcription = new_endpoint
+        for audio_target in AUDIO_TARGETS.values():
+            if audio_target.endpoint == old_chat:
+                audio_target.endpoint = new_endpoint
 
         set_active_engine(get_engine(persisted_engine))
         log.info(f"Overlayed persisted chat router: {config.chat.engine} @ {config.chat.base_url}")
@@ -179,16 +227,20 @@ def _apply_persisted() -> None:
         )
         log.info(f"Overlayed persisted embedding endpoint: {config.embeddings.engine} @ {config.embeddings.base_url}")
 
-    # 5. Restore Transcription endpoint
-    stt_saved = providers.get("transcription") if isinstance(providers.get("transcription"), dict) else None
-    if stt_saved and not stt_saved.get("inherit", False) and "host" in stt_saved:
-        config.transcription = Endpoint(
-            engine=str(stt_saved.get("engine", "openai")).lower(),
-            host=str(stt_saved["host"]),
-            scheme=str(stt_saved.get("scheme", "http")),
-            api_key=str(stt_saved.get("api_key", "")),
-        )
-        log.info(f"Overlayed persisted transcription endpoint: {config.transcription.engine} @ {config.transcription.base_url}")
+    # 5. Restore Transcription and Speech endpoints
+    for audio_target in AUDIO_TARGETS.values():
+        saved = providers.get(audio_target.name)
+        if isinstance(saved, dict) and not saved.get("inherit", False) and "host" in saved:
+            audio_target.endpoint = Endpoint(
+                engine=str(saved.get("engine", "openai")).lower(),
+                host=str(saved["host"]),
+                scheme=str(saved.get("scheme", "http")),
+                api_key=str(saved.get("api_key", "")),
+            )
+            log.info(
+                f"Overlayed persisted {audio_target.name} endpoint: "
+                f"{audio_target.endpoint.engine} @ {audio_target.endpoint.base_url}"
+            )
 
 
 # ── Model Persistence Helper ──────────────────────────────────────────────────
@@ -209,11 +261,11 @@ def set_persisted_model(slot_name: str, model_id: str | None) -> None:
             config.embedding_model = model_id
         if "embedding" in engine.slots:
             engine.slots["embedding"].set_active(model_id)
-    elif slot == "transcription":
-        if "transcription" in engine.slots:
-            engine.slots["transcription"].set_active(model_id)
+    elif slot in AUDIO_TARGETS:
+        if slot in engine.slots:
+            engine.slots[slot].set_active(model_id)
         elif model_id:
-            config.transcription_model = model_id
+            setattr(config, AUDIO_TARGETS[slot].model_attr, model_id)
 
 
 # ── Provider Inspection ───────────────────────────────────────────────────────
@@ -226,8 +278,8 @@ def is_target_inherited(target: str) -> bool:
         return config.images == config.chat
     if target == "embedding":
         return config.embeddings == config.chat
-    if target == "transcription":
-        return config.transcription == config.chat
+    if target in AUDIO_TARGETS:
+        return AUDIO_TARGETS[target].endpoint == config.chat
     return False
 
 
@@ -257,10 +309,10 @@ def get_provider_info(target: str) -> dict[str, Any]:
         active_model = config.embedding_model or "(none set)"
         desc = f"{endpoint.engine.upper()} @ {endpoint.base_url}"
         dashboard_url = None
-    elif target == "transcription":
-        endpoint = config.transcription
-        is_inherited = is_target_inherited("transcription")
-        active_model = config.transcription_model or "(none set)"
+    elif target in AUDIO_TARGETS:
+        endpoint = AUDIO_TARGETS[target].endpoint
+        is_inherited = is_target_inherited(target)
+        active_model = getattr(config, AUDIO_TARGETS[target].model_attr) or "(none set)"
         desc = f"{endpoint.engine.upper()} @ {endpoint.base_url}"
         dashboard_url = None
     else:
@@ -296,7 +348,7 @@ async def switch_provider(
 ) -> tuple[bool, str]:
     """Switch or update the provider configuration for a specific generation target.
 
-    Targets: 'chat', 'image', 'embedding', 'transcription'.
+    Targets: 'chat', 'image', 'embedding', 'transcription', 'speech'.
     """
     target = target.lower()
     if target not in SUPPORTED_TARGETS:
@@ -310,8 +362,9 @@ async def switch_provider(
                 model_cache.invalidate("image")
             if is_target_inherited("embedding"):
                 model_cache.invalidate("embedding")
-            if is_target_inherited("transcription"):
-                model_cache.invalidate("transcription")
+            for audio_name in AUDIO_TARGETS:
+                if is_target_inherited(audio_name):
+                    model_cache.invalidate(audio_name)
     except Exception:
         pass
 
@@ -368,7 +421,7 @@ async def switch_provider(
         # Check inheritance BEFORE updating config.chat
         image_inherited = is_target_inherited("image")
         embedding_inherited = is_target_inherited("embedding")
-        transcription_inherited = is_target_inherited("transcription")
+        audio_inherited = [t for t in AUDIO_TARGETS.values() if is_target_inherited(t.name)]
 
         config.chat = new_endpoint
 
@@ -379,10 +432,9 @@ async def switch_provider(
             config.embeddings = new_endpoint
             from bananabot.rag import reset_embedding_client
             reset_embedding_client()
-        if transcription_inherited:
-            config.transcription = new_endpoint
-            from bananabot.audio import reset_transcription_client
-            reset_transcription_client()
+        for audio_target in audio_inherited:
+            audio_target.endpoint = new_endpoint
+            audio_target.reset_client()
 
         new_engine = get_engine(target_engine)
 
@@ -394,8 +446,8 @@ async def switch_provider(
                 config.images = old_chat
             if embedding_inherited:
                 config.embeddings = old_chat
-            if transcription_inherited:
-                config.transcription = old_chat
+            for audio_target in audio_inherited:
+                audio_target.endpoint = old_chat
             log.error(f"Failed to create client for {target_engine}: {exc}")
             return False, f"Could not create client for `{target_engine}`: {exc}"
 
@@ -448,8 +500,8 @@ async def switch_provider(
                 model_cache.invalidate("image")
             if embedding_inherited:
                 model_cache.invalidate("embedding")
-            if transcription_inherited:
-                model_cache.invalidate("transcription")
+            for audio_target in audio_inherited:
+                model_cache.invalidate(audio_target.name)
         except Exception:
             pass
 
@@ -575,59 +627,73 @@ async def switch_provider(
         log.info(f"🧠 Admin configured dedicated embeddings provider: {emb_engine} @ {new_endpoint.base_url}")
         return True, f"Configured dedicated Embeddings provider: **{emb_engine}** (`{new_endpoint.base_url}`)."
 
-    # ── 4. TRANSCRIPTION TARGET ───────────────────────────────────────────────
-    if target == "transcription":
-        from bananabot.audio import reset_transcription_client
-        providers_data = load_dict(_PROVIDERS_KEY)
-
-        if inherit is True or engine_name == "inherit":
-            config.transcription = config.chat
-            reset_transcription_client()
-            providers_data["transcription"] = {"inherit": True}
-            save_dict(_PROVIDERS_KEY, providers_data)
-            if model is not None and model.strip():
-                set_persisted_model("transcription", model.strip())
-            return True, "Set Transcription to **Inherit from Chat** (OpenAI-compatible /v1/audio/transcriptions)."
-
-        stt_engine = (engine_name or config.transcription.engine).lower()
-        if host is not None and host.strip():
-            scheme, host_str = _split_scheme(host.strip(), default_scheme=config.transcription.scheme)
-        elif engine_name is not None and stt_engine in ENGINE_DEFAULTS:
-            host_str, scheme, default_key = ENGINE_DEFAULTS[stt_engine]
-            if api_key is None:
-                api_key = default_key
-        else:
-            host_str = config.transcription.host
-            scheme = config.transcription.scheme
-
-        key = api_key.strip() if api_key is not None else config.transcription.api_key
-        target_model = model.strip() if model is not None and model.strip() else config.transcription_model
-
-        new_endpoint = Endpoint(
-            engine=stt_engine,
-            host=host_str,
-            scheme=scheme,
-            api_key=key,
+    # ── 4. TRANSCRIPTION & SPEECH TARGETS ─────────────────────────────────────
+    if target in AUDIO_TARGETS:
+        return _switch_audio_target(
+            AUDIO_TARGETS[target], engine_name=engine_name, host=host,
+            api_key=api_key, model=model, inherit=inherit,
         )
-        config.transcription = new_endpoint
-        set_persisted_model("transcription", target_model)
-        reset_transcription_client()
-
-        providers_data = load_dict(_PROVIDERS_KEY)
-        providers_data["transcription"] = {
-            "inherit": False,
-            "engine": stt_engine,
-            "host": host_str,
-            "scheme": scheme,
-            "api_key": key,
-            "model": target_model,
-        }
-        save_dict(_PROVIDERS_KEY, providers_data)
-
-        log.info(f"🎧 Admin configured dedicated transcription provider: {stt_engine} @ {new_endpoint.base_url}")
-        return True, f"Configured dedicated Transcription provider: **{stt_engine}** (`{new_endpoint.base_url}`)."
 
     return False, f"Unhandled target '{target}'."
+
+
+def _switch_audio_target(
+    audio_target: _AudioTarget,
+    *,
+    engine_name: Optional[str],
+    host: Optional[str],
+    api_key: Optional[str],
+    model: Optional[str],
+    inherit: Optional[bool],
+) -> tuple[bool, str]:
+    providers_data = load_dict(_PROVIDERS_KEY)
+    name, label = audio_target.name, audio_target.label
+
+    if inherit is True or engine_name == "inherit":
+        audio_target.endpoint = config.chat
+        audio_target.reset_client()
+        providers_data[name] = {"inherit": True}
+        save_dict(_PROVIDERS_KEY, providers_data)
+        if model is not None and model.strip():
+            set_persisted_model(name, model.strip())
+        return True, f"Set {label} to **Inherit from Chat** (OpenAI-compatible {audio_target.route})."
+
+    current = audio_target.endpoint
+    target_engine = (engine_name or current.engine).lower()
+    if host is not None and host.strip():
+        scheme, host_str = _split_scheme(host.strip(), default_scheme=current.scheme)
+    elif engine_name is not None and target_engine in ENGINE_DEFAULTS:
+        host_str, scheme, default_key = ENGINE_DEFAULTS[target_engine]
+        if api_key is None:
+            api_key = default_key
+    else:
+        host_str = current.host
+        scheme = current.scheme
+
+    key = api_key.strip() if api_key is not None else current.api_key
+    target_model = (
+        model.strip() if model is not None and model.strip()
+        else getattr(config, audio_target.model_attr)
+    )
+
+    new_endpoint = Endpoint(engine=target_engine, host=host_str, scheme=scheme, api_key=key)
+    audio_target.endpoint = new_endpoint
+    set_persisted_model(name, target_model)
+    audio_target.reset_client()
+
+    providers_data = load_dict(_PROVIDERS_KEY)
+    providers_data[name] = {
+        "inherit": False,
+        "engine": target_engine,
+        "host": host_str,
+        "scheme": scheme,
+        "api_key": key,
+        "model": target_model,
+    }
+    save_dict(_PROVIDERS_KEY, providers_data)
+
+    log.info(f"🎧 Admin configured dedicated {name} provider: {target_engine} @ {new_endpoint.base_url}")
+    return True, f"Configured dedicated {label} provider: **{target_engine}** (`{new_endpoint.base_url}`)."
 
 
 # ── Provider Reset ────────────────────────────────────────────────────────────
@@ -718,23 +784,21 @@ async def reset_provider(bot: Any, target: str = "chat") -> tuple[bool, str]:
         reset_embedding_client()
         return success, f"Reverted Embeddings provider to default: {msg}"
 
-    if target == "transcription":
-        from bananabot.config import DEFAULT_TRANSCRIPTION_MODEL
-
-        success, msg = await switch_provider(
-            bot, "transcription", model=DEFAULT_TRANSCRIPTION_MODEL, inherit=True
-        )
+    if target in AUDIO_TARGETS:
+        audio_target = AUDIO_TARGETS[target]
+        default_model = audio_target.default_model
+        success, msg = await switch_provider(bot, target, model=default_model, inherit=True)
         try:
             providers = load_dict(_PROVIDERS_KEY)
-            providers.pop("transcription", None)
+            providers.pop(target, None)
             save_dict(_PROVIDERS_KEY, providers)
-            set_persisted_model("transcription", None)
-            config.transcription_model = DEFAULT_TRANSCRIPTION_MODEL
-            if "transcription" in engine.slots:
-                engine.slots["transcription"].set_active(DEFAULT_TRANSCRIPTION_MODEL)
+            set_persisted_model(target, None)
+            setattr(config, audio_target.model_attr, default_model)
+            if target in engine.slots:
+                engine.slots[target].set_active(default_model)
         except Exception as exc:
-            log.warning(f"Error clearing persisted transcription override: {exc}")
-        return success, f"Reverted Transcription provider to default: {msg}"
+            log.warning(f"Error clearing persisted {target} override: {exc}")
+        return success, f"Reverted {audio_target.label} provider to default: {msg}"
 
     return False, f"Unknown target '{target}'."
 
@@ -873,6 +937,10 @@ async def test_provider(bot: Any = None, target: str = "chat") -> tuple[bool, st
     if target == "transcription":
         from bananabot.audio import test_transcription_probe
         return await test_transcription_probe()
+
+    if target == "speech":
+        from bananabot.audio import test_speech_probe
+        return await test_speech_probe()
 
     return False, f"Unknown target: {target}"
 
