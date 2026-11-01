@@ -28,6 +28,10 @@ services:
       DISCORD_TOKEN: ${DISCORD_TOKEN}
       ADMIN_USER_ID: ${ADMIN_USER_ID}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
+    # Lets MCP servers and model hosts published on the host (e.g. PalantINT's
+    # reverse proxy) be reached as host.docker.internal, which Linux lacks by default.
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - type: volume
         source: bananabot_config

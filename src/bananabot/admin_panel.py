@@ -1151,8 +1151,8 @@ class _McpAddModal(discord.ui.Modal):
             max_length=50,
         )
         self.cmd_or_url_input = discord.ui.TextInput(
-            label="Command (stdio) or URL (sse)",
-            placeholder="e.g. npx or http://localhost:8000/sse",
+            label="Command (stdio) or URL (http or sse)",
+            placeholder="e.g. npx or http://localhost:8000/mcp/",
             required=True,
             max_length=200,
         )

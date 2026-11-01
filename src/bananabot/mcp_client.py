@@ -89,10 +89,19 @@ class McpManager:
 
         log.info(f"Establishing connection to MCP server: {name}")
         try:
-            if config.url:
+            if config.url and config.url.rstrip("/").endswith("/sse"):
+                # Legacy transport, still served by older servers at an `/sse` path.
                 from mcp.client.sse import sse_client
                 log.info(f"Using SSE transport for {name} at {config.url}")
                 transport_ctx = sse_client(config.url, headers=config.headers)
+            elif config.url:
+                from mcp.client.streamable_http import streamable_http_client
+                from mcp.shared._httpx_utils import create_mcp_http_client
+                log.info(f"Using streamable HTTP transport for {name} at {config.url}")
+                http_client = await self.exit_stack.enter_async_context(
+                    create_mcp_http_client(headers=config.headers)
+                )
+                transport_ctx = streamable_http_client(config.url, http_client=http_client)
             elif config.command:
                 from mcp.client.stdio import stdio_client
                 log.info(f"Using stdio transport for {name} with command: {config.command}")
@@ -107,7 +116,8 @@ class McpManager:
                 return
 
             log.debug(f"Entering transport context for {name}...")
-            read, write = await self.exit_stack.enter_async_context(transport_ctx)
+            # Streamable HTTP also yields a session-id getter, which we don't need.
+            read, write, *_ = await self.exit_stack.enter_async_context(transport_ctx)
             session = ClientSession(read, write)
             
             log.info(f"Entering MCP session context for {name}...")
@@ -248,8 +258,18 @@ def wrap_mcp_tool(
     same place — which is exactly why neither may direct anything beyond its
     own call.
     """
+    schema_obj = getattr(mcp_tool_obj, "inputSchema", None)
+    required_params = set(schema_obj.get("required", [])) if isinstance(schema_obj, dict) else set()
+
     async def wrapper(**kwargs):
-        return await mcp_manager.call_tool(unique_name, kwargs)
+        # An optional parameter is given a None default below, and models often
+        # send an explicit null for "not given". Most servers declare these as
+        # plain `string`/`integer` and reject null, so leave it out instead and
+        # let the server apply its own default.
+        arguments = {
+            k: v for k, v in kwargs.items() if v is not None or k in required_params
+        }
+        return await mcp_manager.call_tool(unique_name, arguments)
 
     description = mcp_tool_obj.description or f"MCP tool: {unique_name}"
     if guidance:
