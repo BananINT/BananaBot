@@ -8,13 +8,14 @@ One session per guild, on top of voice_receive (hearing) and voice_player
                    turn ends when their packets stop for live_silence_ms; a
                    ticker watches for that, since silence sends nothing.
   2. transcribe    the utterance's PCM goes to the Transcription provider, in
-                   the session's language when one was given. Fillers and
-                   noise the recogniser turned into words are dropped.
+                   the session's language when one was given.
   3. decide        every transcript goes into the conversation and the chat
                    model decides whether to speak; an empty reply is silence.
                    Lines said while it was busy are taken together, once.
-  4. answer        the chat model streams with thinking and tools off, and
-                   each sentence is spoken as soon as it is complete.
+  4. answer        the chat model streams with thinking off and only the voice
+                   tool families (Tools & MCP; never MCP), and each sentence is
+                   spoken as soon as it is complete. Files a tool makes are
+                   posted in the voice channel's text chat.
 
 Someone who starts talking while the bot speaks cuts it off, as with a
 person: the sentence playing stops where it is, the rest is dropped, a reply
@@ -30,7 +31,6 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-import unicodedata
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -83,25 +83,6 @@ CONTEXT = (
     "ends in a dash is where someone started talking and you stopped."
 )
 
-# Interjections and hesitations, written as speech models write them, with
-# repeated letters collapsed ("euhhh" -> "euh", "嗯嗯" -> "嗯"). A transcript
-# made only of these is someone thinking aloud, not saying something.
-_FILLERS = {
-    # French, English
-    "euh", "heu", "hum", "hm", "m", "mh", "hmh", "ah", "oh", "eh", "uh", "um", "er", "erm",
-    "ha", "he", "pf", "bah", "bof", "ahem",
-    # Chinese, Japanese, Korean: what a hesitation comes back as most often
-    "嗯", "啊", "呃", "哦", "唔", "哈", "嘿", "诶", "噢", "额", "嗯哼",
-    "え", "えと", "あの", "うん", "あ", "ん", "ええ",
-    "음", "어", "아", "응",
-}
-
-# Scripts whose characters in a short line, with nobody else writing them,
-# are far more likely a misheard noise than a real switch of language.
-_CJK = re.compile(r"[぀-ヿ㐀-鿿가-힯]")
-_SHORT_FOREIGN_LETTERS = 4
-
-
 @dataclass
 class _Talker:
     user_id: int
@@ -124,34 +105,6 @@ class Turn:
         if not self.clips:
             return self.text
         return " ".join(part for part in (c.spoken_text() for c in self.clips) if part)
-
-
-def _collapse(word: str) -> str:
-    return re.sub(r"(.)\1+", r"\1", word)
-
-
-def is_noise(text: str, *, language: str | None = None, others_use_cjk: bool = False) -> bool:
-    """Whether a transcript is a hesitation or a sound the recogniser made words of."""
-    words = re.findall(r"\w+", text.lower())
-    if not words:
-        return True
-    if all(_collapse(w) in _FILLERS for w in words):
-        return True
-    letters = sum(1 for c in text if c.isalpha())
-    cjk = len(_CJK.findall(text))
-    if cjk and language and not _uses_cjk(language):
-        return True  # told the language; a line in another script wasn't it
-    if cjk and not others_use_cjk and letters <= _SHORT_FOREIGN_LETTERS:
-        return True
-    return False
-
-
-def _uses_cjk(language: str) -> bool:
-    return language.split("-")[0].lower() in {"zh", "ja", "ko", "yue"}
-
-
-def _has_cjk(text: str) -> bool:
-    return bool(_CJK.search(unicodedata.normalize("NFKC", text)))
 
 
 class LiveSession:
@@ -279,9 +232,6 @@ class LiveSession:
         member = self.guild.get_member(user_id)
         return member.display_name if member else f"user {user_id}"
 
-    def _others_use_cjk(self) -> bool:
-        return any(_has_cjk(t.said()) for t in self.history)
-
     async def _turn(self, batch: list[tuple[int, np.ndarray, float]]) -> None:
         from bananabot.audio import transcribe_samples
         from bananabot.lockdown_state import is_locked
@@ -300,8 +250,8 @@ class LiveSession:
                 log.warning(f"Live transcription of {name} failed: {transcript}")
                 continue
             text = transcript.text.strip()
-            if is_noise(text, language=self.language, others_use_cjk=self._others_use_cjk()):
-                log.info(f"🎙️ Heard {name} ({seconds:.1f}s) but it was noise: {text!r}")
+            if not text:
+                log.info(f"🎙️ Heard {name} ({seconds:.1f}s) but the transcript was empty.")
                 continue
             self._mirror(f"🎙️ **{name}:** {text}")
             log.info(f"🎙️ Heard {name} ({seconds:.1f}s): {text!r}")
@@ -322,7 +272,7 @@ class LiveSession:
                 log.info(f"🎙️ Not answering {self._name(speaker)}: rate limited.")
             return allowed
 
-        clips, first_audio = await self._answer(before_speaking=may_speak)
+        clips, first_audio = await self._answer(before_speaking=may_speak, speaker=speaker)
         ended = max(item[2] for item in batch)
         done = time.monotonic()
         if not clips:
@@ -357,7 +307,7 @@ class LiveSession:
         persona = resolve_voice_persona()
         return f"PERSONA:\n{persona.system_prompt.strip()}\n\nCONTEXT:\n{CONTEXT}"
 
-    async def _answer(self, *, before_speaking=None) -> tuple[list, float | None]:
+    async def _answer(self, *, before_speaking=None, speaker: int | None = None) -> tuple[list, float | None]:
         """Stream the reply, speaking each sentence as it completes.
 
         Returns the clips that were queued (none when the model stayed quiet,
@@ -388,20 +338,38 @@ class LiveSession:
             if state == "writing":
                 take_sentences(text, final=False)
 
-        speaker = asyncio.create_task(self._speak_all(sentences, clips, first_audio, before_speaking))
-        self._generation = asyncio.create_task(generate_response(
-            client=self.bot.client,
-            system_prompt=self._system_prompt(),
-            messages=self._messages(),
-            username="voice",
-            bot_name=self.bot.user.display_name,
-            on_update=on_update,
-            channel_id=self.vc.channel.id,
-            tools=None,
-            enable_thinking=False,
-            show_artifacts=False,
-            update_interval=0.1,
-        ))
+        async def generate():
+            from bananabot.tools import TOOL_FAMILIES, for_request
+            from bananabot.tools.discord_context import bind
+            from bananabot.tools.families import voice_tools
+            from bananabot.tools.file_collector import drain_all_pending_files, start_all_collecting
+
+            tools = for_request(voice_tools(TOOL_FAMILIES), self.vc.channel.id) or None
+            # Tools run as the person who spoke, in the voice channel: that's
+            # who "play something" plays for, and where its files go.
+            name = self._name(speaker) if speaker else ""
+            with bind(self.bot, self.vc.channel, speaker or 0, name):
+                start_all_collecting()
+                result = await generate_response(
+                    client=self.bot.client,
+                    system_prompt=self._system_prompt(),
+                    messages=self._messages(),
+                    username=name or "voice",
+                    bot_name=self.bot.user.display_name,
+                    on_update=on_update,
+                    channel_id=self.vc.channel.id,
+                    tools=tools,
+                    enable_thinking=False,
+                    show_artifacts=False,
+                    update_interval=0.1,
+                )
+                files = drain_all_pending_files()
+            if files:
+                self._post_files(files)
+            return result
+
+        talker = asyncio.create_task(self._speak_all(sentences, clips, first_audio, before_speaking))
+        self._generation = asyncio.create_task(generate())
         try:
             result = await self._generation
             take_sentences(result.reply, final=True)
@@ -411,7 +379,7 @@ class LiveSession:
         finally:
             self._generation = None
             sentences.put_nowait(None)
-            allowed = await speaker
+            allowed = await talker
         if not allowed:
             return [], None
         return clips, (first_audio[0] if first_audio else None)
@@ -444,6 +412,21 @@ class LiveSession:
             if not first_audio:
                 first_audio.append(time.monotonic())
         return allowed is not False
+
+    def _post_files(self, files: list[tuple[str, bytes]]) -> None:
+        """What a tool made (an image, a chart, a track), into the channel chat."""
+        import io
+
+        async def send() -> None:
+            try:
+                await self.vc.channel.send(
+                    files=[discord.File(io.BytesIO(data), filename=name) for name, data in files[:10]],
+                    silent=True,
+                )
+            except discord.HTTPException as exc:
+                log.warning(f"Could not post a voice tool's files: {exc}")
+
+        asyncio.get_running_loop().create_task(send())
 
     def _mirror(self, text: str) -> None:
         from bananabot.audio_state import is_live_transcript_enabled

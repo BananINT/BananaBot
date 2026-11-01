@@ -715,7 +715,7 @@ def test_all_text_inputs_and_modals_under_discord_limit() -> None:
 
 
 def test_gateway_dashboard_header_gating() -> None:
-    """'Gateway Dashboard' only displays when active target is a gateway router."""
+    """The header never carries a 'Gateway Dashboard' link, gateway or not."""
     from bananabot.admin_panel import _build_container
 
     # 1. Non-router provider (e.g. openai): dashboard link must be absent
@@ -733,7 +733,7 @@ def test_gateway_dashboard_header_gating() -> None:
         header_text = text_displays[1] if len(text_displays) > 1 else ""
         assert "Gateway Dashboard" not in header_text
 
-        # 2. Gateway router provider (omniroute): dashboard link must be present
+        # 2. Gateway router provider (omniroute): no link either
         mock_active.return_value = MagicMock(id="omniroute", is_builtin=True, engine="omniroute")
         mock_info.return_value = {
             "is_inherited": False,
@@ -743,7 +743,7 @@ def test_gateway_dashboard_header_gating() -> None:
         container_router = _build_container("providers", "chat")
         text_displays_router = [item.content for item in container_router.children if isinstance(item, discord.ui.TextDisplay)]
         header_text_router = text_displays_router[1] if len(text_displays_router) > 1 else ""
-        assert "Gateway Dashboard" in header_text_router
+        assert "Gateway Dashboard" not in header_text_router
 
 
 

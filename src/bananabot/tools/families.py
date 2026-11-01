@@ -109,3 +109,38 @@ def enabled_tools(families: dict[str, list[Callable]]) -> list[Callable]:
         active.extend(tools)
     return active
 
+
+
+# ── Voice ─────────────────────────────────────────────────────────────────────
+#
+# The families the live voice model (live_session.py) is offered: a separate
+# choice, because every tool round is seconds of silence in a spoken
+# conversation, and some tools (MCP above all) aren't something to hand to a
+# voice nobody is reading the output of. Stored as the families that are ON,
+# unlike the global toggle: voice starts small and is opted into.
+
+_VOICE_KEY = "voice_tool_families"
+DEFAULT_VOICE_FAMILIES = frozenset({"time", "math", "voice_channel"})
+
+
+def voice_families() -> set[str]:
+    from bananabot.persisted_state import load_dict
+
+    stored = load_dict(_VOICE_KEY)
+    names = stored.get("enabled") if isinstance(stored, dict) else None
+    return set(names) if isinstance(names, list) else set(DEFAULT_VOICE_FAMILIES)
+
+
+def set_voice_families(names: set[str]) -> None:
+    from bananabot.persisted_state import save_dict
+
+    save_dict(_VOICE_KEY, {"enabled": sorted(names)})
+    log.info(f"Voice tool families set to {sorted(names)} by admin.")
+
+
+def voice_tools(families: dict[str, list[Callable]]) -> list[Callable]:
+    """Tools for the live voice model: its chosen families, where the admin
+    hasn't disabled them globally and the backend supports them."""
+    chosen = voice_families()
+    allowed = set(enabled_tools({name: tools for name, tools in families.items() if name in chosen}))
+    return [tool for name in families if name in chosen for tool in families[name] if tool in allowed]

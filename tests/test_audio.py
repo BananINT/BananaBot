@@ -712,8 +712,6 @@ def test_receive_counts_what_happens_to_packets() -> None:
     vc._loop.close()
 
 
-
-
 # ── Admin panel: Features, Providers, Personas ────────────────────────────────
 
 
@@ -929,36 +927,6 @@ def test_talking_over_the_bot_cuts_it_off() -> None:
     assert session._cut.is_set()
 
 
-@pytest.mark.parametrize("heard, noise", [
-    ("嗯。", True), ("啊", True), ("Euhhh...", True), ("hmm hmm", True), ("...", True), ("えー", True),
-    ("Ik ben er niet.", False),  # wrong language, but words: only `language` can catch that
-    ("Salut, ça va ?", False), ("non", False), ("ok", False),
-])
-def test_fillers_and_misheard_sounds_are_dropped(heard: str, noise: bool) -> None:
-    from bananabot.live_session import is_noise
-
-    assert is_noise(heard) is noise
-
-
-def test_a_known_language_drops_lines_in_another_script() -> None:
-    from bananabot.live_session import is_noise
-
-    assert is_noise("今天天气很好我们去公园", language="fr") is True
-    assert is_noise("今天天气很好我们去公园", language="zh") is False
-    assert is_noise("今天天气很好我们去公园") is False  # long enough to be real when we don't know
-    assert is_noise("好的", others_use_cjk=True) is False
-
-
-@pytest.mark.asyncio
-async def test_noise_never_reaches_the_model_and_the_language_is_passed() -> None:
-    session = _live_session(humans=2)
-    session.language = "fr"
-    answer = AsyncMock(return_value=([], None))
-    stt = await _run_turn(session, [_utterance(), _utterance(7)], answer, [_said("嗯。"), _said("euh")])
-    assert answer.await_count == 0 and not session.history
-    assert all(call.args[2] == "fr" for call in stt.call_args_list)
-
-
 @pytest.mark.asyncio
 async def test_every_line_goes_in_and_the_model_decides() -> None:
     session = _live_session(humans=3)
@@ -1089,3 +1057,99 @@ async def test_a_cut_off_reply_stops_generating() -> None:
         session._interrupted_by(42)
         clips, _ = await asyncio.wait_for(answering, 2)
     assert spoken == ["Alors en fait."] and len(clips) == 1
+
+
+@pytest.mark.asyncio
+async def test_hesitations_reach_the_model_in_the_sessions_language() -> None:
+    session = _live_session(humans=2)
+    session.language = "fr"
+    answer = AsyncMock(return_value=([], None))
+    stt = await _run_turn(session, [_utterance(), _utterance(7)], answer, [_said("嗯。"), _said("")])
+    assert [t.text for t in session.history] == ["嗯。"]  # empty skipped, hesitation kept
+    assert all(call.args[2] == "fr" for call in stt.call_args_list)
+
+
+# ── Voice tools ───────────────────────────────────────────────────────────────
+
+
+def test_voice_tool_families_default_small_and_persist() -> None:
+    from bananabot.tools import families
+
+    with patch("bananabot.persisted_state.load_dict", return_value={}):
+        assert families.voice_families() == {"time", "math", "voice_channel"}
+    with patch("bananabot.persisted_state.load_dict", return_value={"enabled": []}):
+        assert families.voice_families() == set()  # cleared is cleared, not the default
+    with patch("bananabot.persisted_state.save_dict") as save:
+        families.set_voice_families({"web_search", "time"})
+    save.assert_called_once_with("voice_tool_families", {"enabled": ["time", "web_search"]})
+
+
+def test_voice_tools_need_the_family_on_globally_and_never_include_mcp() -> None:
+    from bananabot.tools import TOOL_FAMILIES, families
+
+    with patch.object(families, "voice_families", return_value={"time", "math"}), \
+         patch.object(families, "_disabled_families", {"math"}), \
+         patch("bananabot.mcp_client.get_mcp_tools", side_effect=AssertionError("no MCP in voice")):
+        tools = families.voice_tools(TOOL_FAMILIES)
+    assert tools == TOOL_FAMILIES["time"]
+
+
+@pytest.mark.asyncio
+async def test_live_answers_with_voice_tools_as_the_speaker_and_posts_their_files() -> None:
+    from bananabot.tools.discord_context import current
+
+    session = _live_session()
+    seen = {}
+
+    async def gen(**kwargs):
+        ctx = current()
+        seen.update(tools=kwargs["tools"], requester=ctx.requester_id, channel=ctx.channel)
+        return SimpleNamespace(reply="")
+
+    sentinel = [lambda: None]
+    with patch("bananabot.generation.generate_response", gen), \
+         patch("bananabot.tools.families.voice_tools", return_value=sentinel), \
+         patch("bananabot.tools.file_collector.drain_all_pending_files", return_value=[("chart.png", b"png")]), \
+         patch.object(session, "_post_files") as post, \
+         patch.object(session, "_system_prompt", return_value="sys"):
+        await session._answer(speaker=42)
+    assert seen["tools"] == sentinel and seen["requester"] == 42 and seen["channel"] is session.vc.channel
+    post.assert_called_once_with([("chart.png", b"png")])
+
+
+# ── Admin panel polish ────────────────────────────────────────────────────────
+
+
+def test_tools_tab_has_emojis_voice_tools_and_no_hint() -> None:
+    from bananabot.admin_panel import _FamilySelect, _VoiceFamilySelect, _build_container
+
+    items = _items(_build_container(active_tab="tools"))
+    family = next(i for i in items if isinstance(i, _FamilySelect))
+    assert all(not o.label[0].isascii() for o in family.options)  # each starts with an emoji
+    voice = next(i for i in items if isinstance(i, _VoiceFamilySelect))
+    assert {o.value for o in voice.options} == {o.value for o in family.options}
+    texts = "\n".join(i.content for i in items if isinstance(i, discord.ui.TextDisplay))
+    assert "Add MCP Server" not in texts and "Voice Tools" in texts
+
+
+def test_persona_tab_layout() -> None:
+    from bananabot.admin_panel import (
+        _PersonaCreateButton, _PersonaDeleteButton, _PersonaEditButton, _PersonaSetGlobalButton,
+        _PersonaVoiceButton, _build_container,
+    )
+
+    container = _build_container(active_tab="personas")
+    texts = [i.content for i in container.children if isinstance(i, discord.ui.TextDisplay)]
+    header = next(t for t in texts if "Persona Manager" in t)
+    assert header.splitlines()[1].startswith("-# ⭐ Default:") and "🎙️ Voice:" in header
+    rows = [[type(b) for b in r.children] for r in container.children if isinstance(r, discord.ui.ActionRow)]
+    assert [_PersonaSetGlobalButton, _PersonaVoiceButton] in rows
+    assert [_PersonaCreateButton, _PersonaEditButton, _PersonaDeleteButton] in rows
+
+
+def test_no_gateway_dashboard_link() -> None:
+    from bananabot.admin_panel import _build_container
+
+    container = _build_container(active_tab="providers", selected_target="chat")
+    texts = "\n".join(i.content for i in _items(container) if isinstance(i, discord.ui.TextDisplay))
+    assert "Dashboard" not in texts

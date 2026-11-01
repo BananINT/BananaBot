@@ -159,11 +159,9 @@ def _build_container(
             " · 🗣️ Local Piper" if local_speech
             else " · 🔗 Inheriting from Chat" if info["is_inherited"] else ""
         )
-        is_gateway = str(info.get("engine", "")).lower() == "omniroute"
-        dashboard_str = f" · [Gateway Dashboard]({info['dashboard_url']})" if (info.get("dashboard_url") and is_gateway) else ""
 
         container.add_item(
-            discord.ui.TextDisplay(f"### {target_title}{mode_badge}{dashboard_str}")
+            discord.ui.TextDisplay(f"### {target_title}{mode_badge}")
         )
 
         all_providers = list_providers()
@@ -316,6 +314,12 @@ def _build_container(
         container.add_item(discord.ui.TextDisplay("### 🧰 Built-in Tool Families"))
         container.add_item(discord.ui.ActionRow(_FamilySelect(TOOL_FAMILIES)))
 
+        container.add_item(discord.ui.TextDisplay(
+            "### 🎙️ Voice Tools\n-# What the model may use in /voice live. Each must also be on above; "
+            "MCP servers are never offered to voice."
+        ))
+        container.add_item(discord.ui.ActionRow(_VoiceFamilySelect(TOOL_FAMILIES)))
+
         container.add_item(discord.ui.Separator())
         container.add_item(discord.ui.TextDisplay("### 🔌 Model Context Protocol (MCP) Servers"))
 
@@ -329,11 +333,7 @@ def _build_container(
             container.add_item(discord.ui.TextDisplay("\n".join(summary_lines)))
             container.add_item(discord.ui.ActionRow(_McpSelect(servers)))
         else:
-            container.add_item(
-                discord.ui.TextDisplay(
-                    "-# No MCP servers configured. Click **➕ Add MCP Server** below to configure one directly in the panel."
-                )
-            )
+            container.add_item(discord.ui.TextDisplay("-# No MCP servers configured."))
 
         container.add_item(
             discord.ui.ActionRow(
@@ -360,8 +360,8 @@ def _build_container(
         voice_label = voice_persona.display_label if voice_persona else "follows the default"
         container.add_item(
             discord.ui.TextDisplay(
-                f"### 🎭 Persona Manager · ⭐ Default: {global_default.display_label}\n"
-                f"-# 🎙️ Voice: {voice_label}"
+                "### 🎭 Persona Manager\n"
+                f"-# ⭐ Default: {global_default.display_label} · 🎙️ Voice: {voice_label}"
             )
         )
 
@@ -374,6 +374,10 @@ def _build_container(
             discord.ui.ActionRow(
                 _PersonaSetGlobalButton(current.id, is_active=(current.id == global_default_id)),
                 _PersonaVoiceButton(current.id, is_active=(current.id == voice_id)),
+            )
+        )
+        container.add_item(
+            discord.ui.ActionRow(
                 _PersonaCreateButton(),
                 _PersonaEditButton(current.id, disabled=current.is_builtin),
                 _PersonaDeleteButton(current.id, disabled=current.is_builtin),
@@ -1025,6 +1029,47 @@ class _LeaveVoiceButton(discord.ui.Button):
 
 # ── Tools & MCP Components ────────────────────────────────────────────────────
 
+# One per family, so the select reads at a glance.
+FAMILY_EMOJI = {
+    "knowledge_recall": "🧠", "knowledge_manage": "📚", "math": "🧮", "time": "🕒",
+    "reminders": "⏰", "web_search": "🔎", "web_fetch": "🌐", "image_generation": "🎨",
+    "media": "🖼️", "memes": "🤡", "charts": "📈", "music": "🎵", "speech": "🗣️",
+    "audio": "🎧", "voice_channel": "🔊", "polls": "🗳️", "history": "📜", "ocr": "🔤",
+    "search": "🧭", "sandbox": "🧪", "chaos": "🌀",
+}
+
+
+class _VoiceFamilySelect(discord.ui.Select):
+    """Which tool families the live voice model gets."""
+
+    def __init__(self, families: dict) -> None:
+        from bananabot.tools.families import is_family_enabled, voice_families
+
+        chosen = voice_families()
+        options = []
+        for name, tools in families.items():
+            off = "" if is_family_enabled(name) else " — off globally"
+            options.append(discord.SelectOption(
+                label=f"{FAMILY_EMOJI.get(name, '🧩')} {name} ({len(tools)}){off}"[:100],
+                value=name,
+                default=name in chosen,
+            ))
+        super().__init__(
+            placeholder="No tools in voice — tick what it may use",
+            min_values=0,
+            max_values=len(options),
+            options=options[:25],
+        )
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from bananabot.tools.families import set_voice_families
+
+        set_voice_families(set(self.values))
+        log.info(f"🎙️ Admin {interaction.user} set voice tool families via panel: {sorted(self.values)}")
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await view.refresh(interaction)
+
+
 class _FamilySelect(discord.ui.Select):
     def __init__(self, families: dict):
         from bananabot.tools.families import list_families
@@ -1032,7 +1077,7 @@ class _FamilySelect(discord.ui.Select):
         infos = list_families(families)
         options = []
         for f in infos:
-            label = f"{f.name} ({f.tool_count})"
+            label = f"{FAMILY_EMOJI.get(f.name, '🧩')} {f.name} ({f.tool_count})"
             if not f.available and f.status_note:
                 label += f" — {f.status_note}"
             options.append(discord.SelectOption(label=label[:100], value=f.name, default=f.enabled))
