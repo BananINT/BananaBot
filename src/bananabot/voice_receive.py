@@ -128,7 +128,17 @@ class ReceivingVoiceClient(discord.VoiceClient):
         self._on_audio: AudioCallback | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._warned_mode = False
+        # What happened to every packet since the last report: the first
+        # thing to read when a live session hears nothing.
+        self.stats: dict[str, int] = {}
         super().__init__(client, channel)
+
+    def _count(self, what: str) -> None:
+        self.stats[what] = self.stats.get(what, 0) + 1
+
+    def take_stats(self) -> dict[str, int]:
+        stats, self.stats = self.stats, {}
+        return stats
 
     def create_connection_state(self) -> Any:
         from discord.voice_state import VoiceConnectionState
@@ -178,8 +188,10 @@ class ReceivingVoiceClient(discord.VoiceClient):
         rtp = parse_rtp(packet)
         if rtp is None:
             return
+        self._count("packets")
         user_id = self.ssrc_users.get(rtp.ssrc)
         if user_id is None:
+            self._count("unknown_speaker")
             return  # SPEAKING hasn't told us whose this is yet
         if self.mode != "aead_xchacha20_poly1305_rtpsize":
             if not self._warned_mode:
@@ -189,9 +201,13 @@ class ReceivingVoiceClient(discord.VoiceClient):
         try:
             frame = decrypt_xchacha20_rtpsize(bytes(self.secret_key), rtp)
         except Exception:
+            self._count("transport_failed")
             return  # a stale key during a reconnect, or a packet not meant for us
         frame = self._dave_decrypt(user_id, frame)
-        if not frame or frame == _OPUS_SILENCE:
+        if not frame:
+            self._count("dave_failed")
+            return
+        if frame == _OPUS_SILENCE:
             return
         with self._speakers_lock:
             speaker = self._speakers.get(rtp.ssrc)
@@ -200,8 +216,10 @@ class ReceivingVoiceClient(discord.VoiceClient):
         try:
             pcm = speaker.decode(frame)
         except Exception:
+            self._count("opus_failed")
             return
         if pcm is not None:
+            self._count("decoded")
             loop.call_soon_threadsafe(callback, user_id, pcm)
 
     def _dave_decrypt(self, user_id: int, frame: bytes) -> bytes | None:
@@ -217,6 +235,7 @@ class ReceivingVoiceClient(discord.VoiceClient):
             # Mid-transition a sender may still be in the clear.
             try:
                 if session.can_passthrough(user_id):
+                    self._count("dave_passthrough")
                     return frame
             except Exception:
                 pass

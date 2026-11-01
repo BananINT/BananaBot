@@ -10,6 +10,8 @@ audio.py — everything the bot does to sound, in one place.
     (/v1/audio/speech); local Piper lives in tools/speech_tools.py.
   - opus_packets: a clip pre-encoded into the 20 ms Opus frames a Discord
     voice channel wants (voice_player.py).
+  - effects: named libavfilter chains (nightcore, reverb, robot, ...) for
+    what /voice plays.
 
 Decoding and encoding are blocking and CPU-bound: call them through
 asyncio.to_thread. The provider calls are coroutines.
@@ -104,7 +106,6 @@ def decode(
     """
     import av
 
-    layout = "mono" if channels == 1 else "stereo"
     limit = int(max_seconds * rate) if max_seconds else None
     chunks: list[np.ndarray] = []
     total = 0
@@ -114,6 +115,13 @@ def decode(
             stream = next(iter(container.streams.audio), None)
             if stream is None:
                 raise AudioError("the file holds no audio")
+            # Mono is never upmixed by libswresample: it pans mono into
+            # stereo at -3 dB, which made every mono clip (all of Piper's
+            # speech) quieter than its source. Decoded as mono and copied
+            # into both channels below instead.
+            source_channels = getattr(stream.codec_context, "channels", 0) or 2
+            upmix = channels == 2 and source_channels == 1
+            layout = "mono" if channels == 1 or upmix else "stereo"
             resampler = av.AudioResampler(format="fltp", layout=layout, rate=rate)
             for frame in container.decode(stream):
                 for out in resampler.resample(frame):
@@ -133,6 +141,8 @@ def decode(
     samples = np.concatenate(chunks, axis=1).astype(np.float32)
     if limit is not None and samples.shape[1] > limit:
         samples = samples[:, :limit]
+    if upmix:
+        samples = np.repeat(samples, 2, axis=0)
     return Decoded(samples, rate, truncated)
 
 
@@ -577,3 +587,176 @@ def speakable(text: str, limit: int) -> str:
     if len(text) > limit:
         text = text[:limit].rsplit(" ", 1)[0] + "…"
     return text
+
+
+# ── Effects ───────────────────────────────────────────────────────────────────
+#
+# Each effect is a libavfilter chain, picked from /voice's effect selector.
+# Pitch shifts are done the way a sampler does them — relabel the sample rate
+# (asetrate), then resample back — and `atempo` undoes the speed change where
+# only the pitch should move. Echoes pad the clip first (apad) so their tail
+# rings out instead of being cut off where the clip ends.
+
+R = WORK_RATE
+
+EFFECTS: dict[str, tuple[str, list[tuple[str, str]]]] = {
+    "nightcore": ("faster and higher", [("asetrate", f"{int(R * 1.25)}"), ("aresample", f"{R}")]),
+    "slowed": ("slowed + reverb", [
+        ("asetrate", f"{int(R * 0.82)}"), ("aresample", f"{R}"),
+        ("apad", "pad_dur=0.5"), ("aecho", "0.8:0.85:60|120:0.35|0.25"),
+    ]),
+    "chipmunk": ("high pitch, same speed", [
+        ("asetrate", f"{int(R * 1.6)}"), ("aresample", f"{R}"), ("atempo", "0.625"),
+    ]),
+    "deep": ("low pitch, same speed", [
+        ("asetrate", f"{int(R * 0.7)}"), ("aresample", f"{R}"), ("atempo", "1.4286"),
+    ]),
+    "fast": ("1.5x speed, same pitch", [("atempo", "1.5")]),
+    "slow": ("0.75x speed, same pitch", [("atempo", "0.75")]),
+    "reverse": ("played backwards", [("areverse", "")]),
+    "echo": ("canyon echo", [("apad", "pad_dur=1.2"), ("aecho", "0.8:0.9:400|800:0.4|0.25")]),
+    "reverb": ("big room", [("apad", "pad_dur=0.5"), ("aecho", "0.8:0.88:40|70|110|160:0.4|0.32|0.24|0.16")]),
+    "robot": ("monotone robot", [(
+        "afftfilt",
+        "real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512:overlap=0.75",
+    )]),
+    "bassboost": ("bass boosted", [("bass", "g=14:f=110"), ("alimiter", "limit=0.9")]),
+    "earrape": ("distorted and LOUD", [
+        ("volume", "18dB"), ("acrusher", "bits=6:mix=0.6:mode=log"), ("alimiter", "limit=0.95"),
+    ]),
+    "8bit": ("bitcrushed retro", [("acrusher", "bits=5:samples=6:mix=1:mode=lin")]),
+    "telephone": ("old phone line", [
+        ("highpass", "f=400"), ("lowpass", "f=3200"), ("acrusher", "bits=10:mix=0.3"),
+    ]),
+    "radio": ("AM radio", [("highpass", "f=250"), ("lowpass", "f=5000"), ("volume", "3dB")]),
+    "underwater": ("muffled underwater", [("lowpass", "f=450"), ("vibrato", "f=1.5:d=0.15")]),
+    "vibrato": ("wobbly pitch", [("vibrato", "f=6:d=0.5")]),
+    "tremolo": ("pulsing volume", [("tremolo", "f=8:d=0.7")]),
+    "chorus": ("doubled voices", [("chorus", "0.5:0.9:50|60|40:0.4|0.32|0.3:0.25|0.4|0.3:2|2.3|1.3")]),
+    "flanger": ("jet whoosh", [("flanger", "delay=3:depth=4:speed=0.4")]),
+    "phaser": ("spacey sweep", [("aphaser", "type=t:speed=0.6:decay=0.5")]),
+    "normalize": ("loudness evened out", [("loudnorm", "I=-16:TP=-1.5:LRA=11")]),
+}
+
+# FFmpeg's vibrato reads its delay line before it has written it, so its
+# first ~240 output samples are uninitialised memory — different garbage on
+# every run, sometimes inf. Chains with it are fed this much silence first,
+# and that much is cut off the front of what comes back.
+_VIBRATO_PREROLL = 2048
+
+
+def _filter(samples: np.ndarray, rate: int, chain: list[tuple[str, str]]) -> np.ndarray:
+    preroll = _VIBRATO_PREROLL if any(name == "vibrato" for name, _ in chain) else 0
+    if preroll:
+        samples = np.concatenate([np.zeros((samples.shape[0], preroll), np.float32), samples], axis=1)
+    out = _run_graph(samples, rate, chain)[:, preroll:]
+    # Whatever a filter does, nothing non-finite leaves here.
+    return np.nan_to_num(out, nan=0.0, posinf=0.0, neginf=0.0)
+
+
+def _run_graph(samples: np.ndarray, rate: int, chain: list[tuple[str, str]]) -> np.ndarray:
+    import av
+
+    layout = "mono" if samples.shape[0] == 1 else "stereo"
+    graph = av.filter.Graph()
+    node = graph.add_abuffer(
+        format="fltp", sample_rate=rate, layout=layout, time_base=Fraction(1, rate)
+    )
+    for name, args in chain:
+        nxt = graph.add(name, args) if args else graph.add(name)
+        node.link_to(nxt)
+        node = nxt
+    # Pin the output format so every chain hands back the same shape,
+    # whatever an individual filter prefers to emit.
+    fmt = graph.add("aformat", f"sample_fmts=fltp:sample_rates={rate}:channel_layouts={layout}")
+    node.link_to(fmt)
+    sink = graph.add("abuffersink")
+    fmt.link_to(sink)
+    graph.configure()
+
+    out: list[np.ndarray] = []
+
+    def drain() -> None:
+        while True:
+            try:
+                out.append(graph.pull().to_ndarray())
+            except (av.BlockingIOError, av.EOFError):
+                return
+
+    for frame in _frames(samples, rate, size=4096):
+        graph.push(frame)
+        drain()
+    graph.push(None)
+    drain()
+    if not out:
+        raise AudioError("the effect produced no audio")
+    return np.concatenate(out, axis=1).astype(np.float32)
+
+
+def apply_effects(
+    data: bytes,
+    effects: list[str],
+    start: float = 0.0,
+    end: float | None = None,
+    max_seconds: float | None = None,
+) -> tuple[bytes, float]:
+    """`data` with each named effect applied in order, as MP3, and its length."""
+    unknown = [name for name in effects if name not in EFFECTS]
+    if unknown:
+        raise AudioError(f"unknown effect(s) {', '.join(unknown)}. Available: {', '.join(EFFECTS)}")
+    decoded = decode(data, rate=WORK_RATE, channels=2, max_seconds=max_seconds)
+    samples = decoded.samples
+    lo = max(0, int(start * WORK_RATE))
+    hi = samples.shape[1] if end is None else min(samples.shape[1], int(end * WORK_RATE))
+    if hi <= lo:
+        raise AudioError("the start/end window selects no audio")
+    samples = samples[:, lo:hi]
+    # A mono source decoded to stereo is two identical channels; keep it mono
+    # and the MP3 is half the size.
+    if np.allclose(samples[0], samples[1]):
+        samples = samples[:1]
+    level = _rms(samples)
+    for name in effects:
+        samples = _filter(samples, WORK_RATE, EFFECTS[name][1])
+    if not set(effects) & _KEEP_LEVEL:
+        samples = _match_level(samples, level)
+    samples = _trim_tail(samples, WORK_RATE)
+    return encode_mp3(samples, WORK_RATE), samples.shape[1] / WORK_RATE
+
+
+# Effects whose loudness *is* the effect: left as they come out rather than
+# brought back to the source's level.
+_KEEP_LEVEL = {"earrape", "normalize"}
+
+# Most gain a quiet effect (robot, phaser, telephone) is given back.
+_MAX_MAKEUP_GAIN = 6.0
+
+
+def _rms(samples: np.ndarray) -> float:
+    return float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
+
+
+def _match_level(samples: np.ndarray, target_rms: float) -> np.ndarray:
+    """Bring an effect's output back to the source's loudness, without clipping.
+
+    A filter chain changes level as a side effect — the robot's FFT trick
+    loses three quarters of it, echoes split it across repeats — and an
+    effect nobody can hear over the next track isn't funny.
+    """
+    current = _rms(samples)
+    if current <= 1e-6 or target_rms <= 1e-6:
+        return samples
+    gain = min(target_rms / current, _MAX_MAKEUP_GAIN)
+    peak = float(np.max(np.abs(samples))) * gain
+    if peak > 0.98:
+        gain *= 0.98 / peak
+    return (samples * gain).astype(np.float32)
+
+
+def _trim_tail(samples: np.ndarray, rate: int, floor: float = 1e-3) -> np.ndarray:
+    """Cut trailing silence — the padding an echo didn't need — keeping 100 ms."""
+    loud = np.flatnonzero(np.max(np.abs(samples), axis=0) > floor)
+    if loud.size == 0:
+        return samples
+    end = min(samples.shape[1], int(loud[-1]) + rate // 10)
+    return samples[:, :end]

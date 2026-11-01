@@ -15,6 +15,7 @@ from discord.ext import commands
 
 from bananabot import voice_player
 from bananabot.attachments import download_attachment_bytes
+from bananabot.audio import EFFECTS, AudioError, apply_effects
 from bananabot.config import config
 from bananabot.log import get_logger
 from bananabot.tools.music_tools import download_track, resolve_track
@@ -27,6 +28,19 @@ log = get_logger(__name__)
 ALONE_GRACE_SECONDS = 30
 
 VOICE_CHOICES = [app_commands.Choice(name=spec.label, value=name) for name, spec in VOICES.items()]
+EFFECT_CHOICES = [
+    app_commands.Choice(name=f"{name} — {desc}"[:100], value=name) for name, (desc, _) in EFFECTS.items()
+]
+
+
+async def _with_effect(data: bytes, effect: str | None, label: str) -> tuple[bytes, str]:
+    """`data` with `effect` applied (if any), and the label saying so."""
+    if not effect:
+        return data, label
+    mp3, _ = await asyncio.to_thread(
+        apply_effects, data, [effect], 0.0, None, config.max_voice_playback_seconds
+    )
+    return mp3, f"{label} ({effect})"
 
 
 def _preview(text: str, width: int = 60) -> str:
@@ -125,10 +139,15 @@ class VoiceCog(commands.Cog):
     @app_commands.describe(
         text="The exact words to speak",
         voice="Who speaks it (default: the server's default voice)",
+        effect="A sound effect on top (default: none)",
     )
-    @app_commands.choices(voice=VOICE_CHOICES)
+    @app_commands.choices(voice=VOICE_CHOICES, effect=EFFECT_CHOICES)
     async def say_cmd(
-        self, interaction: discord.Interaction, text: str, voice: str | None = None
+        self,
+        interaction: discord.Interaction,
+        text: str,
+        voice: str | None = None,
+        effect: str | None = None,
     ) -> None:
         cleaned = text.strip()
         if not cleaned or len(cleaned) > MAX_SPEECH_CHARS:
@@ -147,19 +166,27 @@ class VoiceCog(commands.Cog):
             await interaction.followup.send(f"⚠️ Failed to synthesize speech: {exc}")
             return
         name = resolve_voice(voice).label.split(" (")[0]
-        status = await voice_player.enqueue(vc, f'{name}: "{_preview(cleaned)}"', wav)
+        try:
+            wav, label = await _with_effect(wav, effect, f'{name}: "{_preview(cleaned)}"')
+        except AudioError as exc:
+            await interaction.followup.send(f"⚠️ {exc}")
+            return
+        status = await voice_player.enqueue(vc, label, wav)
         await interaction.followup.send(f"🎙️ {status}")
 
     @voice.command(name="play", description="Play a music library track or an uploaded file in your voice channel")
     @app_commands.describe(
         track="A music library title (fuzzy matched)",
         file="An audio or video file to play instead",
+        effect="A sound effect on top (default: none)",
     )
+    @app_commands.choices(effect=EFFECT_CHOICES)
     async def play_cmd(
         self,
         interaction: discord.Interaction,
         track: str | None = None,
         file: discord.Attachment | None = None,
+        effect: str | None = None,
     ) -> None:
         if not track and file is None:
             await interaction.response.send_message(
@@ -188,6 +215,11 @@ class VoiceCog(commands.Cog):
                 return
             label = f"**{found.title}**"
 
+        try:
+            data, label = await _with_effect(data, effect, label)
+        except AudioError as exc:
+            await interaction.followup.send(f"⚠️ {exc}")
+            return
         await interaction.followup.send(f"🎵 {await voice_player.enqueue(vc, label, data)}")
 
     @play_cmd.autocomplete("track")
