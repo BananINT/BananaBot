@@ -99,6 +99,9 @@ SETTINGS: dict[str, Setting] = {
     "voice_idle_disconnect_seconds": Setting(
         "voice_idle_disconnect_seconds", "Voice idle disconnect (s, 0=never)", int, 0, 86400,
     ),
+    "live_silence_ms": Setting(
+        "live_silence_ms", "Live: pause that ends a turn (ms)", int, 200, 5000,
+    ),
 }
 
 
@@ -142,6 +145,7 @@ _DEFAULTS_BY_ATTR: dict[str, Union[int, float]] = {
     "max_voice_playback_seconds": 900,
     "voice_volume_percent": 100,
     "voice_idle_disconnect_seconds": 300,
+    "live_silence_ms": 700,
 }
 
 

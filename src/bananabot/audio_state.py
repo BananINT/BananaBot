@@ -5,10 +5,9 @@ audio_state.py — admin choices for audio, all set from the admin panel's
   - transcription: turn audio attachments into transcripts at all. Off
     means clips reach the model as a named file it can't hear, and nothing
     is sent to the Transcription provider.
-  - auto_transcribe: reply under every voice message with its transcript,
-    unprompted. Off by default: it's the bot talking in channels nobody
-    asked it to.
   - voice_replies: answer a voice message with a spoken reply as well.
+  - live_transcript: write each /voice live exchange into the voice
+    channel's text chat.
   - speech backend: local Piper, or the Speech provider target.
   - default voice: which Piper voice speaks when nobody picks one.
   - provider voice: the voice name sent to the Speech provider.
@@ -24,12 +23,12 @@ is_transcription_enabled, set_transcription_enabled = create_persisted_flag(
     "audio_transcription_enabled", default=True, label="Audio transcription"
 )
 
-is_auto_transcribe_enabled, set_auto_transcribe_enabled = create_persisted_flag(
-    "audio_auto_transcribe_enabled", default=False, label="Voice message auto-transcription"
-)
-
 is_voice_replies_enabled, set_voice_replies_enabled = create_persisted_flag(
     "audio_voice_replies_enabled", default=True, label="Spoken replies to voice messages"
+)
+
+is_live_transcript_enabled, set_live_transcript_enabled = create_persisted_flag(
+    "audio_live_transcript_enabled", default=True, label="Live voice transcript"
 )
 
 SPEECH_BACKENDS = ("piper", "provider")

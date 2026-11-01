@@ -454,9 +454,14 @@ class StreamAccumulator:
         show_tools: bool = False,
         show_thinking: bool = False,
         on_file_attachments: Callable[[list[tuple[str, bytes]]], Awaitable[None]] | None = None,
+        update_interval: float | None = None,
     ) -> None:
         self.model_id = model_id
         self._on_update = on_update
+        # How far apart "writing" updates are kept. Discord edits want
+        # WRITING_UPDATE_INTERVAL; a caller that isn't editing a message
+        # (live voice, speaking each sentence as it lands) asks for less.
+        self._writing_interval = WRITING_UPDATE_INTERVAL if update_interval is None else update_interval
         self._on_file_attachments = on_file_attachments
         self.show_artifacts = show_artifacts
         self.show_tools = show_tools
@@ -618,7 +623,7 @@ class StreamAccumulator:
             if self._state == "animation":
                 if frame_index(now) == frame_index(self._last_update):
                     return
-            elif now - self._last_update < WRITING_UPDATE_INTERVAL:
+            elif now - self._last_update < self._writing_interval:
                 return
         text = self.reasoning if self._state == "animation" else self.reply
         if not text.strip():
@@ -859,6 +864,7 @@ class InferenceEngine(abc.ABC):
         show_tools: bool = False,
         show_thinking: bool = False,
         on_file_attachments: Callable[[list[tuple[str, bytes]]], Awaitable[None]] | None = None,
+        update_interval: float | None = None,
     ) -> GenerationResult:
         """Stream a chat completion from this engine.
 
@@ -901,6 +907,7 @@ class InferenceEngine(abc.ABC):
             show_tools=show_tools,
             show_thinking=show_thinking,
             on_file_attachments=on_file_attachments,
+            update_interval=update_interval,
         )
 
         try:

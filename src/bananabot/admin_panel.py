@@ -7,8 +7,8 @@ Built on Components V2 (discord.ui.LayoutView/Container) with a clean 6-tab layo
   🎛️ Features: Grouped visual cards for formatting toggles (Mermaid, Math, Table, Footer), discussion traces
                (Artifacts, Tools, Thinking trace/cycle), runtime moderation (Lockdown, Banter), guided settings modals.
   🧰 Tools & MCP: Tool Families multi-select, in-panel MCP Server management (Add, Edit, Delete, Toggle).
-  🔊 Audio: Transcription and speech backends (status, test, jump to provider), auto-transcribe,
-           spoken replies, default and provider voices, voice-channel sessions, volume and limits.
+  🔊 Audio: Transcription and speech backends (status, test, jump to provider), spoken replies,
+           default and provider voices, voice-channel and live sessions, volume and limits.
   🎭 Personas: Persona preview, global default assignment, system prompt editor.
   📊 Diagnostics: Live bot vital signs (WebSocket ping, uptime, active in-flight count), RAG index status,
                   Docker sandbox proxy status, emergency 🛑 Abort All In-Flight button.
@@ -449,7 +449,6 @@ def _add_audio_tab(container: discord.ui.Container, bot: Any | None) -> None:
     ))
     container.add_item(discord.ui.ActionRow(
         _ToggleButton("transcription"),
-        _ToggleButton("auto_transcribe"),
         _AudioTestButton("transcription"),
         _AudioProviderButton("transcription"),
     ))
@@ -481,13 +480,14 @@ def _add_audio_tab(container: discord.ui.Container, bot: Any | None) -> None:
     sessions = voice_player.sessions(bot) if bot is not None else []
     idle = config.voice_idle_disconnect_seconds
     lines = [
-        "### 🔊 Voice Channels",
+        "### 🔊 Voice Channels & Live Mode",
         f"Volume **{config.voice_volume_percent}%** · leaves after "
         f"**{f'{idle}s' if idle else 'never'}** idle · plays up to **{config.max_voice_playback_seconds}s** per clip",
+        f"🎙️ `/voice live`: a turn ends after a **{config.live_silence_ms}ms** pause",
     ]
     if sessions:
         lines += [
-            f"• **{s.guild}** › 🔊 {s.channel} — "
+            f"• **{s.guild}** › {'🎙️ live in' if s.live else '🔊'} {s.channel} — "
             + (f"▶️ {s.now_playing}" if s.now_playing else "idle")
             + (f" · {s.queued} queued" if s.queued else "")
             for s in sessions[:10]
@@ -503,8 +503,10 @@ def _add_audio_tab(container: discord.ui.Container, bot: Any | None) -> None:
                 "max_voice_playback_seconds",
                 "voice_volume_percent",
                 "voice_idle_disconnect_seconds",
+                "live_silence_ms",
             ],
         ),
+        _ToggleButton("live_transcript"),
         _LeaveVoiceButton(disabled=not sessions),
     ))
 
@@ -667,12 +669,12 @@ class _ToggleButton(discord.ui.Button):
                 f"Thinking trace: {'On' if on else 'Off'}",
                 discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
             )
-        if self.setting in {"transcription", "auto_transcribe", "voice_replies"}:
+        if self.setting in {"transcription", "live_transcript", "voice_replies"}:
             from bananabot import audio_state
 
             getter, label = {
                 "transcription": (audio_state.is_transcription_enabled, "Transcription"),
-                "auto_transcribe": (audio_state.is_auto_transcribe_enabled, "Auto-transcribe"),
+                "live_transcript": (audio_state.is_live_transcript_enabled, "Live transcript"),
                 "voice_replies": (audio_state.is_voice_replies_enabled, "Voice replies"),
             }[self.setting]
             on = getter()
@@ -753,12 +755,12 @@ class _ToggleButton(discord.ui.Button):
 
             new_mode = cycle_thinking_mode()
             log.info(f"🧠 Admin {interaction.user} cycled thinking generation to '{new_mode}' via panel.")
-        elif self.setting in {"transcription", "auto_transcribe", "voice_replies"}:
+        elif self.setting in {"transcription", "live_transcript", "voice_replies"}:
             from bananabot import audio_state
 
             getter, setter = {
                 "transcription": (audio_state.is_transcription_enabled, audio_state.set_transcription_enabled),
-                "auto_transcribe": (audio_state.is_auto_transcribe_enabled, audio_state.set_auto_transcribe_enabled),
+                "live_transcript": (audio_state.is_live_transcript_enabled, audio_state.set_live_transcript_enabled),
                 "voice_replies": (audio_state.is_voice_replies_enabled, audio_state.set_voice_replies_enabled),
             }[self.setting]
             setter(not getter())

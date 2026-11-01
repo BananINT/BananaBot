@@ -35,7 +35,6 @@ COGS = [
     "bananabot.cogs.meme",
     "bananabot.cogs.speech",
     "bananabot.cogs.voice",
-    "bananabot.cogs.audio",
     "bananabot.cogs.dossier",
 ]
 

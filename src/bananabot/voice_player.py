@@ -47,6 +47,9 @@ class _PacketSource(discord.AudioSource):
 class Clip:
     label: str
     packets: list[bytes]
+    # Spoken by a live session (live_session.py): plays ahead of music, and
+    # is what "the bot is talking" means when someone talks over it.
+    live: bool = False
 
     @property
     def seconds(self) -> float:
@@ -85,10 +88,14 @@ async def connect(member: discord.Member) -> discord.VoiceClient | str:
     if perms is not None and not (perms.connect and perms.speak):
         return f"I don't have permission to connect and speak in {channel.mention}."
 
+    from bananabot.voice_receive import ReceivingVoiceClient
+
     vc = _voice_client(member.guild)
     try:
         if vc is None:
-            vc = await channel.connect(self_deaf=True)
+            # Always the receiving client, so /voice live can start listening
+            # without a reconnect; it hears nothing until asked to.
+            vc = await channel.connect(cls=ReceivingVoiceClient, self_deaf=True)
             log.info(f"🔊 Joined voice channel #{channel.name} in {member.guild.name}.")
         elif vc.channel != channel:
             await vc.move_to(channel)
@@ -99,8 +106,9 @@ async def connect(member: discord.Member) -> discord.VoiceClient | str:
     return vc
 
 
-async def enqueue(vc: discord.VoiceClient, label: str, data: bytes) -> str:
-    """Encode `data` and queue it; returns a line saying what happened."""
+async def enqueue(vc: discord.VoiceClient, label: str, data: bytes, *, live: bool = False) -> str:
+    """Encode `data` and queue it; returns a line saying what happened.
+    A live clip goes ahead of every queued non-live one."""
     try:
         packets, truncated = await asyncio.to_thread(
             opus_packets, data, config.max_voice_playback_seconds,
@@ -112,8 +120,12 @@ async def enqueue(vc: discord.VoiceClient, label: str, data: bytes) -> str:
         return f"{label} has no audio to play."
 
     player = player_for(vc.guild)
-    clip = Clip(label, packets)
-    player.queue.append(clip)
+    clip = Clip(label, packets, live=live)
+    if live:
+        position = next((i for i, queued in enumerate(player.queue) if not queued.live), len(player.queue))
+        player.queue.insert(position, clip)
+    else:
+        player.queue.append(clip)
     if player.idle_task:
         player.idle_task.cancel()
         player.idle_task = None
@@ -182,6 +194,9 @@ def stop(guild: discord.Guild) -> str:
 
 
 async def leave(guild: discord.Guild) -> str:
+    from bananabot import live_session
+
+    await live_session.stop(guild)
     vc = _voice_client(guild)
     player = player_for(guild)
     player.queue.clear()
@@ -204,7 +219,7 @@ def describe_queue(guild: discord.Guild) -> str:
         lines.append(f"▶️ {player.current.label} ({format_seconds(player.current.seconds)})")
     lines += [
         f"{i}. {clip.label} ({format_seconds(clip.seconds)})"
-        for i, clip in enumerate(player.queue, 1)
+        for i, clip in enumerate((c for c in player.queue if not c.live), 1)
     ]
     return "\n".join(lines)
 
@@ -215,6 +230,7 @@ class Session:
     channel: str
     now_playing: str | None
     queued: int
+    live: bool = False
 
 
 def sessions(bot: discord.Client) -> list[Session]:
@@ -223,12 +239,15 @@ def sessions(bot: discord.Client) -> list[Session]:
     for vc in bot.voice_clients:
         if not isinstance(vc, discord.VoiceClient) or not vc.is_connected():
             continue
+        from bananabot.live_session import session_for
+
         player = player_for(vc.guild)
         out.append(Session(
             guild=vc.guild.name,
             channel=getattr(vc.channel, "name", "?"),
             now_playing=player.current.label if player.current else None,
             queued=len(player.queue),
+            live=session_for(vc.guild) is not None,
         ))
     return out
 

@@ -15,7 +15,6 @@ from discord.ext import commands
 
 from bananabot import voice_player
 from bananabot.attachments import download_attachment_bytes
-from bananabot.audio import AudioError, apply_effects, parse_effects
 from bananabot.config import config
 from bananabot.log import get_logger
 from bananabot.tools.music_tools import download_track, resolve_track
@@ -81,6 +80,41 @@ class VoiceCog(commands.Cog):
         if vc is not None:
             await interaction.followup.send(f"🔊 Joined {vc.channel.mention}.", ephemeral=True)
 
+    @voice.command(name="live", description="Talk with the bot in your voice channel (run again to stop listening)")
+    async def live_cmd(self, interaction: discord.Interaction) -> None:
+        from bananabot import live_session
+        from bananabot.audio_state import is_transcription_enabled
+        from bananabot.lockdown_state import is_locked
+        from bananabot.permissions import is_admin
+        from bananabot.voice_receive import ReceivingVoiceClient
+
+        if live_session.session_for(interaction.guild) is not None:
+            await live_session.stop(interaction.guild)
+            await interaction.response.send_message("🎙️ Stopped listening.")
+            return
+        if is_locked() and not is_admin(interaction.user.id):
+            await interaction.response.send_message("🔒 The bot is locked down by an admin.", ephemeral=True)
+            return
+        if not is_transcription_enabled():
+            await interaction.response.send_message(
+                "⚠️ Transcription is turned off in the admin panel, so I can't hear anyone.", ephemeral=True
+            )
+            return
+        await interaction.response.defer()
+        vc = await self._connected(interaction)
+        if vc is None:
+            return
+        if not isinstance(vc, ReceivingVoiceClient):
+            # Joined before live mode existed in this process: rejoin as a listener.
+            channel = vc.channel
+            await vc.disconnect()
+            vc = await channel.connect(cls=ReceivingVoiceClient, self_deaf=True)
+        await live_session.start(self.bot, vc)
+        await interaction.followup.send(
+            f"🎙️ Listening in {vc.channel.mention}. Talk to me — with others around, say my name. "
+            "`/voice live` again to stop."
+        )
+
     @voice.command(name="leave", description="Leave the voice channel and clear the queue")
     async def leave_cmd(self, interaction: discord.Interaction) -> None:
         await interaction.response.send_message(
@@ -120,14 +154,12 @@ class VoiceCog(commands.Cog):
     @app_commands.describe(
         track="A music library title (fuzzy matched)",
         file="An audio or video file to play instead",
-        effects='Optional effects, e.g. "nightcore, reverb" or "bassboost"',
     )
     async def play_cmd(
         self,
         interaction: discord.Interaction,
         track: str | None = None,
         file: discord.Attachment | None = None,
-        effects: str | None = None,
     ) -> None:
         if not track and file is None:
             await interaction.response.send_message(
@@ -155,17 +187,6 @@ class VoiceCog(commands.Cog):
                 await interaction.followup.send(f"⚠️ {data.removeprefix('Error: ')}")
                 return
             label = f"**{found.title}**"
-
-        if effects:
-            try:
-                names = parse_effects(effects)
-                data, _ = await asyncio.to_thread(
-                    apply_effects, data, names, 0.0, None, config.max_voice_playback_seconds
-                )
-            except AudioError as exc:
-                await interaction.followup.send(f"⚠️ {exc}")
-                return
-            label += f" ({', '.join(names)})"
 
         await interaction.followup.send(f"🎵 {await voice_player.enqueue(vc, label, data)}")
 

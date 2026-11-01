@@ -895,6 +895,7 @@ async def generate_response(
     show_tools: bool = False,
     show_thinking: bool = False,
     on_file_attachments: Any = None,
+    update_interval: float | None = None,
 ) -> Any:
     """
     Stream a chat completion from the active inference engine.
@@ -924,4 +925,5 @@ async def generate_response(
         show_tools=show_tools,
         show_thinking=show_thinking,
         on_file_attachments=on_file_attachments,
+        update_interval=update_interval,
     )

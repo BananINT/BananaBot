@@ -58,14 +58,12 @@ All runtime configuration (switching inference engines, loading models, adding c
 
 ### Audio
 
-Everything audio is set up in `/admin panel` → **🔊 Audio**: status and a test button for each backend, toggles, default voice, voice-channel sessions, volume and limits.
+Everything audio is set up in `/admin panel` → **🔊 Audio**: status and a test button for each backend, default voice, voice-channel and live sessions, volume and limits.
 
-- **Transcription**: voice messages, audio files and video soundtracks reach the model as transcripts. Speech-to-text runs on the **🎧 Transcription** provider target (any OpenAI-compatible `/v1/audio/transcriptions`, e.g. OpenAI, speaches, whisper.cpp, LocalAI). It inherits Chat until you point it elsewhere. Optionally, every voice message in a server gets its transcript posted under it.
-- **Text-to-speech**: local Piper voices by default, or the **🗣️ Speech** provider target (any OpenAI-compatible `/v1/audio/speech`, e.g. OpenAI, Kokoro-FastAPI, speaches) with a voice of your choice. Effect voices work on both, and a failing provider falls back to Piper.
-- **Talking by voice**: reply to the bot with a voice message and it answers, out loud as well as in text.
-- **Commands**: `/speak`, `/audio transcribe | effects | tune`, the **Transcribe audio** and **Read aloud** message actions, and 🎧 / 🔊 reactions. 🍌 and 📝 also work on voice messages.
-- **Model tools**: transcribe, remix (nightcore, reverb, robot, reverse, bass boost, … 22 effects), compose melodies, and speak or play music in the requester's voice channel.
-- **Voice channels**: `/voice join | say | play | skip | stop | queue | leave`, one queue per server. The bot leaves when idle or when everyone else leaves. Audio is encoded to Opus in-process, so the host needs no ffmpeg or libopus.
+- **Live voice** (`/voice live`): talk with the bot in your voice channel. Each turn is transcribed when you pause, answered by the chat model, and spoken sentence by sentence as the reply streams in. Alone, it answers everything; with others around, only when you say its name. It doesn't yield the floor: talk over it and it finishes, then tells you off, angrier each time. Each exchange is written into the voice channel's text chat, and every turn logs its timings.
+- **Hearing**: voice messages, audio files and video soundtracks reach the model as transcripts, through the **🎧 Transcription** provider target (any OpenAI-compatible `/v1/audio/transcriptions`, e.g. Unsloth, speaches, whisper.cpp, OpenAI). It inherits Chat until you point it elsewhere. Reply to the bot with a voice message and it answers out loud as well.
+- **Speaking**: local Piper voices by default, or the **🗣️ Speech** provider target (any OpenAI-compatible `/v1/audio/speech`). Effect voices work on both, and a failing provider falls back to Piper.
+- **Voice channels**: `/voice join | say | play | skip | stop | queue | leave`, one queue per server; the bot leaves when idle or when everyone else leaves. Voice is received and encrypted (DAVE) in-process, and Opus is handled by PyAV, so the host needs no ffmpeg or libopus.
 
 To stop the stack:
 

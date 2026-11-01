@@ -1,27 +1,22 @@
 """
 audio.py — everything the bot does to sound, in one place.
 
-Four jobs, all built on PyAV's bundled FFmpeg libraries (the same ones that
-decode video frames in attachments.py), so none of them needs an ffmpeg
-binary or a system libopus on the host:
+  - decode / encode: any audio or video container to PCM and back, through
+    PyAV's bundled FFmpeg libraries (the same ones that decode video frames
+    in attachments.py), so the host needs no ffmpeg binary or libopus.
+  - transcribe: speech to text through the Transcription provider target
+    (an OpenAI-compatible /v1/audio/transcriptions).
+  - speech: text to speech through the Speech provider target
+    (/v1/audio/speech); local Piper lives in tools/speech_tools.py.
+  - opus_packets: a clip pre-encoded into the 20 ms Opus frames a Discord
+    voice channel wants (voice_player.py).
 
-  - decode: any audio or video container to PCM, bounded by a length cap.
-  - transcribe: speech to text through the configured Transcription
-    provider (an OpenAI-compatible /v1/audio/transcriptions).
-  - effects: named libavfilter chains (nightcore, reverb, robot, ...) applied
-    to a clip and encoded back to MP3.
-  - tunes: a small synth that turns note text ("C4/8 E4/8 G4/4") into audio.
-
-Plus `opus_packets`, which pre-encodes a clip into the 20 ms Opus frames a
-Discord voice channel wants (cogs/voice.py).
-
-Everything here except transcribe is blocking and CPU-bound: call it
-through asyncio.to_thread.
+Decoding and encoding are blocking and CPU-bound: call them through
+asyncio.to_thread. The provider calls are coroutines.
 """
 from __future__ import annotations
 
 import io
-import math
 import re
 from collections import OrderedDict
 from dataclasses import dataclass, field
@@ -338,13 +333,51 @@ async def transcribe(data: bytes, language: str | None = None) -> Transcript:
     """Speech in `data` (any audio or video container) as text."""
     import asyncio
 
+    clip, seconds, truncated = await asyncio.to_thread(prepare_for_transcription, data)
+    return await _transcribe_clip(clip, seconds, truncated, language)
+
+
+async def transcribe_samples(samples: np.ndarray, rate: int, language: str | None = None) -> Transcript:
+    """Speech in mono float PCM as text — for audio already decoded (live voice)."""
+    import asyncio
+
+    def prepare() -> bytes:
+        # WAV, not MP3: a few seconds of speech is ~100 KB either way that
+        # matters little on a LAN, and skipping the encoder saves ~150 ms of
+        # a turn the speaker is waiting on.
+        import wave
+
+        mono = _resample(np.asarray(samples, dtype=np.float32).reshape(1, -1), rate, WHISPER_RATE)
+        buf = io.BytesIO()
+        with wave.open(buf, "wb") as out:
+            out.setnchannels(1)
+            out.setsampwidth(2)
+            out.setframerate(WHISPER_RATE)
+            out.writeframes((np.clip(mono[0], -1.0, 1.0) * 32767).astype("<i2").tobytes())
+        return buf.getvalue()
+
+    clip = await asyncio.to_thread(prepare)
+    return await _transcribe_clip(clip, samples.shape[-1] / rate, False, language, filename="speech.wav")
+
+
+def _resample(samples: np.ndarray, rate: int, target: int) -> np.ndarray:
+    """Linear resampling — plenty for speech headed to a speech model."""
+    if rate == target:
+        return samples
+    n = int(samples.shape[1] * target / rate)
+    positions = np.linspace(0, samples.shape[1] - 1, n)
+    return np.stack([np.interp(positions, np.arange(samples.shape[1]), ch) for ch in samples]).astype(np.float32)
+
+
+async def _transcribe_clip(
+    clip: bytes, seconds: float, truncated: bool, language: str | None, filename: str = "audio.mp3"
+) -> Transcript:
     import openai
 
-    clip, seconds, truncated = await asyncio.to_thread(prepare_for_transcription, data)
     client = _get_transcription_client()
     request: dict[str, Any] = {
         "model": config.transcription_model,
-        "file": ("audio.mp3", clip, "audio/mpeg"),
+        "file": (filename, clip, "audio/wav" if filename.endswith(".wav") else "audio/mpeg"),
     }
     if language:
         request["language"] = language
@@ -544,235 +577,3 @@ def speakable(text: str, limit: int) -> str:
     if len(text) > limit:
         text = text[:limit].rsplit(" ", 1)[0] + "…"
     return text
-
-
-# ── Effects ───────────────────────────────────────────────────────────────────
-#
-# Each effect is a libavfilter chain. Pitch shifts are done the way a sampler
-# does them — relabel the sample rate (asetrate), then resample back — and
-# `atempo` undoes the speed change where only the pitch should move.
-
-R = WORK_RATE
-
-EFFECTS: dict[str, tuple[str, list[tuple[str, str]]]] = {
-    "nightcore": ("faster and higher", [("asetrate", f"{int(R * 1.25)}"), ("aresample", f"{R}")]),
-    "slowed": ("slowed + reverb", [
-        ("asetrate", f"{int(R * 0.82)}"), ("aresample", f"{R}"),
-        ("aecho", "0.8:0.85:60|120:0.35|0.25"),
-    ]),
-    "chipmunk": ("high pitch, same speed", [
-        ("asetrate", f"{int(R * 1.6)}"), ("aresample", f"{R}"), ("atempo", "0.625"),
-    ]),
-    "deep": ("low pitch, same speed", [
-        ("asetrate", f"{int(R * 0.7)}"), ("aresample", f"{R}"), ("atempo", "1.4286"),
-    ]),
-    "fast": ("1.5x speed, same pitch", [("atempo", "1.5")]),
-    "slow": ("0.75x speed, same pitch", [("atempo", "0.75")]),
-    "reverse": ("played backwards", [("areverse", "")]),
-    "echo": ("canyon echo", [("aecho", "0.8:0.9:400|800:0.4|0.25")]),
-    "reverb": ("big room", [("aecho", "0.8:0.88:40|70|110|160:0.4|0.32|0.24|0.16")]),
-    "robot": ("monotone robot", [(
-        "afftfilt",
-        "real='hypot(re,im)*sin(0)':imag='hypot(re,im)*cos(0)':win_size=512:overlap=0.75",
-    )]),
-    "bassboost": ("bass boosted", [("bass", "g=14:f=110"), ("alimiter", "limit=0.9")]),
-    "earrape": ("distorted and LOUD", [
-        ("volume", "18dB"), ("acrusher", "bits=6:mix=0.6:mode=log"), ("alimiter", "limit=0.95"),
-    ]),
-    "8bit": ("bitcrushed retro", [("acrusher", "bits=5:samples=6:mix=1:mode=lin")]),
-    "telephone": ("old phone line", [
-        ("highpass", "f=400"), ("lowpass", "f=3200"), ("acrusher", "bits=10:mix=0.3"),
-    ]),
-    "radio": ("AM radio", [("highpass", "f=250"), ("lowpass", "f=5000"), ("volume", "3dB")]),
-    "underwater": ("muffled underwater", [("lowpass", "f=450"), ("vibrato", "f=1.5:d=0.15")]),
-    "vibrato": ("wobbly pitch", [("vibrato", "f=6:d=0.5")]),
-    "tremolo": ("pulsing volume", [("tremolo", "f=8:d=0.7")]),
-    "chorus": ("doubled voices", [("chorus", "0.5:0.9:50|60|40:0.4|0.32|0.3:0.25|0.4|0.3:2|2.3|1.3")]),
-    "flanger": ("jet whoosh", [("flanger", "delay=3:depth=4:speed=0.4")]),
-    "phaser": ("spacey sweep", [("aphaser", "type=t:speed=0.6:decay=0.5")]),
-    "normalize": ("loudness evened out", [("loudnorm", "I=-16:TP=-1.5:LRA=11")]),
-}
-
-MAX_EFFECTS = 6
-
-
-def parse_effects(raw: str) -> list[str]:
-    """Effect names from "nightcore, reverb" / "nightcore+reverb"; raises on an unknown one."""
-    names = [n.strip().lower().replace(" ", "").replace("-", "") for n in re.split(r"[,+|/]", raw or "")]
-    names = [n for n in names if n]
-    if not names:
-        raise AudioError(f"no effect given. Available: {', '.join(EFFECTS)}")
-    unknown = [n for n in names if n not in EFFECTS]
-    if unknown:
-        raise AudioError(f"unknown effect(s) {', '.join(unknown)}. Available: {', '.join(EFFECTS)}")
-    if len(names) > MAX_EFFECTS:
-        raise AudioError(f"at most {MAX_EFFECTS} effects can be chained")
-    return names
-
-
-def _filter(samples: np.ndarray, rate: int, chain: list[tuple[str, str]]) -> np.ndarray:
-    import av
-
-    layout = "mono" if samples.shape[0] == 1 else "stereo"
-    graph = av.filter.Graph()
-    node = graph.add_abuffer(
-        format="fltp", sample_rate=rate, layout=layout, time_base=Fraction(1, rate)
-    )
-    for name, args in chain:
-        nxt = graph.add(name, args) if args else graph.add(name)
-        node.link_to(nxt)
-        node = nxt
-    # Pin the output format so every chain hands back the same shape,
-    # whatever an individual filter prefers to emit.
-    fmt = graph.add("aformat", f"sample_fmts=fltp:sample_rates={rate}:channel_layouts={layout}")
-    node.link_to(fmt)
-    sink = graph.add("abuffersink")
-    fmt.link_to(sink)
-    graph.configure()
-
-    out: list[np.ndarray] = []
-
-    def drain() -> None:
-        while True:
-            try:
-                out.append(graph.pull().to_ndarray())
-            except (av.BlockingIOError, av.EOFError):
-                return
-
-    for frame in _frames(samples, rate, size=4096):
-        graph.push(frame)
-        drain()
-    graph.push(None)
-    drain()
-    if not out:
-        raise AudioError("the effect produced no audio")
-    return np.concatenate(out, axis=1).astype(np.float32)
-
-
-def apply_effects(
-    data: bytes,
-    effects: list[str],
-    start: float = 0.0,
-    end: float | None = None,
-    max_seconds: float | None = None,
-) -> tuple[bytes, float]:
-    """`data` with each named effect applied in order, as MP3, and its length."""
-    decoded = decode(data, rate=WORK_RATE, channels=2, max_seconds=max_seconds)
-    samples = decoded.samples
-    lo = max(0, int(start * WORK_RATE))
-    hi = samples.shape[1] if end is None else min(samples.shape[1], int(end * WORK_RATE))
-    if hi <= lo:
-        raise AudioError("the start/end window selects no audio")
-    samples = samples[:, lo:hi]
-    # A mono source decoded to stereo is two identical channels; keep it mono
-    # and the MP3 is half the size.
-    if np.allclose(samples[0], samples[1]):
-        samples = samples[:1]
-    for name in effects:
-        samples = _filter(samples, WORK_RATE, EFFECTS[name][1])
-    return encode_mp3(samples, WORK_RATE), samples.shape[1] / WORK_RATE
-
-
-# ── Tunes ─────────────────────────────────────────────────────────────────────
-#
-# Notation, one token per note, space separated:
-#   C4/4    C in octave 4, a quarter note (the default length)
-#   F#5/8.  F sharp, an eighth, dotted (x1.5)
-#   Bb3/2   B flat, a half note
-#   C4+E4+G4/1   a chord, a whole note
-#   R/8     an eighth of rest
-# Octave defaults to 4 and length to a quarter, so "C D E F G" works.
-
-INSTRUMENTS = ("square", "sine", "triangle", "saw", "organ", "pluck", "bell")
-MAX_TUNE_NOTES = 512
-MAX_TUNE_SECONDS = 90.0
-TUNE_RATE = 44_100
-
-_NOTE = re.compile(r"^([A-Ga-g])([#b]?)(-?\d)?$")
-_SEMITONE = {"c": -9, "d": -7, "e": -5, "f": -4, "g": -2, "a": 0, "b": 2}
-
-
-def _freq(token: str) -> float:
-    match = _NOTE.match(token)
-    if not match:
-        raise AudioError(f"'{token}' is not a note (try C4, F#5, Bb3 or R for a rest)")
-    letter, accidental, octave = match.groups()
-    semis = _SEMITONE[letter.lower()] + {"#": 1, "b": -1}.get(accidental, 0)
-    semis += (int(octave) if octave is not None else 4) * 12 - 48
-    return 440.0 * 2 ** (semis / 12)
-
-
-def parse_tune(notes: str, tempo: int) -> list[tuple[list[float], float]]:
-    """[(frequencies, seconds)] for each token; an empty list of frequencies is a rest."""
-    beat = 60.0 / tempo
-    parsed: list[tuple[list[float], float]] = []
-    for token in (notes or "").replace(",", " ").split():
-        pitch, _, length = token.partition("/")
-        dotted = length.endswith(".")
-        length = length.rstrip(".")
-        try:
-            denom = float(length) if length else 4.0
-        except ValueError:
-            raise AudioError(f"'{token}' has a bad length (use /1, /2, /4, /8, /16)")
-        if not 0.25 <= denom <= 64:
-            raise AudioError(f"'{token}' has a length outside /1 to /64")
-        seconds = beat * 4.0 / denom * (1.5 if dotted else 1.0)
-        if pitch.upper() in ("R", "REST", "-", "_"):
-            parsed.append(([], seconds))
-        else:
-            parsed.append(([_freq(p) for p in pitch.split("+") if p], seconds))
-    if not parsed:
-        raise AudioError("no notes given")
-    if len(parsed) > MAX_TUNE_NOTES:
-        raise AudioError(f"too many notes ({len(parsed)}); the limit is {MAX_TUNE_NOTES}")
-    return parsed
-
-
-def _voice(instrument: str, freq: float, t: np.ndarray) -> np.ndarray:
-    phase = (freq * t) % 1.0
-    if instrument == "square":
-        return np.where(phase < 0.5, 0.6, -0.6)
-    if instrument == "triangle":
-        return 4 * np.abs(phase - 0.5) - 1
-    if instrument == "saw":
-        return 0.7 * (2 * phase - 1)
-    if instrument == "organ":
-        return sum(np.sin(2 * np.pi * freq * k * t) / k for k in (1, 2, 3, 4)) * 0.5
-    if instrument == "bell":
-        return (np.sin(2 * np.pi * freq * t) + 0.5 * np.sin(2 * np.pi * freq * 2.76 * t)) * np.exp(-3 * t)
-    if instrument == "pluck":
-        return (np.sin(2 * np.pi * freq * t) + 0.3 * np.sin(4 * np.pi * freq * t)) * np.exp(-6 * t)
-    return np.sin(2 * np.pi * freq * t)
-
-
-def _envelope(n: int, rate: int) -> np.ndarray:
-    """A short attack and release, so notes don't click into each other."""
-    env = np.ones(n, dtype=np.float32)
-    ramp = min(n // 2, int(0.008 * rate))
-    if ramp:
-        env[:ramp] = np.linspace(0, 1, ramp)
-        env[-ramp:] = np.linspace(1, 0, ramp)
-    return env
-
-
-def render_tune(notes: str, tempo: int = 120, instrument: str = "square") -> tuple[bytes, float]:
-    """Note text as MP3, and its length in seconds."""
-    if instrument not in INSTRUMENTS:
-        raise AudioError(f"unknown instrument '{instrument}'. Available: {', '.join(INSTRUMENTS)}")
-    tempo = max(30, min(int(tempo), 300))
-    parsed = parse_tune(notes, tempo)
-    total = sum(seconds for _, seconds in parsed)
-    if total > MAX_TUNE_SECONDS:
-        raise AudioError(f"the tune is {total:.0f}s long; the limit is {MAX_TUNE_SECONDS:.0f}s")
-
-    parts: list[np.ndarray] = []
-    for freqs, seconds in parsed:
-        n = max(1, int(seconds * TUNE_RATE))
-        if not freqs:
-            parts.append(np.zeros(n, dtype=np.float32))
-            continue
-        t = np.arange(n, dtype=np.float32) / TUNE_RATE
-        tone = sum(_voice(instrument, f, t) for f in freqs) / math.sqrt(len(freqs))
-        parts.append((tone * _envelope(n, TUNE_RATE) * 0.5).astype(np.float32))
-    samples = np.concatenate(parts).reshape(1, -1)
-    return encode_mp3(samples, TUNE_RATE, bitrate=128_000), total
