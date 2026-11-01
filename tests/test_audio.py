@@ -368,8 +368,6 @@ def _buttons(container):
     ]
 
 
-
-
 def test_providers_tab_offers_both_audio_targets() -> None:
     from bananabot.admin_panel import _TargetSelectButton, _build_container
 
@@ -378,8 +376,6 @@ def test_providers_tab_offers_both_audio_targets() -> None:
     assert {"transcription", "speech"} <= targets
     texts = "\n".join(i.content for i in container.children if isinstance(i, discord.ui.TextDisplay))
     assert "🗣️ Text-to-Speech" in texts
-
-
 
 
 def test_audio_settings_clear_to_code_defaults() -> None:
@@ -567,42 +563,6 @@ def _speech(seconds: float, loud: bool = True) -> list[np.ndarray]:
     return [np.full(960, level, dtype=np.float32) for _ in range(int(seconds / 0.02))]
 
 
-@pytest.mark.asyncio
-async def test_a_turn_ends_when_the_speaker_goes_quiet() -> None:
-    session = _live_session()
-    with patch.object(session, "bot_is_speaking", return_value=False):
-        for frame in _speech(0.6):
-            session._on_audio(42, frame)
-    talker = session._talkers[42]
-    talker.last_voice -= 2.0  # as if the packets stopped two seconds ago
-    tick = asyncio.create_task(session._tick())
-    await asyncio.sleep(0.1)
-    tick.cancel()
-    user, pcm, talked_over, ended = session._utterances.get_nowait()
-    assert user == 42 and pcm.shape[0] == 960 * 30 and talked_over is False
-    assert ended == talker.last_voice
-
-
-@pytest.mark.asyncio
-async def test_coughs_are_not_turns() -> None:
-    session = _live_session()
-    with patch.object(session, "bot_is_speaking", return_value=False):
-        for frame in _speech(0.1):
-            session._on_audio(42, frame)
-    session._finish(session._talkers[42])
-    assert session._utterances.empty()
-
-
-@pytest.mark.asyncio
-async def test_talking_over_the_bot_is_noticed() -> None:
-    session = _live_session()
-    with patch.object(session, "bot_is_speaking", return_value=True):
-        for frame in _speech(0.5):
-            session._on_audio(42, frame)
-    session._finish(session._talkers[42])
-    assert session._utterances.get_nowait()[2] is True
-
-
 def _fake_generate(reply: str):
     async def generate(**kwargs):
         on_update = kwargs["on_update"]
@@ -610,34 +570,6 @@ def _fake_generate(reply: str):
             await on_update(reply[:end], "m", "writing")
         return SimpleNamespace(reply=reply)
     return generate
-
-
-@pytest.mark.asyncio
-async def test_each_sentence_is_spoken_as_it_lands() -> None:
-    session = _live_session()
-    session.history.append(__import__("bananabot.live_session", fromlist=["Turn"]).Turn("Alice", "salut"))
-    queued = []
-    order = []
-
-    async def enqueue(vc, label, data, *, live=False):
-        queued.append((data, live))
-
-    async def synth(text, voice=None):
-        order.append(text)
-        return text.encode()
-
-    with patch("bananabot.generation.generate_response", _fake_generate("Salut toi. Ça va ? Bien")), \
-         patch("bananabot.voice_player.enqueue", enqueue), \
-         patch("bananabot.tools.speech_tools.synthesize_speech", synth), \
-         patch.object(session, "_system_prompt", return_value="sys"):
-        reply, first_audio = await session._answer()
-    assert order == ["Salut toi.", "Ça va ?", "Bien"]
-    assert all(live for _, live in queued) and first_audio is not None
-    assert reply == "Salut toi. Ça va ? Bien"
-
-
-
-
 
 
 @pytest.mark.asyncio
@@ -768,27 +700,6 @@ async def test_voice_say_and_play_offer_every_effect() -> None:
         assert [c["value"] for c in effect["choices"]] == list(audio.EFFECTS)
 
 
-@pytest.mark.parametrize("heard, called", [
-    ("hé BananaBot ça va", True),
-    ("Banana Bot tu en penses quoi", True),
-    ("banane bot réponds", True),
-    ("Bananabote dis moi", True),
-    ("salut banane", True),
-    ("Banana, réponds", True),
-    ("on mange quoi ce soir", False),
-    ("Bonjour Nana", False),
-    ("botte de foin", False),
-    ("ananas bio", False),
-    ("la bande à bob", False),
-])
-def test_name_is_heard_however_it_is_transcribed(heard: str, called: bool) -> None:
-    from bananabot.live_session import says_name
-
-    assert says_name(heard, {"BananaBot"}) is called
-
-
-
-
 def test_receive_counts_what_happens_to_packets() -> None:
     key = bytes(range(32))
     vc = _receiving_client(key)
@@ -801,121 +712,6 @@ def test_receive_counts_what_happens_to_packets() -> None:
     vc._loop.close()
 
 
-# ── Live: the model decides ───────────────────────────────────────────────────
-
-
-def _said(words: str) -> audio.Transcript:
-    return audio.Transcript("fr", 1.0, False, [audio.Segment(0, 1, words)])
-
-
-async def _run_turn(session, batch, answer, transcripts):
-    with patch("bananabot.audio.transcribe_samples", AsyncMock(side_effect=transcripts)), \
-         patch("bananabot.rate_limiter.check_rate_limit", AsyncMock(return_value=(True, 0))), \
-         patch.object(session, "_answer", answer), patch.object(session, "_mirror"):
-        await session._turn(batch)
-
-
-def _utterance(user: int = 42, talked_over: bool = False):
-    return (user, np.zeros(960 * 20, np.float32), talked_over, 0.0)
-
-
-@pytest.mark.asyncio
-async def test_in_company_the_model_decides_unless_named() -> None:
-    session = _live_session(humans=2)
-    answer = AsyncMock(return_value=("", None))
-    await _run_turn(session, [_utterance()], answer, [_said("on mange quoi ce soir")])
-    assert answer.call_args.kwargs["may_pass"] is True
-    assert session.history[-1].text == "on mange quoi ce soir"
-
-    await _run_turn(session, [_utterance()], answer, [_said("banane bot t'en penses quoi")])
-    assert answer.call_args.kwargs["may_pass"] is False
-
-
-@pytest.mark.asyncio
-async def test_alone_or_talked_over_it_must_answer() -> None:
-    answer = AsyncMock(return_value=("Quoi ?", None))
-    alone = _live_session(humans=1)
-    await _run_turn(alone, [_utterance()], answer, [_said("salut")])
-    assert answer.call_args.kwargs["may_pass"] is False
-
-    crowd = _live_session(humans=3)
-    await _run_turn(crowd, [_utterance(talked_over=True)], answer, [_said("attends")])
-    await _run_turn(crowd, [_utterance(talked_over=True)], answer, [_said("attends")])
-    assert answer.call_args.kwargs["may_pass"] is False
-    lines = [t.text for t in crowd.history if not t.is_bot]
-    assert "talked over you" in lines[0] and "That's 2 times now." in lines[1]
-    assert crowd.interruptions[42] == 2
-
-
-@pytest.mark.asyncio
-async def test_lines_said_while_busy_are_answered_once() -> None:
-    session = _live_session(humans=2)
-    answer = AsyncMock(return_value=("Bon.", None))
-    await _run_turn(
-        session, [_utterance(1), _utterance(2)], answer, [_said("t'as vu ça"), _said("ouais trop drôle")]
-    )
-    assert answer.await_count == 1
-    assert [t.text for t in session.history][:2] == ["t'as vu ça", "ouais trop drôle"]
-
-
-@pytest.mark.asyncio
-async def test_must_answer_is_spelled_out_to_the_model() -> None:
-    from bananabot.live_session import Turn
-
-    session = _live_session()
-    session.history.append(Turn("Alice", "salut"))
-    assert "answer it" in session._messages(must_answer=True)[-1].content
-    assert "answer it" not in session._messages(must_answer=False)[-1].content
-
-
-async def _answer_with(session, reply: str, *, may_pass: bool, before_speaking=None):
-    spoken = []
-
-    async def enqueue(vc, label, data, *, live=False):
-        spoken.append(data.decode())
-
-    async def synth(text, voice=None):
-        return text.encode()
-
-    with patch("bananabot.generation.generate_response", _fake_generate(reply)), \
-         patch("bananabot.voice_player.enqueue", enqueue), \
-         patch("bananabot.tools.speech_tools.synthesize_speech", synth), \
-         patch.object(session, "_system_prompt", return_value="sys"):
-        result, _ = await session._answer(may_pass=may_pass, before_speaking=before_speaking)
-    return result, spoken
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("reply", ["PASS", "PASS.", "[pass]", " Pass! "])
-async def test_pass_means_silence(reply: str) -> None:
-    session = _live_session(humans=2)
-    result, spoken = await _answer_with(session, reply, may_pass=True)
-    assert result == "" and spoken == []
-
-
-@pytest.mark.asyncio
-async def test_rate_limit_only_counts_spoken_turns() -> None:
-    session = _live_session(humans=2)
-    gate = AsyncMock(return_value=True)
-    await _answer_with(session, "PASS", may_pass=True, before_speaking=gate)
-    assert gate.await_count == 0  # stayed quiet: nothing spent
-
-    result, spoken = await _answer_with(session, "Moi je dis oui. Clairement.", may_pass=True, before_speaking=gate)
-    assert gate.await_count == 1 and spoken == ["Moi je dis oui.", "Clairement."]
-
-    denied = AsyncMock(return_value=False)
-    result, spoken = await _answer_with(session, "Moi je dis oui.", may_pass=True, before_speaking=denied)
-    assert result == "" and spoken == []
-
-
-@pytest.mark.asyncio
-async def test_every_live_decision_is_logged(caplog) -> None:
-    session = _live_session(humans=2)
-    answer = AsyncMock(return_value=("", None))
-    with caplog.at_level("INFO", logger="bananabot.live_session"):
-        await _run_turn(session, [_utterance()], answer, [_said("banane bot écoute")])
-    assert "'banane bot écoute' — must answer: named" in caplog.text
-    assert "Stayed quiet" in caplog.text
 
 
 # ── Admin panel: Features, Providers, Personas ────────────────────────────────
@@ -1048,13 +844,6 @@ def test_voice_persona_overrides_then_follows_the_default() -> None:
         assert persona_manager.resolve_voice_persona().id == other.id
 
 
-def test_live_mode_speaks_as_the_voice_persona() -> None:
-    session = _live_session()
-    persona = SimpleNamespace(system_prompt="You are a pirate.")
-    with patch("bananabot.persona_manager.resolve_voice_persona", return_value=persona):
-        assert "You are a pirate." in session._system_prompt()
-
-
 # ── Music library ─────────────────────────────────────────────────────────────
 
 
@@ -1085,3 +874,218 @@ def test_music_library_defaults_to_bananint_and_validates() -> None:
         assert [c.args[1] for c in save.call_args_list] == ["local", "https://example.com/m.json", ""]
         with pytest.raises(ValueError):
             music_tools.set_music_library("/etc/passwd")
+
+
+# ── Live: hearing, deciding, being cut off ────────────────────────────────────
+
+
+def _said(words: str) -> audio.Transcript:
+    return audio.Transcript("", 1.0, False, [audio.Segment(0, 1, words)])
+
+
+def _utterance(user: int = 42):
+    return (user, np.zeros(960 * 40, np.float32), 0.0)
+
+
+async def _run_turn(session, batch, answer, transcripts):
+    with patch("bananabot.audio.transcribe_samples", AsyncMock(side_effect=transcripts)) as stt, \
+         patch("bananabot.rate_limiter.check_rate_limit", AsyncMock(return_value=(True, 0))), \
+         patch.object(session, "_answer", answer), patch.object(session, "_mirror"):
+        await session._turn(batch)
+    return stt
+
+
+def test_a_turn_ends_when_the_speaker_goes_quiet() -> None:
+    session = _live_session()
+    with patch.object(session, "bot_is_speaking", return_value=False):
+        for frame in _speech(0.6):
+            session._on_audio(42, frame)
+    talker = session._talkers[42]
+    talker.last_voice -= 2.0
+    session._finish(talker)
+    user, pcm, ended = session._utterances.get_nowait()
+    assert user == 42 and pcm.shape[0] == 960 * 30 and ended == talker.last_voice
+
+
+def test_too_little_voice_is_not_a_turn() -> None:
+    session = _live_session()
+    with patch.object(session, "bot_is_speaking", return_value=False):
+        for frame in _speech(0.3) + _speech(1.0, loud=False):  # a "hm", then room tone
+            session._on_audio(42, frame)
+    session._finish(session._talkers[42])
+    assert session._utterances.empty()
+
+
+def test_talking_over_the_bot_cuts_it_off() -> None:
+    session = _live_session()
+    with patch.object(session, "bot_is_speaking", return_value=True), \
+         patch("bananabot.voice_player.interrupt_live") as interrupt:
+        for frame in _speech(0.2):
+            session._on_audio(42, frame)
+        assert not interrupt.called  # a cough's worth isn't an interruption
+        for frame in _speech(0.4):
+            session._on_audio(42, frame)
+    interrupt.assert_called_once()
+    assert session._cut.is_set()
+
+
+@pytest.mark.parametrize("heard, noise", [
+    ("嗯。", True), ("啊", True), ("Euhhh...", True), ("hmm hmm", True), ("...", True), ("えー", True),
+    ("Ik ben er niet.", False),  # wrong language, but words: only `language` can catch that
+    ("Salut, ça va ?", False), ("non", False), ("ok", False),
+])
+def test_fillers_and_misheard_sounds_are_dropped(heard: str, noise: bool) -> None:
+    from bananabot.live_session import is_noise
+
+    assert is_noise(heard) is noise
+
+
+def test_a_known_language_drops_lines_in_another_script() -> None:
+    from bananabot.live_session import is_noise
+
+    assert is_noise("今天天气很好我们去公园", language="fr") is True
+    assert is_noise("今天天气很好我们去公园", language="zh") is False
+    assert is_noise("今天天气很好我们去公园") is False  # long enough to be real when we don't know
+    assert is_noise("好的", others_use_cjk=True) is False
+
+
+@pytest.mark.asyncio
+async def test_noise_never_reaches_the_model_and_the_language_is_passed() -> None:
+    session = _live_session(humans=2)
+    session.language = "fr"
+    answer = AsyncMock(return_value=([], None))
+    stt = await _run_turn(session, [_utterance(), _utterance(7)], answer, [_said("嗯。"), _said("euh")])
+    assert answer.await_count == 0 and not session.history
+    assert all(call.args[2] == "fr" for call in stt.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_every_line_goes_in_and_the_model_decides() -> None:
+    session = _live_session(humans=3)
+    answer = AsyncMock(return_value=([], None))
+    await _run_turn(session, [_utterance(1), _utterance(2)], answer, [_said("t'as vu ça"), _said("ouais")])
+    assert answer.await_count == 1
+    assert [t.text for t in session.history] == ["t'as vu ça", "ouais"]
+
+
+def test_the_prompt_is_persona_then_context() -> None:
+    session = _live_session()
+    persona = SimpleNamespace(system_prompt="You are a pirate.")
+    with patch("bananabot.persona_manager.resolve_voice_persona", return_value=persona):
+        prompt = session._system_prompt()
+    assert prompt.startswith("PERSONA:\nYou are a pirate.\n\nCONTEXT:\n")
+    assert "HISTORY:" not in prompt and "PASS" not in prompt and "<M" not in prompt
+
+
+async def _answer_with(session, reply: str, *, before_speaking=None):
+    spoken = []
+
+    async def enqueue(vc, label, data, *, live=False, text="", queued=None):
+        from bananabot.voice_player import Clip
+
+        spoken.append(text)
+        if queued is not None:
+            queued.append(Clip(label, [b"x"], live=live, text=text))
+
+    async def synth(text, voice=None):
+        return text.encode()
+
+    with patch("bananabot.generation.generate_response", _fake_generate(reply)), \
+         patch("bananabot.voice_player.enqueue", enqueue), \
+         patch("bananabot.tools.speech_tools.synthesize_speech", synth), \
+         patch.object(session, "_system_prompt", return_value="sys"):
+        clips, _ = await session._answer(before_speaking=before_speaking)
+    return clips, spoken
+
+
+@pytest.mark.asyncio
+async def test_each_sentence_is_spoken_as_it_lands() -> None:
+    session = _live_session()
+    clips, spoken = await _answer_with(session, "Salut toi. Ça va ? Bien")
+    assert spoken == ["Salut toi.", "Ça va ?", "Bien"] and len(clips) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reply", ["", "   ", "...", "…", "(silence)", "PASS"])
+async def test_an_empty_turn_is_silence(reply: str) -> None:
+    session = _live_session()
+    clips, spoken = await _answer_with(session, reply)
+    assert clips == [] and spoken == []
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_only_counts_spoken_turns() -> None:
+    session = _live_session()
+    gate = AsyncMock(return_value=True)
+    await _answer_with(session, "", before_speaking=gate)
+    assert gate.await_count == 0
+    await _answer_with(session, "Oui. Clairement.", before_speaking=gate)
+    assert gate.await_count == 1
+    clips, spoken = await _answer_with(session, "Oui.", before_speaking=AsyncMock(return_value=False))
+    assert clips == [] and spoken == []
+
+
+def test_an_interrupted_line_is_cut_where_it_stopped() -> None:
+    from bananabot.live_session import Turn
+    from bananabot.voice_player import Clip
+
+    first = Clip("live", [b"x"] * 10, live=True, text="Je pense que tu as tort.")
+    second = Clip("live", [b"x"] * 10, live=True, text="Et voici pourquoi.")
+    turn = Turn("BananaBot", "", is_bot=True, clips=[first, second])
+    assert turn.said() == "Je pense que tu as tort. Et voici pourquoi."
+    first.heard, second.heard = 0.5, 0.0
+    assert turn.said() == "Je pense que—"
+
+
+@pytest.mark.asyncio
+async def test_interrupt_live_stops_the_clip_and_drops_the_rest() -> None:
+    from bananabot import voice_player
+
+    guild = SimpleNamespace(id=314, name="g", voice_client=None)
+    player = voice_player.player_for(guild)
+    player.current = voice_player.Clip("live", [b"x"] * 10, live=True, text="un deux trois quatre")
+    player.current.position = 5
+    player.queue.extend([
+        voice_player.Clip("live", [b"x"], live=True, text="cinq"),
+        voice_player.Clip("song", [b"x"]),
+    ])
+    queued_live = player.queue[0]
+    assert voice_player.interrupt_live(guild) is True
+    assert player.current.heard == 0.5 and queued_live.heard == 0.0
+    assert [c.label for c in player.queue] == ["song"]  # music stays queued
+    voice_player._players.clear()
+
+
+@pytest.mark.asyncio
+async def test_a_cut_off_reply_stops_generating() -> None:
+    session = _live_session()
+    started = asyncio.Event()
+
+    async def slow_generate(**kwargs):
+        await kwargs["on_update"]("Alors en fait. ", "m", "writing")
+        started.set()
+        await asyncio.sleep(10)
+        return SimpleNamespace(reply="never")
+
+    spoken = []
+
+    async def enqueue(vc, label, data, *, live=False, text="", queued=None):
+        from bananabot.voice_player import Clip
+
+        spoken.append(text)
+        queued.append(Clip(label, [b"x"], live=True, text=text))
+
+    async def synth(text, voice=None):
+        return b"wav"
+
+    with patch("bananabot.generation.generate_response", slow_generate), \
+         patch("bananabot.voice_player.enqueue", enqueue), \
+         patch("bananabot.voice_player.interrupt_live"), \
+         patch("bananabot.tools.speech_tools.synthesize_speech", synth), \
+         patch.object(session, "_system_prompt", return_value="sys"):
+        answering = asyncio.create_task(session._answer())
+        await started.wait()
+        await asyncio.sleep(0)
+        session._interrupted_by(42)
+        clips, _ = await asyncio.wait_for(answering, 2)
+    assert spoken == ["Alors en fait."] and len(clips) == 1

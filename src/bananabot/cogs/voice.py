@@ -28,6 +28,18 @@ log = get_logger(__name__)
 ALONE_GRACE_SECONDS = 30
 
 VOICE_CHOICES = [app_commands.Choice(name=spec.label, value=name) for name, spec in VOICES.items()]
+# Languages /voice live can be told to hear. Telling it is what stops a
+# speech model from hearing a French "euh" as Chinese, or French as Dutch.
+LANGUAGE_CHOICES = [
+    app_commands.Choice(name=name, value=code)
+    for code, name in (
+        ("fr", "Français"), ("en", "English"), ("es", "Español"), ("de", "Deutsch"),
+        ("it", "Italiano"), ("pt", "Português"), ("nl", "Nederlands"), ("pl", "Polski"),
+        ("ru", "Русский"), ("uk", "Українська"), ("tr", "Türkçe"), ("ar", "العربية"),
+        ("ja", "日本語"), ("zh", "中文"), ("ko", "한국어"),
+    )
+]
+
 EFFECT_CHOICES = [
     app_commands.Choice(name=f"{name} — {desc}"[:100], value=name) for name, (desc, _) in EFFECTS.items()
 ]
@@ -95,7 +107,9 @@ class VoiceCog(commands.Cog):
             await interaction.followup.send(f"🔊 Joined {vc.channel.mention}.", ephemeral=True)
 
     @voice.command(name="live", description="Talk with the bot in your voice channel (run again to stop listening)")
-    async def live_cmd(self, interaction: discord.Interaction) -> None:
+    @app_commands.describe(language="The language you'll speak (default: detect it, which mishears more)")
+    @app_commands.choices(language=LANGUAGE_CHOICES)
+    async def live_cmd(self, interaction: discord.Interaction, language: str | None = None) -> None:
         from bananabot import live_session
         from bananabot.audio_state import is_transcription_enabled
         from bananabot.lockdown_state import is_locked
@@ -123,9 +137,9 @@ class VoiceCog(commands.Cog):
             channel = vc.channel
             await vc.disconnect()
             vc = await channel.connect(cls=ReceivingVoiceClient, self_deaf=True)
-        await live_session.start(self.bot, vc)
+        await live_session.start(self.bot, vc, language)
         await interaction.followup.send(
-            f"🎙️ Listening in {vc.channel.mention}. Talk to me — with others around, say my name. "
+            f"🎙️ Listening in {vc.channel.mention}. Just talk — I'll join in when I have something to say. "
             "`/voice live` again to stop."
         )
 

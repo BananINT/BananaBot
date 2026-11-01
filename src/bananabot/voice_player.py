@@ -33,11 +33,16 @@ OPUS_FRAME_SECONDS = 0.02
 
 
 class _PacketSource(discord.AudioSource):
-    def __init__(self, packets: list[bytes]) -> None:
-        self._packets = iter(packets)
+    def __init__(self, clip: "Clip") -> None:
+        self._clip = clip
 
     def read(self) -> bytes:
-        return next(self._packets, b"")
+        clip = self._clip
+        if clip.position >= len(clip.packets):
+            return b""
+        packet = clip.packets[clip.position]
+        clip.position += 1
+        return packet
 
     def is_opus(self) -> bool:
         return True
@@ -50,6 +55,19 @@ class Clip:
     # Spoken by a live session (live_session.py): plays ahead of music, and
     # is what "the bot is talking" means when someone talks over it.
     live: bool = False
+    # What a live clip says, and — once it's been cut off — how much of it
+    # was heard (0.0 for a clip dropped before it played).
+    text: str = ""
+    heard: float | None = None
+    position: int = 0  # packets sent so far
+
+    def spoken_text(self) -> str:
+        """The words that actually went out: all of them unless interrupted."""
+        if self.heard is None:
+            return self.text
+        words = self.text.split()
+        kept = words[: int(len(words) * self.heard)]
+        return " ".join(kept) + "—" if kept else ""
 
     @property
     def seconds(self) -> float:
@@ -106,9 +124,14 @@ async def connect(member: discord.Member) -> discord.VoiceClient | str:
     return vc
 
 
-async def enqueue(vc: discord.VoiceClient, label: str, data: bytes, *, live: bool = False) -> str:
+async def enqueue(
+    vc: discord.VoiceClient, label: str, data: bytes, *, live: bool = False, text: str = "",
+    queued: list | None = None,
+) -> str:
     """Encode `data` and queue it; returns a line saying what happened.
-    A live clip goes ahead of every queued non-live one."""
+    A live clip goes ahead of every queued non-live one. The Clip itself is
+    appended to `queued` when given, so a caller can tell later how much of
+    it was heard."""
     try:
         packets, truncated = await asyncio.to_thread(
             opus_packets, data, config.max_voice_playback_seconds,
@@ -120,7 +143,9 @@ async def enqueue(vc: discord.VoiceClient, label: str, data: bytes, *, live: boo
         return f"{label} has no audio to play."
 
     player = player_for(vc.guild)
-    clip = Clip(label, packets, live=live)
+    clip = Clip(label, packets, live=live, text=text)
+    if queued is not None:
+        queued.append(clip)
     if live:
         position = next((i for i, queued in enumerate(player.queue) if not queued.live), len(player.queue))
         player.queue.insert(position, clip)
@@ -157,7 +182,27 @@ def _play_next(vc: discord.VoiceClient) -> None:
             log.warning(f"Voice playback error in {vc.guild.name}: {error}")
         loop.call_soon_threadsafe(_play_next, vc)
 
-    vc.play(_PacketSource(player.current.packets), after=after)
+    vc.play(_PacketSource(player.current), after=after)
+
+
+def interrupt_live(guild: discord.Guild) -> bool:
+    """Cut the bot off mid-sentence: the live clip playing stops where it is,
+    queued live clips are dropped, and each records how much was heard.
+    Music queued behind them is left alone. True if anything was cut."""
+    player = player_for(guild)
+    cut = False
+    for clip in [c for c in player.queue if c.live]:
+        clip.heard = 0.0
+        player.queue.remove(clip)
+        cut = True
+    current = player.current
+    if current is not None and current.live:
+        current.heard = current.position / max(1, len(current.packets))
+        cut = True
+        vc = _voice_client(guild)
+        if vc is not None:
+            vc.stop()  # fires `after`, which moves on to whatever is next
+    return cut
 
 
 async def _idle_disconnect(vc: discord.VoiceClient) -> None:

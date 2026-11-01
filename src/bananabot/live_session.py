@@ -7,19 +7,19 @@ One session per guild, on top of voice_receive (hearing) and voice_player
   1. turn-taking   Discord only transmits while someone talks, so a speaker's
                    turn ends when their packets stop for live_silence_ms; a
                    ticker watches for that, since silence sends nothing.
-  2. transcribe    the utterance's PCM goes to the Transcription provider.
-  3. decide        every transcript goes into the conversation, and the chat
-                   model decides: it answers, or replies PASS to stay quiet.
-                   It may not pass when it's alone with the speaker, called by
-                   name, or talked over. Lines said while it was still busy
-                   are taken together, and answered once.
+  2. transcribe    the utterance's PCM goes to the Transcription provider, in
+                   the session's language when one was given. Fillers and
+                   noise the recogniser turned into words are dropped.
+  3. decide        every transcript goes into the conversation and the chat
+                   model decides whether to speak; an empty reply is silence.
+                   Lines said while it was busy are taken together, once.
   4. answer        the chat model streams with thinking and tools off, and
-                   each sentence is spoken as soon as it is complete, so the
-                   bot starts talking long before the reply is finished.
+                   each sentence is spoken as soon as it is complete.
 
-The bot doesn't yield the floor. Someone who talks while it is speaking
-doesn't stop it; they get answered next, told off for it, and the more often
-they do it the angrier it gets.
+Someone who starts talking while the bot speaks cuts it off, as with a
+person: the sentence playing stops where it is, the rest is dropped, a reply
+still being written is abandoned, and the bot's line in the history is cut
+at that point so the model knows how much of it was heard.
 
 The session's own turns are its context — not the text channel's history,
 which costs a fetch and a long prompt on every turn. Each exchange is also
@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import re
 import time
+import unicodedata
 from collections import deque
 from dataclasses import dataclass, field
 
@@ -42,64 +43,73 @@ from bananabot.voice_receive import RATE, ReceivingVoiceClient
 
 log = get_logger(__name__)
 
+FRAME_SECONDS = 0.02
+
 # Frames quieter than this (RMS of float PCM) are background, not speech.
 # Discord clients gate their own mic already, so this only has to catch
 # breathing and keyboard clatter that slips through.
 SPEECH_RMS = 0.008
 
-# Shorter than this is a cough or a click, not something to answer.
-MIN_UTTERANCE_SECONDS = 0.35
+# Voiced audio a turn needs before it's sent for transcription: coughs,
+# clicks and a lone "hm" fall short, and they're what a speech model is
+# most likely to turn into words that were never said.
+MIN_VOICED_SECONDS = 0.4
 # One utterance is cut here even if the speaker never pauses.
 MAX_UTTERANCE_SECONDS = 30.0
+# Voiced audio that cuts the bot off when it's talking: long enough that a
+# cough or a laugh doesn't, short enough to feel like being interrupted.
+BARGE_IN_SECONDS = 0.3
 
 TICK_SECONDS = 0.05
 # How often the receive counters are logged while anything is being heard.
 STATS_SECONDS = 30.0
-
-# Name parts too common to count as being called by name.
-_GENERIC_NAME_PARTS = {"bot", "the", "assistant", "chat", "official"}
-
-# How close a heard word must be to the name: "banane" ~ "banana" is 0.83,
-# "bananebot" ~ "bananabot" 0.89, while "nana" ~ "banana" is 0.80 and stays out.
-_NAME_SIMILARITY = 0.83
-# The whole name is held to more: "bananebot" ~ "bananabot" is 0.89, while
-# "ananasbio" (organic pineapple) ~ "bananabot" is 0.84.
-_WHOLE_NAME_SIMILARITY = 0.87
 HISTORY_TURNS = 16
-
-# The model's way of staying quiet, with whatever punctuation it adds.
-_PASS = re.compile(r"\W*pass\W*", re.IGNORECASE)
-
-# Appended to the last line when passing isn't an option.
-_MUST_ANSWER = "[This is said to you: answer it.]"
 
 # A sentence is ready to speak once it ends in terminal punctuation followed
 # by whitespace; the last one is spoken when the stream ends.
 _SENTENCE_END = re.compile(r"(?<=[.!?…])\s+")
 
-LIVE_PROMPT = """LIVE VOICE: You are talking out loud with people in a Discord voice channel. \
-Everything you write is read aloud by text-to-speech, so answer in one to three short spoken \
-sentences: no markdown, lists, emojis, links or code, and no stage directions. Answer in the \
-language you are spoken to. Each line you get is "name: words", transcribed from speech, so \
-expect transcription mistakes and read past them — your own name is often misspelled.
+# Replies that mean "nothing to say" from a model that wrote something
+# anyway: a lone ellipsis, "(silence)", "PASS".
+_QUIET = re.compile(r"\W*(?:pass|silence|\.\.\.|…)?\W*", re.IGNORECASE)
 
-You hear everything said in the channel, people talking to each other included. Speak when \
-you're spoken to, or when you have something worth butting in with. Otherwise reply with \
-exactly PASS and nothing else, and stay quiet.
+CONTEXT = (
+    "You are talking out loud with people in a Discord voice channel. Everything you write is "
+    "read aloud, so your answers are plain unformatted speech: a few short sentences, in the "
+    "language you are spoken to. Each line you receive is a person's name and what they said, "
+    "transcribed from their voice, so read it for what they meant. You hear the whole channel "
+    "and choose when to speak: answer what is said to you, join in when you have something to "
+    "add, and end your turn without a word when you would rather listen. A line of yours that "
+    "ends in a dash is where someone started talking and you stopped."
+)
 
-You own this conversation. Nobody talks over you. When a line says someone interrupted you, \
-put them in their place before anything else — get angry, and angrier each time the same \
-person does it again."""
+# Interjections and hesitations, written as speech models write them, with
+# repeated letters collapsed ("euhhh" -> "euh", "嗯嗯" -> "嗯"). A transcript
+# made only of these is someone thinking aloud, not saying something.
+_FILLERS = {
+    # French, English
+    "euh", "heu", "hum", "hm", "m", "mh", "hmh", "ah", "oh", "eh", "uh", "um", "er", "erm",
+    "ha", "he", "pf", "bah", "bof", "ahem",
+    # Chinese, Japanese, Korean: what a hesitation comes back as most often
+    "嗯", "啊", "呃", "哦", "唔", "哈", "嘿", "诶", "噢", "额", "嗯哼",
+    "え", "えと", "あの", "うん", "あ", "ん", "ええ",
+    "음", "어", "아", "응",
+}
+
+# Scripts whose characters in a short line, with nobody else writing them,
+# are far more likely a misheard noise than a real switch of language.
+_CJK = re.compile(r"[぀-ヿ㐀-鿿가-힯]")
+_SHORT_FOREIGN_LETTERS = 4
 
 
 @dataclass
 class _Talker:
     user_id: int
     chunks: list[np.ndarray] = field(default_factory=list)
-    samples: int = 0
+    voiced: int = 0  # loud frames in this utterance
     last_voice: float = 0.0
     active: bool = False
-    talked_over: bool = False  # started while the bot was speaking
+    cut_in: bool = False  # this utterance has already cut the bot off
 
 
 @dataclass
@@ -107,60 +117,57 @@ class Turn:
     name: str
     text: str
     is_bot: bool = False
+    # A bot turn's spoken clips: its text is whatever of them was heard.
+    clips: list = field(default_factory=list)
+
+    def said(self) -> str:
+        if not self.clips:
+            return self.text
+        return " ".join(part for part in (c.spoken_text() for c in self.clips) if part)
 
 
-def _fold(text: str) -> str:
-    """Lowercase, accents off, letters and digits only: "Banane-Bôt" -> "bananebot"."""
-    import unicodedata
-
-    decomposed = unicodedata.normalize("NFKD", text.lower())
-    return "".join(c for c in decomposed if c.isalnum() and not unicodedata.combining(c))
+def _collapse(word: str) -> str:
+    return re.sub(r"(.)\1+", r"\1", word)
 
 
-def says_name(text: str, names: set[str]) -> bool:
-    """Whether `text` calls one of `names`, the way a speech model spells it.
-
-    A transcriber writes a made-up name however it hears it — "BananaBot"
-    comes back as "Banana Bot", "Banane bot", "Bananabote" — so names are
-    compared folded (no case, accents, spaces or punctuation) and fuzzily:
-    the whole name anywhere in the text, or a distinctive part of it as a
-    word ("banana" in "BananaBot"), each allowed a letter or two of drift.
-    """
-    import difflib
-
-    def close(target: str, heard: str, threshold: float) -> bool:
-        # Same opening letter too: a transcriber rarely gets that wrong, and
-        # it's what tells "banane" (banana, misheard) from "ananas" (pineapple).
-        return heard[:1] == target[:1] and difflib.SequenceMatcher(None, target, heard).ratio() >= threshold
-
-    words = [w for w in (_fold(w) for w in re.split(r"\W+", text)) if w]
-    # Runs of one to three words, joined: "banane bot" -> "bananebot".
-    runs = {"".join(words[i:i + n]) for n in (1, 2, 3) for i in range(len(words) - n + 1)}
-    for name in filter(None, names):
-        whole = _fold(name)
-        if len(whole) >= 4 and any(close(whole, run, _WHOLE_NAME_SIMILARITY) for run in runs):
-            return True
-        # "BananaBot" -> banana, bot; "the_banana" -> the, banana
-        parts = [_fold(p) for p in re.findall(r"[A-Z]?[a-z]+|[A-Z]+(?![a-z])|\d+", name)]
-        for part in parts:
-            if len(part) < 4 or part in _GENERIC_NAME_PARTS:
-                continue
-            if any(close(part, w, _NAME_SIMILARITY) for w in words):
-                return True
+def is_noise(text: str, *, language: str | None = None, others_use_cjk: bool = False) -> bool:
+    """Whether a transcript is a hesitation or a sound the recogniser made words of."""
+    words = re.findall(r"\w+", text.lower())
+    if not words:
+        return True
+    if all(_collapse(w) in _FILLERS for w in words):
+        return True
+    letters = sum(1 for c in text if c.isalpha())
+    cjk = len(_CJK.findall(text))
+    if cjk and language and not _uses_cjk(language):
+        return True  # told the language; a line in another script wasn't it
+    if cjk and not others_use_cjk and letters <= _SHORT_FOREIGN_LETTERS:
+        return True
     return False
 
 
+def _uses_cjk(language: str) -> bool:
+    return language.split("-")[0].lower() in {"zh", "ja", "ko", "yue"}
+
+
+def _has_cjk(text: str) -> bool:
+    return bool(_CJK.search(unicodedata.normalize("NFKC", text)))
+
+
 class LiveSession:
-    def __init__(self, bot: discord.Client, vc: ReceivingVoiceClient) -> None:
+    def __init__(self, bot: discord.Client, vc: ReceivingVoiceClient, language: str | None = None) -> None:
         self.bot = bot
         self.vc = vc
         self.guild = vc.guild
+        self.language = language
         self.history: deque[Turn] = deque(maxlen=HISTORY_TURNS)
-        self.interruptions: dict[int, int] = {}
         self._talkers: dict[int, _Talker] = {}
-        # (user_id, pcm, talked_over, when they stopped talking)
-        self._utterances: asyncio.Queue[tuple[int, np.ndarray, bool, float]] = asyncio.Queue()
+        # (user_id, pcm, when they stopped talking)
+        self._utterances: asyncio.Queue[tuple[int, np.ndarray, float]] = asyncio.Queue()
         self._tasks: list[asyncio.Task] = []
+        # The reply being written, and the signal that it was talked over.
+        self._generation: asyncio.Task | None = None
+        self._cut = asyncio.Event()
         self.started_at = time.monotonic()
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
@@ -171,7 +178,8 @@ class LiveSession:
         self.vc.start_listening(self._on_audio)
         loop = asyncio.get_running_loop()
         self._tasks = [loop.create_task(self._tick()), loop.create_task(self._worker())]
-        log.info(f"🎙️ Live session started in #{self.vc.channel.name} ({self.guild.name}).")
+        lang = f", language {self.language}" if self.language else ""
+        log.info(f"🎙️ Live session started in #{self.vc.channel.name} ({self.guild.name}{lang}).")
 
     async def stop(self) -> None:
         self.vc.stop_listening()
@@ -205,23 +213,36 @@ class LiveSession:
         if not talker.active:
             if not loud:
                 return
-            talker.active = True
-            talker.chunks, talker.samples = [], 0
-            talker.talked_over = self.bot_is_speaking()
+            talker.active, talker.chunks, talker.voiced, talker.cut_in = True, [], 0, False
         talker.chunks.append(pcm)
-        talker.samples += pcm.shape[0]
         if loud:
+            talker.voiced += 1
             talker.last_voice = now
-        if talker.samples >= MAX_UTTERANCE_SECONDS * RATE:
+            if (
+                not talker.cut_in
+                and talker.voiced * FRAME_SECONDS >= BARGE_IN_SECONDS
+                and self.bot_is_speaking()
+            ):
+                talker.cut_in = True
+                self._interrupted_by(user_id)
+        if sum(c.shape[0] for c in talker.chunks) >= MAX_UTTERANCE_SECONDS * RATE:
             self._finish(talker)
+
+    def _interrupted_by(self, user_id: int) -> None:
+        """Stop talking: someone has started to."""
+        from bananabot import voice_player
+
+        self._cut.set()
+        voice_player.interrupt_live(self.guild)
+        if self._generation is not None and not self._generation.done():
+            self._generation.cancel()
+        log.info(f"🎙️ {self._name(user_id)} cut me off; stopped talking.")
 
     def _finish(self, talker: _Talker) -> None:
         talker.active = False
-        if talker.samples >= MIN_UTTERANCE_SECONDS * RATE:
-            self._utterances.put_nowait(
-                (talker.user_id, np.concatenate(talker.chunks), talker.talked_over, talker.last_voice)
-            )
-        talker.chunks, talker.samples = [], 0
+        if talker.voiced * FRAME_SECONDS >= MIN_VOICED_SECONDS:
+            self._utterances.put_nowait((talker.user_id, np.concatenate(talker.chunks), talker.last_voice))
+        talker.chunks, talker.voiced = [], 0
 
     async def _tick(self) -> None:
         last_report = time.monotonic()
@@ -258,47 +279,33 @@ class LiveSession:
         member = self.guild.get_member(user_id)
         return member.display_name if member else f"user {user_id}"
 
-    def _humans_present(self) -> int:
-        members = getattr(self.vc.channel, "members", None) or []
-        return sum(1 for m in members if not m.bot)
+    def _others_use_cjk(self) -> bool:
+        return any(_has_cjk(t.said()) for t in self.history)
 
-    def _says_our_name(self, text: str) -> bool:
-        return says_name(text, {self.bot.user.display_name, getattr(self.guild.me, "display_name", "") or ""})
-
-    async def _turn(self, batch: list[tuple[int, np.ndarray, bool, float]]) -> None:
+    async def _turn(self, batch: list[tuple[int, np.ndarray, float]]) -> None:
         from bananabot.audio import transcribe_samples
         from bananabot.lockdown_state import is_locked
         from bananabot.permissions import is_admin
         from bananabot.rate_limiter import check_rate_limit
 
         transcripts = await asyncio.gather(
-            *(transcribe_samples(pcm, RATE) for _, pcm, _, _ in batch), return_exceptions=True
+            *(transcribe_samples(pcm, RATE, self.language) for _, pcm, _ in batch), return_exceptions=True
         )
         heard = time.monotonic()
-        alone = self._humans_present() <= 1
-        must_answer = False
         speaker: int | None = None
-        for (user_id, pcm, talked_over, _), transcript in zip(batch, transcripts):
+        for (user_id, pcm, _), transcript in zip(batch, transcripts):
             name = self._name(user_id)
             seconds = pcm.shape[0] / RATE
             if isinstance(transcript, BaseException):
                 log.warning(f"Live transcription of {name} failed: {transcript}")
                 continue
             text = transcript.text.strip()
-            if len(text) < 2:
-                log.info(f"🎙️ Heard {name} ({seconds:.1f}s) but the transcript was empty.")
+            if is_noise(text, language=self.language, others_use_cjk=self._others_use_cjk()):
+                log.info(f"🎙️ Heard {name} ({seconds:.1f}s) but it was noise: {text!r}")
                 continue
             self._mirror(f"🎙️ **{name}:** {text}")
-            named = self._says_our_name(text)
-            reasons = [r for r, on in (("alone", alone), ("named", named), ("talked over me", talked_over)) if on]
-            log.info(f"🎙️ Heard {name} ({seconds:.1f}s): {text!r}" + (f" — must answer: {', '.join(reasons)}" if reasons else ""))
-            line = text
-            if talked_over:
-                count = self.interruptions[user_id] = self.interruptions.get(user_id, 0) + 1
-                again = "" if count == 1 else f" That's {count} times now."
-                line += f"\n[{name} just talked over you while you were speaking.{again}]"
-            self.history.append(Turn(name, line))
-            must_answer = must_answer or bool(reasons)
+            log.info(f"🎙️ Heard {name} ({seconds:.1f}s): {text!r}")
+            self.history.append(Turn(name, text))
             speaker = user_id
         if speaker is None:
             return
@@ -315,59 +322,55 @@ class LiveSession:
                 log.info(f"🎙️ Not answering {self._name(speaker)}: rate limited.")
             return allowed
 
-        if must_answer and not await may_speak():
-            return
-        reply, first_audio = await self._answer(
-            may_pass=not must_answer, before_speaking=None if must_answer else may_speak
-        )
-        ended = max(item[3] for item in batch)
+        clips, first_audio = await self._answer(before_speaking=may_speak)
+        ended = max(item[2] for item in batch)
         done = time.monotonic()
-        if not reply:
+        if not clips:
             log.info(f"🎙️ Stayed quiet (decided in {1000 * (done - heard):.0f}ms).")
             return
-        self.history.append(Turn(self.bot.user.display_name, reply, is_bot=True))
-        self._mirror(f"🍌 {reply}")
+        turn = Turn(self.bot.user.display_name, "", is_bot=True, clips=clips)
+        self.history.append(turn)
+        if turn.said():
+            self._mirror(f"🍌 {turn.said()}")
         log.info(
             f"🎙️ Live turn ({self._name(speaker)}): transcribe {1000 * (heard - ended):.0f}ms, "
             f"first audio {1000 * ((first_audio or done) - ended):.0f}ms after they stopped, "
             f"total {1000 * (done - ended):.0f}ms."
         )
 
-    def _messages(self, must_answer: bool = False) -> list:
+    def _messages(self) -> list:
         from bananabot.context import ChatMessage
 
         messages = []
         for turn in self.history:
+            said = turn.said()
             if turn.is_bot:
-                messages.append(ChatMessage(role="assistant", content=turn.text))
+                if said:
+                    messages.append(ChatMessage(role="assistant", content=said))
             else:
-                messages.append(ChatMessage(role="user", content=f"{turn.name}: {turn.text}"))
-        if must_answer and messages and messages[-1].role == "user":
-            messages[-1].content += f"\n{_MUST_ANSWER}"
+                messages.append(ChatMessage(role="user", content=f"{turn.name}: {said}"))
         return messages
 
     def _system_prompt(self) -> str:
-        from bananabot.cogs.ask import system_block
         from bananabot.persona_manager import resolve_voice_persona
 
         persona = resolve_voice_persona()
-        return f"{system_block(persona.system_prompt, self.bot.user.display_name)}\n\n{LIVE_PROMPT}"
+        return f"PERSONA:\n{persona.system_prompt.strip()}\n\nCONTEXT:\n{CONTEXT}"
 
-    async def _answer(
-        self, *, may_pass: bool = False, before_speaking=None
-    ) -> tuple[str, float | None]:
+    async def _answer(self, *, before_speaking=None) -> tuple[list, float | None]:
         """Stream the reply, speaking each sentence as it completes.
 
-        Returns the reply ("" when the model passed, or wasn't allowed to
-        speak) and when its first audio was queued. `before_speaking` is
-        asked once, just before the first sentence is spoken.
+        Returns the clips that were queued (none when the model stayed quiet,
+        wasn't allowed to speak, or was cut off before its first sentence)
+        and when the first was queued. `before_speaking` is asked once, just
+        before the first sentence is spoken.
         """
-        from bananabot.audio import speakable
         from bananabot.generation import generate_response
-        from bananabot.tools.speech_tools import MAX_SPEECH_CHARS
 
+        self._cut.clear()
         sentences: asyncio.Queue[str | None] = asyncio.Queue()
         spoken_upto = 0
+        clips: list = []
         first_audio: list[float] = []
 
         def take_sentences(text: str, final: bool) -> None:
@@ -376,7 +379,7 @@ class LiveSession:
             parts = _SENTENCE_END.split(pending)
             complete = parts if final else parts[:-1]
             for part in complete:
-                if part.strip() and not (may_pass and _PASS.fullmatch(part.strip())):
+                if part.strip() and not _QUIET.fullmatch(part.strip()):
                     sentences.put_nowait(part.strip())
             consumed = len(pending) if final else len(pending) - len(parts[-1])
             spoken_upto += consumed
@@ -385,33 +388,37 @@ class LiveSession:
             if state == "writing":
                 take_sentences(text, final=False)
 
-        speaker = asyncio.create_task(self._speak_all(sentences, first_audio, before_speaking))
+        speaker = asyncio.create_task(self._speak_all(sentences, clips, first_audio, before_speaking))
+        self._generation = asyncio.create_task(generate_response(
+            client=self.bot.client,
+            system_prompt=self._system_prompt(),
+            messages=self._messages(),
+            username="voice",
+            bot_name=self.bot.user.display_name,
+            on_update=on_update,
+            channel_id=self.vc.channel.id,
+            tools=None,
+            enable_thinking=False,
+            show_artifacts=False,
+            update_interval=0.1,
+        ))
         try:
-            result = await generate_response(
-                client=self.bot.client,
-                system_prompt=self._system_prompt(),
-                messages=self._messages(must_answer=not may_pass),
-                username="voice",
-                bot_name=self.bot.user.display_name,
-                on_update=on_update,
-                channel_id=self.vc.channel.id,
-                tools=None,
-                enable_thinking=False,
-                show_artifacts=False,
-                update_interval=0.1,
-            )
-            reply = speakable(result.reply, MAX_SPEECH_CHARS * 2)
-            if may_pass and (not reply or _PASS.fullmatch(reply)):
-                reply = ""
+            result = await self._generation
             take_sentences(result.reply, final=True)
+        except asyncio.CancelledError:
+            if not self._cut.is_set():
+                raise  # the session is ending, not an interruption
         finally:
+            self._generation = None
             sentences.put_nowait(None)
             allowed = await speaker
         if not allowed:
-            return "", None
-        return reply, (first_audio[0] if first_audio else None)
+            return [], None
+        return clips, (first_audio[0] if first_audio else None)
 
-    async def _speak_all(self, sentences: asyncio.Queue, first_audio: list[float], before_speaking=None) -> bool:
+    async def _speak_all(
+        self, sentences: asyncio.Queue, clips: list, first_audio: list[float], before_speaking=None
+    ) -> bool:
         """Speak sentences until the queue's None; False if `before_speaking` said no."""
         from bananabot import voice_player
         from bananabot.audio import speakable
@@ -420,20 +427,20 @@ class LiveSession:
         allowed: bool | None = None if before_speaking else True
         while (sentence := await sentences.get()) is not None:
             text = speakable(sentence, MAX_SPEECH_CHARS)
-            if not text:
-                continue
+            if not text or self._cut.is_set():
+                continue  # drain: nothing more goes out once talked over
             if allowed is None:
                 allowed = await before_speaking()
             if not allowed:
-                continue  # drain the rest unspoken
+                continue
             try:
                 wav = await synthesize_speech(text)
             except Exception as exc:
                 log.warning(f"Live speech failed: {exc}")
                 continue
-            if not self.vc.is_connected():
-                return bool(allowed)
-            await voice_player.enqueue(self.vc, "live reply", wav, live=True)
+            if not self.vc.is_connected() or self._cut.is_set():
+                continue
+            await voice_player.enqueue(self.vc, "live reply", wav, live=True, text=text, queued=clips)
             if not first_audio:
                 first_audio.append(time.monotonic())
         return allowed is not False
@@ -462,11 +469,12 @@ def session_for(guild: discord.Guild) -> LiveSession | None:
     return _sessions.get(guild.id)
 
 
-async def start(bot: discord.Client, vc: ReceivingVoiceClient) -> LiveSession:
+async def start(bot: discord.Client, vc: ReceivingVoiceClient, language: str | None = None) -> LiveSession:
     existing = _sessions.get(vc.guild.id)
     if existing is not None:
+        existing.language = language or existing.language
         return existing
-    session = _sessions[vc.guild.id] = LiveSession(bot, vc)
+    session = _sessions[vc.guild.id] = LiveSession(bot, vc, language)
     await session.start()
     return session
 
