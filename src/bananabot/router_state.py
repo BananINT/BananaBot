@@ -270,6 +270,13 @@ def set_persisted_model(slot_name: str, model_id: str | None) -> None:
 
 # ── Provider Inspection ───────────────────────────────────────────────────────
 
+def is_local_speech() -> bool:
+    """Whether the Speech target is Piper, on this machine, rather than a provider."""
+    from bananabot.audio_state import get_speech_backend
+
+    return get_speech_backend() == "piper"
+
+
 def is_target_inherited(target: str) -> bool:
     """Check if secondary target is currently inheriting from chat."""
     if target == "chat":
@@ -315,6 +322,12 @@ def get_provider_info(target: str) -> dict[str, Any]:
         active_model = getattr(config, AUDIO_TARGETS[target].model_attr) or "(none set)"
         desc = f"{endpoint.engine.upper()} @ {endpoint.base_url}"
         dashboard_url = None
+        if target == "speech" and is_local_speech():
+            from bananabot.audio_state import get_default_voice
+
+            is_inherited = False
+            active_model = get_default_voice()
+            desc = "Piper (local voices)"
     else:
         raise ValueError(f"Unknown generation target: {target}")
 
@@ -939,6 +952,9 @@ async def test_provider(bot: Any = None, target: str = "chat") -> tuple[bool, st
         return await test_transcription_probe()
 
     if target == "speech":
+        if is_local_speech():
+            from bananabot.tools.speech_tools import test_piper_probe
+            return await test_piper_probe()
         from bananabot.audio import test_speech_probe
         return await test_speech_probe()
 

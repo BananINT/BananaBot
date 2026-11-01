@@ -12,10 +12,16 @@ The send half follows generate_image's shape exactly: a tool result can't
 carry bytes back to the model usefully, so the mp3 goes into a per-request
 holding area (a ContextVar, safe across concurrent generations the same way
 image_tools' is) that generation.py drains onto the outgoing message.
+
+The library is wherever the admin panel points it (persisted as
+"music_library"): a JSON manifest at a URL, BananINT's by default, or the
+audio files in data/music, titled from their filenames.
 """
 from __future__ import annotations
 
+import asyncio
 import difflib
+from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urljoin
 
@@ -24,12 +30,50 @@ import aiohttp
 from bananabot.config import config
 from bananabot.context import tag
 from bananabot.log import get_logger
+from bananabot.persisted_state import load_str, save_str
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 from bananabot.tools.image_tools import destination_upload_limit
 
 log = get_logger(__name__)
 
 FETCH_TIMEOUT_SECONDS = 10.0
+
+MUSIC_DIR = Path("data/music")
+LOCAL = "local"
+_KEY_LIBRARY = "music_library"
+
+
+def get_music_library() -> str:
+    """"local" for data/music, else the manifest URL in use (default when unset)."""
+    value = load_str(_KEY_LIBRARY, default="").strip()
+    return value or config.music_manifest_url
+
+
+def set_music_library(value: str) -> None:
+    """A manifest URL, "local" for data/music, or "" to restore the default."""
+    cleaned = value.strip()
+    if cleaned and cleaned != LOCAL and not cleaned.startswith(("http://", "https://")):
+        raise ValueError("The music library must be an http(s) URL to a manifest, or the local folder.")
+    save_str(_KEY_LIBRARY, cleaned)
+    log.info(f"🎵 Music library set to {cleaned or 'the default'} by admin.")
+
+
+def local_music_files() -> list[Path]:
+    from bananabot.audio import AUDIO_EXTENSIONS
+
+    if not MUSIC_DIR.is_dir():
+        return []
+    return sorted(
+        (p for p in MUSIC_DIR.rglob("*") if p.is_file() and p.suffix.lower() in AUDIO_EXTENSIONS),
+        key=lambda p: p.name.lower(),
+    )
+
+
+def _title(path: Path) -> str:
+    """'banana_rave-2.mp3' -> 'Banana rave 2'."""
+    words = path.stem.replace("_", " ").replace("-", " ").split()
+    text = " ".join(words)
+    return text[:1].upper() + text[1:] if text else path.name
 
 
 class Track(NamedTuple):
@@ -64,9 +108,15 @@ def _hold(track: SentTrack) -> None:
 
 
 async def _fetch_manifest() -> list[Track]:
+    """Every track in the library, wherever it lives."""
+    library = get_music_library()
+    if library == LOCAL:
+        files = await asyncio.to_thread(local_music_files)
+        return [Track(_title(p), p.name, str(p), p.stat().st_size) for p in files]
+
     async with aiohttp.ClientSession() as session:
         async with session.get(
-            config.music_manifest_url, timeout=FETCH_TIMEOUT_SECONDS
+            library, timeout=FETCH_TIMEOUT_SECONDS
         ) as response:
             response.raise_for_status()
             manifest = await response.json(content_type=None)
@@ -75,7 +125,7 @@ async def _fetch_manifest() -> list[Track]:
         Track(
             title=t["title"],
             filename=t["filename"],
-            url=urljoin(config.music_manifest_url, t["url"]),
+            url=urljoin(library, t["url"]),
             bytes=t.get("bytes", 0),
         )
         for t in manifest.get("tracks", [])
@@ -136,6 +186,11 @@ async def download_track(track: Track, limit: int, limit_name: str) -> bytes | s
             f"Error: '{track.title}' is {track.bytes // (1024 * 1024)}MB, over "
             f"{limit_name}."
         )
+    if not track.url.startswith(("http://", "https://")):
+        try:
+            return await asyncio.to_thread(Path(track.url).read_bytes)
+        except OSError as e:
+            return f"Error reading '{track.title}': {e}"
 
     try:
         async with aiohttp.ClientSession() as session:

@@ -58,7 +58,7 @@ All runtime configuration (switching inference engines, loading models, adding c
 
 ### Audio
 
-Everything audio is set up in `/admin panel` → **🔊 Audio**: status and a test button for each backend, default voice, voice-channel and live sessions, volume and limits.
+Audio is set up in `/admin panel`: the 🎧 Transcription and 🗣️ Speech provider targets (Piper is listed for Speech) under Providers, switches, music library and limits under Features, the voice persona under Personas, and voice sessions under Diagnostics.
 
 - **Live voice** (`/voice live`): talk with the bot in your voice channel. Each turn is transcribed when you pause and goes into the conversation; the chat model decides whether to answer (it must when you are alone with it, say its name, or talk over it) and speaks sentence by sentence as the reply streams in. It doesn't yield the floor: talk over it and it finishes, then tells you off, angrier each time. Each exchange is written into the voice channel's text chat, and every turn logs its timings.
 - **Hearing**: voice messages, audio files and video soundtracks reach the model as transcripts, through the **🎧 Transcription** provider target (any OpenAI-compatible `/v1/audio/transcriptions`, e.g. Unsloth, speaches, whisper.cpp, OpenAI). It inherits Chat until you point it elsewhere. Reply to the bot with a voice message and it answers out loud as well.

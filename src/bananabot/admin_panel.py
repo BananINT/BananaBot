@@ -21,7 +21,7 @@ import inspect
 import re
 import shlex
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 import discord
 
@@ -117,18 +117,13 @@ def _build_container(
     container.add_item(discord.ui.TextDisplay("## 🍌 BananaBot — Admin Control Center"))
     container.add_item(discord.ui.Separator())
 
-    # Top navigation tabs: six, so two rows of three (a row holds five)
+    # Top navigation tabs (5 tabs fit in one 5-item ActionRow)
     is_prov_active = active_tab in ("providers", "models")
     container.add_item(
         discord.ui.ActionRow(
             _TabButton("providers", "⚡ Providers", active=is_prov_active),
             _TabButton("features", "🎛️ Features", active=(active_tab == "features")),
             _TabButton("tools", "🧰 Tools & MCP", active=(active_tab == "tools")),
-        )
-    )
-    container.add_item(
-        discord.ui.ActionRow(
-            _TabButton("audio", "🔊 Audio", active=(active_tab == "audio")),
             _TabButton("personas", "🎭 Personas", active=(active_tab == "personas")),
             _TabButton("diagnostics", "📊 Diagnostics", active=(active_tab == "diagnostics")),
         )
@@ -157,7 +152,13 @@ def _build_container(
             "speech": "🗣️ Text-to-Speech",
         }.get(selected_target, selected_target.title())
 
-        mode_badge = " · 🔗 Inheriting from Chat" if info["is_inherited"] else ""
+        from bananabot.router_state import is_local_speech
+
+        local_speech = selected_target == "speech" and is_local_speech()
+        mode_badge = (
+            " · 🗣️ Local Piper" if local_speech
+            else " · 🔗 Inheriting from Chat" if info["is_inherited"] else ""
+        )
         is_gateway = str(info.get("engine", "")).lower() == "omniroute"
         dashboard_str = f" · [Gateway Dashboard]({info['dashboard_url']})" if (info.get("dashboard_url") and is_gateway) else ""
 
@@ -169,7 +170,10 @@ def _build_container(
         active_prov = get_active_provider_for_target(selected_target)
         resolved_prov_id = selected_provider_id
         if not resolved_prov_id:
-            resolved_prov_id = "inherit" if info["is_inherited"] else active_prov.id
+            resolved_prov_id = (
+                "piper" if local_speech
+                else "inherit" if info["is_inherited"] else active_prov.id
+            )
 
         container.add_item(
             discord.ui.ActionRow(
@@ -177,18 +181,35 @@ def _build_container(
             )
         )
 
-        current_prov: Provider | None = active_prov if not info["is_inherited"] else None
-        prov_disabled = (current_prov is None or current_prov.is_builtin)
-        container.add_item(
-            discord.ui.ActionRow(
-                _ProviderAddButton(),
-                _ProviderEditButton(current_prov.id if current_prov else "", disabled=prov_disabled),
-                _ProviderDeleteButton(current_prov.id if current_prov else "", disabled=prov_disabled),
-                _TargetTestButton(selected_target),
-            )
+        current_prov: Provider | None = (
+            active_prov if not info["is_inherited"] and not local_speech else None
         )
+        prov_disabled = (current_prov is None or current_prov.is_builtin)
+        provider_row: list[discord.ui.Item] = [
+            _ProviderAddButton(),
+            _ProviderEditButton(current_prov.id if current_prov else "", disabled=prov_disabled),
+            _ProviderDeleteButton(current_prov.id if current_prov else "", disabled=prov_disabled),
+            _TargetTestButton(selected_target),
+        ]
+        if selected_target == "speech" and not local_speech:
+            provider_row.append(_ProviderVoiceButton())
+        container.add_item(discord.ui.ActionRow(*provider_row))
 
         container.add_item(discord.ui.Separator())
+
+        # Piper has voices rather than models: the default one is picked here.
+        if local_speech:
+            from bananabot.audio_state import get_default_voice
+
+            container.add_item(discord.ui.TextDisplay("**Default Voice**"))
+            container.add_item(discord.ui.ActionRow(_DefaultVoiceSelect(get_default_voice())))
+        elif selected_target == "speech":
+            from bananabot.audio_state import get_provider_voice
+
+            container.add_item(discord.ui.TextDisplay(
+                f"-# Every voice speaks as the provider voice `{get_provider_voice()}`; "
+                "effect voices still bend it."
+            ))
 
         # Model / Route Selection
         from bananabot.model_cache import model_cache
@@ -197,9 +218,12 @@ def _build_container(
 
         is_router_engine = engine.is_router()
         model_sec_title = "**Active Route**" if is_router_engine else "**Active Model**"
-        container.add_item(discord.ui.TextDisplay(model_sec_title))
+        if not local_speech:
+            container.add_item(discord.ui.TextDisplay(model_sec_title))
 
-        if groups:
+        if local_speech:
+            pass
+        elif groups:
             current_grp = selected_model_group
             if not current_grp or current_grp not in groups:
                 preferred = "⭐ Active Route" if is_router_engine else "⭐ Active & Loaded"
@@ -224,41 +248,27 @@ def _build_container(
             )
 
     # ── TAB 2: FEATURES & TOGGLES ─────────────────────────────────────────────
+    # On/off switches are multi-selects, one per section: one row in place
+    # of a row of buttons, which is what lets audio fit beside the rest
+    # under Discord's 40-component cap — and an open select shows every
+    # switch with its explanation, which a button label can't.
     elif active_tab == "features":
         container.add_item(discord.ui.TextDisplay("### 🎨 Rendering & Formatting"))
-        container.add_item(
-            discord.ui.ActionRow(
-                _ToggleButton("footer"),
-                _ToggleButton("mermaid"),
-                _ToggleButton("math"),
-                _ToggleButton("table"),
-            )
-        )
+        container.add_item(discord.ui.ActionRow(_SwitchSelect("formatting")))
 
-        container.add_item(discord.ui.Separator())
-        container.add_item(discord.ui.TextDisplay("### 🧠 Discussion Traces & Thinking"))
-        container.add_item(
-            discord.ui.ActionRow(
-                _ToggleButton("thinking"),
-                _ToggleButton("show_thinking"),
-                _ToggleButton("show_artifacts"),
-                _ToggleButton("show_tools"),
-            )
-        )
+        container.add_item(discord.ui.TextDisplay("### 🧠 Traces & Thinking"))
+        container.add_item(discord.ui.ActionRow(_SwitchSelect("traces")))
+        container.add_item(discord.ui.ActionRow(_ThinkingSelect()))
 
-        container.add_item(discord.ui.Separator())
-        container.add_item(discord.ui.TextDisplay("### 🛡️ Runtime Moderation"))
-        container.add_item(
-            discord.ui.ActionRow(
-                _ToggleButton("lockdown"),
-                _ToggleButton("banter"),
-                _ToggleButton("external_web_fallback"),
-                _ToggleButton("external_chart_fallback"),
-            )
-        )
+        container.add_item(discord.ui.TextDisplay("### 🛡️ Moderation"))
+        container.add_item(discord.ui.ActionRow(_SwitchSelect("moderation")))
+        container.add_item(discord.ui.ActionRow(_ToggleButton("lockdown")))
 
-        container.add_item(discord.ui.Separator())
-        container.add_item(discord.ui.TextDisplay("### ⚙️ Runtime Settings & Knobs"))
+        container.add_item(discord.ui.TextDisplay("### 🔊 Audio"))
+        container.add_item(discord.ui.ActionRow(_SwitchSelect("audio")))
+        container.add_item(discord.ui.ActionRow(_MusicLibrarySelect()))
+
+        container.add_item(discord.ui.TextDisplay("### ⚙️ Runtime Settings"))
         container.add_item(
             discord.ui.ActionRow(
                 _SettingsButton(
@@ -286,6 +296,16 @@ def _build_container(
                         "banter_chance",
                         "banter_min_messages",
                         "banter_cooldown_seconds",
+                    ],
+                ),
+                _SettingsButton(
+                    "Audio & voice",
+                    [
+                        "max_transcription_seconds",
+                        "max_voice_playback_seconds",
+                        "voice_volume_percent",
+                        "voice_idle_disconnect_seconds",
+                        "live_silence_ms",
                     ],
                 ),
             )
@@ -333,31 +353,34 @@ def _build_container(
 
         current = get_persona(selected_persona) or DEFAULT_PERSONA
 
+        from bananabot.persona_manager import get_voice_persona_id
+
+        voice_id = get_voice_persona_id()
+        voice_persona = get_persona(voice_id) if voice_id else None
+        voice_label = voice_persona.display_label if voice_persona else "follows the default"
         container.add_item(
             discord.ui.TextDisplay(
-                f"### 🎭 Persona Manager · ⭐ Default: {global_default.display_label}"
+                f"### 🎭 Persona Manager · ⭐ Default: {global_default.display_label}\n"
+                f"-# 🎙️ Voice: {voice_label}"
             )
         )
 
         container.add_item(discord.ui.ActionRow(_PersonaSelect(all_personas, current.id)))
 
-        if current.description:
-            container.add_item(discord.ui.TextDisplay(f"> *{current.description}*"))
+        subtitle = f"> *{current.description}*\n" if current.description else ""
+        container.add_item(discord.ui.TextDisplay(f"{subtitle}{_prompt_block(current.system_prompt)}"))
 
         container.add_item(
             discord.ui.ActionRow(
                 _PersonaSetGlobalButton(current.id, is_active=(current.id == global_default_id)),
+                _PersonaVoiceButton(current.id, is_active=(current.id == voice_id)),
                 _PersonaCreateButton(),
                 _PersonaEditButton(current.id, disabled=current.is_builtin),
                 _PersonaDeleteButton(current.id, disabled=current.is_builtin),
             )
         )
 
-    # ── TAB 5: AUDIO ──────────────────────────────────────────────────────────
-    elif active_tab == "audio":
-        _add_audio_tab(container, bot)
-
-    # ── TAB 6: DIAGNOSTICS & SYSTEM HEALTH ────────────────────────────────────
+    # ── TAB 5: DIAGNOSTICS & SYSTEM HEALTH ────────────────────────────────────
     elif active_tab == "diagnostics":
         from bananabot.config import config
         from bananabot.generation import active_ops
@@ -398,13 +421,26 @@ def _build_container(
         sandbox_configured = bool(config.sandbox_host)
         sandbox_badge = f"🟢 Configured (`{config.sandbox_host}`)" if sandbox_configured else "⚪ Not Configured"
 
+        # Voice channels
+        from bananabot.voice_player import sessions as voice_sessions
+
+        voice = voice_sessions(bot) if bot is not None else []
+        voice_lines = "".join(
+            f"\n  ◦ {'🎙️ live' if v.live else '🔊'} **{v.guild}** › {v.channel}"
+            + (f" — ▶️ {v.now_playing}" if v.now_playing else "")
+            + (f" · {v.queued} queued" if v.queued else "")
+            for v in voice[:8]
+        )
+        voice_badge = f"🟢 {len(voice)} channel(s){voice_lines}" if voice else "⚪ Not in any voice channel"
+
         container.add_item(
             discord.ui.TextDisplay(
                 f"• **WebSocket Ping:** `{ws_ping}`\n"
                 f"• **Process Uptime:** `{uptime_str}`\n"
                 f"• **Active Operations:** {ops_badge}\n"
                 f"• **Knowledge RAG DB:** {rag_badge}\n"
-                f"• **Docker Sandbox:** {sandbox_badge}"
+                f"• **Docker Sandbox:** {sandbox_badge}\n"
+                f"• **Voice:** {voice_badge}"
             )
         )
 
@@ -412,6 +448,7 @@ def _build_container(
             discord.ui.ActionRow(
                 _AbortAllOpsButton(),
                 _DiagnosticsRefreshButton(),
+                _LeaveVoiceButton(disabled=not voice),
             )
         )
 
@@ -425,100 +462,6 @@ def _build_container(
 
 
 # ── Panel View Class ──────────────────────────────────────────────────────────
-
-def _add_audio_tab(container: discord.ui.Container, bot: Any | None) -> None:
-    """Everything audio on one page: where transcription and speech run,
-    how the bot uses them, and what it's doing in voice channels."""
-    from bananabot import audio_state, voice_player
-    from bananabot.config import config
-    from bananabot.router_state import get_provider_info
-    from bananabot.tools import TOOL_FAMILIES
-    from bananabot.tools.families import is_family_enabled
-    from bananabot.tools.speech_tools import VOICES
-
-    def where(target: str) -> str:
-        info = get_provider_info(target)
-        inherited = " · 🔗 inheriting Chat" if info["is_inherited"] else ""
-        return f"`{info['base_url']}` · model `{info['model']}`{inherited}"
-
-    container.add_item(discord.ui.TextDisplay(
-        "### 🎧 Transcription\n"
-        f"{where('transcription')}\n"
-        "-# Voice messages, audio files and video soundtracks reach the model as transcripts. "
-        f"Clips are cut at {config.max_transcription_seconds}s."
-    ))
-    container.add_item(discord.ui.ActionRow(
-        _ToggleButton("transcription"),
-        _AudioTestButton("transcription"),
-        _AudioProviderButton("transcription"),
-    ))
-
-    container.add_item(discord.ui.Separator())
-    backend = audio_state.get_speech_backend()
-    default_voice = VOICES[audio_state.get_default_voice()].label
-    if backend == "provider":
-        speech_line = f"Provider: {where('speech')} · voice `{audio_state.get_provider_voice()}`"
-    else:
-        speech_line = "Local Piper voices (downloaded on first use)"
-    container.add_item(discord.ui.TextDisplay(
-        "### 🗣️ Text-to-Speech\n"
-        f"{speech_line}\n"
-        f"Default voice: **{default_voice}**\n"
-        "-# Used by /speak, /voice say, read-aloud, spoken replies and the speak tools. "
-        "Effect voices (chipmunk, demon…) bend whichever backend speaks."
-    ))
-    container.add_item(discord.ui.ActionRow(
-        _ToggleButton("speech_backend"),
-        _ToggleButton("voice_replies"),
-        _ProviderVoiceButton(disabled=backend != "provider"),
-        _AudioTestButton("speech"),
-        _AudioProviderButton("speech"),
-    ))
-    container.add_item(discord.ui.ActionRow(_DefaultVoiceSelect(audio_state.get_default_voice())))
-
-    container.add_item(discord.ui.Separator())
-    sessions = voice_player.sessions(bot) if bot is not None else []
-    idle = config.voice_idle_disconnect_seconds
-    lines = [
-        "### 🔊 Voice Channels & Live Mode",
-        f"Volume **{config.voice_volume_percent}%** · leaves after "
-        f"**{f'{idle}s' if idle else 'never'}** idle · plays up to **{config.max_voice_playback_seconds}s** per clip",
-        f"🎙️ `/voice live`: a turn ends after a **{config.live_silence_ms}ms** pause",
-    ]
-    if sessions:
-        lines += [
-            f"• **{s.guild}** › {'🎙️ live in' if s.live else '🔊'} {s.channel} — "
-            + (f"▶️ {s.now_playing}" if s.now_playing else "idle")
-            + (f" · {s.queued} queued" if s.queued else "")
-            for s in sessions[:10]
-        ]
-    else:
-        lines.append("-# Not in any voice channel.")
-    container.add_item(discord.ui.TextDisplay("\n".join(lines)))
-    container.add_item(discord.ui.ActionRow(
-        _SettingsButton(
-            "Audio limits & voice",
-            [
-                "max_transcription_seconds",
-                "max_voice_playback_seconds",
-                "voice_volume_percent",
-                "voice_idle_disconnect_seconds",
-                "live_silence_ms",
-            ],
-        ),
-        _ToggleButton("live_transcript"),
-        _LeaveVoiceButton(disabled=not sessions),
-    ))
-
-    container.add_item(discord.ui.Separator())
-    families = ("speech", "audio", "voice_channel", "music")
-    status = " · ".join(
-        f"{'🟢' if is_family_enabled(f) else '⚪'} `{f}`" for f in families if f in TOOL_FAMILIES
-    )
-    container.add_item(discord.ui.TextDisplay(
-        f"**Model tools:** {status}\n-# Turn tool families on or off in 🧰 Tools & MCP."
-    ))
-
 
 class AdminPanelView(discord.ui.LayoutView):
     def __init__(
@@ -669,27 +612,6 @@ class _ToggleButton(discord.ui.Button):
                 f"Thinking trace: {'On' if on else 'Off'}",
                 discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
             )
-        if self.setting in {"transcription", "live_transcript", "voice_replies"}:
-            from bananabot import audio_state
-
-            getter, label = {
-                "transcription": (audio_state.is_transcription_enabled, "Transcription"),
-                "live_transcript": (audio_state.is_live_transcript_enabled, "Live transcript"),
-                "voice_replies": (audio_state.is_voice_replies_enabled, "Voice replies"),
-            }[self.setting]
-            on = getter()
-            return (
-                f"{label}: {'On' if on else 'Off'}",
-                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
-            )
-        if self.setting == "speech_backend":
-            from bananabot.audio_state import get_speech_backend
-
-            backend = get_speech_backend()
-            return (
-                f"Backend: {'Provider' if backend == 'provider' else 'Piper'}",
-                discord.ButtonStyle.primary if backend == "provider" else discord.ButtonStyle.secondary,
-            )
         if self.setting in {"external_web_fallback", "external_chart_fallback"}:
             from bananabot.external_services_state import (
                 is_external_chart_fallback_enabled,
@@ -755,21 +677,6 @@ class _ToggleButton(discord.ui.Button):
 
             new_mode = cycle_thinking_mode()
             log.info(f"🧠 Admin {interaction.user} cycled thinking generation to '{new_mode}' via panel.")
-        elif self.setting in {"transcription", "live_transcript", "voice_replies"}:
-            from bananabot import audio_state
-
-            getter, setter = {
-                "transcription": (audio_state.is_transcription_enabled, audio_state.set_transcription_enabled),
-                "live_transcript": (audio_state.is_live_transcript_enabled, audio_state.set_live_transcript_enabled),
-                "voice_replies": (audio_state.is_voice_replies_enabled, audio_state.set_voice_replies_enabled),
-            }[self.setting]
-            setter(not getter())
-            log.info(f"🎧 Admin {interaction.user} toggled {self.setting} via panel.")
-        elif self.setting == "speech_backend":
-            from bananabot.audio_state import toggle_speech_backend
-
-            backend = toggle_speech_backend()
-            log.info(f"🗣️ Admin {interaction.user} switched speech backend to '{backend}' via panel.")
         elif self.setting == "external_web_fallback":
             from bananabot.external_services_state import is_external_web_fallback_enabled, set_external_web_fallback_enabled
             set_external_web_fallback_enabled(not is_external_web_fallback_enabled())
@@ -868,56 +775,186 @@ class _SettingsModal(discord.ui.Modal):
 
 # ── Audio Components ──────────────────────────────────────────────────────────
 
-class _AudioProviderButton(discord.ui.Button):
-    """Jumps to the Providers tab with this audio target selected."""
+# ── Feature switches ──────────────────────────────────────────────────────────
 
-    def __init__(self, target: str) -> None:
-        self.target = target
-        super().__init__(label="⚡ Provider…", style=discord.ButtonStyle.secondary)
+
+class _Switch(NamedTuple):
+    key: str
+    label: str
+    description: str
+    getter: Any
+    setter: Any
+
+
+def _switches(group: str) -> list[_Switch]:
+    """The on/off settings one Features section shows, in display order."""
+    from bananabot import audio_state, discussion_state, external_services_state, footer_state, render_state
+    from bananabot import banter_state
+
+    groups = {
+        "formatting": [
+            _Switch("footer", "📝 Footer", "Model, speed and tools under each reply",
+                    footer_state.is_footer_enabled, footer_state.set_footer_enabled),
+            _Switch("mermaid", "📊 Mermaid source", "Keep diagram source next to the rendered image",
+                    render_state.is_mermaid_text_enabled, render_state.set_mermaid_text_enabled),
+            _Switch("math", "🧮 Math source", "Keep LaTeX next to the rendered formula",
+                    render_state.is_math_text_enabled, render_state.set_math_text_enabled),
+            _Switch("table", "📋 Table source", "Keep the markdown table next to its image",
+                    render_state.is_table_text_enabled, render_state.set_table_text_enabled),
+        ],
+        "traces": [
+            _Switch("show_thinking", "💭 Thinking trace", "Post the model's reasoning in a thread",
+                    discussion_state.is_show_thinking_enabled, discussion_state.set_show_thinking_enabled),
+            _Switch("show_artifacts", "🧩 Artifacts", "Show generated artifacts in the trace",
+                    discussion_state.is_show_artifacts_enabled, discussion_state.set_show_artifacts_enabled),
+            _Switch("show_tools", "🔧 Tool calls", "List the tools a reply used",
+                    discussion_state.is_show_tools_enabled, discussion_state.set_show_tools_enabled),
+        ],
+        "moderation": [
+            _Switch("banter", "🎭 Banter", "Chime into busy channels unprompted, now and then",
+                    banter_state.is_banter_enabled, banter_state.set_banter_enabled),
+            _Switch("external_web_fallback", "🌐 External web fallback", "Use outside services when web search fails",
+                    external_services_state.is_external_web_fallback_enabled,
+                    external_services_state.set_external_web_fallback_enabled),
+            _Switch("external_chart_fallback", "📈 External chart fallback", "Use an outside renderer when charts fail",
+                    external_services_state.is_external_chart_fallback_enabled,
+                    external_services_state.set_external_chart_fallback_enabled),
+        ],
+        "audio": [
+            _Switch("transcription", "🎧 Transcription", "Hear voice messages, audio and video sound",
+                    audio_state.is_transcription_enabled, audio_state.set_transcription_enabled),
+            _Switch("voice_replies", "🗣️ Spoken replies", "Answer a voice message out loud as well",
+                    audio_state.is_voice_replies_enabled, audio_state.set_voice_replies_enabled),
+            _Switch("live_transcript", "🎙️ Live transcript", "Write /voice live exchanges into the channel chat",
+                    audio_state.is_live_transcript_enabled, audio_state.set_live_transcript_enabled),
+        ],
+    }
+    return groups[group]
+
+
+class _SwitchSelect(discord.ui.Select):
+    """A Features section's switches: ticked is on, unticked is off."""
+
+    def __init__(self, group: str) -> None:
+        self.group = group
+        switches = _switches(group)
+        # Discord shows the ticked options in the box itself; the placeholder
+        # only appears when nothing is on.
+        super().__init__(
+            placeholder="All off — tick what to turn on",
+            min_values=0,
+            max_values=len(switches),
+            options=[
+                discord.SelectOption(label=sw.label, value=sw.key, description=sw.description, default=sw.getter())
+                for sw in switches
+            ],
+        )
 
     async def callback(self, interaction: discord.Interaction) -> None:
+        chosen = set(self.values)
+        for sw in _switches(self.group):
+            if (sw.key in chosen) != bool(sw.getter()):
+                sw.setter(sw.key in chosen)
+                log.info(f"🎛️ Admin {interaction.user} turned {sw.key} {'on' if sw.key in chosen else 'off'} via panel.")
         view: AdminPanelView = self.view  # type: ignore[assignment]
-        view.active_tab = "providers"
-        view.selected_target = self.target
-        view.selected_model_group = None
-        view.selected_provider_id = None
         await view.refresh(interaction)
 
 
-class _AudioTestButton(discord.ui.Button):
-    def __init__(self, target: str) -> None:
-        self.target = target
-        super().__init__(label="🔌 Test", style=discord.ButtonStyle.secondary)
+class _ThinkingSelect(discord.ui.Select):
+    _MODES = (
+        ("auto", "🧠 Thinking: Auto", "Let each model do what it does by default"),
+        ("on", "🧠 Thinking: On", "Ask models to reason before answering"),
+        ("off", "🧠 Thinking: Off", "Skip reasoning: faster, cheaper replies"),
+    )
+
+    def __init__(self) -> None:
+        from bananabot.thinking_state import get_thinking_mode
+
+        current = get_thinking_mode()
+        super().__init__(
+            min_values=1,
+            max_values=1,
+            options=[
+                discord.SelectOption(label=label, value=mode, description=desc, default=(mode == current))
+                for mode, label, desc in self._MODES
+            ],
+        )
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        await interaction.response.defer(ephemeral=True, thinking=True)
-        from bananabot.audio_state import get_speech_backend
+        from bananabot.thinking_state import set_thinking_mode
 
-        if self.target == "speech" and get_speech_backend() == "piper":
-            ok, msg = await _test_piper()
-            await interaction.followup.send(msg, ephemeral=True)
+        set_thinking_mode(self.values[0])
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await view.refresh(interaction)
+
+
+class _MusicLibrarySelect(discord.ui.Select):
+    def __init__(self) -> None:
+        from bananabot.config import DEFAULT_MUSIC_MANIFEST_URL
+        from bananabot.tools.music_tools import LOCAL, MUSIC_DIR, get_music_library, local_music_files
+
+        current = get_music_library()
+        files = len(local_music_files())
+        options = [
+            discord.SelectOption(
+                label="🎵 Music: BananINT library", value="default",
+                description=DEFAULT_MUSIC_MANIFEST_URL[:100], default=(current == DEFAULT_MUSIC_MANIFEST_URL),
+            ),
+            discord.SelectOption(
+                label=f"🎵 Music: local folder ({files} file{'s' if files != 1 else ''})", value=LOCAL,
+                description=f"Audio files in {MUSIC_DIR}/"[:100], default=(current == LOCAL),
+            ),
+        ]
+        if current not in (LOCAL, DEFAULT_MUSIC_MANIFEST_URL):
+            options.append(discord.SelectOption(
+                label="🎵 Music: custom manifest", value="custom", description=current[:100], default=True,
+            ))
+        options.append(discord.SelectOption(
+            label="✏️ Use another manifest URL…", value="edit", description="A JSON manifest of tracks",
+        ))
+        super().__init__(min_values=1, max_values=1, options=options)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from bananabot.tools.music_tools import set_music_library
+
+        choice = self.values[0]
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        if choice == "edit":
+            await interaction.response.send_modal(_MusicUrlModal(view))
             return
-        from bananabot.router_state import test_provider
+        if choice != "custom":
+            set_music_library("" if choice == "default" else choice)
+        await view.refresh(interaction)
 
-        ok, msg = await test_provider(interaction.client, target=self.target)
-        await interaction.followup.send(msg, ephemeral=True)
+
+class _MusicUrlModal(discord.ui.Modal):
+    def __init__(self, panel_view: AdminPanelView) -> None:
+        super().__init__(title="Music library manifest")
+        from bananabot.tools.music_tools import LOCAL, get_music_library
+
+        self.panel_view = panel_view
+        current = get_music_library()
+        self.url_input = discord.ui.TextInput(
+            label="Manifest URL",
+            default=current if current != LOCAL else "",
+            placeholder="https://example.com/audio/manifest.json (blank for the default)",
+            required=False,
+            max_length=300,
+        )
+        self.add_item(self.url_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        from bananabot.tools.music_tools import set_music_library
+
+        try:
+            set_music_library(self.url_input.value)
+        except ValueError as exc:
+            await interaction.response.send_message(f"⚠️ {exc}", ephemeral=True)
+            return
+        await self.panel_view.refresh(interaction)
 
 
-async def _test_piper() -> tuple[bool, str]:
-    import time
-
-    from bananabot.audio_state import get_default_voice
-    from bananabot.tools.speech_tools import synthesize_speech
-
-    voice = get_default_voice()
-    start = time.perf_counter()
-    try:
-        data = await synthesize_speech("BananaBot speech test.", voice)
-    except Exception as exc:
-        return False, f"🔴 **Piper Failed** with voice `{voice}`.\n• Error: {exc}"
-    latency_ms = (time.perf_counter() - start) * 1000.0
-    return True, f"🟢 **Piper OK**: voice `{voice}` spoke in {latency_ms:.0f}ms ({len(data) // 1024} KB)."
-
+# ── Speech Components ─────────────────────────────────────────────────────────
 
 class _DefaultVoiceSelect(discord.ui.Select):
     def __init__(self, current: str) -> None:
@@ -1194,6 +1231,17 @@ class _ProviderSelect(discord.ui.Select):
     ) -> None:
         self.target = target
         options = []
+        if target == "speech":
+            # Speech is the one target with a backend on this machine: the
+            # Piper voices, listed first because they're the default.
+            options.append(
+                discord.SelectOption(
+                    label="🗣️ Piper (local voices)",
+                    value="piper",
+                    description="Built in and offline — pick the default voice below",
+                    default=(selected_id == "piper"),
+                )
+            )
         if target in ("image", "embedding", "transcription", "speech"):
             options.append(
                 discord.SelectOption(
@@ -1226,6 +1274,16 @@ class _ProviderSelect(discord.ui.Select):
         view: AdminPanelView = self.view  # type: ignore[assignment]
         await _defer_interaction(interaction)
         selected = self.values[0]
+        if self.target == "speech":
+            from bananabot.audio_state import set_speech_backend
+            from bananabot.provider_manager import set_active_provider_for_target
+
+            set_speech_backend("piper" if selected == "piper" else "provider")
+            if selected == "piper":
+                set_active_provider_for_target("speech", "piper")
+                view.selected_provider_id = "piper"
+                await view.refresh(interaction)
+                return
         if selected == "inherit":
             from bananabot.router_state import switch_provider
 
@@ -1904,6 +1962,36 @@ class _PersonaSetGlobalButton(discord.ui.Button):
         await _defer_interaction(interaction)
         set_global_default_persona(self.persona_id)
         await view.refresh(interaction)
+
+
+class _PersonaVoiceButton(discord.ui.Button):
+    """Makes this persona the one /voice live speaks as; again to follow the default."""
+
+    def __init__(self, persona_id: str, is_active: bool = False) -> None:
+        self.persona_id = persona_id
+        self.is_active = is_active
+        label = "🎙️ Voice persona" if is_active else "🎙️ Use for voice"
+        style = discord.ButtonStyle.success if is_active else discord.ButtonStyle.secondary
+        super().__init__(label=label, style=style)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        from bananabot.persona_manager import set_voice_persona
+
+        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await _defer_interaction(interaction)
+        set_voice_persona(None if self.is_active else self.persona_id)
+        await view.refresh(interaction)
+
+
+# The whole panel shares Discord's 4000-character text budget.
+_PROMPT_PREVIEW_CHARS = 1500
+
+
+def _prompt_block(prompt: str) -> str:
+    text = (prompt or "").strip() or "(empty prompt)"
+    if len(text) > _PROMPT_PREVIEW_CHARS:
+        text = text[:_PROMPT_PREVIEW_CHARS].rstrip() + "\n… (truncated — Edit to see it all)"
+    return "```\n" + text.replace("```", "ˋˋˋ") + "\n```"
 
 
 class _PersonaCreateButton(discord.ui.Button):

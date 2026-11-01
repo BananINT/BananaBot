@@ -368,30 +368,6 @@ def _buttons(container):
     ]
 
 
-def test_audio_tab_has_every_control() -> None:
-    from bananabot.admin_panel import (
-        _AudioProviderButton,
-        _AudioTestButton,
-        _DefaultVoiceSelect,
-        _LeaveVoiceButton,
-        _SettingsButton,
-        _ToggleButton,
-        _build_container,
-    )
-
-    container = _build_container(active_tab="audio")
-    items = _buttons(container)
-    toggles = {b.setting for b in items if isinstance(b, _ToggleButton)}
-    assert toggles == {"transcription", "live_transcript", "speech_backend", "voice_replies"}
-    assert {b.target for b in items if isinstance(b, _AudioTestButton)} == {"transcription", "speech"}
-    assert {b.target for b in items if isinstance(b, _AudioProviderButton)} == {"transcription", "speech"}
-    assert any(isinstance(b, _DefaultVoiceSelect) for b in items)
-    assert any(isinstance(b, _LeaveVoiceButton) and b.disabled for b in items)
-    settings = next(b for b in items if isinstance(b, _SettingsButton))
-    assert set(settings.keys) == {
-        "max_transcription_seconds", "max_voice_playback_seconds",
-        "voice_volume_percent", "voice_idle_disconnect_seconds", "live_silence_ms",
-    }
 
 
 def test_providers_tab_offers_both_audio_targets() -> None:
@@ -404,16 +380,6 @@ def test_providers_tab_offers_both_audio_targets() -> None:
     assert "🗣️ Text-to-Speech" in texts
 
 
-@pytest.mark.asyncio
-async def test_provider_button_jumps_to_the_target() -> None:
-    from bananabot.admin_panel import AdminPanelView, _AudioProviderButton
-
-    view = AdminPanelView(admin_id=1, initial_tab="audio")
-    view.refresh = AsyncMock()
-    button = _AudioProviderButton("speech")
-    button._view = view
-    await button.callback(MagicMock())
-    assert view.active_tab == "providers" and view.selected_target == "speech"
 
 
 def test_audio_settings_clear_to_code_defaults() -> None:
@@ -950,3 +916,172 @@ async def test_every_live_decision_is_logged(caplog) -> None:
         await _run_turn(session, [_utterance()], answer, [_said("banane bot écoute")])
     assert "'banane bot écoute' — must answer: named" in caplog.text
     assert "Stayed quiet" in caplog.text
+
+
+# ── Admin panel: Features, Providers, Personas ────────────────────────────────
+
+
+def _items(container):
+    def walk(item):
+        yield item
+        for child in getattr(item, "children", []) or []:
+            yield from walk(child)
+    return list(walk(container))
+
+
+def test_features_fits_audio_under_the_component_cap() -> None:
+    from bananabot.admin_panel import _MusicLibrarySelect, _SettingsButton, _SwitchSelect, _build_container
+
+    items = _items(_build_container(active_tab="features"))
+    assert len(items) <= 40
+    groups = {i.group for i in items if isinstance(i, _SwitchSelect)}
+    assert groups == {"formatting", "traces", "moderation", "audio"}
+    assert any(isinstance(i, _MusicLibrarySelect) for i in items)
+    audio_settings = next(i for i in items if isinstance(i, _SettingsButton) and i.label == "Audio & voice")
+    assert "live_silence_ms" in audio_settings.keys
+
+
+def test_no_audio_tab_anymore() -> None:
+    from bananabot.admin_panel import _TabButton, _build_container
+
+    tabs = {i.tab_name for i in _items(_build_container()) if isinstance(i, _TabButton)}
+    assert tabs == {"providers", "features", "tools", "personas", "diagnostics"}
+
+
+@pytest.mark.asyncio
+async def test_switch_select_sets_exactly_what_is_ticked() -> None:
+    from bananabot import audio_state
+    from bananabot.admin_panel import AdminPanelView, _SwitchSelect
+
+    view = AdminPanelView(admin_id=1, initial_tab="features")
+    view.refresh = AsyncMock()
+    select = _SwitchSelect("audio")
+    select._view = view
+    select._values = ["transcription"]
+    with patch("bananabot.persisted_state.save_flag"):
+        before = (audio_state.is_voice_replies_enabled(), audio_state.is_live_transcript_enabled())
+        await select.callback(MagicMock())
+        assert audio_state.is_transcription_enabled() is True
+        assert audio_state.is_voice_replies_enabled() is False
+        assert audio_state.is_live_transcript_enabled() is False
+        audio_state.set_voice_replies_enabled(before[0])
+        audio_state.set_live_transcript_enabled(before[1])
+    view.refresh.assert_awaited_once()
+
+
+def test_speech_lists_piper_first_and_picks_voices_for_it() -> None:
+    from bananabot.admin_panel import _DefaultVoiceSelect, _ModelSelect, _ProviderSelect, _ProviderVoiceButton, _build_container
+
+    with patch("bananabot.audio_state.get_speech_backend", return_value="piper"):
+        items = _items(_build_container(active_tab="providers", selected_target="speech"))
+    select = next(i for i in items if isinstance(i, _ProviderSelect))
+    assert select.options[0].value == "piper" and select.options[0].default
+    assert any(isinstance(i, _DefaultVoiceSelect) for i in items)
+    assert not any(isinstance(i, (_ModelSelect, _ProviderVoiceButton)) for i in items)
+
+    with patch("bananabot.audio_state.get_speech_backend", return_value="provider"):
+        items = _items(_build_container(active_tab="providers", selected_target="speech"))
+    assert any(isinstance(i, _ProviderVoiceButton) for i in items)
+    assert not any(isinstance(i, _DefaultVoiceSelect) for i in items)
+
+    chat = _items(_build_container(active_tab="providers", selected_target="chat"))
+    assert all(o.value != "piper" for i in chat if isinstance(i, _ProviderSelect) for o in i.options)
+
+
+@pytest.mark.asyncio
+async def test_choosing_piper_or_a_provider_sets_the_speech_backend() -> None:
+    from bananabot.admin_panel import AdminPanelView, _ProviderSelect
+    from bananabot.provider_manager import list_providers
+
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+    select = _ProviderSelect("speech", list_providers(), selected_id="piper")
+    select._view = view
+    interaction = MagicMock()
+    interaction.response.is_done.return_value = True
+    with patch("bananabot.audio_state.set_speech_backend") as backend, \
+         patch("bananabot.provider_manager.set_active_provider_for_target") as active, \
+         patch("bananabot.router_state.switch_provider", AsyncMock(return_value=(True, "ok"))):
+        select._values = ["piper"]
+        await select.callback(interaction)
+        backend.assert_called_with("piper")
+        active.assert_called_with("speech", "piper")
+        select._values = ["openai"]
+        await select.callback(interaction)
+        backend.assert_called_with("provider")
+
+
+@pytest.mark.asyncio
+async def test_speech_test_button_tests_piper_when_local() -> None:
+    from bananabot.router_state import test_provider
+
+    with patch("bananabot.audio_state.get_speech_backend", return_value="piper"), \
+         patch("bananabot.tools.speech_tools.test_piper_probe", AsyncMock(return_value=(True, "piper ok"))):
+        assert await test_provider(None, "speech") == (True, "piper ok")
+
+
+def test_persona_tab_shows_the_prompt_and_voice_button() -> None:
+    from bananabot.admin_panel import _PersonaVoiceButton, _build_container
+
+    items = _items(_build_container(active_tab="personas"))
+    texts = "\n".join(i.content for i in items if isinstance(i, discord.ui.TextDisplay))
+    assert "```" in texts and "🎙️ Voice:" in texts
+    assert any(isinstance(i, _PersonaVoiceButton) for i in items)
+
+
+def test_prompt_block_is_bounded_and_fence_safe() -> None:
+    from bananabot.admin_panel import _prompt_block
+
+    block = _prompt_block("```inject```" + "x" * 5000)
+    assert block.startswith("```\n") and block.endswith("\n```")
+    assert block.count("```") == 2 and len(block) < 1700
+
+
+def test_voice_persona_overrides_then_follows_the_default() -> None:
+    from bananabot import persona_manager
+
+    with patch("bananabot.persona_manager.load_str", return_value="nope-not-a-persona"):
+        assert persona_manager.get_voice_persona_id() is None
+        assert persona_manager.resolve_voice_persona().id == persona_manager.resolve_persona().id
+    other = next(p for p in persona_manager.list_personas() if p.id != persona_manager.get_global_default_persona_id())
+    with patch("bananabot.persona_manager.load_str", side_effect=lambda key, default="": other.id if key == "voice_persona" else default):
+        assert persona_manager.resolve_voice_persona().id == other.id
+
+
+def test_live_mode_speaks_as_the_voice_persona() -> None:
+    session = _live_session()
+    persona = SimpleNamespace(system_prompt="You are a pirate.")
+    with patch("bananabot.persona_manager.resolve_voice_persona", return_value=persona):
+        assert "You are a pirate." in session._system_prompt()
+
+
+# ── Music library ─────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_local_music_folder_is_a_library(tmp_path) -> None:
+    from bananabot.tools import music_tools
+
+    (tmp_path / "banana_rave-2.mp3").write_bytes(b"mp3!")
+    (tmp_path / "notes.txt").write_text("not music")
+    with patch.object(music_tools, "MUSIC_DIR", tmp_path), \
+         patch.object(music_tools, "get_music_library", return_value=music_tools.LOCAL):
+        tracks = await music_tools._fetch_manifest()
+        assert [t.title for t in tracks] == ["Banana rave 2"]
+        assert await music_tools.download_track(tracks[0], 1024, "the limit") == b"mp3!"
+        too_big = await music_tools.download_track(tracks[0]._replace(bytes=5 * 1024 * 1024), 1024, "the limit")
+        assert too_big.startswith("Error")
+
+
+def test_music_library_defaults_to_bananint_and_validates() -> None:
+    from bananabot.tools import music_tools
+
+    with patch("bananabot.tools.music_tools.load_str", return_value=""):
+        assert music_tools.get_music_library() == "https://bananint.fr/audio/manifest.json"
+    with patch("bananabot.tools.music_tools.save_str") as save:
+        music_tools.set_music_library("local")
+        music_tools.set_music_library("https://example.com/m.json")
+        music_tools.set_music_library("")
+        assert [c.args[1] for c in save.call_args_list] == ["local", "https://example.com/m.json", ""]
+        with pytest.raises(ValueError):
+            music_tools.set_music_library("/etc/passwd")

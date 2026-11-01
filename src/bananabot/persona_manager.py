@@ -274,6 +274,38 @@ def set_global_default_persona(persona_id: str) -> None:
     log.info(f"🎭 Set global default persona to '{p.name}' ({p.id})")
 
 
+# ── Voice persona ─────────────────────────────────────────────────────────────
+#
+# Who the bot is in a live voice channel (/voice live). Unset means it follows
+# the global default, so a server that never touches it gets the same bot by
+# voice as by text.
+
+_KEY_VOICE_PERSONA = "voice_persona"
+
+
+def get_voice_persona_id() -> str | None:
+    """The persona set for voice, or None when voice follows the global default."""
+    pid = load_str(_KEY_VOICE_PERSONA, default="").lower().strip()
+    return pid if pid and get_persona(pid) is not None else None
+
+
+def set_voice_persona(persona_id: str | None) -> None:
+    """Set the voice persona; None makes voice follow the global default again."""
+    if persona_id is None:
+        save_str(_KEY_VOICE_PERSONA, "")
+        log.info("🎙️ Voice persona now follows the global default.")
+        return
+    p = get_persona(persona_id)
+    if p is None:
+        raise ValueError(f"Unknown persona ID '{persona_id}'.")
+    save_str(_KEY_VOICE_PERSONA, p.id)
+    log.info(f"🎙️ Set voice persona to '{p.name}' ({p.id})")
+
+
+def resolve_voice_persona() -> Persona:
+    return get_persona(get_voice_persona_id()) or resolve_persona()
+
+
 def resolve_persona(
     channel_id: int | None = None, requested_id: str | None = None
 ) -> Persona:

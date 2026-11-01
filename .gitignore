@@ -234,6 +234,9 @@ data/playwright/
 # Local Piper TTS voices
 data/piper/
 
+# Local music library (admin panel → Features → Music: local folder)
+data/music/
+
 # Local SearXNG data
 data/searxng/*
 !data/searxng/settings.yml

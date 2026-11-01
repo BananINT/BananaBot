@@ -375,6 +375,9 @@ class Config:
 
 # OpenAI's name, and the one most self-hosted Whisper servers alias too.
 DEFAULT_TRANSCRIPTION_MODEL = "whisper-1"
+# The banana music library. The admin panel can point it at another
+# manifest, or at a folder of files in data/music (tools/music_tools.py).
+DEFAULT_MUSIC_MANIFEST_URL = "https://bananint.fr/audio/manifest.json"
 DEFAULT_SPEECH_MODEL = "tts-1"
 
 
@@ -420,7 +423,7 @@ def load_config() -> Config:
         default_context_messages=_get_int("DEFAULT_CONTEXT_MESSAGES", 12),
         scrollback_blob_messages=_get_int("SCROLLBACK_BLOB_MESSAGES", 0),
         squeeze_code_chars=_get_int("SQUEEZE_CODE_CHARS", 1500),
-        music_manifest_url=_get("MUSIC_MANIFEST_URL", "http://localhost/audio/manifest.json"),
+        music_manifest_url=DEFAULT_MUSIC_MANIFEST_URL,
         banter_chance=_get_float("BANTER_CHANCE", 0.015),
         banter_min_messages=_get_int("BANTER_MIN_MESSAGES", 8),
         banter_cooldown_seconds=_get_int("BANTER_COOLDOWN_SECONDS", 1800),

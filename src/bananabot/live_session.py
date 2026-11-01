@@ -347,10 +347,10 @@ class LiveSession:
         return messages
 
     def _system_prompt(self) -> str:
-        from bananabot.context import system_block
-        from bananabot.persona_manager import resolve_persona
+        from bananabot.cogs.ask import system_block
+        from bananabot.persona_manager import resolve_voice_persona
 
-        persona = resolve_persona(channel_id=self.vc.channel.id)
+        persona = resolve_voice_persona()
         return f"{system_block(persona.system_prompt, self.bot.user.display_name)}\n\n{LIVE_PROMPT}"
 
     async def _answer(

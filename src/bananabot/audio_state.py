@@ -8,7 +8,8 @@ audio_state.py — admin choices for audio, all set from the admin panel's
   - voice_replies: answer a voice message with a spoken reply as well.
   - live_transcript: write each /voice live exchange into the voice
     channel's text chat.
-  - speech backend: local Piper, or the Speech provider target.
+  - speech backend: local Piper, or a provider — picked as the Speech
+    target's provider in the admin panel, where Piper is listed first.
   - default voice: which Piper voice speaks when nobody picks one.
   - provider voice: the voice name sent to the Speech provider.
 """
@@ -60,11 +61,6 @@ def set_speech_backend(backend: str) -> None:
     _backend = backend
     save_str(_KEY_BACKEND, backend)
     log.info(f"🗣️ Speech backend set to '{backend}' by admin.")
-
-
-def toggle_speech_backend() -> str:
-    set_speech_backend("provider" if _backend == "piper" else "piper")
-    return _backend
 
 
 def get_default_voice() -> str:

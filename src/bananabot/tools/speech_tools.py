@@ -244,6 +244,22 @@ async def synthesize_speech(text: str, voice: str | None = None) -> bytes:
     return await asyncio.to_thread(_synthesize_sync, text, spec)
 
 
+async def test_piper_probe() -> tuple[bool, str]:
+    """Speak a line with the default Piper voice, for the admin panel's Test."""
+    import time
+
+    from bananabot.audio_state import get_default_voice
+
+    voice = get_default_voice()
+    start = time.perf_counter()
+    try:
+        data = await asyncio.to_thread(_synthesize_sync, "BananaBot speech test.", VOICES[voice])
+    except Exception as exc:
+        return False, f"🔴 **Piper Failed** with voice `{voice}`.\n• Error: {exc}"
+    latency_ms = (time.perf_counter() - start) * 1000.0
+    return True, f"🟢 **Piper OK**: voice `{voice}` spoke in {latency_ms:.0f}ms ({len(data) // 1024} KB)."
+
+
 async def speak(text: str, voice: VoiceName | None = None) -> str:
     # Docstring is generated from VOICES below the function.
     cleaned = (text or "").strip()

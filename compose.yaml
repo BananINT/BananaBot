@@ -41,6 +41,11 @@ services:
       - type: bind
         source: ./data/playwright
         target: /app/data/playwright
+      - type: bind
+        source: ./data/music
+        target: /app/data/music
+        bind:
+          create_host_path: true
     networks:
       - bananabot_net
     depends_on:
