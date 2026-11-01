@@ -531,3 +531,44 @@ async def test_effects_autocomplete_extends_a_chain() -> None:
 
     choices = await _effects_autocomplete(MagicMock(), "nightcore, rev")
     assert {c.value for c in choices} == {"nightcore, reverb", "nightcore, reverse"}
+
+
+@pytest.mark.asyncio
+async def test_gateway_routing_error_explains_itself() -> None:
+    error = openai.BadRequestError(
+        "Error code: 400 - Invalid speech model: aztek/x. Use format: provider/model",
+        response=MagicMock(status_code=400), body=None,
+    )
+    client = MagicMock()
+    client.audio.speech.create = AsyncMock(side_effect=error)
+    with patch.object(audio, "_get_speech_client", return_value=client):
+        with pytest.raises(audio.AudioError, match="AUDIO_REMOTE_PROVIDER_NODES"):
+            await audio.synthesize_with_provider("hi", "alloy")
+
+
+@pytest.mark.asyncio
+async def test_a_501_on_verbose_json_falls_back_once_and_is_remembered() -> None:
+    refusal = openai.InternalServerError(
+        "verbose_json reports the language", response=MagicMock(status_code=501), body=None,
+    )
+    refusal.status_code = 501
+    create = AsyncMock(side_effect=[refusal, SimpleNamespace(text="one"), SimpleNamespace(text="two")])
+    audio.reset_transcription_client()
+    with patch.object(audio, "_get_transcription_client", return_value=_client(create)):
+        assert (await audio.transcribe(_tone(1.0))).text == "one"
+        assert (await audio.transcribe(_tone(1.0))).text == "two"
+    formats = [c.kwargs["response_format"] for c in create.call_args_list]
+    assert formats == ["verbose_json", "json", "json"]
+    audio.reset_transcription_client()
+
+
+@pytest.mark.asyncio
+async def test_a_real_server_error_is_not_retried() -> None:
+    boom = openai.InternalServerError("boom", response=MagicMock(status_code=500), body=None)
+    boom.status_code = 500
+    create = AsyncMock(side_effect=boom)
+    audio.reset_transcription_client()
+    with patch.object(audio, "_get_transcription_client", return_value=_client(create)):
+        with pytest.raises(audio.AudioError, match="failed"):
+            await audio.transcribe(_tone(1.0))
+    assert create.await_count == 1

@@ -227,6 +227,24 @@ def opus_packets(
 
 _transcription_client: Any = None
 
+# OmniRoute's answer when the model's `provider/` prefix names no audio
+# provider it will route to. For a custom node (Unsloth, llama.cpp, …) that
+# means the node isn't eligible for its audio routes: OmniRoute only offers
+# loopback and Docker-network nodes there unless its "remote provider nodes
+# for audio" feature flag is on.
+_GATEWAY_UNROUTABLE = "Use format: provider/model"
+
+
+def _service_error(kind: str, exc: Exception) -> AudioError:
+    message = f"the {kind} service failed ({exc})"
+    if _GATEWAY_UNROUTABLE in str(exc):
+        message += (
+            ". OmniRoute couldn't route this model to an audio provider. If it comes from a "
+            "custom node such as Unsloth, enable AUDIO_REMOTE_PROVIDER_NODES in OmniRoute's "
+            "feature flags, or point this target straight at the node in /admin panel"
+        )
+    return AudioError(message)
+
 
 def _get_transcription_client() -> Any:
     global _transcription_client
@@ -244,10 +262,20 @@ def _get_transcription_client() -> Any:
     return _transcription_client
 
 
+# Statuses a server answers verbose_json with when it means "not that
+# format" rather than "not at all": unsupported (400/422), or not
+# implemented for this model (501).
+_FORMAT_REFUSALS = frozenset({400, 422, 501})
+
+# (base_url, model) pairs known to refuse verbose_json without a language.
+_no_verbose_json: set[tuple[str, str]] = set()
+
+
 def reset_transcription_client() -> None:
     """Drop the cached client so a change to config.transcription takes effect."""
     global _transcription_client
     _transcription_client = None
+    _no_verbose_json.clear()
 
 
 @dataclass
@@ -320,18 +348,31 @@ async def transcribe(data: bytes, language: str | None = None) -> Transcript:
     }
     if language:
         request["language"] = language
+    # verbose_json carries segment timestamps and the detected language; not
+    # every server offers it — OpenAI's gpt-4o-transcribe models refuse it
+    # with a 400, and Unsloth's local engine with a 501 unless told the
+    # language — so plain json is the fallback rather than a failure. A
+    # server that refused once is remembered, so later clips cost one
+    # request instead of two.
+    capability_key = (config.transcription.base_url, config.transcription_model)
+    verbose = capability_key not in _no_verbose_json
     try:
-        # verbose_json carries segment timestamps and the detected language;
-        # not every server offers it (OpenAI's gpt-4o-transcribe models
-        # don't), so plain json is the fallback rather than a failure.
         try:
             response = await client.audio.transcriptions.create(
-                **request, response_format="verbose_json"
+                **request, response_format="verbose_json" if verbose else "json"
             )
-        except openai.BadRequestError:
+        except openai.APIStatusError as exc:
+            if not verbose or exc.status_code not in _FORMAT_REFUSALS:
+                raise
             response = await client.audio.transcriptions.create(**request, response_format="json")
+            if not language:
+                _no_verbose_json.add(capability_key)
+                log.info(
+                    f"{config.transcription.base_url} won't give verbose_json for "
+                    f"'{config.transcription_model}' (HTTP {exc.status_code}); using json from now on."
+                )
     except openai.APIError as exc:
-        raise AudioError(f"the transcription service failed ({exc})")
+        raise _service_error("transcription", exc)
     except Exception as exc:
         raise AudioError(f"the transcription service could not be reached ({type(exc).__name__}: {exc})")
 
@@ -445,7 +486,7 @@ async def synthesize_with_provider(text: str, voice: str, speed: float = 1.0) ->
     try:
         response = await _get_speech_client().audio.speech.create(**request)
     except openai.APIError as exc:
-        raise AudioError(f"the speech service failed ({exc})")
+        raise _service_error("speech", exc)
     except Exception as exc:
         raise AudioError(f"the speech service could not be reached ({type(exc).__name__}: {exc})")
     data = response.content
