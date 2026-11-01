@@ -26,6 +26,7 @@ from typing import Any, Awaitable, Callable, Sequence
 import aiohttp
 import discord
 
+from bananabot.audio import is_audio_name
 from bananabot.config import config
 from bananabot.context import Blob, neutralise_tags, truncate
 from bananabot.log import get_logger
@@ -485,14 +486,17 @@ async def _handle_video(
     blurred video frames is excessive latency for a transcription that is
     mostly noise even when a frame does hold text.
     """
+    soundtrack = await _soundtrack_blobs(attachment, data)
     if _ocr_would_help():
-        # Text-only model: stills would be base64 it can't read.
+        # Text-only model: stills would be base64 it can't read — but what
+        # was said in the video still can be.
         return [
             _block(
                 "FILE",
                 attachment.filename,
                 "(video attached; the current model can't see images, so its frames weren't included)",
-            )
+            ),
+            *soundtrack,
         ]
 
     stills = await asyncio.to_thread(_sample_frames, data)
@@ -518,7 +522,57 @@ async def _handle_video(
             f"Took {len(blobs)} of {VIDEO_FRAMES} frames from "
             f"{attachment.filename}; the rest would not decode."
         )
-    return blobs
+    return blobs + soundtrack
+
+
+async def _transcript_blobs(filename: str, data: bytes) -> list[Blob]:
+    """A clip's speech as an `<AUDIO_TEXT>` blob, from the Transcription provider.
+
+    Header first — length, detected language, and whether the clip ran past
+    the transcription cap — because "what did they say at the end" deserves
+    an honest "I only heard the first ten minutes".
+    """
+    from bananabot.audio import AudioError, transcribe
+
+    try:
+        transcript = await transcribe(data)
+    except AudioError as exc:
+        raise AttachmentError(str(exc))
+    body = transcript.text or "(no speech detected)"
+    return [_block("AUDIO_TEXT", filename, f"{transcript.header()}\n{body}")]
+
+
+async def _handle_audio(attachment: discord.Attachment, data: bytes) -> list[Blob]:
+    """Voice messages and audio files, as what was said in them.
+
+    No backend in reach takes audio input either, so — like video frames —
+    the route that needs nothing from anyone is to turn it into something the
+    model already reads: a transcript. Music comes back as "(no speech
+    detected)" or the lyrics, which is roughly what a listener could say too.
+    """
+    from bananabot.audio_state import is_transcription_enabled
+
+    if not is_transcription_enabled():
+        return [_block("AUDIO", attachment.filename, "(audio attached; transcription is turned off)")]
+    return await _transcript_blobs(attachment.filename, data)
+
+
+async def _soundtrack_blobs(attachment: discord.Attachment, data: bytes) -> list[Blob]:
+    """A video's speech, when it has any sound and transcription is on.
+
+    Best-effort: the frames are the main content, so a soundtrack that won't
+    decode costs the transcript and nothing else.
+    """
+    from bananabot.audio import has_audio_stream
+    from bananabot.audio_state import is_transcription_enabled
+
+    if not is_transcription_enabled() or not await asyncio.to_thread(has_audio_stream, data):
+        return []
+    try:
+        return await _transcript_blobs(attachment.filename, data)
+    except Exception as exc:
+        log.info(f"No transcript for {attachment.filename}'s soundtrack: {exc}")
+        return []
 
 
 async def _handle_pdf(attachment: discord.Attachment, data: bytes) -> list[Blob]:
@@ -586,6 +640,8 @@ def _handler_for(attachment: discord.Attachment) -> Handler | None:
         return _handle_image
     if content_type.startswith("video/") or filename.endswith(VIDEO_EXTENSIONS):
         return _handle_video
+    if is_audio_name(filename, content_type):
+        return _handle_audio
     if content_type == "application/pdf" or filename.endswith(".pdf"):
         return _handle_pdf
     if (
@@ -603,7 +659,12 @@ def _named_only(attachment: discord.Attachment, note: str = "") -> list[Blob]:
     it". A note goes inside it when there is something worth saying about
     why — an oversized file is context the model should have when someone
     asks what was in it."""
-    kind = "IMAGE" if (attachment.content_type or "").startswith("image/") else "FILE"
+    if (attachment.content_type or "").startswith("image/"):
+        kind = "IMAGE"
+    elif is_audio_name(attachment.filename, attachment.content_type):
+        kind = "AUDIO"
+    else:
+        kind = "FILE"
     return [Blob(kind=kind, name=attachment.filename, text=note, ref=_ref(attachment))]
 
 

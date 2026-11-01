@@ -288,6 +288,59 @@ class EmbeddingSlot(ModelSlot):
         )
 
 
+class TranscriptionSlot(ModelSlot):
+    """The speech-to-text model position.
+
+    Same shape as EmbeddingSlot: nothing to load, only a name to send with
+    each /v1/audio/transcriptions request, kept here so the admin panel can
+    list and pick it like any other model.
+    """
+
+    kind = "transcription"
+    label = "Transcription model"
+
+    @property
+    def endpoint(self) -> Any:
+        return config.transcription
+
+    def set_active(self, model: Optional[str]) -> None:
+        super().set_active(model)
+        if model:
+            config.transcription_model = model
+
+    async def list_available(self, client: Any = None) -> list[str]:
+        """List /v1/models from the transcription endpoint, preferring speech-to-text models."""
+        from openai import AsyncOpenAI
+        try:
+            stt_client = AsyncOpenAI(
+                max_retries=0,
+                api_key=config.transcription.api_key or "none",
+                base_url=config.transcription.base_url,
+                timeout=10.0,
+            )
+            resp = await stt_client.models.list()
+            all_models = [m.id for m in resp.data]
+            hints = ("whisper", "transcri", "stt", "asr", "parakeet", "voxtral", "canary")
+            stt_models = [m for m in all_models if any(h in m.lower() for h in hints)]
+            return stt_models or all_models
+        except Exception:
+            current = config.transcription_model
+            return [current] if current else []
+
+    async def list_loaded(self, client: Any = None) -> list[str]:
+        current = config.transcription_model
+        return [current] if current else []
+
+    async def load(self, model: str, client: Any = None) -> None:
+        self.set_active(model)
+
+    async def unload(self, client: Any = None) -> Optional[str]:
+        from bananabot.config import DEFAULT_TRANSCRIPTION_MODEL
+
+        self.set_active(DEFAULT_TRANSCRIPTION_MODEL)
+        return f"Transcription model reset to its default, `{DEFAULT_TRANSCRIPTION_MODEL}`."
+
+
 class GenerationResult(NamedTuple):
     """What a completed generation reports back to generation.py.
 
@@ -611,6 +664,8 @@ class InferenceEngine(abc.ABC):
             # reflects what was persisted on startup without a round trip.
             if config.embedding_model:
                 cached["embedding"].set_active(config.embedding_model)
+            cached["transcription"] = TranscriptionSlot(self)
+            cached["transcription"].set_active(config.transcription_model)
             self._slots = cached
         return cached
 

@@ -122,6 +122,7 @@ async def recall_attachment(
     means the attachment exists but was omitted from your prompt. Pass its id:
       - For text files, code, and PDFs: returns the document's text content.
       - For images: shows you the picture itself (or its OCR text if it can't be shown).
+      - For audio and video: returns a transcript of what was said.
 
     Args:
         attachment_id: The id from the attachment's tag (id=…). Filenames are not unique.
@@ -194,7 +195,13 @@ async def recall_attachment(
             "from the user — look at it and continue answering the original request."
         )
 
-    # 2. PDFs
+    # 2. Audio and video: what was said in it
+    from bananabot.tools.audio_tools import has_sound, transcribe_audio
+
+    if has_sound(found):
+        return await transcribe_audio(str(att.id))
+
+    # 3. PDFs
     if _is_pdf(att):
         try:
             raw_bytes = await download_attachment_bytes(att, raise_errors=True)
@@ -211,7 +218,7 @@ async def recall_attachment(
             )
         return _text_result("FILE", found, text, offset_val, max_chars_val)
 
-    # 3. Text / code / data
+    # 4. Text / code / data
     try:
         raw_bytes = await download_attachment_bytes(att, raise_errors=True)
     except AttachmentError as exc:

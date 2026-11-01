@@ -67,12 +67,12 @@ def _describe(found: Found) -> str:
 
 def _clean_name(raw: str) -> str:
     cleaned = (raw or "").strip().strip("\"'`").strip("<>").strip()
-    for prefix in ("IMAGE ", "FILE "):
+    for prefix in ("IMAGE ", "FILE ", "AUDIO "):
         if cleaned.startswith(prefix):
             cleaned = cleaned[len(prefix):].strip()
     if cleaned.startswith("name="):
         cleaned = cleaned[5:].strip("\"'")
-    return "" if cleaned in ("IMAGE", "FILE") else cleaned
+    return "" if cleaned in ("IMAGE", "FILE", "AUDIO") else cleaned
 
 
 async def find_attachment(channel: Any, ref: str) -> Found | str:

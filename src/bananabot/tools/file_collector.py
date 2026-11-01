@@ -110,4 +110,12 @@ def drain_all_pending_files() -> list[tuple[str, bytes]]:
     except Exception:
         pass
 
+    try:
+        from bananabot.tools.audio_tools import take_pending as take_audio
+
+        for clip in take_audio():
+            files.append((clip.filename, clip.data))
+    except Exception:
+        pass
+
     return files

@@ -56,6 +56,12 @@ All runtime configuration (switching inference engines, loading models, adding c
 /admin panel
 ```
 
+### Audio
+
+- **Transcription**: voice messages, audio files and video soundtracks are transcribed and given to the model as text. Speech-to-text goes through the **🎧 Transcription** provider target in `/admin panel` (any OpenAI-compatible `/v1/audio/transcriptions` server, such as OpenAI, speaches, whisper.cpp or LocalAI). It inherits the Chat provider until you point it at another one. Turn it off, or change the length cap, under Features.
+- **Effects and tunes**: the model can remix any clip in the channel (nightcore, reverb, robot, reverse, bass boost, …) and compose short melodies.
+- **Voice channels**: `/voice join | say | play | skip | stop | queue | leave`, or ask the bot to talk or play music "in vc". Audio is encoded to Opus in-process, so the host needs no ffmpeg or libopus.
+
 To stop the stack:
 
 ```bash

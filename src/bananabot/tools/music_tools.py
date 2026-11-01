@@ -117,6 +117,42 @@ def _find_track(tracks: list[Track], title: str) -> Track | None:
     return None
 
 
+async def resolve_track(title: str) -> Track | str:
+    """The library track `title` best names, or an error string for the model."""
+    try:
+        tracks = await _fetch_manifest()
+    except Exception as e:
+        return f"Error reaching the music library: {e}"
+    track = _find_track(tracks, title)
+    if track is None:
+        return f"Error: no track matching '{title}'. Call list_music_tracks to see what's available."
+    return track
+
+
+async def download_track(track: Track, limit: int, limit_name: str) -> bytes | str:
+    """A track's bytes, refusing anything past `limit`; an error string on failure."""
+    if limit and track.bytes and track.bytes > limit:
+        return (
+            f"Error: '{track.title}' is {track.bytes // (1024 * 1024)}MB, over "
+            f"{limit_name}."
+        )
+
+    try:
+        async with aiohttp.ClientSession() as session:
+            async with session.get(track.url, timeout=FETCH_TIMEOUT_SECONDS * 6) as response:
+                response.raise_for_status()
+                if limit and int(response.headers.get("Content-Length", "0") or 0) > limit:
+                    return f"Error: '{track.title}' exceeds {limit_name}."
+                data = bytearray()
+                async for chunk in response.content.iter_chunked(65536):
+                    data.extend(chunk)
+                    if limit and len(data) > limit:
+                        return f"Error: '{track.title}' exceeds {limit_name}."
+    except Exception as e:
+        return f"Error downloading '{track.title}': {e}"
+    return bytes(data)
+
+
 async def play_music(title: str) -> str:
     """
     Play an audio track from the banana music library by attaching it to your reply.
@@ -126,43 +162,16 @@ async def play_music(title: str) -> str:
     Args:
         title: Exact track title chosen from list_music_tracks.
     """
-    try:
-        tracks = await _fetch_manifest()
-    except Exception as e:
-        return f"Error reaching the music library: {e}"
-
-    track = _find_track(tracks, title)
-    if track is None:
-        return f"Error: no track matching '{title}'. Call list_music_tracks to see what's available."
+    track = await resolve_track(title)
+    if isinstance(track, str):
+        return track
 
     limit = destination_upload_limit()
-    if track.bytes and track.bytes > limit:
-        return (
-            f"Error: '{track.title}' is {track.bytes // (1024 * 1024)}MB, over "
-            "this channel's upload limit."
-        )
+    data = await download_track(track, limit, "this channel's upload limit")
+    if isinstance(data, str):
+        return data
 
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(track.url, timeout=FETCH_TIMEOUT_SECONDS * 6) as response:
-                response.raise_for_status()
-                if int(response.headers.get("Content-Length", "0") or 0) > limit:
-                    return f"Error: '{track.title}' exceeds this channel's upload limit."
-                data = bytearray()
-                async for chunk in response.content.iter_chunked(65536):
-                    data.extend(chunk)
-                    if len(data) > limit:
-                        return f"Error: '{track.title}' exceeds this channel's upload limit."
-    except Exception as e:
-        return f"Error downloading '{track.title}': {e}"
-
-    if len(data) > limit:
-        return (
-            f"Error: '{track.title}' came out at {len(data) // (1024 * 1024)}MB, "
-            "over this channel's upload limit."
-        )
-
-    _hold(SentTrack(track.filename, bytes(data), track.title))
+    _hold(SentTrack(track.filename, data, track.title))
     log.info(f"Sending track '{track.title}' ({len(data) // 1024}KB)")
     return f"[Track '{track.title}' attached to reply]"
 

@@ -15,6 +15,8 @@ from .gif_tools import caption_gif
 from .chart_tools import render_chart
 from .speech_tools import speak
 from .music_tools import list_music_tracks, play_music
+from .audio_tools import AUDIO_TOOLS
+from .voice_tools import VOICE_TOOLS
 from .knowledge_tools import (
     create_knowledge_collection,
     edit,
@@ -76,6 +78,8 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     "charts": [render_chart],
     "music": [list_music_tracks, play_music],
     "speech": [speak],
+    "audio": list(AUDIO_TOOLS),
+    "voice_channel": list(VOICE_TOOLS),
 
     # ── Discord Navigation & History ──
     "polls": [create_poll],

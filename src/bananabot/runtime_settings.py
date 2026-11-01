@@ -87,6 +87,12 @@ SETTINGS: dict[str, Setting] = {
     "banter_cooldown_seconds": Setting(
         "banter_cooldown_seconds", "Banter cooldown (s)", int, 0, 86400, "BANTER_COOLDOWN_SECONDS"
     ),
+    "max_transcription_seconds": Setting(
+        "max_transcription_seconds", "Max transcription length (s)", int, 10, 14400,
+    ),
+    "max_voice_playback_seconds": Setting(
+        "max_voice_playback_seconds", "Max voice playback (s)", int, 10, 14400,
+    ),
 }
 
 
@@ -126,6 +132,8 @@ _DEFAULTS_BY_ATTR: dict[str, Union[int, float]] = {
     "banter_chance": 0.015,
     "banter_min_messages": 8,
     "banter_cooldown_seconds": 1800,
+    "max_transcription_seconds": 600,
+    "max_voice_playback_seconds": 900,
 }
 
 

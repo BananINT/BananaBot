@@ -474,14 +474,14 @@ class MarkdownHeadingTransformer:
 
 
 class HarnessTagStripper:
-    """Strips accidental raw harness tags (<FILE ...>, <CODE ...>, <IMAGE ...>, <M ...>, <call>) from generated replies."""
+    """Strips accidental raw harness tags (<FILE ...>, <CODE ...>, <IMAGE ...>, <AUDIO ...>, <M ...>, <call>) from generated replies."""
     name: str = "harness_tag_stripper"
 
     _CODE_PATTERN = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
     _TAG_PATTERN = re.compile(
-        r"<(FILE|CODE|IMAGE)\s*[^>]*>(?:</\1>)?|"
-        r"<(FILE|CODE|IMAGE)\s*[^>]*/>|"
-        r"</(?:FILE|CODE|IMAGE)>|"
+        r"<(FILE|CODE|IMAGE|AUDIO)\s*[^>]*>(?:</\1>)?|"
+        r"<(FILE|CODE|IMAGE|AUDIO)\s*[^>]*/>|"
+        r"</(?:FILE|CODE|IMAGE|AUDIO)(?:_TEXT)?>|"
         r"</?M(?:\s+\d+(?:\s*->[\d?]+)?[^>\n]*|\s+[^>\n]*)?>|"
         r"<(?:THOUGHT|CALL|OUTPUT|tool_call|call)\s*[^>]*>[\s\S]*?</(?:THOUGHT|CALL|OUTPUT|tool_call|call)>|"
         r"</?(?:THOUGHT|CALL|OUTPUT|tool_call|call)\b[^>]*>",

@@ -1,0 +1,304 @@
+"""
+Tests for audio: decoding, effects, tunes, Opus packets, transcription via
+the Transcription provider, the attachment pipeline, and the audio tools.
+"""
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import av
+import numpy as np
+import openai
+import pytest
+
+from bananabot import attachments, audio
+from bananabot.config import config
+from bananabot.context import named_blob
+from bananabot.router_state import is_target_inherited, switch_provider
+from bananabot.tools import audio_tools
+
+
+def _tone(seconds: float = 1.0, rate: int = 48_000) -> bytes:
+    t = np.arange(int(seconds * rate), dtype=np.float32) / rate
+    return audio.encode_mp3((0.3 * np.sin(2 * np.pi * 440 * t)).reshape(1, -1), rate)
+
+
+class _FakeAttachment:
+    def __init__(self, filename: str, content_type: str | None, id: int = 123456789012345678) -> None:
+        self.filename = filename
+        self.content_type = content_type
+        self.size = 0
+        self.url = "http://unused"
+        self.id = id
+
+
+# ── Decoding & encoding ───────────────────────────────────────────────────────
+
+
+def test_decode_stops_at_the_cap() -> None:
+    decoded = audio.decode(_tone(3.0), max_seconds=1.0)
+    assert decoded.truncated is True
+    assert decoded.seconds == pytest.approx(1.0)
+
+
+def test_decode_without_audio_says_so() -> None:
+    with pytest.raises(audio.AudioError):
+        audio.decode(b"definitely not audio")
+    assert audio.has_audio_stream(b"junk") is False
+    assert audio.has_audio_stream(_tone()) is True
+
+
+def test_opus_packets_are_20ms_stereo_frames() -> None:
+    packets, truncated = audio.opus_packets(_tone(1.0))
+    assert truncated is False
+    decoder = av.CodecContext.create("libopus", "r")
+    sizes = {f.samples for p in packets for f in decoder.decode(av.Packet(p))}
+    assert sizes == {audio.OPUS_FRAME_SAMPLES}
+
+
+# ── Effects ───────────────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", list(audio.EFFECTS))
+def test_every_effect_renders(name: str) -> None:
+    mp3, seconds = audio.apply_effects(_tone(0.5), [name])
+    assert mp3 and seconds > 0
+    assert audio.decode(mp3).seconds > 0
+
+
+def test_effect_parsing() -> None:
+    assert audio.parse_effects("Nightcore + reverb, 8-bit") == ["nightcore", "reverb", "8bit"]
+    with pytest.raises(audio.AudioError, match="unknown"):
+        audio.parse_effects("nightcore, kazoo")
+    with pytest.raises(audio.AudioError):
+        audio.parse_effects("")
+
+
+def test_effect_window() -> None:
+    _, seconds = audio.apply_effects(_tone(3.0), ["fast"], start=1.0, end=2.5)
+    assert seconds == pytest.approx(1.0, abs=0.1)  # 1.5s at 1.5x speed
+    with pytest.raises(audio.AudioError):
+        audio.apply_effects(_tone(1.0), ["fast"], start=2.0)
+
+
+# ── Tunes ─────────────────────────────────────────────────────────────────────
+
+
+def test_tune_notation() -> None:
+    parsed = audio.parse_tune("A4/4 R/8 C4+E4+G4/2 F#5/8. Bb3", tempo=120)
+    assert parsed[0][0] == [pytest.approx(440.0)]
+    assert parsed[1] == ([], pytest.approx(0.25))
+    assert len(parsed[2][0]) == 3
+    assert parsed[3][1] == pytest.approx(0.375)
+    assert parsed[4][1] == pytest.approx(0.5)  # default quarter
+
+
+def test_tune_rejects_nonsense() -> None:
+    with pytest.raises(audio.AudioError):
+        audio.parse_tune("H4", 120)
+    with pytest.raises(audio.AudioError):
+        audio.render_tune("C1/1 " * 200, 30, "square")  # far over the length cap
+
+
+def test_tool_instrument_schema_matches_synth() -> None:
+    assert set(audio_tools.InstrumentName.__args__) == set(audio.INSTRUMENTS)
+
+
+# ── Transcription via the provider ────────────────────────────────────────────
+
+
+def _client(create: AsyncMock) -> MagicMock:
+    client = MagicMock()
+    client.audio.transcriptions.create = create
+    return client
+
+
+@pytest.mark.asyncio
+async def test_transcribe_reads_verbose_segments() -> None:
+    response = SimpleNamespace(
+        text="bonjour tout le monde",
+        language="french",
+        segments=[{"start": 0.0, "end": 1.0, "text": " bonjour"}, {"start": 1.0, "end": 2.0, "text": "tout le monde "}],
+    )
+    create = AsyncMock(return_value=response)
+    with patch.object(audio, "_get_transcription_client", return_value=_client(create)):
+        transcript = await audio.transcribe(_tone(2.0))
+    kwargs = create.call_args.kwargs
+    assert kwargs["model"] == config.transcription_model
+    assert kwargs["response_format"] == "verbose_json"
+    assert transcript.text == "bonjour tout le monde"
+    assert transcript.timestamped() == "[0:00] bonjour\n[0:01] tout le monde"
+    assert "language: french" in transcript.header()
+
+
+@pytest.mark.asyncio
+async def test_transcribe_falls_back_to_plain_json() -> None:
+    bad = openai.BadRequestError("no verbose", response=MagicMock(status_code=400), body=None)
+    create = AsyncMock(side_effect=[bad, SimpleNamespace(text="hello")])
+    with patch.object(audio, "_get_transcription_client", return_value=_client(create)):
+        transcript = await audio.transcribe(_tone(1.0), language="en")
+    assert create.call_args.kwargs["response_format"] == "json"
+    assert create.call_args.kwargs["language"] == "en"
+    assert transcript.text == "hello"
+
+
+@pytest.mark.asyncio
+async def test_transcribe_failure_is_an_audio_error() -> None:
+    create = AsyncMock(side_effect=ConnectionError("refused"))
+    with patch.object(audio, "_get_transcription_client", return_value=_client(create)):
+        with pytest.raises(audio.AudioError, match="could not be reached"):
+            await audio.transcribe(_tone(1.0))
+
+
+@pytest.mark.asyncio
+async def test_transcription_target_dedicated_and_inherit() -> None:
+    assert is_target_inherited("transcription") is True
+    with patch("bananabot.router_state.save_dict"), \
+         patch("bananabot.router_state.save_persisted_model"), \
+         patch("bananabot.audio.reset_transcription_client") as mock_reset:
+        success, msg = await switch_provider(
+            None,
+            target="transcription",
+            engine_name="openai",
+            host="http://whisper-box:8000",
+            api_key="stt-key",
+            model="Systran/faster-whisper-small",
+        )
+        assert success is True
+        assert config.transcription.host == "whisper-box:8000"
+        assert config.transcription_model == "Systran/faster-whisper-small"
+        assert is_target_inherited("transcription") is False
+        assert mock_reset.called
+
+        success, msg = await switch_provider(None, target="transcription", inherit=True)
+        assert success is True
+        assert config.transcription == config.chat
+    config.transcription_model = "whisper-1"
+
+
+# ── Attachment pipeline ───────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    "filename, content_type",
+    [("voice-message.ogg", "audio/ogg"), ("song.mp3", None), ("memo.m4a", "application/octet-stream")],
+)
+def test_audio_dispatch(filename, content_type) -> None:
+    assert attachments._handler_for(_FakeAttachment(filename, content_type)) is attachments._handle_audio
+
+
+def test_scrollback_audio_is_named_as_audio() -> None:
+    blob = named_blob(_FakeAttachment("voice-message.ogg", "audio/ogg"))
+    assert blob.kind == "AUDIO"
+
+
+@pytest.mark.asyncio
+async def test_voice_message_becomes_a_transcript(monkeypatch) -> None:
+    monkeypatch.setattr(attachments, "_download", lambda a: asyncio.sleep(0, result=_tone(1.0)))
+    transcript = audio.Transcript("fr", 1.0, False, [audio.Segment(0, 1, "salut")])
+    with patch("bananabot.audio.transcribe", AsyncMock(return_value=transcript)):
+        blobs = await attachments.process_attachment(_FakeAttachment("voice-message.ogg", "audio/ogg"))
+    assert [b.kind for b in blobs] == ["AUDIO_TEXT"]
+    assert "salut" in blobs[0].text and "language: fr" in blobs[0].text
+
+
+@pytest.mark.asyncio
+async def test_transcription_can_be_turned_off(monkeypatch) -> None:
+    monkeypatch.setattr(attachments, "_download", lambda a: asyncio.sleep(0, result=_tone(1.0)))
+    transcribe = AsyncMock()
+    with patch("bananabot.audio_state.is_transcription_enabled", return_value=False), \
+         patch("bananabot.audio.transcribe", transcribe):
+        blobs = await attachments.process_attachment(_FakeAttachment("voice-message.ogg", "audio/ogg"))
+    assert not transcribe.called
+    assert blobs[0].kind == "AUDIO" and "turned off" in blobs[0].text
+
+
+@pytest.mark.asyncio
+async def test_unreachable_transcription_is_reported(monkeypatch) -> None:
+    monkeypatch.setattr(attachments, "_download", lambda a: asyncio.sleep(0, result=_tone(1.0)))
+    with patch("bananabot.audio.transcribe", AsyncMock(side_effect=audio.AudioError("service down"))):
+        blobs = await attachments.process_attachment(_FakeAttachment("voice-message.ogg", "audio/ogg"))
+    assert blobs[0].kind == "AUDIO" and "service down" in blobs[0].text
+
+
+# ── Tools ─────────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def collecting():
+    audio_tools.start_collecting()
+    yield
+    audio_tools.take_pending()
+
+
+def _found(filename: str = "voice-message.ogg", content_type: str = "audio/ogg"):
+    from bananabot.tools.attachment_lookup import Found
+
+    return Found(_FakeAttachment(filename, content_type), SimpleNamespace(author=SimpleNamespace(display_name="Alice")))
+
+
+@pytest.mark.asyncio
+async def test_edit_audio_attaches_an_mp3(collecting) -> None:
+    with patch.object(audio_tools, "_find_clip", AsyncMock(return_value=(_found(), _tone(1.0)))), \
+         patch.object(audio_tools, "destination_upload_limit", return_value=10 * 1024 * 1024):
+        result = await audio_tools.edit_audio("123456789012345678", "nightcore, echo")
+    assert "attached" in result
+    [clip] = audio_tools.take_pending()
+    assert clip.filename == "voice-message_nightcore_echo.mp3"
+
+
+@pytest.mark.asyncio
+async def test_edit_audio_unknown_effect(collecting) -> None:
+    with patch.object(audio_tools, "_find_clip", AsyncMock(return_value=(_found(), _tone(1.0)))):
+        result = await audio_tools.edit_audio("1", "kazoo")
+    assert result.startswith("Error") and audio_tools.take_pending() == []
+
+
+@pytest.mark.asyncio
+async def test_compose_tune_attaches(collecting) -> None:
+    result = await audio_tools.compose_tune("C4/8 E4/8 G4/4", tempo=140, instrument="pluck")
+    assert "attached" in result
+    assert audio_tools.take_pending()[0].filename == "tune.mp3"
+
+
+@pytest.mark.asyncio
+async def test_transcribe_audio_tool_tags_the_result() -> None:
+    transcript = audio.Transcript("en", 2.0, False, [audio.Segment(0, 1, "hi"), audio.Segment(1, 2, "there")])
+    with patch.object(audio_tools, "_find_clip", AsyncMock(return_value=(_found(), b"x"))), \
+         patch.object(audio_tools, "transcribe", AsyncMock(return_value=transcript)):
+        result = await audio_tools.transcribe_audio("123456789012345678")
+    assert result.startswith("<AUDIO_TEXT")
+    assert "[0:00] hi\n[0:01] there" in result and "Alice" in result
+
+
+# ── Voice player ──────────────────────────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_voice_queue_plays_in_order() -> None:
+    from bananabot import voice_player
+
+    played = []
+
+    vc = MagicMock()
+    vc.guild = SimpleNamespace(id=42, name="g")
+    vc.channel = SimpleNamespace(mention="#vc")
+    vc.is_connected.return_value = True
+    vc.is_playing.side_effect = lambda: bool(played) and played[-1][1] is None
+    vc.play.side_effect = lambda source, after: played.append([source, None, after])
+
+    first = await voice_player.enqueue(vc, "one", _tone(0.2))
+    second = await voice_player.enqueue(vc, "two", _tone(0.2))
+    assert first.startswith("Playing one") and second.startswith("Queued two")
+    assert voice_player.describe_queue(vc.guild).splitlines()[0].startswith("▶️ one")
+
+    source = played[0][0]
+    assert source.is_opus() and source.read()
+    played[0][1] = "done"
+    played[0][2](None)  # discord.py's after-callback
+    await asyncio.sleep(0)
+    assert len(played) == 2
+    assert voice_player.player_for(vc.guild).current.label == "two"
+    voice_player._players.clear()

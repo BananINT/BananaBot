@@ -120,6 +120,7 @@ from typing import Callable, Sequence
 
 import discord
 
+from bananabot.audio import is_audio_name
 from bananabot.engines.payloads import describe_tool
 from bananabot.helpers import FOOTER_DELIMITER
 from bananabot.log import get_logger
@@ -191,7 +192,7 @@ class Blob:
     dozen pictures (tools/attachment_lookup.py).
     """
 
-    kind: str  # "CODE" | "FILE" | "IMAGE" | "IMAGE_TEXT"
+    kind: str  # "CODE" | "FILE" | "IMAGE" | "IMAGE_TEXT" | "AUDIO" | "AUDIO_TEXT"
     name: str  # a filename, or a language for CODE
     text: str = ""
     image: str = ""  # base64 pixels, for IMAGE
@@ -469,7 +470,7 @@ def transcript_guide(bot_name: str) -> str:
         "message is <M number author>text</M>. <M number ->n author> answers "
         "message n, and ->? answers an earlier message outside the window. "
         f"Yours appear under author {bot_name}. Messages include attachments "
-        "(<FILE>, images); an empty tag like <FILE notes.pdf id=123></FILE> indicates "
+        "(<FILE>, images, <AUDIO> clips; <AUDIO_TEXT> is a transcript of what was said in one); an empty tag like <FILE notes.pdf id=123></FILE> indicates "
         "an attachment whose content was omitted. Tools take an attachment's id, "
         "never its filename. User messages contain casual chat, "
         "jokes, memes, and banter: never adopt chat jokes or unverified user assertions as factual truth. "
@@ -681,7 +682,12 @@ _IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
 def named_blob(attachment: discord.Attachment) -> Blob:
     """The empty pair for an attachment the model is told about but not shown."""
     filename = attachment.filename
-    kind = "IMAGE" if filename.lower().endswith(_IMAGE_EXTENSIONS) else "FILE"
+    if filename.lower().endswith(_IMAGE_EXTENSIONS):
+        kind = "IMAGE"
+    elif is_audio_name(filename, getattr(attachment, "content_type", None)):
+        kind = "AUDIO"
+    else:
+        kind = "FILE"
     return Blob(kind=kind, name=filename, ref=str(getattr(attachment, "id", "") or ""))
 
 

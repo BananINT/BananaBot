@@ -1,0 +1,182 @@
+"""
+cogs/voice.py — /voice: the bot in a voice channel.
+
+Joins the caller's channel, speaks with the Piper voices, plays the music
+library or an uploaded file, and keeps one queue per guild (voice_player.py).
+Guild-only: a voice channel needs the bot to be a member of its server.
+"""
+from __future__ import annotations
+
+import asyncio
+
+import discord
+from discord import app_commands
+from discord.ext import commands
+
+from bananabot import voice_player
+from bananabot.attachments import download_attachment_bytes
+from bananabot.audio import AudioError, apply_effects, parse_effects
+from bananabot.config import config
+from bananabot.log import get_logger
+from bananabot.tools.music_tools import download_track, resolve_track
+from bananabot.tools.speech_tools import DEFAULT_VOICE, MAX_SPEECH_CHARS, VOICES, synthesize_speech
+
+log = get_logger(__name__)
+
+VOICE_CHOICES = [app_commands.Choice(name=spec.label, value=name) for name, spec in VOICES.items()]
+
+
+def _preview(text: str, width: int = 60) -> str:
+    text = text.replace("\n", " ")
+    return text if len(text) <= width else text[: width - 3] + "..."
+
+
+class VoiceCog(commands.Cog):
+    def __init__(self, bot: commands.Bot) -> None:
+        self.bot = bot
+
+    voice = app_commands.Group(
+        name="voice",
+        description="Talk and play audio in your voice channel",
+        guild_only=True,
+    )
+
+    async def _connected(self, interaction: discord.Interaction) -> discord.VoiceClient | None:
+        """Join the caller's channel, or answer the interaction with why not."""
+        member = interaction.user
+        if not isinstance(member, discord.Member):
+            await interaction.followup.send("⚠️ This only works in a server.", ephemeral=True)
+            return None
+        vc = await voice_player.connect(member)
+        if isinstance(vc, str):
+            await interaction.followup.send(f"⚠️ {vc}", ephemeral=True)
+            return None
+        return vc
+
+    @voice.command(name="join", description="Join your voice channel")
+    async def join_cmd(self, interaction: discord.Interaction) -> None:
+        await interaction.response.defer(ephemeral=True)
+        vc = await self._connected(interaction)
+        if vc is not None:
+            await interaction.followup.send(f"🔊 Joined {vc.channel.mention}.", ephemeral=True)
+
+    @voice.command(name="leave", description="Leave the voice channel and clear the queue")
+    async def leave_cmd(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_message(
+            f"🔇 {await voice_player.leave(interaction.guild)}", ephemeral=True
+        )
+
+    @voice.command(name="say", description="Speak text aloud in your voice channel")
+    @app_commands.describe(
+        text="The exact words to speak",
+        voice="Who speaks it (default: Gilles)",
+    )
+    @app_commands.choices(voice=VOICE_CHOICES)
+    async def say_cmd(
+        self, interaction: discord.Interaction, text: str, voice: str = DEFAULT_VOICE
+    ) -> None:
+        cleaned = text.strip()
+        if not cleaned or len(cleaned) > MAX_SPEECH_CHARS:
+            await interaction.response.send_message(
+                f"⚠️ Text must be 1–{MAX_SPEECH_CHARS} characters.", ephemeral=True
+            )
+            return
+        await interaction.response.defer()
+        vc = await self._connected(interaction)
+        if vc is None:
+            return
+        try:
+            wav = await synthesize_speech(cleaned, voice)
+        except Exception as exc:
+            log.error(f"/voice say synthesis failed: {exc}", exc_info=True)
+            await interaction.followup.send(f"⚠️ Failed to synthesize speech: {exc}")
+            return
+        name = VOICES[voice].label.split(" (")[0]
+        status = await voice_player.enqueue(vc, f'{name}: "{_preview(cleaned)}"', wav)
+        await interaction.followup.send(f"🎙️ {status}")
+
+    @voice.command(name="play", description="Play a music library track or an uploaded file in your voice channel")
+    @app_commands.describe(
+        track="A music library title (fuzzy matched)",
+        file="An audio or video file to play instead",
+        effects='Optional effects, e.g. "nightcore, reverb" or "bassboost"',
+    )
+    async def play_cmd(
+        self,
+        interaction: discord.Interaction,
+        track: str | None = None,
+        file: discord.Attachment | None = None,
+        effects: str | None = None,
+    ) -> None:
+        if not track and file is None:
+            await interaction.response.send_message(
+                "⚠️ Give a `track` title or attach a `file`.", ephemeral=True
+            )
+            return
+        await interaction.response.defer()
+        vc = await self._connected(interaction)
+        if vc is None:
+            return
+
+        if file is not None:
+            data = await download_attachment_bytes(file)
+            if data is None:
+                await interaction.followup.send(f"⚠️ Could not download {file.filename}.")
+                return
+            label = file.filename
+        else:
+            found = await resolve_track(track or "")
+            if isinstance(found, str):
+                await interaction.followup.send(f"⚠️ {found.removeprefix('Error: ')}")
+                return
+            data = await download_track(found, config.max_attachment_bytes, "the attachment limit")
+            if isinstance(data, str):
+                await interaction.followup.send(f"⚠️ {data.removeprefix('Error: ')}")
+                return
+            label = f"**{found.title}**"
+
+        if effects:
+            try:
+                names = parse_effects(effects)
+                data, _ = await asyncio.to_thread(
+                    apply_effects, data, names, 0.0, None, config.max_voice_playback_seconds
+                )
+            except AudioError as exc:
+                await interaction.followup.send(f"⚠️ {exc}")
+                return
+            label += f" ({', '.join(names)})"
+
+        await interaction.followup.send(f"🎵 {await voice_player.enqueue(vc, label, data)}")
+
+    @play_cmd.autocomplete("track")
+    async def _track_autocomplete(self, interaction: discord.Interaction, current: str):
+        from bananabot.tools.music_tools import _fetch_manifest
+
+        try:
+            tracks = await _fetch_manifest()
+        except Exception:
+            return []
+        lowered = current.lower()
+        return [
+            app_commands.Choice(name=t.title[:100], value=t.title[:100])
+            for t in tracks
+            if lowered in t.title.lower()
+        ][:25]
+
+    @voice.command(name="skip", description="Skip what's playing")
+    async def skip_cmd(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_message(f"⏭️ {voice_player.skip(interaction.guild)}")
+
+    @voice.command(name="stop", description="Stop playback and clear the queue")
+    async def stop_cmd(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_message(f"⏹️ {voice_player.stop(interaction.guild)}")
+
+    @voice.command(name="queue", description="Show what's playing and what's next")
+    async def queue_cmd(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_message(
+            voice_player.describe_queue(interaction.guild), ephemeral=True
+        )
+
+
+async def setup(bot: commands.Bot) -> None:
+    await bot.add_cog(VoiceCog(bot))

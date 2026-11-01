@@ -2,7 +2,7 @@
 admin_panel.py — Complete interactive control center for BananaBot.
 
 Built on Components V2 (discord.ui.LayoutView/Container) with a clean 5-tab layout:
-  ⚡ Providers: Named endpoint management (Select, Add, Edit, Delete), Target routing (Chat, Image, Embedding),
+  ⚡ Providers: Named endpoint management (Select, Add, Edit, Delete), Target routing (Chat, Image, Embedding, Transcription),
                live status probe, router route selection (no manual GPU model loading for routers), service matrix.
   🎛️ Features: Grouped visual cards for formatting toggles (Mermaid, Math, Table, Footer), discussion traces
                (Artifacts, Tools, Thinking trace/cycle), runtime moderation (Lockdown, Banter), guided settings modals.
@@ -136,6 +136,7 @@ def _build_container(
                 _TargetSelectButton("chat", "💬 Chat", active=(selected_target == "chat")),
                 _TargetSelectButton("image", "🎨 Images", active=(selected_target == "image")),
                 _TargetSelectButton("embedding", "🧠 Embeddings", active=(selected_target == "embedding")),
+                _TargetSelectButton("transcription", "🎧 Transcription", active=(selected_target == "transcription")),
             )
         )
 
@@ -144,6 +145,7 @@ def _build_container(
             "chat": "💬 Chat & Reasoning",
             "image": "🎨 Image Generation",
             "embedding": "🧠 Embeddings & Knowledge RAG",
+            "transcription": "🎧 Speech-to-Text Transcription",
         }.get(selected_target, selected_target.title())
 
         mode_badge = " · 🔗 Inheriting from Chat" if info["is_inherited"] else ""
@@ -243,6 +245,7 @@ def _build_container(
                 _ToggleButton("banter"),
                 _ToggleButton("external_web_fallback"),
                 _ToggleButton("external_chart_fallback"),
+                _ToggleButton("transcription"),
             )
         )
 
@@ -276,6 +279,10 @@ def _build_container(
                         "banter_min_messages",
                         "banter_cooldown_seconds",
                     ],
+                ),
+                _SettingsButton(
+                    "Audio",
+                    ["max_transcription_seconds", "max_voice_playback_seconds"],
                 ),
             )
         )
@@ -560,6 +567,14 @@ class _ToggleButton(discord.ui.Button):
                 f"Thinking trace: {'On' if on else 'Off'}",
                 discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
             )
+        if self.setting == "transcription":
+            from bananabot.audio_state import is_transcription_enabled
+
+            on = is_transcription_enabled()
+            return (
+                f"Transcription: {'On' if on else 'Off'}",
+                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
+            )
         if self.setting in {"external_web_fallback", "external_chart_fallback"}:
             from bananabot.external_services_state import (
                 is_external_chart_fallback_enabled,
@@ -625,6 +640,11 @@ class _ToggleButton(discord.ui.Button):
 
             new_mode = cycle_thinking_mode()
             log.info(f"🧠 Admin {interaction.user} cycled thinking generation to '{new_mode}' via panel.")
+        elif self.setting == "transcription":
+            from bananabot.audio_state import is_transcription_enabled, set_transcription_enabled
+
+            set_transcription_enabled(not is_transcription_enabled())
+            log.info(f"🎧 Admin {interaction.user} toggled audio transcription via panel.")
         elif self.setting == "external_web_fallback":
             from bananabot.external_services_state import is_external_web_fallback_enabled, set_external_web_fallback_enabled
             set_external_web_fallback_enabled(not is_external_web_fallback_enabled())
@@ -929,7 +949,7 @@ class _ProviderSelect(discord.ui.Select):
     ) -> None:
         self.target = target
         options = []
-        if target in ("image", "embedding"):
+        if target in ("image", "embedding", "transcription"):
             options.append(
                 discord.SelectOption(
                     label="🔗 Inherit from Chat",
@@ -1360,6 +1380,10 @@ class _TargetEditModal(discord.ui.Modal):
                 if "image" in engine.slots and engine.slots["image"].active
                 else (config.images.model or "")
             )
+        elif target == "transcription":
+            current_host = config.transcription.root_url
+            current_key = config.transcription.api_key
+            current_model = config.transcription_model or ""
         else:
             current_host = config.embeddings.root_url
             current_key = config.embeddings.api_key
