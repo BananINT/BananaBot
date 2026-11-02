@@ -45,6 +45,7 @@ async def test_unknown_template_suggests_close_ids():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("browser_worker")
 async def test_create_meme_drake():
     res = await create_meme("drake", caps(rejected="Writing tests", preferred="Testing in prod 🔥"))
     assert "[Meme 'drake' created and attached to reply]" in res
@@ -60,6 +61,7 @@ async def test_create_meme_drake():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("browser_worker")
 async def test_create_meme_renders_every_template():
     for key, spec in MEME_SPECS.items():
         res = await create_meme(key, caps(**spec.example))

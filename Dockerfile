@@ -7,57 +7,50 @@ WORKDIR /app
 ENV UV_COMPILE_BYTECODE=1
 ENV UV_LINK_MODE=copy
 
-# Install project dependencies with uv caching
+# Install the dependencies only. The bananabot package itself isn't installed:
+# the runtime stage puts /app/src on PYTHONPATH instead, so the venv depends
+# on pyproject.toml and uv.lock alone and its COPY stays cached across code
+# changes. (Installing it, even editable, rewrites files in the venv.)
 COPY pyproject.toml uv.lock ./
-RUN uv sync --frozen --no-install-project --no-dev
-
-# Copy source code and install the bananabot package
-COPY src ./src
-COPY README.md ./
-RUN uv sync --frozen --no-dev
+RUN --mount=type=cache,target=/root/.cache/uv \
+    uv sync --frozen --no-install-project --no-dev
 
 # ── Final Runtime Stage ───────────────────────────────────────────────────────
+# The heavy parts (PaddleOCR, Chromium, Piper) are workers of their own under
+# docker/, so this image is the bot alone. Ordered slowest-changing first:
+# Docker rebuilds every layer after the first one that changed, so the
+# source goes last and a code change rebuilds in seconds.
 FROM python:3.11-slim-bookworm
 
 WORKDIR /app
 
-# Copy virtualenv and application code
-COPY --from=builder /app/.venv /app/.venv
-COPY --from=builder /app/src /app/src
-COPY README.md /app/
-
 ENV PATH="/app/.venv/bin:$PATH"
+ENV PYTHONPATH="/app/src"
 ENV PYTHONUNBUFFERED=1
 
-# Install system dependencies (libgomp1 for PaddleOCR, playwright OS dependencies for headless chromium, gosu for privileges, fonts for table rendering)
+# Install system dependencies (gosu for privileges, fonts for table rendering)
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libgomp1 \
     ca-certificates \
     gosu \
     fonts-dejavu-core \
     fonts-noto-color-emoji \
-    && python -m playwright install-deps chromium \
     && rm -rf /var/lib/apt/lists/*
-
-# Environment variables for PaddleOCR model caching and CPU stability
-ENV PADDLE_PDX_CACHE_HOME="/home/bananabot/.paddlex"
-ENV PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK="True"
-ENV FLAGS_use_mkldnn="0"
-ENV PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT="0"
 
 # Setup unprivileged user and persistence directories
 RUN useradd -m -u 1000 bananabot && \
-    mkdir -p /data/rag /data/reminders /app/data/rag /app/data/reminders /app/data/playwright /app/data/music /app/config /home/bananabot/.paddlex && \
-    chown -R bananabot:bananabot /app /data /home/bananabot
+    mkdir -p /data/rag /data/reminders /app/data/rag /app/data/reminders /app/data/music /app/config && \
+    chown -R bananabot:bananabot /app /data
 
-# Bake PaddleOCR models (French + English Latin recognition) and Playwright Chromium into the image
-RUN gosu bananabot python -c "from paddleocr import PaddleOCR; PaddleOCR(use_textline_orientation=True, use_doc_orientation_classify=False, use_doc_unwarping=False, lang='fr')" && \
-    PLAYWRIGHT_BROWSERS_PATH=/app/data/playwright gosu bananabot python -m playwright install chromium
+# Changes only when pyproject.toml or uv.lock do
+COPY --from=builder /app/.venv /app/.venv
 
 COPY docker/bananabot/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
+COPY src /app/src
+COPY README.md /app/
+
 VOLUME ["/data"]
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-CMD ["bananabot"]
+CMD ["python", "-m", "bananabot.main"]

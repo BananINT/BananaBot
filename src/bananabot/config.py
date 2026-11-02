@@ -340,7 +340,6 @@ class Config:
 
     # ── Web Search & Browser ──────────────────────────────────────────────
     searxng_host: str
-    playwright_browsers_path: str
     sandbox_host: str
 
     # ── Model ─────────────────────────────────────────────────────────────
@@ -433,7 +432,6 @@ def load_config() -> Config:
         voice_idle_disconnect_seconds=300,
         live_silence_ms=700,
         searxng_host=_get("SEARXNG_HOST", "http://searxng:8080" if is_cont else "http://localhost:8080"),
-        playwright_browsers_path=_get("PLAYWRIGHT_BROWSERS_PATH", "/app/data/playwright" if is_cont else "./data/playwright"),
         sandbox_host=_get("SANDBOX_HOST", "http://sandbox:8000" if is_cont else "http://localhost:8000"),
     )
 

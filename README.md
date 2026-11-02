@@ -47,6 +47,12 @@ This starts:
 - **Llama.cpp** — Embeddings service for RAG memory
 - **SearXNG** — Privacy-first metasearch engine
 - **Sandbox** — Isolated workspace and code execution environment
+- **Workers** — the heavy parts, each in its own image so the bot rebuilds in seconds without them:
+  - **OCR** — PaddleOCR, for images (when the chat model can't see them) and scanned PDFs; no internet access
+  - **Browser** — Chromium behind a Playwright server, for charts, diagrams, LaTeX, memes and JS-heavy pages; it can reach the bot but none of the other services
+  - **Piper** — local text-to-speech; voices download on first use into a volume
+
+None of the workers publishes a port. Their addresses are set under Diagnostics → 🔌 Workers in `/admin panel`.
 
 ### 3. In-Discord Administration
 

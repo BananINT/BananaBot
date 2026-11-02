@@ -1,102 +1,143 @@
 """
-Tests for image OCR preprocessing, PaddleOCR parsing, and vision-first attachment routing.
+Tests for the OCR worker client and vision-first attachment routing.
 """
 from __future__ import annotations
 
 import io
 from unittest.mock import MagicMock, patch
 
-from PIL import Image, ImageDraw
+import httpx
 import pytest
 
-from bananabot.attachments import (
-    _handle_image,
-    _ocr_text,
-    _preprocess_image_for_ocr,
-)
+from bananabot.attachments import _handle_image, _handle_pdf, _ocr_text, _pdf_text
+from bananabot.services import SERVICES, set_service_url
+
+OCR_URL = SERVICES["ocr"].default
 
 
-def _create_test_image(dark_mode: bool = False, has_alpha: bool = False) -> Image.Image:
-    mode = "RGBA" if has_alpha else "RGB"
-    bg = (20, 20, 20, 255) if dark_mode else (240, 240, 240, 255)
-    fg = (255, 255, 255, 255) if dark_mode else (10, 10, 10, 255)
-    img = Image.new(mode, (200, 100), bg)
-    draw = ImageDraw.Draw(img)
-    draw.text((20, 40), "TEST OCR", fill=fg)
-    return img
+@pytest.fixture(autouse=True)
+def _default_worker_url():
+    set_service_url("ocr", "")
+    yield
+    set_service_url("ocr", "")
 
 
-def test_preprocess_alpha_transparency_composited_on_white():
-    """Alpha transparency should be composited onto a solid white background."""
-    # Completely transparent image
-    alpha_img = Image.new("RGBA", (100, 100), (0, 0, 0, 0))
-    processed = _preprocess_image_for_ocr(alpha_img)
-    assert processed.mode == "RGB"
-    assert processed.size == (100, 100)
-    # Background should now be pure white
-    assert processed.getpixel((10, 10)) == (255, 255, 255)
+def _response(status: int, **kwargs) -> httpx.Response:
+    return httpx.Response(status, request=httpx.Request("POST", f"{OCR_URL}/ocr"), **kwargs)
 
 
-def test_preprocess_rgb_preserved():
-    """Standard RGB images should retain RGB mode and dimensions without distortion."""
-    img = _create_test_image(dark_mode=False)
-    processed = _preprocess_image_for_ocr(img)
-    assert processed.mode == "RGB"
-    assert processed.size == (200, 100)
+def test_ocr_text_posts_bytes_to_worker():
+    """_ocr_text sends the raw image bytes to the worker and returns its text."""
+    response = _response(200, json={"text": "Bonjour le monde\nÉléphant d'Afrique"})
+    with patch("bananabot.ocr_client.httpx.post", return_value=response) as post:
+        result = _ocr_text(b"png-bytes")
+
+    assert result == "Bonjour le monde\nÉléphant d'Afrique"
+    assert post.call_args.args[0] == f"{OCR_URL}/ocr"
+    assert post.call_args.kwargs["content"] == b"png-bytes"
 
 
-def test_preprocess_dark_mode_preserved():
-    """Dark-mode images are preserved as RGB since PaddleOCR DBNet handles dark backgrounds natively."""
-    dark_img = _create_test_image(dark_mode=True)
-    processed = _preprocess_image_for_ocr(dark_img)
-    assert processed.mode == "RGB"
-    assert processed.getpixel((5, 5)) == (20, 20, 20)
+def test_ocr_text_worker_down_returns_empty():
+    """A worker that isn't running costs the text, never the request."""
+    with patch("bananabot.ocr_client.httpx.post", side_effect=httpx.ConnectError("refused")):
+        assert _ocr_text(b"png-bytes") == ""
 
 
-def test_ocr_text_predict_parsing():
-    """_ocr_text parses dictionary output from PaddleOCR predict()."""
-    mock_engine = MagicMock()
-    mock_engine.predict.return_value = [
-        {"rec_texts": ["Bonjour le monde", "Éléphant d'Afrique"], "rec_scores": [0.99, 0.98]}
-    ]
+def test_ocr_text_worker_error_returns_empty():
+    """A worker that rejects the image (e.g. unreadable bytes) yields ""."""
+    with patch("bananabot.ocr_client.httpx.post", return_value=_response(400, json={"error": "Unreadable"})):
+        assert _ocr_text(b"not-an-image") == ""
 
-    img = _create_test_image()
+
+def test_ocr_text_uses_the_admins_worker():
+    set_service_url("ocr", "http://gpu-box:9000/")
+    with patch("bananabot.ocr_client.httpx.post", side_effect=httpx.ConnectError("refused")) as post:
+        _ocr_text(b"png-bytes")
+    assert post.call_args.args[0] == "http://gpu-box:9000/ocr"
+
+
+# ── PDFs ──────────────────────────────────────────────────────────────────────
+
+def _pdf(text: str | None) -> bytes:
+    """A one-page PDF: with a text layer when `text` is given, a bare page (a "scan") otherwise."""
+    from pypdf import PdfWriter
+    from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
+
+    writer = PdfWriter()
+    page = writer.add_blank_page(200, 200)
+    if text:
+        font = DictionaryObject({
+            NameObject("/Type"): NameObject("/Font"),
+            NameObject("/Subtype"): NameObject("/Type1"),
+            NameObject("/BaseFont"): NameObject("/Helvetica"),
+        })
+        page[NameObject("/Resources")] = DictionaryObject({
+            NameObject("/Font"): DictionaryObject({NameObject("/F1"): writer._add_object(font)})
+        })
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 12 Tf 20 100 Td ({text}) Tj ET".encode())
+        page[NameObject("/Contents")] = writer._add_object(stream)
     buf = io.BytesIO()
-    img.save(buf, format="PNG")
-
-    with patch("bananabot.attachments._get_ocr_engine", return_value=mock_engine):
-        result = _ocr_text(buf.getvalue())
-
-    assert "Bonjour le monde" in result
-    assert "Éléphant d'Afrique" in result
+    writer.write(buf)
+    return buf.getvalue()
 
 
-def test_ocr_text_legacy_ocr_parsing():
-    """_ocr_text parses legacy nested tuple output if returned by engine."""
-    mock_engine = MagicMock()
-    del mock_engine.predict  # Simulate engine without predict()
-    mock_engine.ocr.return_value = [
-        [
-            [[0, 0]], ("Texte reconnu", 0.95),
-        ],
-        [
-            [[0, 0]], ("Deuxième ligne", 0.92),
-        ],
-    ]
-
-    img = _create_test_image()
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-
-    with patch("bananabot.attachments._get_ocr_engine", return_value=mock_engine):
-        result = _ocr_text(buf.getvalue())
-
-    assert result == "Texte reconnu\nDeuxième ligne"
+def test_pdf_text_layer_skips_ocr():
+    with patch("bananabot.ocr_client.transcribe_pdf") as ocr:
+        assert _pdf_text(_pdf("Hello PDF")) == "Hello PDF"
+    ocr.assert_not_called()
 
 
-def test_ocr_text_corrupt_bytes_returns_empty():
-    """Invalid image bytes return empty string safely."""
-    assert _ocr_text(b"not-an-image") == ""
+def test_scanned_pdf_falls_back_to_ocr():
+    with patch("bananabot.ocr_client.transcribe_pdf", return_value=["Page one", "", "Page three"]) as ocr:
+        assert _pdf_text(_pdf(None), max_chars=500) == "Page one\nPage three"
+    assert ocr.call_args.args[1] == 500
+
+
+class _FakeStream:
+    def __init__(self, lines: list[str], error: Exception | None = None):
+        self.lines, self.error = lines, error
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        return False
+
+    def raise_for_status(self):
+        pass
+
+    def iter_lines(self):
+        yield from self.lines
+        if self.error:
+            raise self.error
+
+
+def test_transcribe_pdf_streams_pages_and_passes_max_chars():
+    from bananabot.ocr_client import transcribe_pdf
+
+    lines = ['{"page": 1, "text": "Un"}', "", '{"page": 2, "text": ""}', '{"page": 3, "text": " Trois "}']
+    with patch("bananabot.ocr_client.httpx.stream", return_value=_FakeStream(lines)) as stream:
+        assert transcribe_pdf(b"%PDF", max_chars=2000) == ["Un", "", "Trois"]
+    assert stream.call_args.args[:2] == ("POST", f"{OCR_URL}/ocr/pdf")
+    assert stream.call_args.kwargs["params"] == {"max_chars": "2000"}
+
+
+def test_transcribe_pdf_keeps_pages_before_a_failure():
+    from bananabot.ocr_client import transcribe_pdf
+
+    stream = _FakeStream(['{"page": 1, "text": "Un"}'], error=httpx.ReadTimeout("slow page"))
+    with patch("bananabot.ocr_client.httpx.stream", return_value=stream):
+        assert transcribe_pdf(b"%PDF") == ["Un"]
+
+
+@pytest.mark.asyncio
+async def test_unreadable_scanned_pdf_says_so():
+    fake_att = MagicMock()
+    fake_att.filename = "scan.pdf"
+    with patch("bananabot.ocr_client.transcribe_pdf", return_value=[]):
+        blobs = await _handle_pdf(fake_att, _pdf(None))
+    assert "OCR of its pages found none" in blobs[0].text
 
 
 @pytest.mark.asyncio

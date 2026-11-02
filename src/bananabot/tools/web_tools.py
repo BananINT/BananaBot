@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import re
 from typing import Any, Literal
 from urllib.parse import urlparse
@@ -323,22 +322,14 @@ def _guess_mount_selector(html: str) -> str:
 
 
 async def _fetch_via_playwright(url: str, timeout_seconds: int = 15) -> str | None:
-    """
-    Render page locally using headless Chromium via Playwright.
-    Uses browser binaries from config.playwright_browsers_path (bind-mounted in Docker).
-    """
+    """Render the page in headless Chromium on the browser worker."""
     try:
         from playwright.async_api import async_playwright
 
-        browsers_path = config.playwright_browsers_path
-        if browsers_path:
-            os.environ["PLAYWRIGHT_BROWSERS_PATH"] = os.path.abspath(browsers_path)
+        from bananabot.browser import launch_browser
 
         async with async_playwright() as p:
-            browser = await p.chromium.launch(
-                headless=True,
-                args=["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage"],
-            )
+            browser = await launch_browser(p)
             try:
                 page = await browser.new_page(user_agent=DEFAULT_USER_AGENT)
                 await page.goto(url, wait_until="domcontentloaded", timeout=timeout_seconds * 1000)
@@ -356,11 +347,7 @@ async def _fetch_via_playwright(url: str, timeout_seconds: int = 15) -> str | No
             finally:
                 await browser.close()
     except Exception as exc:
-        log.debug(
-            f"Local Playwright render failed for {url} ({exc}). "
-            f"If uninstalled, initialize via PLAYWRIGHT_BROWSERS_PATH={config.playwright_browsers_path} "
-            "uv run playwright install chromium"
-        )
+        log.debug(f"Playwright render failed for {url} ({exc}).")
         return None
 
 
@@ -680,8 +667,16 @@ async def fetch_webpage(
         if is_pdf:
             sitename = _extract_domain(clean_url)
             pdf_text, num_pages = _extract_pdf_text(pdf_bytes)
+            if not pdf_text and num_pages:
+                # No text layer: a scan. OCR only as far as this read can show.
+                from bananabot.ocr_client import transcribe_pdf
+
+                ocr_pages = await asyncio.to_thread(transcribe_pdf, pdf_bytes, current_offset + limit)
+                pdf_text = "\n\n".join(
+                    f"--- Page {i} ---\n{text}" for i, text in enumerate(ocr_pages, 1) if text
+                )
             if not pdf_text:
-                return f"Error: Could not extract text from PDF at {clean_url} (file may be empty or scanned images without OCR)."
+                return f"Error: Could not extract text from PDF at {clean_url} (file may be empty, or scanned pages OCR found no text in)."
             meta_header = f"Type: PDF Document ({num_pages} pages)\nSite: {sitename}"
             structured = _structure_document(
                 clean_text=pdf_text,

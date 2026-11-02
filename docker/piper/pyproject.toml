@@ -1,0 +1,12 @@
+[project]
+name = "bananabot-piper"
+version = "0.1.0"
+description = "Piper text-to-speech worker for BananaBot"
+requires-python = ">=3.11"
+dependencies = [
+    "aiohttp>=3.14.0",
+    "piper-tts>=1.2.0",
+]
+
+[tool.uv]
+package = false

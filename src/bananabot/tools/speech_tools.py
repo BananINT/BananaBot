@@ -7,8 +7,9 @@ speech.wav file in the Discord message.
 
 Voices are real Piper models (French by default, plus English, German and
 Spanish) and a few "effect" voices built on top of them by bending speed
-and pitch. Each model is downloaded from Hugging Face the first time it's
-used, so an unused voice costs nothing.
+and pitch. Piper itself runs in the piper worker (docker/piper, see
+services.py), which downloads each model the first time it's used, so an
+unused voice costs nothing.
 
 When the admin panel's speech backend is "provider", the words are spoken
 by the Speech provider target instead (audio.synthesize_with_provider), in
@@ -19,23 +20,22 @@ from __future__ import annotations
 
 import asyncio
 import io
-import threading
 import wave
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Literal, NamedTuple
 
 import httpx
 
 from bananabot.log import get_logger
+from bananabot.services import CONNECT_TIMEOUT_SECONDS, get_service_url
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
 log = get_logger(__name__)
 
-VOICES_DIR = Path("data/piper/voices")
-PIPER_VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
-
 MAX_SPEECH_CHARS = 1000
+# Long enough for the worker's first use of a voice, which downloads it
+# (~60MB) before speaking; after that a line takes a fraction of a second.
+PIPER_TIMEOUT_SECONDS = 180.0
 
 
 @dataclass(frozen=True)
@@ -49,12 +49,6 @@ class VoiceSpec:
     # >1 is slower, <1 faster. Multiplied with the pitch compensation.
     speed: float = 1.0
     noise: float | None = None  # Piper noise_scale: higher is wobblier
-
-    @property
-    def path(self) -> str:
-        lang, quality = self.model.split("-")[0], self.model.rsplit("-", 1)[1]
-        name = self.model.split("-")[1]
-        return f"{lang.split('_')[0]}/{lang}/{name}/{quality}/{self.model}"
 
 
 VoiceName = Literal[
@@ -86,10 +80,6 @@ VOICES: dict[str, VoiceSpec] = {
 }
 DEFAULT_VOICE = "gilles"
 
-_voice_models: dict[str, object] = {}
-_voice_lock = threading.Lock()
-
-
 class SentSpeech(NamedTuple):
     filename: str
     data: bytes
@@ -114,50 +104,6 @@ def _hold(speech: SentSpeech) -> None:
     _collector.hold(speech)
 
 
-def _ensure_voice_downloaded(spec: VoiceSpec) -> tuple[Path, Path]:
-    """Download a voice's ONNX and JSON files from Hugging Face if not already present."""
-    VOICES_DIR.mkdir(parents=True, exist_ok=True)
-    onnx_file = VOICES_DIR / f"{spec.model}.onnx"
-    json_file = VOICES_DIR / f"{spec.model}.onnx.json"
-    url = f"{PIPER_VOICES_URL}/{spec.path}"
-    if not json_file.exists():
-        log.info(f"Downloading Piper voice config for {spec.model}...")
-        resp = httpx.get(f"{url}.onnx.json", follow_redirects=True, timeout=30.0)
-        resp.raise_for_status()
-        json_file.write_bytes(resp.content)
-
-    if not onnx_file.exists():
-        log.info(f"Downloading Piper voice model for {spec.model} (~60MB)...")
-        resp = httpx.get(f"{url}.onnx", follow_redirects=True, timeout=120.0)
-        resp.raise_for_status()
-        # Written whole then renamed: a download cut short must not leave a
-        # truncated model that every later load trips over.
-        partial = onnx_file.with_suffix(".onnx.part")
-        partial.write_bytes(resp.content)
-        partial.replace(onnx_file)
-        log.info(f"Downloaded Piper voice model to {onnx_file}")
-    return onnx_file, json_file
-
-
-def get_voice(spec: VoiceSpec):
-    """Return the cached PiperVoice for a model, loading it if necessary."""
-    if (cached := _voice_models.get(spec.model)) is not None:
-        return cached
-
-    with _voice_lock:
-        if (cached := _voice_models.get(spec.model)) is not None:
-            return cached
-
-        from piper import PiperVoice
-
-        onnx_file, json_file = _ensure_voice_downloaded(spec)
-        log.info(f"Loading Piper voice from {onnx_file}...")
-        voice = PiperVoice.load(str(onnx_file), config_path=str(json_file))
-        _voice_models[spec.model] = voice
-        log.info(f"Piper voice {spec.model} loaded successfully.")
-        return voice
-
-
 def resolve_voice(name: str | None) -> VoiceSpec | None:
     """The spec for a voice name, case- and space-insensitive; None if unknown.
     No name means the admin's default voice."""
@@ -168,21 +114,29 @@ def resolve_voice(name: str | None) -> VoiceSpec | None:
 
 
 def _synthesize_sync(text: str, spec: VoiceSpec) -> bytes:
-    """Run synchronous Piper synthesis to WAV bytes."""
-    from piper import SynthesisConfig
-
-    voice = get_voice(spec)
-    syn_config = SynthesisConfig(
-        speaker_id=spec.speaker,
+    """Piper synthesis to WAV bytes, on the piper worker. Blocking."""
+    url = f"{get_service_url('piper')}/synthesize"
+    payload = {
+        "text": text,
+        "voice": spec.model,
+        "speaker": spec.speaker,
         # Pitch is raised by playing back faster, which also speeds speech
         # up by the same factor; synthesising that much slower cancels it.
-        length_scale=spec.speed * spec.pitch,
-        noise_scale=spec.noise,
-    )
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as wav_file:
-        voice.synthesize_wav(text, wav_file, syn_config=syn_config)
-    data = buf.getvalue()
+        "length_scale": spec.speed * spec.pitch,
+        "noise_scale": spec.noise,
+    }
+    timeout = httpx.Timeout(PIPER_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
+    try:
+        resp = httpx.post(url, json=payload, timeout=timeout)
+    except httpx.TransportError as exc:
+        raise RuntimeError(f"Piper worker unreachable at {url} ({type(exc).__name__})") from exc
+    if resp.status_code != 200:
+        try:
+            detail = resp.json().get("error", resp.text)
+        except ValueError:
+            detail = resp.text
+        raise RuntimeError(f"Piper worker failed ({resp.status_code}): {detail}")
+    data = resp.content
     return _shift_pitch(data, spec.pitch) if spec.pitch != 1.0 else data
 
 

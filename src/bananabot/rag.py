@@ -19,6 +19,7 @@ no longer comparable to new ones — the DB won't stop you, but
 """
 from __future__ import annotations
 
+import asyncio
 import math
 import os
 import re
@@ -401,11 +402,8 @@ def _extract_file_text(filename: str | None, data: bytes | None) -> str:
     lower = filename.lower()
     if lower.endswith(".pdf"):
         try:
-            import io
-            from pypdf import PdfReader
-            reader = PdfReader(io.BytesIO(data))
-            pages = (page.extract_text() for page in reader.pages)
-            return "\n".join(text for text in pages if text).strip()
+            from bananabot.attachments import _pdf_text
+            return _pdf_text(data)
         except Exception as exc:
             log.warning(f"Could not extract text from PDF attachment {filename}: {exc}")
             return ""
@@ -642,7 +640,8 @@ async def add_knowledge(
         raise ValueError("media_data and media_filename are required when kind is not 'text'.")
 
     # If media is provided, attempt text extraction (e.g. PDF or plain text/code files)
-    file_text = _extract_file_text(media_filename, media_data)
+    # In a thread: a scanned PDF is OCR'd page by page, which takes a while.
+    file_text = await asyncio.to_thread(_extract_file_text, media_filename, media_data)
     if file_text:
         full_content = f"{content}\n\n{file_text}" if content else file_text
     else:

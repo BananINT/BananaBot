@@ -1,0 +1,16 @@
+[project]
+name = "bananabot-ocr"
+version = "0.1.0"
+description = "PaddleOCR worker for BananaBot"
+requires-python = ">=3.11"
+dependencies = [
+    "aiohttp>=3.14.0",
+    "numpy>=1.24.0",
+    "paddleocr>=3.7.0",
+    "paddlepaddle>=3.3.1",
+    "pillow>=11.0",
+    "pypdfium2>=4.30",
+]
+
+[tool.uv]
+package = false

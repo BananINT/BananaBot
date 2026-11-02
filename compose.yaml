@@ -5,7 +5,6 @@ services:
     build:
       context: .
       dockerfile: Dockerfile
-    container_name: bananabot
     restart: unless-stopped
     develop:
       watch:
@@ -43,15 +42,14 @@ services:
         source: ./data/reminders
         target: /app/data/reminders
       - type: bind
-        source: ./data/playwright
-        target: /app/data/playwright
-      - type: bind
         source: ./data/music
         target: /app/data/music
         bind:
           create_host_path: true
     networks:
       - bananabot_net
+      - browser_net
+      - ocr_net
     depends_on:
       omniroute:
         condition: service_started
@@ -61,10 +59,15 @@ services:
         condition: service_started
       sandbox:
         condition: service_started
+      ocr:
+        condition: service_started
+      browser:
+        condition: service_started
+      piper:
+        condition: service_started
 
   llamacpp:
     image: ghcr.io/ggml-org/llama.cpp:server
-    container_name: llamacpp
     restart: unless-stopped
     command:
       - "-hf"
@@ -85,7 +88,6 @@ services:
 
   omniroute:
     image: diegosouzapw/omniroute:latest
-    container_name: omniroute
     restart: unless-stopped
     ports:
       - "20128:20128"
@@ -105,7 +107,6 @@ services:
 
   searxng:
     image: searxng/searxng:latest
-    container_name: searxng
     restart: unless-stopped
     volumes:
       - type: bind
@@ -122,7 +123,6 @@ services:
     build:
       context: ./docker/sandbox
       dockerfile: Dockerfile
-    container_name: bananabot_sandbox
     restart: unless-stopped
     cap_add:
       - NET_ADMIN
@@ -145,11 +145,83 @@ services:
     networks:
       - bananabot_net
 
+  # ── Workers ──────────────────────────────────────────────────────────────
+  # The heavy parts of the bot, each in its own image so the bot updates
+  # without rebuilding them (and they without it). None publishes a port:
+  # the bot reaches each one by service name (src/bananabot/services.py).
+
+  # PaddleOCR, for images and scanned PDFs. Its models are baked into the
+  # image, so its network is internal: no way out to the internet at all.
+  ocr:
+    build:
+      context: ./docker/ocr
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    develop:
+      watch:
+        - action: sync+restart
+          path: ./docker/ocr/server.py
+          target: /app/server.py
+        - action: rebuild
+          path: ./docker/ocr/engine.py
+        - action: rebuild
+          path: ./docker/ocr/pyproject.toml
+        - action: rebuild
+          path: ./docker/ocr/uv.lock
+        - action: rebuild
+          path: ./docker/ocr/Dockerfile
+    networks:
+      - ocr_net
+
+  # Chromium behind a Playwright server: charts, diagrams, LaTeX, memes and
+  # JS-heavy web pages. It opens whatever page a model asks for, so it
+  # shares a network with the bot alone and can't reach the other services.
+  browser:
+    build:
+      context: ./docker/browser
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    develop:
+      watch:
+        - action: rebuild
+          path: ./docker/browser/Dockerfile
+    networks:
+      - browser_net
+
+  # Piper text-to-speech. Voices download on first use into a volume.
+  piper:
+    build:
+      context: ./docker/piper
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    develop:
+      watch:
+        - action: sync+restart
+          path: ./docker/piper/server.py
+          target: /app/server.py
+        - action: rebuild
+          path: ./docker/piper/pyproject.toml
+        - action: rebuild
+          path: ./docker/piper/uv.lock
+        - action: rebuild
+          path: ./docker/piper/Dockerfile
+    volumes:
+      - type: volume
+        source: piper_voices
+        target: /voices
+    networks:
+      - bananabot_net
+
 networks:
   bananabot_net:
     name: bananabot_network
+  browser_net:
+  ocr_net:
+    internal: true
 
 volumes:
   omniroute_data:
   bananabot_config:
   llamacpp_cache:
+  piper_voices:

@@ -44,6 +44,7 @@ async def test_render_chart_empty_labels_or_data():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("browser_worker")
 async def test_render_chart_bar_local():
     res = await render_chart(
         chart_type="bar",
@@ -62,6 +63,7 @@ async def test_render_chart_bar_local():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("browser_worker")
 async def test_render_chart_pie_and_radar():
     res_pie = await render_chart(
         chart_type="pie",
@@ -83,6 +85,7 @@ async def test_render_chart_pie_and_radar():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("browser_worker")
 async def test_render_chart_multiseries_json():
     datasets = [
         {"label": "2024", "data": [10.0, 20.0]},
@@ -116,6 +119,7 @@ async def test_render_chart_quickchart_fallback_when_playwright_fails():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("browser_worker")
 async def test_render_chart_surface_formula():
     res = await render_chart(
         chart_type="surface",
@@ -131,6 +135,7 @@ async def test_render_chart_surface_formula():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("browser_worker")
 async def test_render_chart_surface_2d_matrix():
     import json
 
@@ -152,6 +157,7 @@ async def test_render_chart_surface_2d_matrix():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("browser_worker")
 async def test_render_chart_surface_preset():
     res = await render_chart(
         chart_type="surface",
@@ -165,6 +171,7 @@ async def test_render_chart_surface_preset():
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("browser_worker")
 async def test_render_chart_native_list_and_dict_datasets_json():
     # Pass native list directly (not json.dumps string)
     datasets = [

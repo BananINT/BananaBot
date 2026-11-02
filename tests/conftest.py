@@ -45,3 +45,29 @@ async def _no_refresh(kinds, bot):
 
 async def _no_note(kind, bot):
     return ""
+
+
+# ── Browser worker ────────────────────────────────────────────────────────────
+# Tests that really render (charts, memes) need a Chromium, which lives in the
+# browser worker. They skip unless one answers; to run them, start the worker
+# with a port of its own and point the tests at it:
+#   docker run --rm -p 127.0.0.1:3000:3000 bananabot-browser
+#   uv run pytest --browser-worker ws://127.0.0.1:3000/
+
+def pytest_addoption(parser):
+    parser.addoption(
+        "--browser-worker",
+        default="",
+        help="Playwright server URL for tests that render in a real browser.",
+    )
+
+
+@pytest.fixture
+async def browser_worker(request):
+    from bananabot.services import is_reachable, set_service_url
+
+    set_service_url("browser", request.config.getoption("--browser-worker"))
+    if not await is_reachable("browser"):
+        pytest.skip("no browser worker (see --browser-worker in conftest.py)")
+    yield
+    set_service_url("browser", "")

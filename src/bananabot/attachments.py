@@ -20,8 +20,7 @@ import asyncio
 import base64
 import io
 import re
-import threading
-from typing import Any, Awaitable, Callable, Sequence
+from typing import Awaitable, Callable, Sequence
 
 import aiohttp
 import discord
@@ -287,115 +286,33 @@ def _timestamp(seconds: float) -> str:
 
 # ── Extraction (blocking; always called via asyncio.to_thread) ────────────────
 
-_paddle_ocr_engine: Any = None
-_paddle_ocr_lock = threading.Lock()
-
-
-def _get_ocr_engine() -> Any:
-    global _paddle_ocr_engine
-    if _paddle_ocr_engine is None:
-        with _paddle_ocr_lock:
-            if _paddle_ocr_engine is None:
-                import os
-
-                # Prevent Paddle 3.3.x PIR/OneDNN bug on CPU and skip redundant network latency checks
-                os.environ.setdefault("FLAGS_use_mkldnn", "0")
-                os.environ.setdefault("PADDLE_PDX_ENABLE_MKLDNN_BYDEFAULT", "0")
-                os.environ.setdefault("PADDLE_PDX_DISABLE_MODEL_SOURCE_CHECK", "True")
-
-                from paddleocr import PaddleOCR
-
-                # Document orientation and unwarping are for photographed
-                # paper. On screenshots and memes UVDoc's dewarp crops the
-                # edges, eating the first letter of a line ("onjour").
-                _paddle_ocr_engine = PaddleOCR(
-                    use_textline_orientation=True,
-                    use_doc_orientation_classify=False,
-                    use_doc_unwarping=False,
-                    lang="fr",
-                )
-    return _paddle_ocr_engine
-
-
-def _preprocess_image_for_ocr(img: Any) -> Any:
-    """Preprocess a PIL image for PaddleOCR.
-
-    Screenshots and Discord images frequently contain alpha transparency (PNGs, stickers).
-    This flattens alpha transparency onto a solid white background and ensures a 3-channel
-    RGB image ready for deep-learning scene text detection.
-    """
-    from PIL import Image
-
-    if img.mode in ("RGBA", "LA") or (img.mode == "P" and "transparency" in img.info):
-        alpha_img = img.convert("RGBA")
-        background = Image.new("RGBA", alpha_img.size, (255, 255, 255, 255))
-        composite = Image.alpha_composite(background, alpha_img)
-        return composite.convert("RGB")
-    return img.convert("RGB")
-
-
-def _extract_ocr_lines(result: Any) -> list[str]:
-    """Extract recognized text lines from either PaddleOCR 3.x dicts or legacy 2.x nested tuples."""
-    lines: list[str] = []
-    if not result:
-        return lines
-
-    def _add_line(text: Any) -> None:
-        t = str(text).strip()
-        if len(t) > 1 or (len(t) == 1 and t.isalnum()):
-            lines.append(t)
-
-    def _process_node(node: Any) -> None:
-        if isinstance(node, dict):
-            for t in node.get("rec_texts", []):
-                _add_line(t)
-        elif isinstance(node, (list, tuple)):
-            if (
-                len(node) == 2
-                and isinstance(node[1], (list, tuple))
-                and len(node[1]) >= 1
-                and isinstance(node[1][0], str)
-            ):
-                _add_line(node[1][0])
-            elif len(node) == 2 and isinstance(node[1], str):
-                _add_line(node[1])
-            else:
-                for sub in node:
-                    _process_node(sub)
-
-    _process_node(result)
-    return lines
-
-
 def _ocr_text(data: bytes) -> str:
-    """Transcribe an image using PaddleOCR (French + English). Shells out to deep OCR.
+    """Transcribe an image (French + English) on the OCR worker. Blocking, so never call directly.
 
-    Returns "" for every failure mode (missing libraries, unreadable bytes, etc.).
+    Returns "" for every failure mode (worker down, unreadable bytes, etc.).
     """
-    try:
-        import numpy as np
-        from PIL import Image
+    from bananabot.ocr_client import transcribe
 
-        with Image.open(io.BytesIO(data)) as raw_img:
-            processed = _preprocess_image_for_ocr(raw_img)
-            img_arr = np.array(processed)
-
-        engine = _get_ocr_engine()
-        result = engine.predict(img_arr) if hasattr(engine, "predict") else engine.ocr(img_arr)
-        lines = _extract_ocr_lines(result)
-        return "\n".join(lines).strip()
-    except Exception as exc:
-        log.debug(f"OCR produced nothing ({type(exc).__name__}: {exc})")
-        return ""
+    return transcribe(data)
 
 
-def _pdf_text(data: bytes) -> str:
-    """Extract a PDF's embedded text. CPU-bound, so never call directly."""
+def _pdf_text(data: bytes, max_chars: int | None = None) -> str:
+    """A PDF's text: its embedded text layer, else OCR of its pages, since
+    a PDF without one is a scan. Blocking, so never call directly.
+
+    `max_chars` is how much text the caller can use; OCR stops past it.
+    """
     from pypdf import PdfReader
 
     reader = PdfReader(io.BytesIO(data))
     pages = (page.extract_text() for page in reader.pages)
-    return "\n".join(text for text in pages if text).strip()
+    text = "\n".join(text for text in pages if text).strip()
+    if text or not reader.pages:
+        return text
+
+    from bananabot.ocr_client import transcribe_pdf
+
+    return "\n".join(page for page in transcribe_pdf(data, max_chars) if page).strip()
 
 
 def _ocr_would_help() -> bool:
@@ -576,17 +493,17 @@ async def _soundtrack_blobs(attachment: discord.Attachment, data: bytes) -> list
 
 
 async def _handle_pdf(attachment: discord.Attachment, data: bytes) -> list[Blob]:
-    text = await asyncio.to_thread(_pdf_text, data)
+    text = await asyncio.to_thread(_pdf_text, data, MAX_EXTRACTED_CHARS)
     if not text:
         # Worth saying out loud rather than returning nothing: the model can
-        # then tell the user their PDF is scanned images instead of guessing
+        # then tell the user their PDF is unreadable instead of guessing
         # at a document it was never given.
         return [
             _block(
                 "FILE",
                 attachment.filename,
-                "(no extractable text — most likely scanned pages rather than "
-                "a text document)",
+                "(no extractable text — no text layer, and OCR of its pages "
+                "found none)",
             )
         ]
     return [_block("FILE", attachment.filename, text)]

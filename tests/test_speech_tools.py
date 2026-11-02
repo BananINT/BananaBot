@@ -15,7 +15,6 @@ from bananabot.tools.speech_tools import (
     MAX_SPEECH_CHARS,
     speak,
     start_collecting,
-    synthesize_speech,
     take_pending,
 )
 
@@ -68,17 +67,64 @@ async def test_speak_truncation_when_too_long():
         assert len(called_text) <= MAX_SPEECH_CHARS + 3
 
 
-@pytest.mark.asyncio
-async def test_real_synthesis_if_voice_present():
-    from pathlib import Path
-    model_path = Path("data/piper/voices/fr_FR-gilles-low.onnx")
-    if not model_path.exists():
-        pytest.skip("Piper Gilles model not yet downloaded")
+def _wav(rate: int = 22050) -> bytes:
+    import io
+    import wave
 
-    # Real synthesis of a tiny phrase
-    wav_bytes = await synthesize_speech("Salut!")
-    assert wav_bytes.startswith(b"RIFF")
-    assert len(wav_bytes) > 1000
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"\x00\x00" * 100)
+    return buf.getvalue()
+
+
+def _piper_response(status: int, **kwargs):
+    import httpx
+
+    return httpx.Response(status, request=httpx.Request("POST", "http://piper:8000/synthesize"), **kwargs)
+
+
+def test_synthesis_asks_the_piper_worker():
+    import io
+    import wave
+
+    from bananabot.tools.speech_tools import VOICES, _synthesize_sync
+
+    with patch("bananabot.tools.speech_tools.httpx.post", return_value=_piper_response(200, content=_wav())) as post:
+        data = _synthesize_sync("Je suis ton père", VOICES["demon"])
+
+    assert post.call_args.args[0] == "http://piper:8000/synthesize"
+    assert post.call_args.kwargs["json"] == {
+        "text": "Je suis ton père",
+        "voice": "fr_FR-tom-medium",
+        "speaker": None,
+        "length_scale": pytest.approx(1.15 * 0.68),
+        "noise_scale": None,
+    }
+    # The pitch shift happens here, on the worker's plain WAV.
+    with wave.open(io.BytesIO(data)) as w:
+        assert w.getframerate() == int(22050 * 0.68)
+
+
+def test_synthesis_reports_the_workers_error():
+    from bananabot.tools.speech_tools import VOICES, _synthesize_sync
+
+    response = _piper_response(500, json={"error": "OSError: download failed"})
+    with patch("bananabot.tools.speech_tools.httpx.post", return_value=response):
+        with pytest.raises(RuntimeError, match="download failed"):
+            _synthesize_sync("Salut", VOICES["gilles"])
+
+
+def test_synthesis_names_an_unreachable_worker():
+    import httpx
+
+    from bananabot.tools.speech_tools import VOICES, _synthesize_sync
+
+    with patch("bananabot.tools.speech_tools.httpx.post", side_effect=httpx.ConnectError("refused")):
+        with pytest.raises(RuntimeError, match="http://piper:8000"):
+            _synthesize_sync("Salut", VOICES["gilles"])
 
 
 @pytest.mark.asyncio
@@ -102,9 +148,6 @@ def test_voice_registry():
 
     assert resolve_voice(None) is VOICES["gilles"]
     assert resolve_voice(" Chipmunk ") is VOICES["chipmunk"]
-    assert VOICES["northern"].path == (
-        "en/en_GB/northern_english_male/medium/en_GB-northern_english_male-medium"
-    )
     schema = describe_tool(speak)
     assert set(schema.parameters["properties"]["voice"]["enum"]) == set(VOICES)
     assert "chipmunk" in schema.description

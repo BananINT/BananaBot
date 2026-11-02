@@ -210,11 +210,11 @@ async def recall_attachment(
         if raw_bytes is None:
             return f"Error: PDF '{att.filename}' could not be downloaded."
 
-        text = await asyncio.to_thread(_pdf_text, raw_bytes)
+        text = await asyncio.to_thread(_pdf_text, raw_bytes, offset_val + max_chars_val)
         if not text:
             return (
                 f"Error: '{att.filename}' contains no extractable text "
-                "— it is most likely scanned pages rather than a text document."
+                "— no text layer, and OCR of its pages found none."
             )
         return _text_result("FILE", found, text, offset_val, max_chars_val)
 

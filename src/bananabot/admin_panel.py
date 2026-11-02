@@ -431,6 +431,14 @@ def _build_container(
         sandbox_configured = bool(config.sandbox_host)
         sandbox_badge = f"🟢 Configured (`{config.sandbox_host}`)" if sandbox_configured else "⚪ Not Configured"
 
+        # Workers: the containers the heavy parts run in (services.py)
+        from bananabot.services import SERVICES, get_service_url, is_default
+
+        workers_lines = "".join(
+            f"\n  ◦ {s.label}: `{get_service_url(key)}`" + (" (default)" if is_default(key) else "")
+            for key, s in SERVICES.items()
+        )
+
         # Voice channels
         from bananabot.voice_player import sessions as voice_sessions
 
@@ -450,6 +458,7 @@ def _build_container(
                 f"• **Active Operations:** {ops_badge}\n"
                 f"• **Knowledge RAG DB:** {rag_badge}\n"
                 f"• **Docker Sandbox:** {sandbox_badge}\n"
+                f"• **Workers:**{workers_lines}\n"
                 f"• **Voice:** {voice_badge}"
             )
         )
@@ -459,6 +468,7 @@ def _build_container(
                 _AbortAllOpsButton(),
                 _DiagnosticsRefreshButton(),
                 _LeaveVoiceButton(disabled=not voice),
+                _WorkersButton(),
             )
         )
 
@@ -1858,6 +1868,60 @@ class _DiagnosticsRefreshButton(discord.ui.Button):
         await interaction.response.defer()
         view: AdminPanelView = self.view  # type: ignore[assignment]
         await view.refresh(interaction)
+
+
+class _WorkersButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="🔌 Workers", style=discord.ButtonStyle.secondary)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(_WorkersModal(self.view))  # type: ignore[arg-type]
+
+
+class _WorkersModal(discord.ui.Modal):
+    def __init__(self, panel_view: AdminPanelView) -> None:
+        super().__init__(title="Worker addresses")
+        from bananabot.services import SERVICES, get_service_url
+
+        self.panel_view = panel_view
+        self.inputs: dict[str, discord.ui.TextInput] = {}
+        for key, service in SERVICES.items():
+            field = discord.ui.TextInput(
+                label=service.label,
+                default=get_service_url(key),
+                placeholder=f"{service.default} (blank for the default)"[:100],
+                required=False,
+                max_length=300,
+            )
+            self.inputs[key] = field
+            self.add_item(field)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        from bananabot.services import SERVICES, get_service_url, is_reachable, set_service_url
+
+        errors = []
+        for key, field in self.inputs.items():
+            if field.value.strip() == get_service_url(key):
+                continue
+            try:
+                set_service_url(key, field.value)
+            except ValueError as exc:
+                errors.append(str(exc))
+        if errors:
+            await interaction.response.send_message("\n".join(f"⚠️ {e}" for e in errors), ephemeral=True)
+            return
+        await interaction.response.defer()
+        await self.panel_view.refresh(interaction)
+
+        unreachable = [
+            f"`{get_service_url(key)}` ({service.label})"
+            for key, service in SERVICES.items()
+            if not await is_reachable(key)
+        ]
+        if unreachable:
+            await _safe_followup_send(interaction, "⚠️ Saved, but nothing answers at " + ", ".join(unreachable) + ".")
+        else:
+            await _safe_followup_send(interaction, "🟢 Every worker is reachable.")
 
 
 # ── Entry Point ───────────────────────────────────────────────────────────────

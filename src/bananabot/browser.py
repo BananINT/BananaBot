@@ -1,14 +1,19 @@
 """
-browser.py — Shared Playwright browser management for local rendering and web extraction.
+browser.py — the Chromium every render and JS-heavy fetch uses.
+
+Chromium runs in the browser worker (docker/browser, see services.py), a
+Playwright server; this connects to it. The bot keeps only Playwright's
+client, which must stay on the same version as the server: the Dockerfile
+pins the one uv.lock resolves.
 """
 from __future__ import annotations
 
-import os
+import json
 from pathlib import Path
 from typing import Any
 
-from bananabot.config import config
 from bananabot.log import get_logger
+from bananabot.services import CONNECT_TIMEOUT_SECONDS, get_service_url
 
 log = get_logger(__name__)
 
@@ -22,53 +27,18 @@ CHROMIUM_ARGS = [
     "--disable-gpu",
 ]
 
+# How the server launches the browser it hands this connection.
+_LAUNCH_OPTIONS = json.dumps({"headless": True, "args": CHROMIUM_ARGS})
+
 
 async def launch_browser(p: Any) -> Any:
-    """Launch headless Chromium, preferring the configured PLAYWRIGHT_BROWSERS_PATH
-    or falling back to system-installed Chrome/Chromium binaries.
-    """
-    bp = config.playwright_browsers_path
-    if os.path.exists(bp):
-        os.environ["PLAYWRIGHT_BROWSERS_PATH"] = bp
-
-    # 1. Try launching default Playwright chromium from PLAYWRIGHT_BROWSERS_PATH
+    """A headless Chromium on the browser worker; closing it ends it there too."""
+    endpoint = get_service_url("browser")
     try:
-        return await p.chromium.launch(headless=True, args=CHROMIUM_ARGS)
+        return await p.chromium.connect(
+            endpoint,
+            timeout=CONNECT_TIMEOUT_SECONDS * 1000,
+            headers={"x-playwright-launch-options": _LAUNCH_OPTIONS},
+        )
     except Exception as exc:
-        log.warning(f"Default Playwright chromium launch failed: {exc}")
-        if "Executable doesn't exist" in str(exc) or "playwright install" in str(exc):
-            log.info("Playwright Chromium executable missing; attempting auto-install...")
-            import asyncio
-            import subprocess
-            import sys
-
-            proc = await asyncio.to_thread(
-                subprocess.run,
-                [sys.executable, "-m", "playwright", "install", "chromium"],
-                capture_output=True,
-                text=True,
-            )
-            if proc.returncode == 0:
-                log.info("Successfully installed Playwright Chromium.")
-                try:
-                    return await p.chromium.launch(headless=True, args=CHROMIUM_ARGS)
-                except Exception as launch_exc:
-                    log.warning(f"Failed to launch newly installed Playwright Chromium: {launch_exc}")
-            else:
-                log.warning(f"Failed to auto-install Playwright Chromium: {proc.stderr}")
-
-    # 2. Fallback to system chrome/chromium executables if present
-    system_candidates = [
-        "/usr/bin/google-chrome-stable",
-        "/usr/bin/google-chrome",
-        "/usr/bin/chromium",
-        "/usr/bin/chromium-browser",
-    ]
-    for exe in system_candidates:
-        if os.path.exists(exe):
-            try:
-                return await p.chromium.launch(executable_path=exe, headless=True, args=CHROMIUM_ARGS)
-            except Exception as exc:
-                log.debug(f"System chromium at {exe} launch failed: {exc}")
-
-    raise RuntimeError("No suitable Chromium executable found for Playwright.")
+        raise RuntimeError(f"Browser worker unavailable at {endpoint}: {exc}") from exc
