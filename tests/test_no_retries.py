@@ -82,11 +82,14 @@ async def test_anthropic_rejected_thinking_is_not_resubmitted():
 
 
 async def test_image_rate_limit_is_not_resubmitted(monkeypatch):
-    engine = OpenAIEngine()
+    from bananabot.config import Endpoint
+    from bananabot.model_backends import OpenAIImageBackend
+
+    backend = OpenAIImageBackend(Endpoint("openai", "api.openai.com", "https", "k"))
     request = AsyncMock(side_effect=provider_error(429))
-    monkeypatch.setattr(engine, "_image_request", request)
+    monkeypatch.setattr(backend, "_post_generation", request)
     with pytest.raises(httpx.HTTPStatusError):
-        await engine.generate_image(None, "banana", "1024x1024")
+        await backend.generate("banana", "1024x1024")
     request.assert_awaited_once()
 
 

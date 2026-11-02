@@ -126,10 +126,15 @@ async def generate_image(prompt: str, size: ImageSize = DEFAULT_SIZE) -> str:
         prompt: Detailed visual description in English of what to draw.
         size: Pixel dimensions (e.g. '1024x1024', '1280x768', '768x1280') or aspect preset ('landscape', 'portrait', 'square').
     """
-    from bananabot.engines import ImageModelNotLoaded, engine
+    from bananabot.engines import ImageModelNotLoaded
+    from bananabot.model_targets import targets
 
-    if not engine.supports_image_generation():
-        return f"Error: Image generation isn't available: {engine.describe()} can't do it."
+    backend = targets["image"].backend
+    if backend is None:
+        return (
+            "Error: Image generation isn't available: "
+            f"{targets['image'].provider.display_label} can't do it."
+        )
 
     if not prompt or not prompt.strip():
         return "Error: no prompt given. Say what should be drawn."
@@ -145,13 +150,10 @@ async def generate_image(prompt: str, size: ImageSize = DEFAULT_SIZE) -> str:
         )
     size = clean_size
 
-    # No client: every image endpoint is plain REST that the engines reach
-    # with a client of their own (see OpenAIEngine._image_request and
-    # UnslothEngine._request), so there is nothing here for the bot's chat
-    # client to do. The parameter stays in the signature to match the rest of
-    # the engine surface.
+    # The image target's own backend, on the image provider's endpoint —
+    # whichever server that is, independent of chat.
     try:
-        data = await engine.generate_image(None, prompt, size)
+        data = await backend.generate(prompt, size)
     except ImageModelNotLoaded as exc:
         return f"Error: {exc} Ask an admin to run /admin load slot:image."
     except Exception as exc:

@@ -24,7 +24,7 @@ os.environ.setdefault("ADMIN_USER_ID", "1")
 
 import bananabot.engines as engines_module  # noqa: E402
 from bananabot import generation  # noqa: E402
-from bananabot.engines import ChatSlot  # noqa: E402
+from bananabot.model_targets import Binding  # noqa: E402
 from bananabot.engines.anthropic_engine import AnthropicEngine  # noqa: E402
 from bananabot.engines.openai_engine import OpenAIEngine  # noqa: E402
 from bananabot.engines.unsloth_engine import UnslothEngine  # noqa: E402
@@ -38,9 +38,6 @@ class _FakeEngine:
         self.available = available if available is not None else list(loaded)
         self.calls = 0
         self.loads: list[str] = []
-        # A real ChatSlot over a fake backend: the rule under test lives in
-        # the slot, so stubbing it would test nothing.
-        self.slots = {"chat": ChatSlot(self)}
 
     async def list_loaded_models(self, client) -> list[str]:
         self.calls += 1
@@ -55,15 +52,26 @@ class _FakeEngine:
 
 
 @pytest.fixture
-def engine(monkeypatch):
+def engine(monkeypatch, fresh_targets):
+    # The real model_targets resolve rule over a fake engine: the rule under
+    # test lives in the target, so stubbing it would test nothing.
     fake = _FakeEngine(["gemma-4-26b-it"])
     monkeypatch.setattr(engines_module, "engine", fake)
     return fake
 
 
 def active(engine) -> str | None:
-    """What the chat slot currently believes is loaded."""
-    return engine.slots["chat"].active
+    """What the chat target currently believes is loaded."""
+    from bananabot.model_targets import targets
+
+    return targets["chat"].active
+
+
+def set_active(model: str | None) -> None:
+    """What /admin load and unload leave behind in the chat binding."""
+    from bananabot.model_targets import targets
+
+    targets._set("chat", Binding("default", model))
 
 
 async def test_uses_what_the_backend_has_loaded(engine) -> None:
@@ -118,9 +126,9 @@ async def test_a_failed_load_still_yields_the_model_id(engine) -> None:
 
 
 async def test_admin_load_is_authoritative_and_costs_no_round_trip(engine) -> None:
-    """`/admin load` writes straight to the slot, so a request that follows
+    """`/admin load` writes straight to the target, so a request that follows
     it must not go asking the backend and must not disagree."""
-    engine.slots["chat"].set_active("qwen3-8b")
+    set_active("qwen3-8b")
     assert await generation.resolve_model(None) == "qwen3-8b"
     assert engine.calls == 0
 
@@ -137,8 +145,8 @@ async def test_unload_then_load_moves_to_the_new_model(engine) -> None:
     assert await generation.resolve_model(None) == "gemma-4-26b-it"
 
     # What /admin unload then /admin load do to the shared state.
-    engine.slots["chat"].set_active(None)
-    engine.slots["chat"].set_active("qwen3-8b")
+    set_active(None)
+    set_active("qwen3-8b")
 
     assert await generation.resolve_model(None) == "qwen3-8b"
 

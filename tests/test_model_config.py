@@ -12,10 +12,7 @@ import pytest
 os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")
 
-from bananabot.config import Endpoint, config, load_config
-from bananabot.engines import ChatSlot, engine
-from bananabot.persisted_state import load_persisted_model, save_persisted_model
-from bananabot.router_state import _apply_persisted
+from bananabot.config import config, load_config
 
 
 def test_attachment_limit_defaults_to_100_mib(monkeypatch):
@@ -85,63 +82,52 @@ def test_inference_model_env_ignored(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_chat_slot_set_active_syncs_config() -> None:
-    """Setting active model on ChatSlot updates both config.model and config.chat.model."""
-    orig_model = config.model
-    orig_chat = config.chat
-    try:
-        config.chat = Endpoint(engine="openai", host="localhost:1234", scheme="http", api_key="k")
-        chat_slot = ChatSlot(engine)
+async def test_chat_model_selection_syncs_config(fresh_targets) -> None:
+    """Selecting and clearing the chat model updates config.model and config.chat.model."""
+    from bananabot.engines import engine
 
-        chat_slot.set_active("claude-3-7-sonnet")
-        assert chat_slot.active == "claude-3-7-sonnet"
+    with patch.object(engine, "load_model", return_value=None), \
+         patch.object(engine, "unload_model", return_value=None):
+        ok, _ = await fresh_targets.select_model("chat", "claude-3-7-sonnet")
+        assert ok
+        assert fresh_targets["chat"].active == "claude-3-7-sonnet"
         assert config.model == "claude-3-7-sonnet"
         assert config.chat.model == "claude-3-7-sonnet"
 
-        # Unload
-        await chat_slot.unload()
-        assert chat_slot.active is None
+        ok, _ = await fresh_targets.clear_model("chat")
+        assert ok
+        assert fresh_targets["chat"].active is None
         assert config.model is None
         assert config.chat.model is None
-    finally:
-        config.model = orig_model
-        config.chat = orig_chat
 
 
-def test_persisted_model_io(tmp_path: Path, monkeypatch) -> None:
-    """save_persisted_model and load_persisted_model write and read from JSON config file."""
+def test_bindings_survive_a_restart(fresh_targets) -> None:
+    """What is saved under model_targets is what load() applies."""
+    from bananabot.model_targets import Binding
+
+    fresh_targets._bindings = {"chat": Binding("default", "gemini-2.5-pro")}
+    fresh_targets._save()
+    fresh_targets._bindings = {}
+    fresh_targets.load()
+    assert fresh_targets["chat"].active == "gemini-2.5-pro"
+    assert config.model == "gemini-2.5-pro"
+
+
+def test_legacy_model_key_migrates(tmp_path: Path, monkeypatch, fresh_targets) -> None:
+    """A config.json from before model_targets keeps its chat model."""
+    import json
+
     config_file = tmp_path / "config.json"
+    config_file.write_text(json.dumps({"model": "qwen2.5-coder-32b", "image_model": "flux-dev"}))
     monkeypatch.setenv("CONFIG_PATH", str(config_file))
 
-    assert load_persisted_model("chat") is None
-
-    save_persisted_model("chat", "gemini-2.5-pro")
-    assert load_persisted_model("chat") == "gemini-2.5-pro"
-
-    # Clear
-    save_persisted_model("chat", None)
-    assert load_persisted_model("chat") is None
-
-
-def test_apply_persisted_restores_model() -> None:
-    """_apply_persisted restores saved model onto config.model, config.chat, and slot."""
-    orig_model = config.model
-    orig_chat = config.chat
-    try:
-        config.model = None
-        config.chat = Endpoint(engine="openai", host="localhost:1234", scheme="http", api_key="k")
-
-        with patch("bananabot.persisted_state._load_all") as mock_load:
-            mock_load.return_value = {"model": "qwen2.5-coder-32b"}
-            _apply_persisted()
-
-            assert config.model == "qwen2.5-coder-32b"
-            assert config.chat.model == "qwen2.5-coder-32b"
-            if "chat" in engine.slots:
-                assert engine.slots["chat"].active == "qwen2.5-coder-32b"
-    finally:
-        config.model = orig_model
-        config.chat = orig_chat
+    fresh_targets.load()
+    assert config.model == "qwen2.5-coder-32b"
+    assert config.chat.model == "qwen2.5-coder-32b"
+    assert fresh_targets["image"].active == "flux-dev"
+    saved = json.loads(config_file.read_text())
+    assert "model" not in saved and "image_model" not in saved
+    assert saved["model_targets"]["chat"]["model"] == "qwen2.5-coder-32b"
 
 
 def test_log_level_mandatory(monkeypatch) -> None:

@@ -12,6 +12,24 @@ import pytest
 from bananabot.model_cache import ModelCatalogCache
 
 
+def _serving(backend=None, active=None):
+    """Point the cache at a fake target: its backend and active model."""
+    return patch.multiple(
+        ModelCatalogCache,
+        _backend=staticmethod(lambda kind: backend),
+        _active=staticmethod(lambda kind: active),
+    )
+
+
+def _backend(*, is_router=False, reports_loaded=False, available=None, loaded=None):
+    backend = MagicMock()
+    backend.is_router = is_router
+    backend.reports_loaded = reports_loaded
+    backend.list_available = AsyncMock(return_value=available or [])
+    backend.list_loaded = AsyncMock(return_value=loaded or [])
+    return backend
+
+
 @pytest.fixture
 def test_cache():
     return ModelCatalogCache(available_ttl=10.0, loaded_ttl=5.0)
@@ -20,11 +38,9 @@ def test_cache():
 @pytest.mark.asyncio
 async def test_cache_stale_while_revalidate(test_cache):
     """Stale-while-revalidate returns cached results immediately and updates in background."""
-    slot_mock = MagicMock()
-    slot_mock.list_available = AsyncMock(return_value=["model-v1", "model-v2"])
-    slot_mock.list_loaded = AsyncMock(return_value=["model-v1"])
+    slot_mock = _backend(available=["model-v1", "model-v2"], loaded=["model-v1"])
 
-    with patch("bananabot.engines.engine.slots", {"chat": slot_mock}):
+    with _serving(slot_mock):
         # 1. Cold fetch
         res1 = await test_cache.get_available_models("chat")
         assert res1 == ["model-v1", "model-v2"]
@@ -68,10 +84,7 @@ async def test_search_models_multi_token_and_ranking(test_cache):
     test_cache._available_cache["chat"] = (1e9, models)
     test_cache._loaded_cache["chat"] = (1e9, ["anthropic/claude-3-7-sonnet"])
 
-    slot_mock = MagicMock()
-    slot_mock.active = "anthropic/claude-3-7-sonnet"
-
-    with patch("bananabot.engines.engine.slots", {"chat": slot_mock}):
+    with _serving(_backend(), active="anthropic/claude-3-7-sonnet"):
         # 1. Empty query returns active model top, loaded next
         empty_res = await test_cache.search_models("chat", query="", active_model="anthropic/claude-3-7-sonnet")
         labels = [item[0] for item in empty_res]
@@ -97,9 +110,7 @@ async def test_search_models_truncation(test_cache):
     test_cache._available_cache["chat"] = (1e9, [very_long_name])
     test_cache._loaded_cache["chat"] = (1e9, [])
 
-    slot_mock = MagicMock()
-    slot_mock.active = None
-    with patch("bananabot.engines.engine.slots", {"chat": slot_mock}):
+    with _serving(_backend()):
         res = await test_cache.search_models("chat", query="")
         assert len(res) == 1
         label, value = res[0]
@@ -120,12 +131,9 @@ def test_get_model_groups_router_partitioning(test_cache):
     test_cache._available_cache["chat"] = (1e9, models)
     test_cache._loaded_cache["chat"] = (1e9, ["openai/gpt-4o"])
 
-    slot_mock = MagicMock()
-    slot_mock.active = "anthropic/claude-3-7-sonnet"
+    active = "anthropic/claude-3-7-sonnet"
 
-    with patch("bananabot.engines.engine.slots", {"chat": slot_mock}), \
-         patch("bananabot.engines.engine.is_router", return_value=True), \
-         patch("bananabot.engines.engine.reports_loaded_status", return_value=False):
+    with _serving(_backend(is_router=True), active=active):
         groups = test_cache.get_model_groups("chat")
 
         assert "⭐ Active Route" in groups
@@ -147,9 +155,7 @@ def test_get_model_groups_router_partitioning(test_cache):
         assert "smart-coder-combo" in groups["combos / custom"]
 
     # When engine is not a router and reports loaded status:
-    with patch("bananabot.engines.engine.slots", {"chat": slot_mock}), \
-         patch("bananabot.engines.engine.is_router", return_value=False), \
-         patch("bananabot.engines.engine.reports_loaded_status", return_value=True):
+    with _serving(_backend(reports_loaded=True), active=active):
         groups_loaded = test_cache.get_model_groups("chat")
         assert "⭐ Active & Loaded" in groups_loaded
         assert "anthropic/claude-3-7-sonnet" in groups_loaded["⭐ Active & Loaded"]
@@ -168,6 +174,36 @@ def test_cache_invalidate(test_cache):
 
     test_cache.invalidate()
     assert len(test_cache._available_cache) == 0
+
+
+@pytest.mark.asyncio
+async def test_fetch_started_before_invalidate_is_discarded(test_cache):
+    """A slow listing of the provider an admin just left must not land on
+    top of the new provider's catalog."""
+    gate = asyncio.Event()
+
+    async def slow_old_listing(client=None):
+        await gate.wait()
+        return ["old-provider-model"]
+
+    old = _backend()
+    old.list_available = slow_old_listing
+    with _serving(old):
+        stale = asyncio.create_task(test_cache._fetch_available("image"))
+        await asyncio.sleep(0)
+        test_cache.invalidate("image")
+        test_cache._available_cache["image"] = (1e9, ["new-provider-model"])
+        gate.set()
+        assert await stale == ["old-provider-model"]
+    assert test_cache._available_cache["image"][1] == ["new-provider-model"]
+
+
+@pytest.mark.asyncio
+async def test_refresh_fills_the_cache_for_a_render(test_cache):
+    with _serving(_backend(available=["flux-dev"], loaded=["flux-dev"])):
+        assert not test_cache.has_cached("image")
+        assert await test_cache.refresh("image") == ["flux-dev"]
+        assert test_cache.get_cached_available_sync("image") == ["flux-dev"]
 
 
 @pytest.mark.asyncio

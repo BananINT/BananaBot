@@ -17,21 +17,10 @@ from bananabot.admin_panel import (
     _SettingsModal,
     _TabButton,
     _TargetSelectButton,
-    _TargetEngineSelect,
-    _TargetEditModal,
-    _TargetEditButton,
     _TargetTestButton,
-    _TargetResetButton,
     _ModelGroupSelect,
     _ModelSelect,
-    _ModelSearchModal,
-    _TargetRefreshButton,
-    _RouterEngineSelect,
-    _RouterEndpointButton,
-    _RouterTestButton,
-    _RouterResetButton,
     _ProviderSelect,
-    _ProviderActivateButton,
     _ProviderDeleteButton,
     _ProviderModal,
     _McpAddModal,
@@ -40,21 +29,20 @@ from bananabot.admin_panel import (
     _DiagnosticsRefreshButton,
     _build_container,
 )
-from bananabot.config import Endpoint, config
+from bananabot.config import config
 
 
 @pytest.fixture(autouse=True)
-def clean_config(monkeypatch):
-    original_chat = config.chat
-    original_images = config.images
-    original_embeddings = config.embeddings
-    config.chat = Endpoint(engine="openai", host="localhost:1234", scheme="http", api_key="k")
-    config.images = config.chat
-    config.embeddings = config.chat
-    yield
-    config.chat = original_chat
-    config.images = original_images
-    config.embeddings = original_embeddings
+def clean_targets(fresh_targets):
+    """Every target at its default, no network."""
+    yield fresh_targets
+
+
+def _options(container, cls):
+    return [
+        child for row in container.children if isinstance(row, discord.ui.ActionRow)
+        for child in row.children if isinstance(child, cls)
+    ]
 
 
 def test_admin_panel_view_init_and_tabs() -> None:
@@ -118,9 +106,10 @@ def test_build_container_providers_tab_streamlined_layout() -> None:
         if isinstance(btn, discord.ui.Button)
     ]
     button_types = {type(btn) for btn in all_buttons}
-    assert _TargetEditButton not in button_types
-    assert _TargetResetButton not in button_types
-    assert _TargetRefreshButton not in button_types
+    assert button_types <= {
+        _TargetSelectButton, _TargetTestButton, _TabButton,
+        *{type(b) for b in all_buttons if type(b).__name__.startswith("_Provider")},
+    }
 
 
 @pytest.mark.asyncio
@@ -148,63 +137,11 @@ async def test_target_select_button_callback() -> None:
     btn = _TargetSelectButton("image", "🎨 Images")
     btn._view = view
 
-    await btn.callback(interaction)
+    with patch("bananabot.admin_panel._ensure_catalog", new_callable=AsyncMock) as ensure:
+        await btn.callback(interaction)
     assert view.selected_target == "image"
+    ensure.assert_awaited_once_with(interaction, "image")
     view.refresh.assert_called_once_with(interaction)
-
-
-@pytest.mark.asyncio
-async def test_target_engine_select_callback() -> None:
-    """Selecting an engine from dropdown triggers switch_provider."""
-    view = AdminPanelView(admin_id=1, initial_tab="providers")
-    view.refresh = AsyncMock()
-
-    interaction = MagicMock()
-    interaction.response.defer = AsyncMock()
-    interaction.followup.send = AsyncMock()
-    interaction.client = MagicMock()
-
-    select = _TargetEngineSelect("image")
-    select._view = view
-    select._values = ["inherit"]
-
-    with patch("bananabot.router_state.switch_provider", new_callable=AsyncMock) as mock_switch:
-        mock_switch.return_value = (True, "Switched successfully")
-        await select.callback(interaction)
-
-        mock_switch.assert_called_once_with(interaction.client, target="image", inherit=True)
-        view.refresh.assert_called_once_with(interaction)
-        assert not interaction.followup.send.called
-
-
-@pytest.mark.asyncio
-async def test_target_edit_modal_submission() -> None:
-    """Submitting edit modal calls switch_provider with updated values."""
-    view = AdminPanelView(admin_id=1, initial_tab="providers")
-    view.refresh = AsyncMock()
-
-    modal = _TargetEditModal(view, "image")
-    modal.host_input._value = "http://new-image-host:8080"
-    modal.key_input._value = "secret-key"
-    modal.model_input._value = "flux-dev"
-
-    interaction = MagicMock()
-    interaction.response.defer = AsyncMock()
-    interaction.followup.send = AsyncMock()
-    interaction.client = MagicMock()
-
-    with patch("bananabot.router_state.switch_provider", new_callable=AsyncMock) as mock_switch:
-        mock_switch.return_value = (True, "Updated")
-        await modal.on_submit(interaction)
-
-        mock_switch.assert_called_once_with(
-            interaction.client,
-            target="image",
-            host="http://new-image-host:8080",
-            api_key="secret-key",
-            model="flux-dev",
-        )
-        view.refresh.assert_called_once_with(interaction)
 
 
 @pytest.mark.asyncio
@@ -216,41 +153,12 @@ async def test_target_test_button_callback() -> None:
     interaction.client = MagicMock()
 
     btn = _TargetTestButton("chat")
-    with patch("bananabot.router_state.test_provider", new_callable=AsyncMock) as mock_test:
+    with patch("bananabot.model_targets.test_target", new_callable=AsyncMock) as mock_test:
         mock_test.return_value = (True, "Connection OK")
         await btn.callback(interaction)
 
-        mock_test.assert_called_once_with(interaction.client, target="chat")
+        mock_test.assert_called_once_with("chat", interaction.client)
         interaction.followup.send.assert_called_once_with("Connection OK", ephemeral=True)
-
-
-@pytest.mark.asyncio
-async def test_target_reset_button_callback() -> None:
-    """Clicking reset button triggers reset_provider and refreshes view."""
-    view = AdminPanelView(admin_id=1, initial_tab="providers")
-    view.refresh = AsyncMock()
-    interaction = MagicMock()
-    interaction.response.defer = AsyncMock()
-    interaction.followup.send = AsyncMock()
-    interaction.client = MagicMock()
-
-    btn = _TargetResetButton("image")
-    btn._view = view
-
-    with patch("bananabot.router_state.reset_provider", new_callable=AsyncMock) as mock_reset:
-        mock_reset.return_value = (True, "Reverted")
-        await btn.callback(interaction)
-
-        mock_reset.assert_called_once_with(interaction.client, target="image")
-        view.refresh.assert_called_once_with(interaction)
-
-
-def test_backward_compatibility_aliases() -> None:
-    """Legacy _Router* button aliases instantiate without error."""
-    assert isinstance(_RouterEngineSelect(), _TargetEngineSelect)
-    assert isinstance(_RouterEndpointButton(), _TargetEditButton)
-    assert isinstance(_RouterTestButton(), _TargetTestButton)
-    assert isinstance(_RouterResetButton(), _TargetResetButton)
 
 
 @pytest.mark.asyncio
@@ -297,56 +205,6 @@ async def test_settings_modal_blank_keeps_unchanged_and_unset_clears() -> None:
         assert config.context_length is None
         assert runtime_settings.current("context_length") is None
         view.refresh.assert_called_once_with(interaction)
-
-
-@pytest.mark.asyncio
-async def test_target_edit_modal_blank_and_unset() -> None:
-    """TargetEditModal: blank key/model preserves existing values; 'unset' clears model."""
-    view = AdminPanelView(admin_id=1, initial_tab="providers")
-    view.refresh = AsyncMock()
-
-    modal = _TargetEditModal(view, "chat")
-    modal.host_input._value = "http://my-host:1234"
-    modal.key_input._value = ""   # blank -> keep unchanged
-    modal.model_input._value = "" # blank -> keep unchanged
-
-    interaction = MagicMock()
-    interaction.response.defer = AsyncMock()
-    interaction.client = MagicMock()
-
-    with patch("bananabot.router_state.switch_provider", new_callable=AsyncMock) as mock_switch:
-        mock_switch.return_value = (True, "OK")
-        await modal.on_submit(interaction)
-        mock_switch.assert_called_once_with(
-            interaction.client,
-            target="chat",
-            host="http://my-host:1234",
-            api_key=None,
-            model=None,
-        )
-
-    # Now with 'unset'
-    modal.key_input._value = "unset"
-    modal.model_input._value = "unset"
-    with patch("bananabot.router_state.switch_provider", new_callable=AsyncMock) as mock_switch:
-        mock_switch.return_value = (True, "OK")
-        await modal.on_submit(interaction)
-        mock_switch.assert_called_once_with(
-            interaction.client,
-            target="chat",
-            host="http://my-host:1234",
-            api_key="",
-            model="",
-        )
-
-
-def test_target_engine_select_embedding_options() -> None:
-    """Embedding target offers Inherit, Llama.cpp, and OpenAI options."""
-    select = _TargetEngineSelect("embedding")
-    values = [opt.value for opt in select.options]
-    assert "inherit" in values
-    assert "llamacpp" in values
-    assert "openai" in values
 
 
 def test_default_context_messages_setting_validation() -> None:
@@ -396,7 +254,7 @@ async def test_model_group_select_callback() -> None:
 
 @pytest.mark.asyncio
 async def test_model_select_callback() -> None:
-    """Selecting a model triggers switch_provider with target and model."""
+    """Selecting a model loads it into the target."""
     view = AdminPanelView(admin_id=1, initial_tab="providers")
     view.refresh = AsyncMock()
 
@@ -408,54 +266,11 @@ async def test_model_select_callback() -> None:
     select._view = view
     select._values = ["openai/gpt-4o"]
 
-    with patch("bananabot.router_state.switch_provider", new_callable=AsyncMock) as mock_switch:
-        mock_switch.return_value = (True, "Switched model")
+    with patch("bananabot.model_targets.targets.select_model", new_callable=AsyncMock) as mock_select:
+        mock_select.return_value = (True, "Loaded")
         await select.callback(interaction)
 
-        mock_switch.assert_called_once_with(interaction.client, target="chat", model="openai/gpt-4o")
-        view.refresh.assert_called_once_with(interaction)
-
-
-@pytest.mark.asyncio
-async def test_model_search_modal_submission() -> None:
-    """Submitting custom model modal triggers switch_provider with input value."""
-    view = AdminPanelView(admin_id=1, initial_tab="providers")
-    view.refresh = AsyncMock()
-
-    modal = _ModelSearchModal(view, "chat")
-    modal.model_input._value = "my-custom-combo"
-
-    interaction = MagicMock()
-    interaction.response.defer = AsyncMock()
-    interaction.client = MagicMock()
-
-    with patch("bananabot.router_state.switch_provider", new_callable=AsyncMock) as mock_switch:
-        mock_switch.return_value = (True, "Updated")
-        await modal.on_submit(interaction)
-
-        mock_switch.assert_called_once_with(interaction.client, target="chat", model="my-custom-combo")
-        view.refresh.assert_called_once_with(interaction)
-
-
-@pytest.mark.asyncio
-async def test_target_refresh_button_callback() -> None:
-    """Clicking refresh button invalidates cache and triggers background fetch."""
-    view = AdminPanelView(admin_id=1, initial_tab="providers")
-    view.refresh = AsyncMock()
-
-    interaction = MagicMock()
-    interaction.response.defer = AsyncMock()
-    interaction.client = MagicMock()
-
-    btn = _TargetRefreshButton("chat")
-    btn._view = view
-
-    with patch("bananabot.model_cache.model_cache.invalidate") as mock_inval, \
-         patch("bananabot.model_cache.model_cache.get_available_models", new_callable=AsyncMock) as mock_fetch:
-        await btn.callback(interaction)
-
-        mock_inval.assert_called_once_with("chat")
-        mock_fetch.assert_called_once_with("chat", client=getattr(interaction.client, "client", None), force_refresh=True)
+        mock_select.assert_called_once_with("chat", "openai/gpt-4o", client=interaction.client.client)
         view.refresh.assert_called_once_with(interaction)
 
 
@@ -468,49 +283,49 @@ def test_build_container_all_five_tabs() -> None:
 
 @pytest.mark.asyncio
 async def test_provider_select_callback() -> None:
-    """Selecting a provider in _ProviderSelect updates view.selected_provider_id."""
+    """Selecting a provider assigns it to the target on show."""
     from bananabot.provider_manager import list_providers
 
     view = AdminPanelView(admin_id=1, initial_tab="providers")
     view.refresh = AsyncMock()
 
-    providers = list_providers()
-    select = _ProviderSelect("chat", providers, selected_id="omniroute_local")
+    select = _ProviderSelect("image", list_providers(), selected_id="inherit")
     select._view = view
-    select._values = ["lms_local"]
+    select._values = ["openai"]
 
     interaction = MagicMock()
-    await select.callback(interaction)
+    with patch("bananabot.model_targets.targets.assign_provider", new_callable=AsyncMock) as assign:
+        assign.return_value = (True, "ok")
+        await select.callback(interaction)
 
-    assert view.selected_provider_id == "lms_local"
+    assign.assert_awaited_once_with("image", "openai", bot=interaction.client)
     view.refresh.assert_called_once_with(interaction)
 
 
 @pytest.mark.asyncio
-async def test_provider_activate_button_callback() -> None:
-    """Clicking activate button assigns provider to target and switches provider."""
+async def test_image_provider_selection_registers(clean_targets) -> None:
+    """The reported bug: picking a provider for images must show as picked,
+    including when it is the same provider chat uses."""
+    from bananabot.provider_manager import list_providers
+
+    await clean_targets.assign_provider("chat", "openai")
     view = AdminPanelView(admin_id=1, initial_tab="providers")
     view.refresh = AsyncMock()
+    select = _ProviderSelect("image", list_providers(), selected_id="inherit")
+    select._view = view
+    select._values = ["openai"]
+    await select.callback(MagicMock())
 
-    btn = _ProviderActivateButton("chat", "lms_local", is_active=False)
-    btn._view = view
-
-    interaction = MagicMock()
-    interaction.response.defer = AsyncMock()
-    interaction.client = MagicMock()
-
-    with patch("bananabot.router_state.switch_provider", new_callable=AsyncMock) as mock_switch, \
-         patch("bananabot.provider_manager.set_active_provider_for_target") as mock_set:
-        await btn.callback(interaction)
-
-        mock_set.assert_called_once_with("chat", "lms_local")
-        assert mock_switch.called
-        view.refresh.assert_called_once_with(interaction)
+    info = clean_targets.info("image")
+    assert info.selection == "openai" and info.inherited is False
+    container = _build_container(active_tab="providers", selected_target="image")
+    (rendered,) = _options(container, _ProviderSelect)
+    assert [o.value for o in rendered.options if o.default] == ["openai"]
 
 
 @pytest.mark.asyncio
 async def test_provider_modal_submission() -> None:
-    """Submitting _ProviderModal saves custom provider and updates selected_provider_id."""
+    """Submitting _ProviderModal saves the provider and points the target at it."""
     view = AdminPanelView(admin_id=1, initial_tab="providers")
     view.refresh = AsyncMock()
 
@@ -524,10 +339,13 @@ async def test_provider_modal_submission() -> None:
     interaction = MagicMock()
     interaction.response.defer = AsyncMock()
 
-    with patch("bananabot.provider_manager.save_custom_provider") as mock_save:
+    with patch("bananabot.provider_manager.save_custom_provider") as mock_save, \
+         patch("bananabot.model_targets.targets.on_provider_saved", new_callable=AsyncMock) as saved, \
+         patch("bananabot.model_targets.targets.assign_provider", new_callable=AsyncMock) as assign:
         mock_prov = MagicMock()
         mock_prov.id = "my_gpu_box"
         mock_save.return_value = mock_prov
+        assign.return_value = (True, "ok")
 
         await modal.on_submit(interaction)
 
@@ -539,26 +357,27 @@ async def test_provider_modal_submission() -> None:
             api_key="secret123",
             icon="⚡",
         )
-        assert view.selected_provider_id == "my_gpu_box"
+        saved.assert_awaited_once_with("my_gpu_box", previous_id=None, bot=interaction.client)
+        assign.assert_awaited_once_with("chat", "my_gpu_box", bot=interaction.client)
         view.refresh.assert_called_once_with(interaction)
 
 
 @pytest.mark.asyncio
 async def test_provider_delete_button_callback() -> None:
-    """Clicking delete button removes custom provider and refreshes."""
+    """Clicking delete removes the provider, rebinds its targets and refreshes."""
     view = AdminPanelView(admin_id=1, initial_tab="providers")
     view.refresh = AsyncMock()
-    view.selected_provider_id = "custom_pod"
 
     btn = _ProviderDeleteButton("custom_pod", disabled=False)
     btn._view = view
 
     interaction = MagicMock()
-    with patch("bananabot.provider_manager.delete_custom_provider") as mock_del:
+    with patch("bananabot.provider_manager.delete_custom_provider") as mock_del, \
+         patch("bananabot.model_targets.targets.on_provider_deleted", new_callable=AsyncMock) as rebind:
         await btn.callback(interaction)
 
         mock_del.assert_called_once_with("custom_pod")
-        assert view.selected_provider_id is None
+        rebind.assert_awaited_once_with("custom_pod", bot=interaction.client)
         view.refresh.assert_called_once_with(interaction)
 
 
@@ -714,37 +533,12 @@ def test_all_text_inputs_and_modals_under_discord_limit() -> None:
             assert len(str(item.label)) <= 45, f"TextInput label too long: {item.label!r} ({len(item.label)} chars)"
 
 
-def test_gateway_dashboard_header_gating() -> None:
+def test_gateway_dashboard_header_gating(clean_targets) -> None:
     """The header never carries a 'Gateway Dashboard' link, gateway or not."""
-    from bananabot.admin_panel import _build_container
+    import asyncio
 
-    # 1. Non-router provider (e.g. openai): dashboard link must be absent
-    with patch("bananabot.router_state.get_provider_info") as mock_info, \
-         patch("bananabot.provider_manager.list_providers", return_value=[]), \
-         patch("bananabot.provider_manager.get_active_provider_for_target") as mock_active:
-        mock_active.return_value = MagicMock(id="openai", is_builtin=True, engine="openai")
-        mock_info.return_value = {
-            "is_inherited": False,
-            "engine": "openai",
-            "dashboard_url": "http://localhost:20128",  # even if stale URL is present
-        }
+    for provider in ("openai", "omniroute"):
+        asyncio.run(clean_targets.assign_provider("chat", provider))
         container = _build_container("providers", "chat")
-        text_displays = [item.content for item in container.children if isinstance(item, discord.ui.TextDisplay)]
-        header_text = text_displays[1] if len(text_displays) > 1 else ""
-        assert "Gateway Dashboard" not in header_text
-
-        # 2. Gateway router provider (omniroute): no link either
-        mock_active.return_value = MagicMock(id="omniroute", is_builtin=True, engine="omniroute")
-        mock_info.return_value = {
-            "is_inherited": False,
-            "engine": "omniroute",
-            "dashboard_url": "http://localhost:20128",
-        }
-        container_router = _build_container("providers", "chat")
-        text_displays_router = [item.content for item in container_router.children if isinstance(item, discord.ui.TextDisplay)]
-        header_text_router = text_displays_router[1] if len(text_displays_router) > 1 else ""
-        assert "Gateway Dashboard" not in header_text_router
-
-
-
-
+        texts = [item.content for item in container.children if isinstance(item, discord.ui.TextDisplay)]
+        assert all("Gateway Dashboard" not in t for t in texts)

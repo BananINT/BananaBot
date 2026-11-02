@@ -809,15 +809,15 @@ async def resolve_model(client: Optional[Any] = None) -> Optional[str]:
     see an image — and all of it amounted to naming a model the backend had
     not been asked to serve. Loading is `/admin load`, and generation follows
     it; the one exception is an empty slot, which loads rather than leaving
-    the channel unanswered (engines.ModelSlot.resolve, shared with images).
+    the channel unanswered (model_targets.ModelTargets.resolve).
 
     Backends where nothing is ever "loaded" (a hosted API, a plain
     OpenAI-compatible server) report everything they serve as loaded, so
     nothing is ever loaded on their behalf.
     """
-    from bananabot.engines import engine
+    from bananabot.model_targets import targets
 
-    return await engine.slots["chat"].resolve(client)
+    return await targets.resolve("chat", client)
 
 
 def warn_if_blind(model_id: str) -> None:

@@ -224,7 +224,7 @@ def opus_packets(
 # ── Transcription ─────────────────────────────────────────────────────────────
 #
 # Done by whichever server the Transcription target points at (admin panel,
-# router_state), over the OpenAI-compatible /v1/audio/transcriptions: OpenAI
+# model_targets), over the OpenAI-compatible /v1/audio/transcriptions: OpenAI
 # itself, a self-hosted Whisper server (speaches, whisper.cpp's server,
 # LocalAI), or a gateway in front of them. The clip is cut to the length cap
 # and re-encoded small here first, so a 40 MB video costs the upload of a few

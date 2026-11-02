@@ -35,11 +35,8 @@ from bananabot.persona_manager import (
     get_persona,
     list_personas,
 )
-from bananabot.provider_manager import (
-    Provider,
-    get_active_provider_for_target,
-    list_providers,
-)
+from bananabot.model_targets import DEFAULT, INHERIT, is_local_speech, targets
+from bananabot.provider_manager import Provider, list_providers
 
 log = get_logger(__name__)
 
@@ -80,6 +77,9 @@ class _TabButton(discord.ui.Button):
     async def callback(self, interaction: discord.Interaction) -> None:
         view: AdminPanelView = self.view  # type: ignore[assignment]
         view.active_tab = self.tab_name
+        if self.tab_name == "providers":
+            await _defer_interaction(interaction)
+            await _ensure_catalog(interaction, view.selected_target)
         await view.refresh(interaction)
 
 
@@ -93,8 +93,34 @@ class _TargetSelectButton(discord.ui.Button):
         view: AdminPanelView = self.view  # type: ignore[assignment]
         view.selected_target = self.target
         view.selected_model_group = None
-        view.selected_provider_id = None
+        await _defer_interaction(interaction)
+        await _ensure_catalog(interaction, self.target)
         await view.refresh(interaction)
+
+
+async def _ensure_catalog(interaction: discord.Interaction, kind: str) -> None:
+    """Fetch a target's catalog before rendering it, if nothing is cached
+    yet — the panel renders synchronously, so otherwise it shows "no models"
+    and only fills in on some later click."""
+    import asyncio
+
+    from bananabot.model_cache import model_cache
+
+    if model_cache.has_cached(kind):
+        return
+    client = getattr(interaction.client, "client", None)
+    try:
+        await asyncio.wait_for(model_cache.refresh(kind, client=client), timeout=5.0)
+    except Exception as exc:
+        log.debug(f"Catalog for {kind} not ready: {exc}")
+
+
+async def _report(interaction: discord.Interaction, result: tuple[bool, str]) -> bool:
+    """Send a failure to the admin; return whether it succeeded."""
+    ok, message = result
+    if not ok:
+        await _safe_followup_send(interaction, f"⚠️ {message}", ephemeral=True)
+    return ok
 
 
 # ── Container Builder ─────────────────────────────────────────────────────────
@@ -105,12 +131,9 @@ def _build_container(
     selected_persona: str | None = None,
     channel_id: int | None = None,
     selected_model_group: str | None = None,
-    selected_provider_id: str | None = None,
     bot: Any | None = None,
 ) -> discord.ui.Container:
-    from bananabot.engines import engine
     from bananabot.mcp_client import list_mcp_servers
-    from bananabot.router_state import get_provider_info
     from bananabot.tools import TOOL_FAMILIES
 
     container = discord.ui.Container(accent_colour=ACCENT_COLOUR)
@@ -143,50 +166,28 @@ def _build_container(
             )
         )
 
-        info = get_provider_info(selected_target)
-        target_title = {
-            "chat": "💬 Chat & Reasoning",
-            "image": "🎨 Image Generation",
-            "embedding": "🧠 Embeddings & Knowledge RAG",
-            "transcription": "🎧 Speech-to-Text Transcription",
-            "speech": "🗣️ Text-to-Speech",
-        }.get(selected_target, selected_target.title())
-
-        from bananabot.router_state import is_local_speech
-
+        info = targets.info(selected_target)
         local_speech = selected_target == "speech" and is_local_speech()
         mode_badge = (
             " · 🗣️ Local Piper" if local_speech
-            else " · 🔗 Inheriting from Chat" if info["is_inherited"] else ""
+            else " · 🔗 Inheriting from Chat" if info.inherited else ""
         )
-
-        container.add_item(
-            discord.ui.TextDisplay(f"### {target_title}{mode_badge}")
-        )
-
-        all_providers = list_providers()
-        active_prov = get_active_provider_for_target(selected_target)
-        resolved_prov_id = selected_provider_id
-        if not resolved_prov_id:
-            resolved_prov_id = (
-                "piper" if local_speech
-                else "inherit" if info["is_inherited"] else active_prov.id
-            )
-
+        container.add_item(discord.ui.TextDisplay(f"### {info.title}{mode_badge}"))
         container.add_item(
             discord.ui.ActionRow(
-                _ProviderSelect(selected_target, all_providers, resolved_prov_id, is_inherited=info["is_inherited"])
+                _ProviderSelect(selected_target, list_providers(), "piper" if local_speech else info.selection)
             )
         )
 
-        current_prov: Provider | None = (
-            active_prov if not info["is_inherited"] and not local_speech else None
+        # Only a custom provider bound by name can be edited or deleted here.
+        editable = (
+            None if local_speech or info.selection in (INHERIT, DEFAULT) or info.provider.is_builtin
+            else info.provider
         )
-        prov_disabled = (current_prov is None or current_prov.is_builtin)
         provider_row: list[discord.ui.Item] = [
             _ProviderAddButton(),
-            _ProviderEditButton(current_prov.id if current_prov else "", disabled=prov_disabled),
-            _ProviderDeleteButton(current_prov.id if current_prov else "", disabled=prov_disabled),
+            _ProviderEditButton(editable.id if editable else "", disabled=editable is None),
+            _ProviderDeleteButton(editable.id if editable else "", disabled=editable is None),
             _TargetTestButton(selected_target),
         ]
         if selected_target == "speech" and not local_speech:
@@ -214,7 +215,8 @@ def _build_container(
         groups = model_cache.get_model_groups(selected_target)
         all_models = model_cache.get_cached_available_sync(selected_target)
 
-        is_router_engine = engine.is_router()
+        backend = targets[selected_target].backend
+        is_router_engine = bool(backend and backend.is_router)
         model_sec_title = "**Active Route**" if is_router_engine else "**Active Model**"
         if not local_speech:
             container.add_item(discord.ui.TextDisplay(model_sec_title))
@@ -238,11 +240,15 @@ def _build_container(
 
             if models_to_show:
                 container.add_item(
-                    discord.ui.ActionRow(_ModelSelect(selected_target, models_to_show, info.get("model")))
+                    discord.ui.ActionRow(_ModelSelect(selected_target, models_to_show, info.model))
                 )
+        elif backend is None:
+            container.add_item(
+                discord.ui.TextDisplay(f"-# {info.provider.display_label} can't serve this target.")
+            )
         elif not all_models:
             container.add_item(
-                discord.ui.TextDisplay("-# No cached models found.")
+                discord.ui.TextDisplay("-# No models found on this provider.")
             )
 
     # ── TAB 2: FEATURES & TOGGLES ─────────────────────────────────────────────
@@ -480,7 +486,6 @@ class AdminPanelView(discord.ui.LayoutView):
         self.selected_target = "chat"
         self.selected_persona: str | None = None
         self.selected_model_group: str | None = None
-        self.selected_provider_id: str | None = None
         self.channel_id = channel_id
         self.bot: Any | None = None
         self.message: discord.Message | discord.InteractionMessage | None = None
@@ -491,7 +496,6 @@ class AdminPanelView(discord.ui.LayoutView):
                 self.selected_persona,
                 self.channel_id,
                 self.selected_model_group,
-                self.selected_provider_id,
                 self.bot,
             )
         )
@@ -524,7 +528,6 @@ class AdminPanelView(discord.ui.LayoutView):
                 self.selected_persona,
                 self.channel_id,
                 self.selected_model_group,
-                self.selected_provider_id,
                 self.bot,
             )
         )
@@ -1267,13 +1270,7 @@ class _McpDeleteModal(discord.ui.Modal):
 # ── Provider Components ───────────────────────────────────────────────────────
 
 class _ProviderSelect(discord.ui.Select):
-    def __init__(
-        self,
-        target: str,
-        providers: list[Provider],
-        selected_id: str | None,
-        is_inherited: bool = False,
-    ) -> None:
+    def __init__(self, target: str, providers: list[Provider], selected_id: str) -> None:
         self.target = target
         options = []
         if target == "speech":
@@ -1287,24 +1284,33 @@ class _ProviderSelect(discord.ui.Select):
                     default=(selected_id == "piper"),
                 )
             )
-        if target in ("image", "embedding", "transcription", "speech"):
+        if target != "chat":
             options.append(
                 discord.SelectOption(
                     label="🔗 Inherit from Chat",
-                    value="inherit",
+                    value=INHERIT,
                     description="Zero-config: use same provider and credentials as Chat",
-                    default=(selected_id == "inherit" or is_inherited),
+                    default=(selected_id == INHERIT),
+                )
+            )
+        default = targets[target].default_provider
+        if default is not None:
+            options.append(
+                discord.SelectOption(
+                    label=default.display_label[:100],
+                    value=DEFAULT,
+                    description=f"{default.engine.upper()} @ {default.host} — the built-in default"[:100],
+                    default=(selected_id == DEFAULT),
                 )
             )
 
         for p in providers:
-            desc = f"{p.engine.upper()} @ {p.host}"[:100]
             options.append(
                 discord.SelectOption(
-                    label=f"{p.icon} {p.name}"[:100],
+                    label=p.display_label[:100],
                     value=p.id,
-                    description=desc,
-                    default=(p.id == selected_id and not is_inherited),
+                    description=f"{p.engine.upper()} @ {p.host}"[:100],
+                    default=(p.id == selected_id),
                 )
             )
 
@@ -1321,94 +1327,13 @@ class _ProviderSelect(discord.ui.Select):
         selected = self.values[0]
         if self.target == "speech":
             from bananabot.audio_state import set_speech_backend
-            from bananabot.provider_manager import set_active_provider_for_target
 
             set_speech_backend("piper" if selected == "piper" else "provider")
             if selected == "piper":
-                set_active_provider_for_target("speech", "piper")
-                view.selected_provider_id = "piper"
                 await view.refresh(interaction)
                 return
-        if selected == "inherit":
-            from bananabot.router_state import switch_provider
-
-            res = await switch_provider(interaction.client, target=self.target, inherit=True)
-            success = res[0] if isinstance(res, (tuple, list)) and len(res) >= 2 else bool(res)
-            msg = res[1] if isinstance(res, (tuple, list)) and len(res) >= 2 else ""
-            if success:
-                view.selected_provider_id = "inherit"
-            else:
-                await _safe_followup_send(interaction, f"⚠️ Failed to inherit from Chat: {msg}", ephemeral=True)
-                return
-        else:
-            from bananabot.provider_manager import get_provider, set_active_provider_for_target
-            from bananabot.router_state import switch_provider
-
-            provider = get_provider(selected)
-            if not provider:
-                await _safe_followup_send(interaction, f"⚠️ Provider '{selected}' not found.", ephemeral=True)
-                return
-
-            res = await switch_provider(
-                interaction.client,
-                target=self.target,
-                engine_name=provider.engine,
-                host=f"{provider.scheme}://{provider.host}",
-                api_key=provider.api_key,
-                model=provider.default_model,
-            )
-            success = res[0] if isinstance(res, (tuple, list)) and len(res) >= 2 else bool(res)
-            msg = res[1] if isinstance(res, (tuple, list)) and len(res) >= 2 else ""
-            if success:
-                set_active_provider_for_target(self.target, selected)
-                view.selected_provider_id = selected
-            else:
-                await _safe_followup_send(
-                    interaction,
-                    f"⚠️ Failed to activate provider **{provider.display_label}**: {msg}",
-                    ephemeral=True,
-                )
-                return
-        await view.refresh(interaction)
-
-
-class _ProviderActivateButton(discord.ui.Button):
-    def __init__(self, target: str, provider_id: str | None, is_active: bool = False) -> None:
-        self.target = target
-        self.provider_id = provider_id
-        label = "⭐ Active Provider" if is_active else f"🎯 Use for {target.title()}"
-        style = discord.ButtonStyle.success if is_active else discord.ButtonStyle.primary
-        super().__init__(label=label, style=style, disabled=is_active)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        if not self.provider_id or self.provider_id == "inherit":
-            return
-        from bananabot.provider_manager import get_provider, set_active_provider_for_target
-        from bananabot.router_state import switch_provider
-
-        await _defer_interaction(interaction)
-        provider = get_provider(self.provider_id)
-        if provider:
-            res = await switch_provider(
-                interaction.client,
-                target=self.target,
-                engine_name=provider.engine,
-                host=f"{provider.scheme}://{provider.host}",
-                api_key=provider.api_key,
-                model=provider.default_model,
-            )
-            success = res[0] if isinstance(res, (tuple, list)) and len(res) >= 2 else bool(res)
-            msg = res[1] if isinstance(res, (tuple, list)) and len(res) >= 2 else ""
-            if success:
-                set_active_provider_for_target(self.target, self.provider_id)
-            else:
-                await _safe_followup_send(
-                    interaction,
-                    f"⚠️ Failed to activate provider: {msg}",
-                    ephemeral=True,
-                )
-                return
-        view: AdminPanelView = self.view  # type: ignore[assignment]
+        await _report(interaction, await targets.assign_provider(self.target, selected, bot=interaction.client))
+        view.selected_model_group = None
         await view.refresh(interaction)
 
 
@@ -1451,27 +1376,17 @@ class _ProviderDeleteButton(discord.ui.Button):
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        from bananabot.provider_manager import delete_custom_provider, get_active_provider_for_target
-        from bananabot.router_state import switch_provider
+        from bananabot.provider_manager import delete_custom_provider
 
         view: AdminPanelView = self.view  # type: ignore[assignment]
         await _defer_interaction(interaction)
         try:
             delete_custom_provider(self.provider_id)
-            view.selected_provider_id = None
-            active_p = get_active_provider_for_target(view.selected_target)
-            if active_p:
-                await switch_provider(
-                    interaction.client,
-                    target=view.selected_target,
-                    engine_name=active_p.engine,
-                    host=f"{active_p.scheme}://{active_p.host}",
-                    api_key=active_p.api_key,
-                    model=active_p.default_model,
-                )
-            await view.refresh(interaction)
         except Exception as exc:
             await _safe_followup_send(interaction, f"⚠️ Error deleting provider: {exc}", ephemeral=True)
+            return
+        await targets.on_provider_deleted(self.provider_id, bot=interaction.client)
+        await view.refresh(interaction)
 
 
 class _ProviderModal(discord.ui.Modal):
@@ -1533,9 +1448,7 @@ class _ProviderModal(discord.ui.Modal):
             LEGACY_PROVIDER_ALIASES,
             delete_custom_provider,
             save_custom_provider,
-            set_active_provider_for_target,
         )
-        from bananabot.router_state import switch_provider
 
         clean_slug = re.sub(r"[^a-zA-Z0-9_\-]", "_", self.slug_input.value.lower().strip()).strip("_-")
         if not clean_slug:
@@ -1585,222 +1498,17 @@ class _ProviderModal(discord.ui.Modal):
             await interaction.followup.send(f"⚠️ Error saving provider: {exc}", ephemeral=True)
             return
 
-        target = self.panel_view.selected_target
-        res = await switch_provider(
-            interaction.client,
-            target=target,
-            engine_name=saved.engine,
-            host=f"{saved.scheme}://{saved.host}",
-            api_key=saved.api_key,
-            model=saved.default_model,
+        # Every target already on this provider (or its old id) picks up the
+        # edit; the target on show is then pointed at it, as it was made to be.
+        await targets.on_provider_saved(saved.id, previous_id=self.original_id, bot=interaction.client)
+        await _report(
+            interaction,
+            await targets.assign_provider(self.panel_view.selected_target, saved.id, bot=interaction.client),
         )
-        success = res[0] if isinstance(res, (tuple, list)) and len(res) >= 2 else bool(res)
-        msg = res[1] if isinstance(res, (tuple, list)) and len(res) >= 2 else ""
-        self.panel_view.selected_provider_id = saved.id
-        if success:
-            set_active_provider_for_target(target, saved.id)
-        else:
-            await _safe_followup_send(
-                interaction,
-                f"Saved provider **{saved.name}**, but failed to activate it: {msg}",
-                ephemeral=True,
-            )
         await self.panel_view.refresh(interaction)
 
 
 # ── Target & Model Configuration Controls ─────────────────────────────────────
-
-class _TargetEngineSelect(discord.ui.Select):
-    def __init__(self, target: str) -> None:
-        self.target = target
-        from bananabot.config import config
-        from bananabot.router_state import is_target_inherited
-
-        options: list[discord.SelectOption] = []
-        if target == "chat":
-            current_engine = config.chat.engine.lower()
-            options = [
-                discord.SelectOption(
-                    label="OmniRoute Gateway (:20128)",
-                    value="omniroute",
-                    description="AI gateway with RTK, auto-fallback, and combos",
-                    default=(current_engine == "omniroute"),
-                ),
-                discord.SelectOption(
-                    label="OpenAI-compatible REST",
-                    value="openai",
-                    description="LM Studio, Ollama, vLLM, llama.cpp, etc.",
-                    default=(current_engine == "openai"),
-                ),
-                discord.SelectOption(
-                    label="Anthropic Claude",
-                    value="anthropic",
-                    description="Anthropic Messages API",
-                    default=(current_engine == "anthropic"),
-                ),
-                discord.SelectOption(
-                    label="Ollama (Local :11434)",
-                    value="ollama",
-                    description="Local Ollama instance",
-                    default=(current_engine == "ollama"),
-                ),
-            ]
-        elif target == "image":
-            inherited = is_target_inherited("image")
-            current_engine = config.images.engine.lower()
-            options = [
-                discord.SelectOption(
-                    label="Inherit from Chat",
-                    value="inherit",
-                    description="Use same server and credentials as Chat & Reasoning",
-                    default=inherited,
-                ),
-                discord.SelectOption(
-                    label="OpenAI-compatible Images",
-                    value="openai",
-                    description="Dedicated DALL-E or local /v1/images endpoint",
-                    default=(not inherited and current_engine == "openai"),
-                ),
-            ]
-        elif target == "embedding":
-            inherited = is_target_inherited("embedding")
-            current_engine = config.embeddings.engine.lower()
-            is_llamacpp = (not inherited and (current_engine == "llamacpp" or "llamacpp" in config.embeddings.host))
-            options = [
-                discord.SelectOption(
-                    label="Inherit from Chat",
-                    value="inherit",
-                    description="Use same server as Chat (/v1/embeddings)",
-                    default=inherited,
-                ),
-                discord.SelectOption(
-                    label="Llama.cpp Embeddings",
-                    value="llamacpp",
-                    description="Dedicated llama-server (embeddinggemma-2)",
-                    default=is_llamacpp,
-                ),
-                discord.SelectOption(
-                    label="OpenAI-compatible Embeddings",
-                    value="openai",
-                    description="Dedicated embedding server (TEI, Ollama, OpenAI)",
-                    default=(not inherited and not is_llamacpp),
-                ),
-            ]
-        super().__init__(
-            placeholder=f"Select provider engine / mode for {target.title()}...",
-            min_values=1,
-            max_values=1,
-            options=options,
-        )
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        from bananabot.router_state import switch_provider
-
-        selected = self.values[0]
-        await interaction.response.defer()
-        if selected == "inherit":
-            await switch_provider(interaction.client, target=self.target, inherit=True)
-        else:
-            await switch_provider(interaction.client, target=self.target, engine_name=selected)
-
-        view: AdminPanelView = self.view  # type: ignore[assignment]
-        await view.refresh(interaction)
-
-
-class _TargetEditModal(discord.ui.Modal):
-    def __init__(self, panel_view: AdminPanelView, target: str) -> None:
-        super().__init__(title=f"Edit {target.title()} Provider")
-        self.panel_view = panel_view
-        self.target = target
-
-        from bananabot.config import config
-        from bananabot.engines import engine
-
-        if target == "chat":
-            current_host = config.chat.root_url
-            current_key = config.chat.api_key
-            current_model = engine.slots["chat"].active or config.model or ""
-        elif target == "image":
-            current_host = config.images.root_url
-            current_key = config.images.api_key
-            current_model = (
-                engine.slots["image"].active
-                if "image" in engine.slots and engine.slots["image"].active
-                else (config.images.model or "")
-            )
-        elif target in ("transcription", "speech"):
-            endpoint = getattr(config, target)
-            current_host = endpoint.root_url
-            current_key = endpoint.api_key
-            current_model = getattr(config, f"{target}_model") or ""
-        else:
-            current_host = config.embeddings.root_url
-            current_key = config.embeddings.api_key
-            current_model = config.embedding_model or ""
-
-        self.host_input = discord.ui.TextInput(
-            label="Host or Base URL",
-            default=current_host,
-            placeholder="e.g. http://localhost:20128 or localhost:1234",
-            required=True,
-            max_length=120,
-        )
-        self.key_input = discord.ui.TextInput(
-            label="API Key / Token",
-            placeholder=f"Current: {current_key or 'none'} (leave blank to keep unchanged)"[:100],
-            required=False,
-            max_length=150,
-        )
-        self.model_input = discord.ui.TextInput(
-            label="Active Model / Route",
-            placeholder=f"Current: {current_model or 'unset'} (leave blank to keep, 'unset' to clear)"[:100],
-            required=False,
-            max_length=150,
-        )
-        self.add_item(self.host_input)
-        self.add_item(self.key_input)
-        self.add_item(self.model_input)
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        from bananabot.router_state import switch_provider
-
-        await interaction.response.defer()
-        host_val = self.host_input.value.strip()
-
-        key_raw = self.key_input.value.strip()
-        if not key_raw:
-            key_val = None
-        elif key_raw.lower() in ("unset", "none", "clear"):
-            key_val = ""
-        else:
-            key_val = key_raw
-
-        model_raw = self.model_input.value.strip()
-        if not model_raw:
-            model_val = None
-        elif model_raw.lower() in ("unset", "none", "clear"):
-            model_val = ""
-        else:
-            model_val = model_raw
-
-        await switch_provider(
-            interaction.client,
-            target=self.target,
-            host=host_val,
-            api_key=key_val,
-            model=model_val,
-        )
-        await self.panel_view.refresh(interaction)
-
-
-class _TargetEditButton(discord.ui.Button):
-    def __init__(self, target: str) -> None:
-        self.target = target
-        super().__init__(label="Custom Endpoint", style=discord.ButtonStyle.secondary)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        await interaction.response.send_modal(_TargetEditModal(self.view, self.target))  # type: ignore[arg-type]
-
 
 class _TargetTestButton(discord.ui.Button):
     def __init__(self, target: str) -> None:
@@ -1808,26 +1516,11 @@ class _TargetTestButton(discord.ui.Button):
         super().__init__(label="🔌 Test Connection", style=discord.ButtonStyle.secondary)
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        from bananabot.router_state import test_provider
+        from bananabot.model_targets import test_target
 
         await interaction.response.defer(ephemeral=True)
-        ok, msg = await test_provider(interaction.client, target=self.target)
+        ok, msg = await test_target(self.target, interaction.client)
         await interaction.followup.send(msg, ephemeral=True)
-
-
-class _TargetResetButton(discord.ui.Button):
-    def __init__(self, target: str) -> None:
-        self.target = target
-        label = "Reset to Default" if target != "chat" else "Reset Target"
-        super().__init__(label=label, style=discord.ButtonStyle.secondary)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        from bananabot.router_state import reset_provider
-
-        await interaction.response.defer()
-        await reset_provider(interaction.client, target=self.target)
-        view: AdminPanelView = self.view  # type: ignore[assignment]
-        await view.refresh(interaction)
 
 
 class _ModelGroupSelect(discord.ui.Select):
@@ -1893,75 +1586,11 @@ class _ModelSelect(discord.ui.Select):
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        from bananabot.router_state import switch_provider
-
-        selected_model = self.values[0]
-        await interaction.response.defer()
-        await switch_provider(interaction.client, target=self.target, model=selected_model)
-        view: AdminPanelView = self.view  # type: ignore[assignment]
-        await view.refresh(interaction)
-
-
-class _ModelSearchButton(discord.ui.Button):
-    def __init__(self, target: str, is_router: bool = False) -> None:
-        self.target = target
-        label = "🔍 Custom Route" if is_router else "🔍 Custom Model"
-        super().__init__(label=label, style=discord.ButtonStyle.secondary)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        view: AdminPanelView = self.view  # type: ignore[assignment]
-        await interaction.response.send_modal(_ModelSearchModal(view, self.target))
-
-
-class _ModelSearchModal(discord.ui.Modal):
-    def __init__(self, panel_view: AdminPanelView, target: str) -> None:
-        super().__init__(title=f"Set {target.title()} Model / Route")
-        self.panel_view = panel_view
-        self.target = target
-
-        from bananabot.engines import engine
-
-        current_model = engine.slots[target].active if target in engine.slots else ""
-
-        self.model_input = discord.ui.TextInput(
-            label="Model ID or Route Name",
-            default=current_model or "",
-            placeholder="e.g. anthropic/claude-3-7-sonnet or my-custom-model",
-            required=True,
-            max_length=150,
-        )
-        self.add_item(self.model_input)
-
-    async def on_submit(self, interaction: discord.Interaction) -> None:
-        from bananabot.router_state import switch_provider
-
-        await interaction.response.defer()
-        val = self.model_input.value.strip()
-        await switch_provider(interaction.client, target=self.target, model=val)
-        await self.panel_view.refresh(interaction)
-
-
-class _TargetRefreshButton(discord.ui.Button):
-    def __init__(self, target: str) -> None:
-        self.target = target
-        super().__init__(label="🔄 Refresh", style=discord.ButtonStyle.secondary)
-
-    async def callback(self, interaction: discord.Interaction) -> None:
-        from bananabot.model_cache import model_cache
-
-        await interaction.response.defer()
-        model_cache.invalidate(self.target)
+        await _defer_interaction(interaction)
         client = getattr(interaction.client, "client", None)
-        await model_cache.get_available_models(self.target, client=client, force_refresh=True)
+        await _report(interaction, await targets.select_model(self.target, self.values[0], client=client))
         view: AdminPanelView = self.view  # type: ignore[assignment]
         await view.refresh(interaction)
-
-
-# Backward compatibility aliases
-_RouterEngineSelect = lambda: _TargetEngineSelect("chat")  # noqa: E731
-_RouterEndpointButton = lambda: _TargetEditButton("chat")  # noqa: E731
-_RouterTestButton = lambda: _TargetTestButton("chat")  # noqa: E731
-_RouterResetButton = lambda: _TargetResetButton("chat")  # noqa: E731
 
 
 # ── Persona Components ────────────────────────────────────────────────────────
@@ -2239,11 +1868,17 @@ async def send_panel(
     channel_id: int | None = None,
 ) -> None:
     target_channel_id = channel_id if channel_id is not None else interaction.channel_id
+    if initial_tab == "providers":
+        await interaction.response.defer(ephemeral=True)
+        await _ensure_catalog(interaction, "chat")
     view = AdminPanelView(
         interaction.user.id,
         initial_tab=initial_tab,
         channel_id=target_channel_id,
     )
     view.bot = interaction.client
-    await interaction.response.send_message(view=view, ephemeral=True)
-    view.message = await interaction.original_response()
+    if interaction.response.is_done():
+        view.message = await interaction.followup.send(view=view, ephemeral=True, wait=True)
+    else:
+        await interaction.response.send_message(view=view, ephemeral=True)
+        view.message = await interaction.original_response()

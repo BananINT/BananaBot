@@ -36,12 +36,14 @@ requests run once; errors are reported without replaying the generation or
 its tools. A subclass implements only `_generate()`, which pumps its own SDK into the shared
 `StreamAccumulator`.
 
-Model positions are `ModelSlot`s — chat and image so far — and everything
-that touches one (`/admin load`, the admin panel, resolve-on-demand) goes through
-that interface rather than through a per-kind function. Chat and image were
-two hand-written copies of the same four questions before, and the copies
-agreed only by coincidence. Each slot names the `config.Endpoint` it lives
-on, which is what lets images sit on a different server from chat.
+Model positions — chat, image, embedding, transcription, speech — are
+*targets* (`model_targets.py`). Each is bound to a provider and a model, and
+that binding, persisted under `model_targets` in data/config.json, is the one
+source of truth: `/admin load`, the admin panel and resolve-on-demand all
+change it through `targets`, which writes the `config.*` endpoint mirrors
+and swaps the chat engine. Each target gets a backend built on its own
+provider's endpoint (`model_backends.py`), which is what lets images sit on a
+different server — and a different engine family — from chat.
 
 Capability differences are asked of the engine rather than branched on by
 engine name. `list_loaded_models()` is the current example: it is the one

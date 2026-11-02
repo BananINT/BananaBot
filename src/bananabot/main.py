@@ -14,7 +14,7 @@ from discord.ext import commands
 
 from bananabot.config import config
 from bananabot import runtime_settings  # noqa: F401 — overlays persisted overrides onto `config`
-from bananabot import router_state  # noqa: F401 — overlays persisted router overrides onto `config`
+from bananabot import model_targets  # noqa: F401 — applies persisted provider/model bindings onto `config`
 from bananabot.log import get_logger
 from bananabot.engines import engine
 
@@ -77,7 +77,7 @@ class BananaBot(commands.Bot):
     async def on_ready(self) -> None:
         from bananabot.engines import engine
         log.info(f"BananaBot online as {self.user}")
-        log.info(f"  🤖 Model : {engine.slots['chat'].active or '(none loaded — admin: /admin load)'}")
+        log.info(f"  🤖 Model : {model_targets.targets['chat'].active or '(none loaded — admin: /admin load)'}")
         log.info(f"  Engine  : {engine.describe()}")
 
         # Start capabilities refresh loop in background

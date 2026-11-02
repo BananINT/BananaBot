@@ -7,13 +7,10 @@ import pytest
 
 from bananabot.provider_manager import (
     BUILTIN_PROVIDERS,
-    DEFAULT_CHAT_PROVIDER_ID,
     delete_custom_provider,
-    get_active_provider_for_target,
     get_provider,
     list_providers,
     save_custom_provider,
-    set_active_provider_for_target,
 )
 
 
@@ -82,20 +79,19 @@ def test_save_and_retrieve_custom_provider(tmp_path, monkeypatch) -> None:
 
 
 def test_delete_custom_provider() -> None:
-    """Deleting a custom provider removes it from list and active targets."""
+    """Deleting a custom provider removes it from the list (targets bound to
+    it are rebound by model_targets — see test_model_targets)."""
     save_custom_provider(
         id="temp_provider",
         name="Temporary Provider",
         engine="openai",
         host="localhost:9999",
     )
-    set_active_provider_for_target("chat", "temp_provider")
-    assert get_active_provider_for_target("chat").id == "temp_provider"
+    assert any(p.id == "temp_provider" for p in list_providers())
 
     delete_custom_provider("temp_provider")
     assert get_provider("temp_provider") is None
-    # Target falls back to default chat provider
-    assert get_active_provider_for_target("chat").id == DEFAULT_CHAT_PROVIDER_ID
+    assert all(p.id != "temp_provider" for p in list_providers())
 
 
 def test_cannot_delete_or_override_builtin() -> None:
@@ -119,12 +115,3 @@ def test_empty_slug_validation() -> None:
 
     with pytest.raises(ValueError, match="cannot be empty"):
         save_custom_provider(id="---", name="Invalid", engine="openai", host="localhost:1234")
-
-
-def test_target_provider_assignment() -> None:
-    """Target provider assignment records and resolves active providers."""
-    set_active_provider_for_target("image", "openai")
-    assert get_active_provider_for_target("image").id == "openai"
-
-    set_active_provider_for_target("embedding", "llamacpp")
-    assert get_active_provider_for_target("embedding").id == "llamacpp"

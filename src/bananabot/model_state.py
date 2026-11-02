@@ -19,11 +19,8 @@ Nothing is guessed from a model's name. A model nobody reported on gets
 text when the backend refuses pixels (OpenAI-compatible), False where it
 can't.
 
-Which model is *loaded* is deliberately not here. That used to be a module
-global beside this one, until the image slot needed the same thing and there
-was nowhere to put it; it now lives on the slot that owns it
-(engines.ModelSlot.active), one per position, reachable as
-`engine.slots["chat"].active`.
+Which model is *loaded* is deliberately not here: it belongs to the target
+that serves it (model_targets), reachable as `targets["chat"].active`.
 """
 from __future__ import annotations
 
@@ -67,10 +64,10 @@ def model_supports_vision(model_id: str | None = None) -> bool:
     engine decides: one that can recover from a refusal sends the pixels
     and learns, one that can't keeps to OCR text.
     """
-    from bananabot.config import config
     from bananabot.engines import engine
+    from bananabot.model_targets import targets
 
-    target = model_id or engine.slots["chat"].active or config.model
+    target = model_id or targets["chat"].active
     if target and (known := known_vision(target)) is not None:
         return known
     return bool(getattr(engine, "vision_when_unknown", False))

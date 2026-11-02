@@ -13,6 +13,8 @@ A Provider is a complete endpoint configuration:
   - is_builtin: whether it is a core built-in template
 
 Managed directly via /admin panel (Providers tab) and persisted in data/config.json.
+Which provider serves which target is not kept here: that is a binding in
+model_targets, the one place that owns it.
 """
 from __future__ import annotations
 
@@ -27,7 +29,6 @@ from bananabot.persisted_state import load_dict, save_dict
 log = get_logger(__name__)
 
 _CUSTOM_PROVIDERS_KEY = "custom_providers"
-_ACTIVE_PROVIDERS_KEY = "active_providers"
 
 
 @dataclass
@@ -150,8 +151,6 @@ LEGACY_PROVIDER_ALIASES: dict[str, str] = {
     "llamacpp_local": "llamacpp",
 }
 
-DEFAULT_CHAT_PROVIDER_ID = "omniroute"
-
 
 # ── Registry Operations ───────────────────────────────────────────────────────
 
@@ -221,7 +220,8 @@ def save_custom_provider(
 
 
 def delete_custom_provider(provider_id: str) -> None:
-    """Delete a custom provider and clear any active references."""
+    """Delete a custom provider. Targets bound to it are rebound by the
+    caller, through model_targets.on_provider_deleted."""
     if provider_id in BUILTIN_PROVIDERS or provider_id in LEGACY_PROVIDER_ALIASES:
         raise ValueError(f"Cannot delete built-in provider '{provider_id}'.")
 
@@ -230,31 +230,3 @@ def delete_custom_provider(provider_id: str) -> None:
         del custom[provider_id]
         save_dict(_CUSTOM_PROVIDERS_KEY, custom)
         log.info(f"Deleted custom provider `{provider_id}`")
-
-    # Clear from active assignments if pointed to
-    active = load_dict(_ACTIVE_PROVIDERS_KEY)
-    changed = False
-    for target, active_id in list(active.items()):
-        if active_id == provider_id:
-            active[target] = DEFAULT_CHAT_PROVIDER_ID
-            changed = True
-    if changed:
-        save_dict(_ACTIVE_PROVIDERS_KEY, active)
-
-
-def get_active_provider_for_target(target: str = "chat") -> Provider:
-    """Resolve the currently assigned provider for a target."""
-    active = load_dict(_ACTIVE_PROVIDERS_KEY)
-    p_id = active.get(target)
-    if p_id:
-        p = get_provider(p_id)
-        if p:
-            return p
-    return BUILTIN_PROVIDERS.get(DEFAULT_CHAT_PROVIDER_ID, next(iter(BUILTIN_PROVIDERS.values())))
-
-
-def set_active_provider_for_target(target: str, provider_id: str) -> None:
-    """Record the active provider for a target in config.json."""
-    active = load_dict(_ACTIVE_PROVIDERS_KEY)
-    active[target] = provider_id
-    save_dict(_ACTIVE_PROVIDERS_KEY, active)

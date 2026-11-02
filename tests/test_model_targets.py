@@ -1,0 +1,354 @@
+"""
+Tests for model_targets — which provider and model serve each target.
+
+The bugs this layer exists to rule out are all of one kind: two places
+holding the same fact and disagreeing. So most of what's here is "change it
+through one door, then check every reader sees it": the config mirrors, the
+backend's endpoint, the panel's selection, the file on disk.
+
+No network: catalog refreshes and reachability notes are stubbed by the
+`fresh_targets` fixture, and backend HTTP is patched where it's exercised.
+"""
+from __future__ import annotations
+
+import json
+from unittest.mock import AsyncMock, patch
+
+import pytest
+
+from bananabot import model_targets
+from bananabot.config import config
+from bananabot.engines import _EngineProxy, engine, get_engine, set_active_engine
+from bananabot.engines.omniroute_engine import OmniRouteEngine
+from bananabot.engines.openai_engine import OpenAIEngine
+from bananabot.model_backends import (
+    CatalogBackend,
+    ChatBackend,
+    OpenAIImageBackend,
+    UnslothImageBackend,
+)
+from bananabot.model_targets import DEFAULT, INHERIT, Binding
+from bananabot.provider_manager import delete_custom_provider, save_custom_provider
+
+
+@pytest.fixture
+def unsloth_box():
+    save_custom_provider("unsloth_box", "Unsloth box", "unsloth", "http://gpu-box:8888")
+    yield "unsloth_box"
+    try:
+        delete_custom_provider("unsloth_box")
+    except ValueError:
+        pass
+
+
+# ── The engine proxy ──────────────────────────────────────────────────────────
+
+def test_engine_proxy_delegation(fresh_targets) -> None:
+    """The engine proxy forwards calls and follows a swap."""
+    assert isinstance(engine, _EngineProxy)
+    set_active_engine(get_engine("omniroute"))
+    assert isinstance(engine, OmniRouteEngine)
+    assert "OmniRoute" in engine.describe()
+
+
+# ── Images: the reported bug ──────────────────────────────────────────────────
+
+async def test_image_provider_gets_its_own_backend(fresh_targets, unsloth_box) -> None:
+    """Chat on OmniRoute, images on an Unsloth box: the image catalog, load
+    and generation all go to the image host, through Unsloth's endpoints."""
+    assert (await fresh_targets.assign_provider("chat", "omniroute")).ok
+    assert (await fresh_targets.assign_provider("image", unsloth_box)).ok
+
+    backend = fresh_targets["image"].backend
+    assert isinstance(backend, UnslothImageBackend)
+    assert backend.endpoint.host == "gpu-box:8888"
+    assert config.images.host == "gpu-box:8888"
+    assert isinstance(engine, OmniRouteEngine)
+
+    calls = []
+
+    async def fake_request(endpoint, method, url, **kwargs):
+        calls.append((method, url))
+        return {"data": [{"id": "unsloth/FLUX.1-schnell-GGUF"}]}
+
+    with patch("bananabot.model_backends._request", fake_request):
+        assert await backend.list_available() == ["unsloth/FLUX.1-schnell-GGUF"]
+        await backend.load("unsloth/FLUX.1-schnell-GGUF")
+    assert calls == [
+        ("GET", "http://gpu-box:8888/v1/models"),
+        ("POST", "http://gpu-box:8888/api/inference/images/load"),
+    ]
+
+
+async def test_same_provider_as_chat_is_not_inheritance(fresh_targets) -> None:
+    """Picking chat's own provider for images is a choice, not 'inherit':
+    it shows as picked, and it stays put when chat moves."""
+    await fresh_targets.assign_provider("chat", "openai")
+    await fresh_targets.assign_provider("image", "openai")
+    info = fresh_targets.info("image")
+    assert info.selection == "openai" and info.inherited is False
+
+    await fresh_targets.assign_provider("chat", "omniroute")
+    assert fresh_targets["image"].endpoint.host == "api.openai.com"
+
+
+async def test_switching_image_provider_drops_the_old_model(fresh_targets, unsloth_box) -> None:
+    await fresh_targets.assign_provider("image", "openai")
+    with patch.object(OpenAIImageBackend, "load", AsyncMock()):
+        assert (await fresh_targets.select_model("image", "dall-e-3")).ok
+    assert fresh_targets["image"].active == "dall-e-3"
+
+    await fresh_targets.assign_provider("image", unsloth_box)
+    assert fresh_targets["image"].active is None
+
+
+async def test_a_provider_default_model_is_only_for_chat(fresh_targets) -> None:
+    """OpenAI's default_model is gpt-4o, a chat model; images must not get it."""
+    await fresh_targets.assign_provider("image", "openai")
+    assert fresh_targets["image"].active is None
+    await fresh_targets.assign_provider("chat", "openai")
+    assert fresh_targets["chat"].active == "gpt-4o"
+
+
+async def test_image_on_a_provider_that_cannot_draw(fresh_targets) -> None:
+    from bananabot.tools import image_tools
+
+    await fresh_targets.assign_provider("image", "anthropic")
+    assert fresh_targets["image"].backend is None
+    result = await image_tools.generate_image("a sloth")
+    assert result.startswith("Error:") and "can't do it" in result
+
+
+async def test_assign_provider_refreshes_the_catalog_before_returning(fresh_targets, monkeypatch) -> None:
+    """The panel re-renders straight after; the new list has to be there."""
+    from bananabot.model_cache import model_cache
+
+    monkeypatch.undo()  # the real _refresh_catalogs
+    monkeypatch.setattr(model_targets, "_reachability_note", AsyncMock(return_value=""))
+    monkeypatch.setattr(OpenAIImageBackend, "list_available", AsyncMock(return_value=["gpt-image-1"]))
+    monkeypatch.setattr(OpenAIImageBackend, "list_loaded", AsyncMock(return_value=[]))
+    model_cache.invalidate("image")
+
+    await fresh_targets.assign_provider("image", "openai")
+    assert model_cache.get_cached_available_sync("image") == ["gpt-image-1"]
+
+
+# ── Inheritance ───────────────────────────────────────────────────────────────
+
+async def test_chat_switch_cascades_only_to_inheriting_targets(fresh_targets) -> None:
+    await fresh_targets.assign_provider("image", "openai")
+    await fresh_targets.assign_provider("embedding", INHERIT)
+
+    with patch("bananabot.rag.reset_embedding_client") as reset_embeddings:
+        await fresh_targets.assign_provider("chat", "omniroute")
+
+    assert config.embeddings is config.chat
+    assert config.embeddings.host == "omniroute:20128"
+    assert reset_embeddings.called
+    assert config.images.host == "api.openai.com"
+
+
+async def test_chat_cannot_inherit(fresh_targets) -> None:
+    ok, _ = await fresh_targets.assign_provider("chat", INHERIT)
+    assert not ok
+
+
+async def test_unknown_provider_is_refused(fresh_targets) -> None:
+    ok, msg = await fresh_targets.assign_provider("image", "nope")
+    assert not ok and "not found" in msg
+
+
+async def test_failed_chat_client_rolls_back(fresh_targets) -> None:
+    before = config.chat
+    with patch.object(OmniRouteEngine, "create_client", AsyncMock(side_effect=RuntimeError("boom"))):
+        ok, msg = await fresh_targets.assign_provider("chat", "omniroute")
+    assert not ok and "boom" in msg
+    assert config.chat == before
+    assert fresh_targets["chat"].binding == Binding()
+
+
+# ── Engines and backends per target ───────────────────────────────────────────
+
+async def test_switch_chat_to_omniroute_swaps_engine_and_client(fresh_targets) -> None:
+    class Bot:
+        client = object()
+        loop = None
+
+    bot = Bot()
+    old_client = bot.client
+    ok, _ = await fresh_targets.assign_provider("chat", "omniroute", bot=bot)
+    assert ok
+    assert isinstance(engine, OmniRouteEngine)
+    assert bot.client is not old_client
+    assert isinstance(fresh_targets["chat"].backend, ChatBackend)
+    assert fresh_targets["chat"].backend.is_router
+
+
+def test_backends_for_audio_and_embeddings(fresh_targets) -> None:
+    for kind in ("embedding", "transcription", "speech"):
+        assert isinstance(fresh_targets[kind].backend, CatalogBackend)
+    assert isinstance(OpenAIEngine(), OpenAIEngine)  # chat engines no longer carry image slots
+    assert not hasattr(OpenAIEngine, "generate_image")
+    assert not hasattr(OpenAIEngine, "slots")
+
+
+# ── Resolve: one rule for every target ────────────────────────────────────────
+
+class _FakeBackend:
+    reports_loaded = True
+    is_router = False
+
+    def __init__(self) -> None:
+        self.loaded: list[str] = []
+        self.available = ["first-model", "second-model"]
+        self.loads: list[str] = []
+
+    async def list_loaded(self, client=None):
+        return list(self.loaded)
+
+    async def list_available(self, client=None):
+        return list(self.available)
+
+    async def load(self, model, client=None):
+        self.loads.append(model)
+        self.loaded = [model]
+
+    async def unload(self, model, client=None):
+        self.loaded = []
+        return None
+
+
+@pytest.fixture(params=["chat", "image"])
+def faked(request, fresh_targets, monkeypatch):
+    fake = _FakeBackend()
+    monkeypatch.setattr(model_targets.Target, "backend", property(lambda self: fake))
+    return request.param, fake
+
+
+async def test_resolve_prefers_what_is_loaded(faked, fresh_targets) -> None:
+    kind, fake = faked
+    fake.loaded = ["second-model"]
+    assert await fresh_targets.resolve(kind) == "second-model"
+    assert fake.loads == []
+
+
+async def test_resolve_loads_the_first_when_empty(faked, fresh_targets) -> None:
+    kind, fake = faked
+    assert await fresh_targets.resolve(kind) == "first-model"
+    assert fake.loads == ["first-model"]
+
+
+async def test_clear_model_unloads_and_empties(faked, fresh_targets) -> None:
+    kind, fake = faked
+    await fresh_targets.resolve(kind)
+    ok, _ = await fresh_targets.clear_model(kind)
+    assert ok
+    assert fresh_targets[kind].active is None and fake.loaded == []
+
+
+async def test_failed_select_changes_nothing(faked, fresh_targets) -> None:
+    kind, fake = faked
+
+    async def _boom(model, client=None):
+        raise RuntimeError("no such model")
+
+    fake.load = _boom
+    ok, msg = await fresh_targets.select_model(kind, "ghost")
+    assert not ok and "no such model" in msg
+    assert fresh_targets[kind].active is None
+
+
+# ── Providers deleted and edited ──────────────────────────────────────────────
+
+async def test_deleting_a_provider_rebinds_its_targets(fresh_targets, unsloth_box) -> None:
+    await fresh_targets.assign_provider("image", unsloth_box)
+    delete_custom_provider(unsloth_box)
+    await fresh_targets.on_provider_deleted(unsloth_box)
+    assert fresh_targets["image"].binding == Binding()
+    assert config.images.host != "gpu-box:8888"
+
+
+async def test_editing_a_provider_reaches_its_targets(fresh_targets, unsloth_box) -> None:
+    await fresh_targets.assign_provider("image", unsloth_box)
+    save_custom_provider("unsloth_box2", "Unsloth box", "unsloth", "http://other-box:8888")
+    delete_custom_provider(unsloth_box)
+    await fresh_targets.on_provider_saved("unsloth_box2", previous_id=unsloth_box)
+    try:
+        assert fresh_targets["image"].binding.provider == "unsloth_box2"
+        assert config.images.host == "other-box:8888"
+    finally:
+        delete_custom_provider("unsloth_box2")
+
+
+async def test_reset_goes_back_to_the_boot_default(fresh_targets) -> None:
+    await fresh_targets.assign_provider("image", "openai")
+    await fresh_targets.reset("image")
+    assert fresh_targets["image"].binding == Binding()
+    assert fresh_targets.info("image").selection in (INHERIT, DEFAULT)
+
+
+# ── Persistence and migration ─────────────────────────────────────────────────
+
+async def test_bindings_persist_under_one_key(fresh_targets, tmp_path, monkeypatch) -> None:
+    path = tmp_path / "config.json"
+    monkeypatch.setenv("CONFIG_PATH", str(path))
+    await fresh_targets.assign_provider("image", "openai")
+    saved = json.loads(path.read_text())
+    assert saved["model_targets"]["image"] == {"provider": "openai", "model": None}
+
+    fresh_targets._bindings = {}
+    fresh_targets.load()
+    assert fresh_targets.info("image").selection == "openai"
+
+
+def test_legacy_settings_migrate_once(fresh_targets, tmp_path, monkeypatch) -> None:
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({
+        "router": {"engine": "openai", "host": "api.openai.com", "scheme": "https", "api_key": ""},
+        "providers": {"chat": {}, "embedding": {"inherit": True}},
+        "active_providers": {"chat": "omniroute", "image": "openai", "speech": "piper"},
+        "model": "openai/gpt-4o",
+        "image_model": "gpt-image-1",
+    }))
+    monkeypatch.setenv("CONFIG_PATH", str(path))
+
+    fresh_targets.load()
+
+    saved = json.loads(path.read_text())
+    for key in ("router", "providers", "active_providers", "model", "image_model"):
+        assert key not in saved
+    assert saved["model_targets"]["chat"] == {"provider": "omniroute", "model": "openai/gpt-4o"}
+    assert saved["model_targets"]["image"] == {"provider": "openai", "model": "gpt-image-1"}
+    assert saved["model_targets"]["embedding"]["provider"] == INHERIT
+    assert "speech" not in saved["model_targets"]
+    assert isinstance(engine, OmniRouteEngine)
+    assert config.images.host == "api.openai.com"
+
+
+def test_legacy_endpoint_without_a_provider_becomes_one(fresh_targets, tmp_path, monkeypatch) -> None:
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({
+        "providers": {"image": {"inherit": False, "engine": "openai", "host": "diffusion:7860",
+                               "scheme": "http", "api_key": "k", "model": "sdxl"}},
+    }))
+    monkeypatch.setenv("CONFIG_PATH", str(path))
+
+    fresh_targets.load()
+    try:
+        assert fresh_targets["image"].binding == Binding("migrated_image", "sdxl")
+        assert config.images.host == "diffusion:7860"
+    finally:
+        delete_custom_provider("migrated_image")
+
+
+# ── Probes ────────────────────────────────────────────────────────────────────
+
+async def test_image_probe_uses_the_image_backend(fresh_targets) -> None:
+    await fresh_targets.assign_provider("image", "openai")
+    with patch.object(OpenAIImageBackend, "list_available", AsyncMock(return_value=["gpt-image-1"])):
+        ok, msg = await model_targets.test_target("image")
+    assert ok and "api.openai.com" in msg and "**1**" in msg
+
+    await fresh_targets.assign_provider("image", "anthropic")
+    ok, msg = await model_targets.test_target("image")
+    assert not ok and "can't generate images" in msg

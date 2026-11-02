@@ -38,12 +38,6 @@ from bananabot.tool_runner import run_tool
 
 log = get_logger(__name__)
 
-# Diffusion is slow, and slower still on the first call after a load. Well
-# past config.tool_timeout_seconds, which is sized for a web fetch — the tool
-# passes this as its own budget rather than inheriting that one.
-IMAGE_TIMEOUT_SECONDS = 300.0
-
-
 def _error_detail(response: Any) -> str:
     """The human-readable half of an error body, whichever shape it took.
 
@@ -410,69 +404,6 @@ class OpenAIEngine(InferenceEngine):
         await self._suggest_unsloth_engine()
         await self._suggest_omniroute_engine()
 
-    # ── Image generation ──────────────────────────────────────────────────
-
-    def supports_image_generation(self) -> bool:
-        # `POST /v1/images/generations` is part of the OpenAI spec, so this
-        # covers OpenAI itself and every local server that implements it
-        # (Unsloth among them). A server that doesn't will 404, which reaches
-        # the model as a tool error like any other.
-        return True
-
-    async def generate_image(self, client: Any, prompt: str, size: str) -> bytes:
-        """One image, as raw bytes.
-
-        `b64_json` rather than the default `url`: a local backend hands back
-        a URL into its own gallery, signed and reachable only from wherever
-        the bot is running — Discord could not fetch it to render it, and it
-        would rot as soon as the gallery was cleared. Bytes we can upload.
-
-        Goes to `config.images`, which is the chat endpoint unless IMAGE_HOST
-        says otherwise — a diffusion checkpoint is a second model in VRAM and
-        often lives on whichever box has room for it.
-        """
-        import base64
-        payload = await self._image_request(
-            client, {"prompt": prompt, "size": size, "n": 1, "response_format": "b64_json"}
-        )
-
-        data = (payload or {}).get("data") or []
-        b64 = data[0].get("b64_json") if data and isinstance(data[0], dict) else None
-        if not b64:
-            raise RuntimeError("The image endpoint returned no image.")
-        return base64.b64decode(b64)
-
-    async def _image_request(self, client: Any, body: dict[str, Any]) -> dict:
-        """POST to /v1/images/generations, mapping "nothing loaded" to a
-        typed error. Raw httpx rather than the OpenAI SDK: the SDK's images
-        client insists on its own model/param vocabulary, and local backends
-        take neither."""
-        import httpx
-
-        from bananabot.engines import ImageModelNotLoaded
-
-        async with httpx.AsyncClient(
-            timeout=httpx.Timeout(IMAGE_TIMEOUT_SECONDS, connect=10.0),
-            headers={"Authorization": f"Bearer {config.images.api_key}"},
-        ) as http:
-            response = await http.post(
-                f"{config.images.base_url}/images/generations", json=body
-            )
-
-        if response.status_code == 503:
-            raise ImageModelNotLoaded(_error_detail(response) or "No image model loaded.")
-        if response.status_code == 429:
-            raise httpx.HTTPStatusError(
-                f"Rate limit exceeded (429): {_error_detail(response)}",
-                request=response.request,
-                response=response,
-            )
-        if response.status_code >= 400:
-            raise RuntimeError(
-                _error_detail(response) or f"Image generation failed ({response.status_code})."
-            )
-        return response.json()
-
     async def _suggest_unsloth_engine(self) -> None:
         """Notice a backend that is really Unsloth Studio.
 
@@ -546,7 +477,7 @@ class OpenAIEngine(InferenceEngine):
         being served — a hosted API (OpenAI, Gemini) has no concept of
         "not loaded" to begin with, and a plain llama.cpp/vLLM instance is
         already running whatever it was started with. `/admin load` on a
-        backend like that is just telling the ChatSlot cache which model to
+        backend like that is just telling the chat target which model to
         send requests to, which costs nothing to do — a bad model id still
         surfaces, just on the first real generation instead of here.
         """

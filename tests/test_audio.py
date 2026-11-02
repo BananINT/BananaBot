@@ -17,7 +17,6 @@ import pytest
 from bananabot import attachments, audio
 from bananabot.config import config
 from bananabot.context import named_blob
-from bananabot.router_state import is_target_inherited, switch_provider
 from bananabot.tools import audio_tools
 
 
@@ -113,29 +112,28 @@ async def test_transcribe_failure_is_an_audio_error() -> None:
 
 
 @pytest.mark.asyncio
-async def test_transcription_target_dedicated_and_inherit() -> None:
-    assert is_target_inherited("transcription") is True
-    with patch("bananabot.router_state.save_dict"), \
-         patch("bananabot.router_state.save_persisted_model"), \
-         patch("bananabot.audio.reset_transcription_client") as mock_reset:
-        success, msg = await switch_provider(
-            None,
-            target="transcription",
-            engine_name="openai",
-            host="http://whisper-box:8000",
-            api_key="stt-key",
-            model="Systran/faster-whisper-small",
-        )
-        assert success is True
-        assert config.transcription.host == "whisper-box:8000"
-        assert config.transcription_model == "Systran/faster-whisper-small"
-        assert is_target_inherited("transcription") is False
-        assert mock_reset.called
+async def test_transcription_target_dedicated_and_inherit(fresh_targets) -> None:
+    from bananabot.provider_manager import delete_custom_provider, save_custom_provider
 
-        success, msg = await switch_provider(None, target="transcription", inherit=True)
-        assert success is True
-        assert config.transcription == config.chat
-    config.transcription_model = "whisper-1"
+    assert fresh_targets["transcription"].inherited is True
+    save_custom_provider("whisper_box", "Whisper", "openai", "http://whisper-box:8000", api_key="stt-key")
+    try:
+        with patch("bananabot.audio.reset_transcription_client") as mock_reset:
+            success, msg = await fresh_targets.assign_provider("transcription", "whisper_box")
+            assert success is True
+            success, msg = await fresh_targets.select_model("transcription", "Systran/faster-whisper-small")
+            assert success is True
+            assert config.transcription.host == "whisper-box:8000"
+            assert config.transcription_model == "Systran/faster-whisper-small"
+            assert fresh_targets["transcription"].inherited is False
+            assert mock_reset.called
+
+            success, msg = await fresh_targets.assign_provider("transcription", "inherit")
+            assert success is True
+            assert config.transcription == config.chat
+            assert config.transcription_model == "whisper-1"
+    finally:
+        delete_custom_provider("whisper_box")
 
 
 # ── Attachment pipeline ───────────────────────────────────────────────────────
@@ -316,21 +314,23 @@ def test_default_voice_is_the_admins() -> None:
 
 
 @pytest.mark.asyncio
-async def test_speech_target_dedicated_and_reset() -> None:
-    from bananabot.router_state import reset_provider
+async def test_speech_target_dedicated_and_reset(fresh_targets) -> None:
+    from bananabot.provider_manager import delete_custom_provider, save_custom_provider
 
-    with patch("bananabot.router_state.save_dict"), \
-         patch("bananabot.router_state.save_persisted_model"), \
-         patch("bananabot.audio.reset_speech_client") as mock_reset:
-        success, _ = await switch_provider(
-            None, target="speech", engine_name="openai", host="http://kokoro:8880", model="kokoro",
-        )
-        assert success and config.speech.host == "kokoro:8880" and config.speech_model == "kokoro"
-        assert is_target_inherited("speech") is False and mock_reset.called
+    save_custom_provider("kokoro_box", "Kokoro", "openai", "http://kokoro:8880")
+    try:
+        with patch("bananabot.audio.reset_speech_client") as mock_reset:
+            success, _ = await fresh_targets.assign_provider("speech", "kokoro_box")
+            assert success
+            success, _ = await fresh_targets.select_model("speech", "kokoro")
+            assert success and config.speech.host == "kokoro:8880" and config.speech_model == "kokoro"
+            assert fresh_targets["speech"].inherited is False and mock_reset.called
 
-        success, _ = await reset_provider(None, "speech")
-        assert success and config.speech == config.chat
-        assert config.speech_model == "tts-1"
+            success, _ = await fresh_targets.reset("speech")
+            assert success and config.speech == config.chat
+            assert config.speech_model == "tts-1"
+    finally:
+        delete_custom_provider("kokoro_box")
 
 
 # ── Speakable text ────────────────────────────────────────────────────────────
@@ -794,24 +794,24 @@ async def test_choosing_piper_or_a_provider_sets_the_speech_backend() -> None:
     interaction = MagicMock()
     interaction.response.is_done.return_value = True
     with patch("bananabot.audio_state.set_speech_backend") as backend, \
-         patch("bananabot.provider_manager.set_active_provider_for_target") as active, \
-         patch("bananabot.router_state.switch_provider", AsyncMock(return_value=(True, "ok"))):
+         patch("bananabot.model_targets.targets.assign_provider", AsyncMock(return_value=(True, "ok"))) as assign:
         select._values = ["piper"]
         await select.callback(interaction)
         backend.assert_called_with("piper")
-        active.assert_called_with("speech", "piper")
+        assign.assert_not_called()
         select._values = ["openai"]
         await select.callback(interaction)
         backend.assert_called_with("provider")
+        assert assign.call_args.args == ("speech", "openai")
 
 
 @pytest.mark.asyncio
 async def test_speech_test_button_tests_piper_when_local() -> None:
-    from bananabot.router_state import test_provider
+    from bananabot.model_targets import test_target
 
     with patch("bananabot.audio_state.get_speech_backend", return_value="piper"), \
          patch("bananabot.tools.speech_tools.test_piper_probe", AsyncMock(return_value=(True, "piper ok"))):
-        assert await test_provider(None, "speech") == (True, "piper ok")
+        assert await test_target("speech") == (True, "piper ok")
 
 
 def test_persona_tab_shows_the_prompt_and_voice_button() -> None:

@@ -61,16 +61,16 @@ class FamilyInfo(NamedTuple):
 
 def list_families(families: dict[str, list[Callable]]) -> list[FamilyInfo]:
     """Every known family, in the order `families` defines, with its state and availability."""
-    from bananabot.engines import engine
+    from bananabot.model_targets import targets
 
-    engine_supports_gen = engine.supports_image_generation()
+    can_draw = targets["image"].backend is not None
 
     infos = []
     for name, tools in families.items():
         is_enabled = name not in _disabled_families
         is_avail = True
         status_note = ""
-        if name == "image_generation" and not engine_supports_gen:
+        if name == "image_generation" and not can_draw:
             is_avail = False
             status_note = "unsupported by backend"
         infos.append(FamilyInfo(name, is_enabled, len(tools), is_avail, status_note))
@@ -96,15 +96,15 @@ def set_family_enabled(name: str, enabled: bool) -> None:
 
 def enabled_tools(families: dict[str, list[Callable]]) -> list[Callable]:
     """Tools from every family the admin hasn't disabled and the active backend supports."""
-    from bananabot.engines import engine
+    from bananabot.model_targets import targets
 
-    engine_supports_gen = engine.supports_image_generation()
+    can_draw = targets["image"].backend is not None
 
     active: list[Callable] = []
     for name, tools in families.items():
         if name in _disabled_families:
             continue
-        if name == "image_generation" and not engine_supports_gen:
+        if name == "image_generation" and not can_draw:
             continue
         active.extend(tools)
     return active

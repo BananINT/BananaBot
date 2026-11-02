@@ -8,7 +8,7 @@ never sends. The second is the ContextVar holding area — two channels
 generating at once must not collect into the same list, which a module-level
 list would have done silently until someone else's image showed up in a reply.
 
-No backend: the engine singleton is swapped for a fake.
+No backend: the image target's backend is swapped for a fake.
 """
 from __future__ import annotations
 
@@ -23,57 +23,53 @@ import pytest
 os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")
 
-import bananabot.engines as engines_module  # noqa: E402
-from bananabot.engines import ImageModelNotLoaded, ImageSlot  # noqa: E402
+from bananabot import model_targets  # noqa: E402
+from bananabot.engines import ImageModelNotLoaded  # noqa: E402
 from bananabot.tools import image_tools  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"pretend this is pixels"
 
 
-class _FakeEngine:
+class _FakeBackend:
     def __init__(self, *, loaded: bool = True, catalog: list[str] | None = None) -> None:
         self.loaded = loaded
         self.catalog = catalog if catalog is not None else ["unsloth/FLUX.1-schnell-GGUF"]
         self.loads: list[str] = []
         self.prompts: list[tuple[str, str]] = []
         self.payload = PNG
-        # A real ImageSlot over a fake backend, so the load-when-empty rule
-        # under test is the same code the chat slot runs.
-        self.slots = {"image": ImageSlot(self)}
 
-    def supports_image_generation(self) -> bool:
-        return True
-
-    def describe(self) -> str:
-        return "fake backend"
-
-    async def generate_image(self, client, prompt: str, size: str) -> bytes:
+    async def generate(self, prompt: str, size: str) -> bytes:
         if not self.loaded:
             raise ImageModelNotLoaded("No image model loaded.")
         self.prompts.append((prompt, size))
         return self.payload
 
-    async def list_image_models(self, client) -> list[str]:
+    async def list_available(self, client=None) -> list[str]:
         return list(self.catalog)
 
-    async def loaded_image_model(self, client) -> str | None:
-        return self.catalog[0] if (self.loaded and self.catalog) else None
+    async def list_loaded(self, client=None) -> list[str]:
+        return self.catalog[:1] if (self.loaded and self.catalog) else []
 
-    async def load_image_model(self, client, model: str) -> None:
+    async def load(self, model: str, client=None) -> None:
         self.loads.append(model)
         self.loaded = True
 
 
 @pytest.fixture
-def engine(monkeypatch):
-    fake = _FakeEngine()
-    monkeypatch.setattr(engines_module, "engine", fake)
+def backend(monkeypatch):
+    fake = _FakeBackend()
+    holder = {"backend": fake}
+    monkeypatch.setattr(
+        model_targets.Target, "backend",
+        property(lambda self: holder["backend"] if self.kind == "image" else None),
+    )
+    fake.holder = holder
     image_tools.start_collecting()
     yield fake
     image_tools.take_pending()
 
 
-async def test_image_reaches_the_channel_not_the_conversation(engine) -> None:
+async def test_image_reaches_the_channel_not_the_conversation(backend) -> None:
     """The model gets prose; the bytes go to the holding area. Base64 in the
     tool result would be tens of thousands of tokens the model can't see."""
     result = await image_tools.generate_image("a sloth on a bicycle")
@@ -87,75 +83,75 @@ async def test_image_reaches_the_channel_not_the_conversation(engine) -> None:
     assert pending[0].filename == "a-sloth-on-a-bicycle.png"
 
 
-async def test_taking_pending_clears_it(engine) -> None:
+async def test_taking_pending_clears_it(backend) -> None:
     """Two replies in a channel must not both carry the first one's image."""
     await image_tools.generate_image("first")
     assert len(image_tools.take_pending()) == 1
     assert image_tools.take_pending() == []
 
 
-async def test_empty_slot_reports_failure_without_loading_or_resubmitting(engine) -> None:
+async def test_empty_slot_reports_failure_without_loading_or_resubmitting(backend) -> None:
     from unittest.mock import AsyncMock
 
-    engine.loaded = False
-    engine.generate_image = AsyncMock(side_effect=ImageModelNotLoaded("No image model loaded."))
+    backend.loaded = False
+    backend.generate = AsyncMock(side_effect=ImageModelNotLoaded("No image model loaded."))
     result = await image_tools.generate_image("a sloth")
     assert result.startswith("Error:")
     assert "/admin load slot:image" in result
-    engine.generate_image.assert_awaited_once()
-    assert engine.loads == []
+    backend.generate.assert_awaited_once()
+    assert backend.loads == []
     assert image_tools.take_pending() == []
 
 
-async def test_a_loaded_model_is_not_reloaded(engine) -> None:
+async def test_a_loaded_model_is_not_reloaded(backend) -> None:
     await image_tools.generate_image("a sloth")
-    assert engine.loads == []
+    assert backend.loads == []
 
 
 @pytest.mark.parametrize(
     "size, expected",
     [("1280x768", "1280x768"), ("1280X768", "1280x768"), ("1280 x 768", "1280x768")],
 )
-async def test_size_is_normalised(engine, size, expected) -> None:
+async def test_size_is_normalised(backend, size, expected) -> None:
     await image_tools.generate_image("a sloth", size)
-    assert engine.prompts[0][1] == expected
+    assert backend.prompts[0][1] == expected
 
 
 @pytest.mark.parametrize("size", ["huge", "1024", "x1024", "12x12", "10000x10000"])
-async def test_bad_size_is_refused_before_the_backend(engine, size) -> None:
+async def test_bad_size_is_refused_before_the_backend(backend, size) -> None:
     result = await image_tools.generate_image("a sloth", size)
     assert result.startswith("Error:")
-    assert engine.prompts == []
+    assert backend.prompts == []
 
 
-async def test_oversized_image_is_refused_rather_than_failing_on_upload(engine) -> None:
+async def test_oversized_image_is_refused_rather_than_failing_on_upload(backend) -> None:
     with patch.object(image_tools, "destination_upload_limit", return_value=100):
-        engine.payload = b"x" * 101
+        backend.payload = b"x" * 101
         result = await image_tools.generate_image("a sloth")
     assert result.startswith("Error:")
     assert image_tools.take_pending() == []
 
 
-async def test_backend_failure_comes_back_as_text(engine) -> None:
+async def test_backend_failure_comes_back_as_text(backend) -> None:
     """A failing tool is not a failing generation — the model reads the error
     and carries on, same as every other tool."""
 
-    async def _boom(client, prompt, size):
+    async def _boom(prompt, size):
         raise RuntimeError("CUDA out of memory")
 
-    engine.generate_image = _boom
+    backend.generate = _boom
     result = await image_tools.generate_image("a sloth")
     assert "CUDA out of memory" in result
 
 
-async def test_engine_without_image_support_says_so(engine, monkeypatch) -> None:
-    monkeypatch.setattr(engine, "supports_image_generation", lambda: False)
+async def test_provider_without_image_support_says_so(backend) -> None:
+    backend.holder["backend"] = None
     result = await image_tools.generate_image("a sloth")
     assert "isn't available" in result
     assert image_tools.take_pending() == []
 
 
-async def test_concurrent_requests_do_not_share_a_holding_area(engine) -> None:
+async def test_concurrent_requests_do_not_share_a_holding_area(backend) -> None:
     """The reason this is a ContextVar. Each generation runs in its own task,
     so each gets its own copy of the context and its own list."""
 
@@ -189,16 +185,16 @@ def test_filename_survives_a_hostile_prompt() -> None:
     assert len(image_tools._filename("a" * 200)) <= 44
 
 
-async def test_generate_image_size_aliases(engine) -> None:
+async def test_generate_image_size_aliases(backend) -> None:
     # Test landscape preset resolves to 1280x768
     await image_tools.generate_image("a banana", size="landscape")
-    assert engine.prompts[-1] == ("a banana", "1280x768")
+    assert backend.prompts[-1] == ("a banana", "1280x768")
 
     # Test square preset resolves to 1024x1024
     await image_tools.generate_image("a banana", size="square")
-    assert engine.prompts[-1] == ("a banana", "1024x1024")
+    assert backend.prompts[-1] == ("a banana", "1024x1024")
 
     # Test portrait preset resolves to 768x1280
     await image_tools.generate_image("a banana", size="portrait")
-    assert engine.prompts[-1] == ("a banana", "768x1280")
+    assert backend.prompts[-1] == ("a banana", "768x1280")
 

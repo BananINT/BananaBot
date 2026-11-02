@@ -4,11 +4,10 @@ cogs/admin.py — Admin-only model lifecycle control.
 Nothing else in the bot picks a model. Only the single admin (ADMIN_USER_ID)
 can put one in a slot or take it out, via these commands.
 
-`slot` is the model position being acted on — "chat" for the LLM, "image" for
-the diffusion checkpoint — and the commands are the same three lines either
-way because a slot answers the same four questions whichever it is (see
-engines.ModelSlot). Which slots exist is the engine's answer, so a backend
-that can't draw simply doesn't offer one.
+`slot` is the model target being acted on — "chat" for the LLM, "image" for
+the diffusion checkpoint, and so on — and the commands are the same either
+way because every target is driven through model_targets, on its own
+provider's endpoint.
 """
 from __future__ import annotations
 
@@ -17,8 +16,8 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bananabot.engines import ModelSlot, engine
 from bananabot.model_cache import model_cache
+from bananabot.model_targets import TARGET_KINDS, targets
 from bananabot.permissions import is_admin
 from bananabot.log import get_logger
 
@@ -28,23 +27,24 @@ DEFAULT_SLOT = "chat"
 
 
 async def _slot_choices(interaction: discord.Interaction, current: str):
-    """Autocomplete over the slots this backend actually has."""
+    """Autocomplete over the model targets."""
     if not is_admin(interaction.user.id):
         return []
     return [
-        app_commands.Choice(name=f"{key} — {slot.label}", value=key)
-        for key, slot in engine.slots.items()
-        if current.lower() in key.lower()
+        app_commands.Choice(name=f"{kind} — {targets[kind].label}", value=kind)
+        for kind in TARGET_KINDS
+        if current.lower() in kind
     ][:25]
 
 
-def _resolve_slot(name: str | None) -> "ModelSlot | None":
-    return engine.slots.get((name or DEFAULT_SLOT).lower())
+def _resolve_slot(name: str | None) -> str | None:
+    kind = (name or DEFAULT_SLOT).lower()
+    return kind if kind in TARGET_KINDS else None
 
 
 def _unknown_slot(name: str | None) -> str:
-    known = ", ".join(f"`{k}`" for k in engine.slots)
-    return f"⚠️ No `{name}` slot on {engine.describe()}. Available: {known}."
+    known = ", ".join(f"`{k}`" for k in TARGET_KINDS)
+    return f"⚠️ No `{name}` slot. Available: {known}."
 
 
 class AdminCog(commands.Cog):
@@ -75,27 +75,15 @@ class AdminCog(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True)
 
-        target = _resolve_slot(slot)
-        if target is None:
+        kind = _resolve_slot(slot)
+        if kind is None:
             await interaction.followup.send(_unknown_slot(slot), ephemeral=True)
             return
 
-        try:
-            await target.load(model, self.bot.client)
-            target.set_active(model)
-            from bananabot.router_state import set_persisted_model
-            set_persisted_model(target.kind, model)
-            model_cache.invalidate(target.kind)
-
-            log.info(f"🤖 Admin {interaction.user} loaded {target.kind} model: {model}")
-            await interaction.followup.send(
-                f"✅ Loaded `{model}` into the {target.kind} slot.", ephemeral=True
-            )
-        except Exception as exc:
-            log.error(f"{target.kind} model load failed: {exc}")
-            await interaction.followup.send(
-                f"⚠️ Failed to load `{model}`: {exc}", ephemeral=True
-            )
+        ok, message = await targets.select_model(kind, model, client=self.bot.client)
+        if ok:
+            log.info(f"🤖 Admin {interaction.user} loaded {kind} model: {model}")
+        await interaction.followup.send(f"{'✅' if ok else '⚠️'} {message}", ephemeral=True)
 
     @admin.command(name="unload", description="[Admin] Empty a model slot")
     @app_commands.describe(slot="Which model position (default: chat)")
@@ -108,45 +96,20 @@ class AdminCog(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True)
 
-        target = _resolve_slot(slot)
-        if target is None:
+        kind = _resolve_slot(slot)
+        if kind is None:
             await interaction.followup.send(_unknown_slot(slot), ephemeral=True)
             return
 
         try:
-            # Ask the backend rather than trusting the cache: the slot may
-            # have been filled by /admin on another run, or by the auto-load
-            # on a request this process never saw.
-            if target.active is None:
-                loaded = await target.list_loaded(self.bot.client)
-                target.set_active(loaded[0] if loaded else None)
-
-            active = target.active
-            if not active:
-                await interaction.followup.send(
-                    f"No {target.kind} model is loaded.", ephemeral=True
-                )
-                return
-
-            warning = await target.unload(self.bot.client)
-            from bananabot.router_state import set_persisted_model
-            set_persisted_model(target.kind, None)
-            model_cache.invalidate(target.kind)
-
-            if warning:
-                log.info(f"🤖 Admin {interaction.user} cleared {target.kind}: {active}")
-                await interaction.followup.send(f"⚠️ {warning}", ephemeral=True)
-            else:
-                log.info(f"🤖 Admin {interaction.user} unloaded {target.kind}: {active}")
-                await interaction.followup.send(f"✅ Unloaded `{active}`.", ephemeral=True)
-        except NotImplementedError:
-            await interaction.followup.send(
-                f"⚠️ {engine.describe()} can't unload its {target.kind} slot.",
-                ephemeral=True,
-            )
+            ok, message = await targets.clear_model(kind, client=self.bot.client)
         except Exception as exc:
-            log.error(f"{target.kind} model unload failed: {exc}")
+            log.error(f"{kind} model unload failed: {exc}")
             await interaction.followup.send(f"⚠️ Failed to unload: {exc}", ephemeral=True)
+            return
+        if ok:
+            log.info(f"🤖 Admin {interaction.user} cleared the {kind} slot.")
+        await interaction.followup.send(f"{'✅' if ok else '⚠️'} {message}", ephemeral=True)
 
     # ── Interactive panel ────────────────────────────────────────────────
     #
@@ -179,15 +142,15 @@ class AdminCog(commands.Cog):
         """
         if not is_admin(interaction.user.id):
             return []
-        target = _resolve_slot(interaction.namespace.slot)
-        if target is None:
+        kind = _resolve_slot(interaction.namespace.slot)
+        if kind is None:
             return []
 
         client = getattr(self.bot, "client", None)
         results = await model_cache.search_models(
-            slot_kind=target.kind,
+            slot_kind=kind,
             query=current,
-            active_model=target.active,
+            active_model=targets[kind].active,
             client=client,
             limit=25,
         )

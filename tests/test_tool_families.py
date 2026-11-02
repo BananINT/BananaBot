@@ -90,11 +90,14 @@ def test_is_family_enabled_with_aliases():
         assert is_family_enabled("image") is False
 
 
-def test_smart_capability_gating_omits_image_generation_when_unsupported():
-    mock_engine = MagicMock()
-    mock_engine.supports_image_generation.return_value = False
+def _image_backend(backend):
+    from bananabot import model_targets
 
-    with patch("bananabot.engines.engine", mock_engine):
+    return patch.object(model_targets.Target, "backend", property(lambda self: backend))
+
+
+def test_smart_capability_gating_omits_image_generation_when_unsupported():
+    with _image_backend(None):
         with patch("bananabot.tools.families._disabled_families", set()):
             active = enabled_tools(TOOL_FAMILIES)
             # generate_image is suppressed because engine cannot do it
@@ -110,10 +113,7 @@ def test_smart_capability_gating_omits_image_generation_when_unsupported():
 
 
 def test_smart_capability_gating_includes_image_generation_when_supported():
-    mock_engine = MagicMock()
-    mock_engine.supports_image_generation.return_value = True
-
-    with patch("bananabot.engines.engine", mock_engine):
+    with _image_backend(MagicMock()):
         with patch("bananabot.tools.families._disabled_families", set()):
             active = enabled_tools(TOOL_FAMILIES)
             assert generate_image in active
