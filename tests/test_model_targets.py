@@ -76,6 +76,7 @@ async def test_image_provider_gets_its_own_backend(fresh_targets, unsloth_box) -
         await backend.load("unsloth/FLUX.1-schnell-GGUF")
     assert calls == [
         ("GET", "http://gpu-box:8888/v1/models"),
+        ("GET", "http://gpu-box:8888/v1/models"),  # the load checks it's an image model
         ("POST", "http://gpu-box:8888/api/inference/images/load"),
     ]
 
@@ -110,10 +111,20 @@ async def test_a_provider_default_model_is_only_for_chat(fresh_targets) -> None:
     assert fresh_targets["chat"].active == "gpt-4o"
 
 
+async def test_a_provider_that_cannot_serve_is_refused(fresh_targets) -> None:
+    for kind in ("image", "embedding", "transcription", "speech"):
+        ok, msg = await fresh_targets.assign_provider(kind, "anthropic")
+        assert not ok and "can't serve" in msg
+        assert fresh_targets.info(kind).selection != "anthropic"
+    assert (await fresh_targets.assign_provider("chat", "anthropic")).ok
+
+
 async def test_image_on_a_provider_that_cannot_draw(fresh_targets) -> None:
+    """Inheriting from a chat provider that can't draw is still possible."""
     from bananabot.tools import image_tools
 
-    await fresh_targets.assign_provider("image", "anthropic")
+    await fresh_targets.assign_provider("chat", "anthropic")
+    await fresh_targets.assign_provider("image", INHERIT)
     assert fresh_targets["image"].backend is None
     result = await image_tools.generate_image("a sloth")
     assert result.startswith("Error:") and "can't do it" in result
@@ -349,6 +360,7 @@ async def test_image_probe_uses_the_image_backend(fresh_targets) -> None:
         ok, msg = await model_targets.test_target("image")
     assert ok and "api.openai.com" in msg and "**1**" in msg
 
-    await fresh_targets.assign_provider("image", "anthropic")
+    await fresh_targets.assign_provider("chat", "anthropic")
+    await fresh_targets.assign_provider("image", INHERIT)
     ok, msg = await model_targets.test_target("image")
     assert not ok and "can't generate images" in msg

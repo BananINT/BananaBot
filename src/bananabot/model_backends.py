@@ -10,15 +10,20 @@ was. Here every target gets a backend from its own provider's engine family
 (`backend_for`), and nothing in it reaches for another target's config.
 
 Backends are stateless about *which* model is active — that is the target's
-(model_targets.Target). They only know how to talk to the server.
+(model_targets.Target). They only know how to talk to the server, and what
+it says each of its models is for (model_kinds): a target lists only the
+models of its kind, and `load` refuses one the server says is another kind
+before anything is loaded.
 """
 from __future__ import annotations
 
+import asyncio
 import base64
-from typing import Any, Optional, Protocol
+from typing import Any, Callable, Optional, Protocol
 
 from bananabot.config import Endpoint
 from bananabot.log import get_logger
+from bananabot.model_kinds import OTHER, can_serve, is_kind, model_kinds, states_kinds
 
 log = get_logger(__name__)
 
@@ -30,21 +35,29 @@ LOAD_TIMEOUT_SECONDS = 900.0
 ADMIN_TIMEOUT_SECONDS = 30.0
 LIST_TIMEOUT_SECONDS = 10.0
 
-# Engine families with no image generation endpoint at all.
-_NO_IMAGE_ENGINES = frozenset({"anthropic", "lms"})
-
 # Text-to-image families, for telling a diffusion checkpoint from an LLM in a
-# catalog that doesn't distinguish them. Kept in step with the families
+# catalog that doesn't say which is which. Kept in step with the families
 # Unsloth keys its own sampler defaults off, plus the Stable Diffusion names
-# it can load but has no default entry for.
+# it can load but has no default entry for, and the hosted APIs' own.
 _IMAGE_FAMILIES = (
     "flux.1", "flux.2", "flux-1", "flux-2", "z-image", "qwen-image",
     "stable-diffusion", "sdxl", "sd3", "sd-3", "playground-v", "kandinsky",
+    "dall-e", "gpt-image", "imagen",
 )
 
 EMBEDDING_HINTS = ("embed",)
 TRANSCRIPTION_HINTS = ("whisper", "transcri", "stt", "asr", "parakeet", "voxtral", "canary")
 SPEECH_HINTS = ("tts", "speech", "kokoro", "piper", "orpheus", "voice", "xtts", "chatterbox")
+_HINTS = {"embedding": EMBEDDING_HINTS, "transcription": TRANSCRIPTION_HINTS, "speech": SPEECH_HINTS}
+
+_NOUNS = {
+    "chat": "a chat model",
+    "image": "an image model",
+    "embedding": "an embedding model",
+    "transcription": "a transcription model",
+    "speech": "a speech model",
+    OTHER: "a kind of model this bot doesn't use",
+}
 
 
 def looks_like_image_model(model_id: str) -> bool:
@@ -87,27 +100,120 @@ def _auth(endpoint: Endpoint) -> dict[str, str]:
 
 async def _request(
     endpoint: Endpoint, method: str, url: str, *, json: dict | None = None,
-    timeout: float = ADMIN_TIMEOUT_SECONDS,
+    params: dict | None = None, timeout: float = ADMIN_TIMEOUT_SECONDS,
 ) -> Any:
+    """One REST call. A refusal raises with the server's own reason, which
+    is what the admin needs to read — not httpx's generic status line."""
     import httpx
+
+    from bananabot.engines.openai_engine import _error_detail
 
     async with httpx.AsyncClient(
         timeout=httpx.Timeout(timeout, connect=10.0), headers=_auth(endpoint)
     ) as http:
-        response = await http.request(method, url, json=json)
-        response.raise_for_status()
-        return response.json()
+        response = await http.request(method, url, json=json, params=params)
+    if response.status_code >= 400:
+        raise RuntimeError(
+            _error_detail(response) or f"{method} {url} failed ({response.status_code})."
+        )
+    return response.json()
 
 
-async def _catalog(endpoint: Endpoint) -> list[dict]:
-    """`GET /v1/models` as raw JSON entries, keeping backend extras (`loaded`)."""
-    payload = await _request(endpoint, "GET", f"{endpoint.base_url}/models", timeout=LIST_TIMEOUT_SECONDS)
+def _entries(payload: Any) -> list[dict]:
     data = payload.get("data") if isinstance(payload, dict) else None
     return [entry for entry in (data or []) if isinstance(entry, dict)]
 
 
-async def _catalog_ids(endpoint: Endpoint) -> list[str]:
-    return [mid for entry in await _catalog(endpoint) if (mid := entry.get("id"))]
+async def _catalog(endpoint: Endpoint) -> list[dict]:
+    """The server's model entries as raw JSON, backend extras kept (`loaded`,
+    `quant`, and whatever says what each model is — see model_kinds).
+
+    `GET /v1/models`, except where the family has a richer listing: LM
+    Studio's own `/api/v0/models` types each model, and Ollama says what a
+    model does only through `/api/show`.
+    """
+    engine_name = (endpoint.engine or "openai").lower()
+    if engine_name == "lms":
+        try:
+            return _entries(await _request(
+                endpoint, "GET", f"{endpoint.root_url}/api/v0/models", timeout=LIST_TIMEOUT_SECONDS
+            ))
+        except Exception as exc:
+            log.debug(f"LM Studio's /api/v0/models unavailable, using /v1/models: {exc}")
+    entries = _entries(await _request(
+        endpoint, "GET", f"{endpoint.base_url}/models", timeout=LIST_TIMEOUT_SECONDS
+    ))
+    if engine_name == "ollama":
+        await _add_ollama_capabilities(endpoint, entries)
+    return entries
+
+
+async def _add_ollama_capabilities(endpoint: Endpoint, entries: list[dict]) -> None:
+    """Each entry's `/api/show` capabilities, as `ollama_capabilities`.
+
+    The first answer decides: a server that doesn't answer like Ollama costs
+    that one request, and the catalog stays unlabelled. Then every entry,
+    all at once — a model left out would read as a chat model beside
+    labelled ones, and vanish from the embedding list.
+    """
+    async def show(entry: dict) -> bool:
+        try:
+            shown = await _request(
+                endpoint, "POST", f"{endpoint.root_url}/api/show",
+                json={"model": entry.get("id")}, timeout=LIST_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:
+            log.debug(f"Ollama capabilities unavailable for '{entry.get('id')}': {exc}")
+            return False
+        capabilities = shown.get("capabilities") if isinstance(shown, dict) else None
+        if not isinstance(capabilities, list):
+            return False
+        entry["ollama_capabilities"] = capabilities
+        return True
+
+    if entries and await show(entries[0]):
+        await asyncio.gather(*(show(entry) for entry in entries[1:]))
+
+
+def _ids_of(
+    kind: str, entries: list[dict], matches: Callable[[str], bool], *, fallback: bool = True
+) -> list[str]:
+    """The ids of `kind` in a catalog.
+
+    Where the server says what its models are, exactly those it says are
+    `kind` — none is a real answer, not a reason to offer everything.
+    Where it says nothing, the names `matches` picks out, or (`fallback`)
+    every id when no name does, as on a server dedicated to this kind.
+    """
+    if states_kinds(entries):
+        return [mid for e in entries if (mid := e.get("id")) and is_kind(e, kind, reported=True)]
+    ids = [mid for e in entries if (mid := e.get("id"))]
+    named = [mid for mid in ids if matches(mid)]
+    return named or (ids if fallback else [])
+
+
+async def _refuse_other_kinds(endpoint: Endpoint, kind: str, model: str) -> None:
+    """Raise when the server lists `model` as another kind than `kind`.
+
+    For the targets with nothing to load, this is the only point where a
+    wrong pick can be caught before the first request. An id the server
+    doesn't list passes (a router's alias, a typed id), and so does every
+    id when the catalog can't be read: choosing a model never needed the
+    server up.
+    """
+    try:
+        entries = await _catalog(endpoint)
+    except Exception as exc:
+        log.debug(f"Could not check '{model}' against the catalog: {exc}")
+        return
+    entry = next((e for e in entries if e.get("id") == model), None)
+    if entry is None or not states_kinds(entries) or is_kind(entry, kind, reported=True):
+        return
+    stated = model_kinds(entry) or frozenset({"chat"})
+    raise ValueError(
+        f"`{model}` isn't {_NOUNS[kind]}: the server lists it as "
+        f"{' and '.join(_NOUNS[k] for k in sorted(stated))}."
+    )
 
 
 # ── Chat ──────────────────────────────────────────────────────────────────────
@@ -158,18 +264,19 @@ class OpenAIImageBackend:
         self.shares_chat = shares_chat
 
     async def list_available(self, client: Any = None) -> list[str]:
-        ids = await _catalog_ids(self.endpoint)
-        if not self.shares_chat:
-            return ids
-        # Beside an LLM catalog, only what is named like a diffusion model.
-        # A dedicated image server has nothing else to confuse it with.
-        return [mid for mid in ids if looks_like_image_model(mid)] or ids
+        # Unlabelled, beside an LLM catalog, only what is named like a
+        # diffusion model; a dedicated image server has nothing else to
+        # confuse it with.
+        matches = looks_like_image_model if self.shares_chat else (lambda _mid: True)
+        return _ids_of("image", await _catalog(self.endpoint), matches)
 
     async def list_loaded(self, client: Any = None) -> list[str]:
         return [self.model] if self.model else []
 
     async def load(self, model: str, client: Any = None) -> None:
-        return None
+        """Nothing to load: the model is a name sent with each request. Only
+        refuse one the server says isn't an image model."""
+        await _refuse_other_kinds(self.endpoint, "image", model)
 
     async def unload(self, model: str, client: Any = None) -> Optional[str]:
         return None
@@ -226,7 +333,12 @@ class UnslothImageBackend(OpenAIImageBackend):
     """Unsloth Studio's diffusion slot: a real load step, with its own
     endpoints — `POST /api/inference/images/{load,unload}` and
     `GET /api/inference/images/status`, mounted only under /api/inference.
-    Generation is the inherited `/v1/images/generations`."""
+    Generation is the inherited `/v1/images/generations`.
+
+    Its loader takes only what Unsloth lists as text-to-image (`task`), the
+    picks it has checked it can load, so `load` refuses anything else up
+    front instead of letting the loader answer 400.
+    """
 
     reports_loaded = True
     sends_model = False
@@ -247,11 +359,47 @@ class UnslothImageBackend(OpenAIImageBackend):
         return [repo] if repo else []
 
     async def load(self, model: str, client: Any = None) -> None:
+        entry = await self._image_entry(model)
+        body: dict[str, Any] = {"model_path": model}
+        quant = entry.get("quant")
+        if quant:
+            # A GGUF checkpoint: without its file, the loader takes the repo
+            # for a full diffusers pipeline, which it refuses for most repos.
+            body["gguf_filename"] = await self._gguf_filename(model, str(quant))
+            body["model_kind"] = "gguf"
         await _request(
-            self.endpoint, "POST", f"{self._studio}/load",
-            json={"model_path": model}, timeout=LOAD_TIMEOUT_SECONDS,
+            self.endpoint, "POST", f"{self._studio}/load", json=body, timeout=LOAD_TIMEOUT_SECONDS,
         )
         log.info(f"Unsloth loaded image model '{model}'.")
+
+    async def _image_entry(self, model: str) -> dict:
+        """`model`'s catalog entry, if Unsloth lists it as an image model."""
+        entries = await _catalog(self.endpoint)
+        images = _ids_of("image", entries, looks_like_image_model, fallback=False)
+        if model not in images:
+            listed = ", ".join(f"`{m}`" for m in images[:10])
+            raise ValueError(
+                f"`{model}` isn't an image model on this Unsloth server. "
+                + (f"It lists: {listed}." if listed else
+                   "It lists none; download one from Unsloth Studio's Images page.")
+            )
+        return next(e for e in entries if e.get("id") == model)
+
+    async def _gguf_filename(self, model: str, quant: str) -> str:
+        """The file of `model`'s `quant` variant, the one Unsloth listed."""
+        payload = await _request(
+            self.endpoint, "GET", f"{self.endpoint.root_url}/api/models/gguf-variants",
+            params={"repo_id": model, "prefer_local_cache": "true"},
+        )
+        files = {
+            str(v.get("quant", "")).lower(): v.get("filename")
+            for v in (payload or {}).get("variants") or []
+            if isinstance(v, dict)
+        }
+        filename = files.get(quant.lower()) or files.get(str((payload or {}).get("default_variant", "")).lower())
+        if not filename:
+            raise RuntimeError(f"Unsloth lists no `{quant}` file for `{model}`.")
+        return filename
 
     async def unload(self, model: str, client: Any = None) -> Optional[str]:
         await _request(self.endpoint, "POST", f"{self._studio}/unload")
@@ -262,30 +410,34 @@ class UnslothImageBackend(OpenAIImageBackend):
 
 class CatalogBackend:
     """A model that is only a name sent with each request: embeddings,
-    transcription and speech. Nothing to load or free; the catalog is
-    `/v1/models`, narrowed to the entries named like this kind of model."""
+    transcription and speech. Nothing to load or free; the catalog is the
+    server's, narrowed to this kind — by what the server says, else by the
+    entries named like it."""
 
     reports_loaded = False
     is_router = False
 
-    def __init__(self, endpoint: Endpoint, model: Optional[str], hints: tuple[str, ...], *, probe: bool = False) -> None:
+    def __init__(self, kind: str, endpoint: Endpoint, model: Optional[str], *, probe: bool = False) -> None:
+        self.kind = kind
         self.endpoint = endpoint
         self.model = model
-        self.hints = hints
+        self.hints = _HINTS[kind]
         self.probe = probe
 
     async def list_available(self, client: Any = None) -> list[str]:
-        ids = await _catalog_ids(self.endpoint)
-        matching = [m for m in ids if any(h in m.lower() for h in self.hints)]
-        return matching or ids
+        return _ids_of(
+            self.kind, await _catalog(self.endpoint), lambda mid: any(h in mid.lower() for h in self.hints)
+        )
 
     async def list_loaded(self, client: Any = None) -> list[str]:
         return [self.model] if self.model else []
 
     async def load(self, model: str, client: Any = None) -> None:
-        """For embeddings: one embedding, so a wrong name or a dead endpoint
-        fails here, in front of the admin, rather than on the next query.
-        The target has already pointed config at `model` when this runs."""
+        """Refuse a model the server says is another kind. For embeddings,
+        then one embedding, so a wrong name or a dead endpoint fails here,
+        in front of the admin, rather than on the next query. The target
+        has already pointed config at `model` when this runs."""
+        await _refuse_other_kinds(self.endpoint, self.kind, model)
         if not self.probe:
             return
         from bananabot.rag import embed_text, embedding_status
@@ -317,15 +469,11 @@ def backend_for(
     engine_name = (endpoint.engine or "openai").lower()
     if kind == "chat":
         return ChatBackend(chat_engine)
+    if kind not in ("image", *_HINTS):
+        raise ValueError(f"Unknown model target '{kind}'.")
+    if not can_serve(engine_name, kind):
+        return None
     if kind == "image":
-        if engine_name in _NO_IMAGE_ENGINES:
-            return None
         cls = UnslothImageBackend if engine_name == "unsloth" else OpenAIImageBackend
         return cls(endpoint, model, shares_chat=shares_chat)
-    if kind == "embedding":
-        return CatalogBackend(endpoint, model, EMBEDDING_HINTS, probe=True)
-    if kind == "transcription":
-        return CatalogBackend(endpoint, model, TRANSCRIPTION_HINTS)
-    if kind == "speech":
-        return CatalogBackend(endpoint, model, SPEECH_HINTS)
-    raise ValueError(f"Unknown model target '{kind}'.")
+    return CatalogBackend(kind, endpoint, model, probe=kind == "embedding")

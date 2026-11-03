@@ -33,6 +33,7 @@ from bananabot.context import ImageSegment
 from bananabot.engines.payloads import describe_tool, prepare_image
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
 from bananabot.log import get_logger
+from bananabot.model_kinds import chat_ids
 from bananabot.tool_guard import ToolGuard, canonical_tool_name
 from bananabot.tool_runner import run_tool
 
@@ -304,7 +305,11 @@ def _is_image_refusal(exc: Exception) -> bool:
 
 
 async def list_openai_models(client: Optional[AsyncOpenAI] = None) -> list[str]:
-    """Fetch the list of models the endpoint is serving.
+    """Fetch the chat models the endpoint is serving.
+
+    Chat models only: a catalog that says what its entries are (a gateway's
+    embedding and image routes, see model_kinds) keeps the others out of the
+    chat picker. One that says nothing is listed whole.
 
     `client` is optional because /admin panel and autocomplete ask
     without one; a short-lived client is opened and closed for those.
@@ -319,7 +324,7 @@ async def list_openai_models(client: Optional[AsyncOpenAI] = None) -> list[str]:
         )
     try:
         response = await client.models.list()
-        return [m.id for m in response.data]
+        return chat_ids([_entry_dict(m) for m in response.data])
     except Exception as exc:
         log.error(f"Could not list OpenAI models: {exc}")
         return []

@@ -48,6 +48,7 @@ from bananabot.config import (
 )
 from bananabot.log import get_logger
 from bananabot.model_backends import ModelBackend, backend_for
+from bananabot.model_kinds import can_serve
 from bananabot.persisted_state import has_key, load_dict, replace_keys, save_dict
 from bananabot.provider_manager import (
     Provider,
@@ -378,13 +379,16 @@ class ModelTargets:
         target = self[kind]
         if provider_id == INHERIT and kind == "chat":
             return Result(False, "Chat can't inherit from itself.")
-        if provider_id not in (INHERIT, DEFAULT) and get_provider(provider_id) is None:
-            return Result(False, f"Provider `{provider_id}` not found.")
-
         # A provider's default model is a chat model; other targets start on theirs.
         default_model = None
-        if kind == "chat" and provider_id not in (INHERIT, DEFAULT):
-            default_model = get_provider(provider_id).default_model  # type: ignore[union-attr]
+        if provider_id not in (INHERIT, DEFAULT):
+            provider = get_provider(provider_id)
+            if provider is None:
+                return Result(False, f"Provider `{provider_id}` not found.")
+            if not can_serve(provider.engine, kind):
+                return Result(False, f"{provider.display_label} can't serve {target.spec.title}.")
+            if kind == "chat":
+                default_model = provider.default_model
         return await self._rebind(kind, Binding(provider_id, default_model), bot=bot, verb=f"Set {target.spec.title}")
 
     async def reset(self, kind: str, *, bot: Any = None) -> Result:

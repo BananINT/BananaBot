@@ -35,6 +35,7 @@ from bananabot.persona_manager import (
     get_persona,
     list_personas,
 )
+from bananabot.model_kinds import can_serve
 from bananabot.model_targets import DEFAULT, INHERIT, is_local_speech, targets
 from bananabot.provider_manager import Provider, list_providers
 
@@ -1315,6 +1316,10 @@ class _ProviderSelect(discord.ui.Select):
             )
 
         for p in providers:
+            # A provider with no endpoint for this target isn't a choice. The
+            # current binding stays listed, so the select can still show it.
+            if not can_serve(p.engine, target) and p.id != selected_id:
+                continue
             options.append(
                 discord.SelectOption(
                     label=p.display_label[:100],

@@ -43,7 +43,8 @@ from typing import Any, Optional
 from bananabot.config import config
 from bananabot.engines import GenerationRequest, StreamAccumulator
 from bananabot.log import get_logger
-from bananabot.engines.openai_engine import OpenAIEngine
+from bananabot.engines.openai_engine import OpenAIEngine, _error_detail
+from bananabot.model_kinds import chat_ids
 
 log = get_logger(__name__)
 
@@ -146,7 +147,11 @@ class UnslothEngine(OpenAIEngine):
             client = owned
         try:
             response = await client.request(method, url, json=json, timeout=timeout)
-            response.raise_for_status()
+            if response.status_code >= 400:
+                # Unsloth's own reason, not httpx's generic status line.
+                raise RuntimeError(
+                    _error_detail(response) or f"{method} {url} failed ({response.status_code})."
+                )
             return response.json()
         finally:
             if owned is not None:
@@ -170,18 +175,17 @@ class UnslothEngine(OpenAIEngine):
         return [entry for entry in (data or []) if isinstance(entry, dict)]
 
     async def list_available_models(self, client: Any) -> list[str]:
-        # Everything the server can serve: resident models plus the local GGUFs
-        # it could load on request.
-        return [mid for entry in await self._catalog() if (mid := entry.get("id"))]
+        # Every LLM the server can serve: resident models plus the local GGUFs
+        # it could load on request. Not its diffusion and speech models, which
+        # it lists beside them with a `task`: `/v1/load` can't load those.
+        return chat_ids(await self._catalog())
 
     async def list_loaded_models(self, client: Any) -> list[str]:
         # Genuinely different from the list above here, unlike on a plain
         # OpenAI-compatible server where /v1/models only reports what's live.
-        return [
-            mid
-            for entry in await self._catalog()
-            if entry.get("loaded") and (mid := entry.get("id"))
-        ]
+        catalog = await self._catalog()
+        loaded = set(chat_ids(catalog))
+        return [mid for entry in catalog if entry.get("loaded") and (mid := entry.get("id")) in loaded]
 
     # No `default_model` override: `list_loaded_models` above is the honest
     # answer, and it is the one generation.resolve_model asks for. Unsloth
