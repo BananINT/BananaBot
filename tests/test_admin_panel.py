@@ -145,6 +145,28 @@ async def test_target_select_button_callback() -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_cached_catalog_renders_in_one_round_trip() -> None:
+    """No defer when nothing has to be waited for: the render answers the
+    click itself. Only a cold catalog defers, then fetches."""
+    from bananabot.admin_panel import _ensure_catalog
+    from bananabot.model_cache import model_cache
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+    with patch.object(model_cache, "has_cached", return_value=True), \
+         patch.object(model_cache, "refresh", new_callable=AsyncMock) as refresh:
+        await _ensure_catalog(interaction, "image")
+    interaction.response.defer.assert_not_called()
+    refresh.assert_not_called()
+
+    with patch.object(model_cache, "has_cached", return_value=False), \
+         patch.object(model_cache, "refresh", new_callable=AsyncMock) as refresh:
+        await _ensure_catalog(interaction, "image")
+    interaction.response.defer.assert_awaited_once()
+    refresh.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_target_test_button_callback() -> None:
     """Clicking test button triggers diagnostic probe and sends followup."""
     interaction = MagicMock()

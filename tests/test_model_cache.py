@@ -226,3 +226,95 @@ async def test_admin_cog_model_autocomplete():
         assert choices[0].name == "⭐ Active: gpt-4o"
         assert choices[0].value == "openai/gpt-4o"
 
+
+
+# ── A provider that's off ─────────────────────────────────────────────────────
+
+@pytest.mark.asyncio
+async def test_a_failed_fetch_is_remembered_and_retried_in_the_background(test_cache):
+    """An unreachable provider costs its timeout once, not on every click."""
+    dead = _backend()
+    dead.list_available = AsyncMock(side_effect=OSError("no route to host"))
+    dead.list_loaded = AsyncMock(side_effect=OSError("no route to host"))
+    with _serving(dead):
+        assert await test_cache.refresh("image") == []
+        assert test_cache.has_cached("image") and test_cache.is_unreachable("image")
+        assert test_cache.get_cached_available_sync("image") == []
+        assert dead.list_available.await_count == 1  # fresh: no retry yet
+
+        # Once RETRY_AFTER_FAILURE_SECONDS have passed, a render retries — in
+        # the background, returning at once.
+        timestamp, models = test_cache._available_cache["image"]
+        test_cache._available_cache["image"] = (timestamp - 31.0, models)
+        dead.list_available = AsyncMock(return_value=["flux-dev"])
+        dead.list_loaded = AsyncMock(return_value=[])
+        assert test_cache.get_cached_available_sync("image") == []
+        await test_cache._refresh_tasks["image"]
+    assert test_cache.get_cached_available_sync("image") == ["flux-dev"]
+    assert not test_cache.is_unreachable("image")
+
+
+@pytest.mark.asyncio
+async def test_a_failure_does_not_replace_a_real_catalog(test_cache):
+    backend = _backend(available=["flux-dev"])
+    with _serving(backend):
+        await test_cache.refresh("image")
+        backend.list_available = AsyncMock(side_effect=OSError("down"))
+        assert await test_cache._fetch_available("image") == ["flux-dev"]
+    assert not test_cache.is_unreachable("image")
+
+
+@pytest.mark.asyncio
+async def test_invalidate_forgets_a_failure(test_cache):
+    dead = _backend()
+    dead.list_available = AsyncMock(side_effect=OSError("down"))
+    with _serving(dead):
+        await test_cache.refresh("image")
+    test_cache.invalidate("image")
+    assert not test_cache.has_cached("image") and not test_cache.is_unreachable("image")
+
+
+@pytest.mark.asyncio
+async def test_refresh_lists_available_and_loaded_at_once(test_cache):
+    both_started = asyncio.Event()
+    started = 0
+
+    async def listing(client=None):
+        nonlocal started
+        started += 1
+        if started == 2:
+            both_started.set()
+        await asyncio.wait_for(both_started.wait(), timeout=1.0)
+        return ["m"]
+
+    backend = _backend()
+    backend.list_available = listing
+    backend.list_loaded = listing
+    with _serving(backend):
+        assert await test_cache.refresh("chat") == ["m"]
+
+
+@pytest.mark.asyncio
+async def test_a_caller_giving_up_does_not_stop_the_fetch(test_cache):
+    """The panel waits a few seconds at most; the fetch it started carries
+    on, records its failure, and a click arriving meanwhile shares it."""
+    gate = asyncio.Event()
+    calls = 0
+
+    async def hanging(client=None):
+        nonlocal calls
+        calls += 1
+        await gate.wait()
+        raise OSError("timed out")
+
+    backend = _backend()
+    backend.list_available = hanging
+    with _serving(backend):
+        with pytest.raises(asyncio.TimeoutError):
+            await asyncio.wait_for(test_cache.refresh("image"), timeout=0.05)
+        second = asyncio.create_task(test_cache.refresh("image"))
+        await asyncio.sleep(0)
+        gate.set()
+        assert await second == []
+    assert calls == 1
+    assert test_cache.is_unreachable("image")

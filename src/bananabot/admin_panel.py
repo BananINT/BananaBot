@@ -79,7 +79,6 @@ class _TabButton(discord.ui.Button):
         view: AdminPanelView = self.view  # type: ignore[assignment]
         view.active_tab = self.tab_name
         if self.tab_name == "providers":
-            await _defer_interaction(interaction)
             await _ensure_catalog(interaction, view.selected_target)
         await view.refresh(interaction)
 
@@ -94,21 +93,26 @@ class _TargetSelectButton(discord.ui.Button):
         view: AdminPanelView = self.view  # type: ignore[assignment]
         view.selected_target = self.target
         view.selected_model_group = None
-        await _defer_interaction(interaction)
         await _ensure_catalog(interaction, self.target)
         await view.refresh(interaction)
 
 
-async def _ensure_catalog(interaction: discord.Interaction, kind: str) -> None:
+async def _ensure_catalog(interaction: discord.Interaction, kind: str, *, ephemeral: bool = False) -> None:
     """Fetch a target's catalog before rendering it, if nothing is cached
     yet — the panel renders synchronously, so otherwise it shows "no models"
-    and only fills in on some later click."""
+    and only fills in on some later click.
+
+    Defers only when it has to wait: with the catalog cached, the render
+    answers the interaction itself, one round trip to Discord instead of a
+    defer and an edit.
+    """
     import asyncio
 
     from bananabot.model_cache import model_cache
 
     if model_cache.has_cached(kind):
         return
+    await _defer_interaction(interaction, ephemeral=ephemeral)
     client = getattr(interaction.client, "client", None)
     try:
         await asyncio.wait_for(model_cache.refresh(kind, client=client), timeout=5.0)
@@ -246,6 +250,10 @@ def _build_container(
         elif backend is None:
             container.add_item(
                 discord.ui.TextDisplay(f"-# {info.provider.display_label} can't serve this target.")
+            )
+        elif model_cache.is_unreachable(selected_target):
+            container.add_item(
+                discord.ui.TextDisplay("-# Couldn't reach this provider. Retrying in the background.")
             )
         elif not all_models:
             container.add_item(
@@ -1938,8 +1946,7 @@ async def send_panel(
 ) -> None:
     target_channel_id = channel_id if channel_id is not None else interaction.channel_id
     if initial_tab == "providers":
-        await interaction.response.defer(ephemeral=True)
-        await _ensure_catalog(interaction, "chat")
+        await _ensure_catalog(interaction, "chat", ephemeral=True)
     view = AdminPanelView(
         interaction.user.id,
         initial_tab=initial_tab,

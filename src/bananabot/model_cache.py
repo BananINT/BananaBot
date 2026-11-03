@@ -18,6 +18,12 @@ Catalogs come from each target's own backend (model_targets), keyed by target
 kind. `invalidate` bumps a per-kind epoch, and a fetch only stores its result
 if the epoch it started under is still current — so a slow listing of the
 provider an admin just switched away from can't land on top of the new one.
+
+A fetch that fails with nothing cached is remembered too, as an empty list
+that goes stale after RETRY_AFTER_FAILURE_SECONDS: a provider that's off
+(a LAN box that doesn't answer, so every attempt runs to its timeout) costs
+the panel that wait once, not on every click, and is retried in the
+background from then on.
 """
 from __future__ import annotations
 
@@ -32,6 +38,7 @@ log = get_logger(__name__)
 
 DEFAULT_AVAILABLE_TTL = 300.0  # 5 minutes
 DEFAULT_LOADED_TTL = 60.0      # 1 minute
+RETRY_AFTER_FAILURE_SECONDS = 30.0
 
 
 class ModelCatalogCache:
@@ -46,6 +53,8 @@ class ModelCatalogCache:
         self._refresh_tasks: dict[str, asyncio.Task[Any]] = {}
         # slot_kind -> bumped on every invalidate; see the module docstring
         self._epochs: dict[str, int] = {}
+        # (method, slot_kind) whose cached entry stands for a failed fetch
+        self._failed: set[tuple[str, str]] = set()
 
     # ── Invalidation & Cache Reset ──────────────────────────────────────────
 
@@ -54,6 +63,7 @@ class ModelCatalogCache:
         kinds = list(self._epochs) + list(self._available_cache) if slot_kind is None else [slot_kind]
         for kind in kinds:
             self._epochs[kind] = self._epochs.get(kind, 0) + 1
+        self._failed = {f for f in self._failed if slot_kind is not None and f[1] != slot_kind}
         if slot_kind is None:
             for task in list(self._refresh_tasks.values()):
                 if not task.done():
@@ -137,13 +147,40 @@ class ModelCatalogCache:
         return await self._fetch_loaded(slot_kind, client)
 
     async def refresh(self, slot_kind: str, client: Any = None) -> list[str]:
-        """Fetch a fresh catalog (and loaded list) for one kind now."""
-        models = await self._fetch_available(slot_kind, client)
-        await self._fetch_loaded(slot_kind, client)
+        """Fetch a fresh catalog (and loaded list) for one kind now.
+
+        One fetch per kind at a time: a caller arriving while one is in
+        flight waits on that one. And a caller that stops waiting (the panel
+        gives up after a few seconds) doesn't stop the fetch, which still
+        records what it finds — a failure included, so the next click finds
+        it cached instead of waiting on the provider again.
+        """
+        task = self._refresh_tasks.get(slot_kind)
+        if task is None or task.done():
+            task = asyncio.ensure_future(self._fetch_both(slot_kind, client))
+            self._refresh_tasks[slot_kind] = task
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            current = asyncio.current_task()
+            if task.cancelled() and not (current and current.cancelling()):
+                return []  # invalidated under us, not cancelled ourselves
+            raise
+
+    async def _fetch_both(self, slot_kind: str, client: Any = None) -> list[str]:
+        models, _ = await asyncio.gather(
+            self._fetch_available(slot_kind, client), self._fetch_loaded(slot_kind, client)
+        )
         return models
 
     def has_cached(self, slot_kind: str) -> bool:
+        """Whether a render has something to show — a failure counts: it
+        shows as unreachable instead of waiting on the provider again."""
         return slot_kind in self._available_cache
+
+    def is_unreachable(self, slot_kind: str) -> bool:
+        """Whether the catalog on hand is a failed fetch, not an empty one."""
+        return ("list_available", slot_kind) in self._failed
 
     # ── Background Fetchers ─────────────────────────────────────────────────
 
@@ -155,17 +192,9 @@ class ModelCatalogCache:
 
         try:
             loop = asyncio.get_running_loop()
-            task = loop.create_task(self._refresh_slot(slot_kind, client))
-            self._refresh_tasks[slot_kind] = task
+            self._refresh_tasks[slot_kind] = loop.create_task(self._fetch_both(slot_kind, client))
         except RuntimeError:
             pass  # No running event loop
-
-    async def _refresh_slot(self, slot_kind: str, client: Any = None) -> None:
-        try:
-            await self._fetch_available(slot_kind, client)
-            await self._fetch_loaded(slot_kind, client)
-        except Exception as exc:
-            log.debug(f"Background refresh for '{slot_kind}' failed: {exc}")
 
     @staticmethod
     def _backend(slot_kind: str) -> Any:
@@ -174,26 +203,40 @@ class ModelCatalogCache:
         return targets[slot_kind].backend if slot_kind in TARGET_KINDS else None
 
     async def _fetch_available(self, slot_kind: str, client: Any = None) -> list[str]:
-        return await self._fetch(slot_kind, client, self._available_cache, "list_available", 5.0)
+        return await self._fetch(
+            slot_kind, client, self._available_cache, "list_available", 5.0, self.available_ttl
+        )
 
     async def _fetch_loaded(self, slot_kind: str, client: Any = None) -> list[str]:
-        return await self._fetch(slot_kind, client, self._loaded_cache, "list_loaded", 3.0)
+        return await self._fetch(
+            slot_kind, client, self._loaded_cache, "list_loaded", 3.0, self.loaded_ttl
+        )
 
     async def _fetch(
-        self, slot_kind: str, client: Any, store: dict[str, tuple[float, list[str]]], method: str, timeout: float
+        self, slot_kind: str, client: Any, store: dict[str, tuple[float, list[str]]],
+        method: str, timeout: float, ttl: float,
     ) -> list[str]:
         backend = self._backend(slot_kind)
         if backend is None:
             return []
         epoch = self._epochs.get(slot_kind, 0)
+        key = (method, slot_kind)
         try:
             models = await asyncio.wait_for(getattr(backend, method)(client), timeout=timeout)
         except Exception as exc:
             log.debug(f"Could not {method} for '{slot_kind}': {exc}")
             cached = store.get(slot_kind)
-            return cached[1] if cached else []
+            if cached is not None and key not in self._failed:
+                return cached[1]  # a real catalog, if a stale one, beats none
+            if self._epochs.get(slot_kind, 0) == epoch:
+                # Stamped so it goes stale RETRY_AFTER_FAILURE_SECONDS from now,
+                # which is what makes the next access retry in the background.
+                store[slot_kind] = (time.monotonic() - max(ttl - RETRY_AFTER_FAILURE_SECONDS, 0.0), [])
+                self._failed.add(key)
+            return []
         if self._epochs.get(slot_kind, 0) == epoch:
             store[slot_kind] = (time.monotonic(), models)
+            self._failed.discard(key)
         return models
 
     async def prewarm(self, client: Any = None) -> None:
