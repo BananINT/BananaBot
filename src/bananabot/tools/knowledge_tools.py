@@ -388,3 +388,53 @@ async def create_knowledge_collection(name: str, description: str = "") -> str:
         )
     except Exception as exc:
         return f"Error creating collection: {exc}"
+
+
+# ── Automatic recall ──────────────────────────────────────────────────────────
+#
+# Left to itself a model almost never calls recall: nothing in the message
+# says a saved note exists, so it answers from the window. Instead the
+# message being answered is matched against memory before generation, and
+# anything close enough rides along as a <MEMORY> block after it — a few
+# hundred tokens at most, nothing at all when nothing matches. Vector-only
+# with a strict distance, so a near-miss never shows up as if it were known.
+
+AUTO_RECALL_RESULTS = 3
+AUTO_RECALL_MAX_DISTANCE = 1.0  # L2 on normalised vectors; tighter than recall's 1.25
+AUTO_RECALL_TIMEOUT_SECONDS = 3.0
+AUTO_RECALL_ENTRY_CHARS = 400
+
+
+async def auto_recall_note(text: str) -> str:
+    """A <MEMORY> block of saved notes close to `text`, or "" when none are."""
+    import asyncio
+
+    from bananabot.context import neutralise_tags
+    from bananabot.memory_state import is_auto_memory_enabled
+    from bananabot.tools.families import is_family_enabled
+
+    query = (text or "").strip()
+    if len(query) < 8 or not is_auto_memory_enabled() or not is_family_enabled("knowledge_recall"):
+        return ""
+    try:
+        results = await asyncio.wait_for(
+            search_knowledge(query[:1000], k=AUTO_RECALL_RESULTS, collection="all", mode="vector"),
+            timeout=AUTO_RECALL_TIMEOUT_SECONDS,
+        )
+    except Exception as exc:
+        log.debug(f"Automatic memory recall skipped: {exc!r}")
+        return ""
+    hits = [r for r in results if r.kind == "text" and r.distance <= AUTO_RECALL_MAX_DISTANCE]
+    if not hits:
+        return ""
+    lines = [
+        f"#{r.id}{f' {r.title!r}' if r.title else ''}: "
+        f"{neutralise_tags(truncate(r.content, AUTO_RECALL_ENTRY_CHARS))}"
+        for r in hits
+    ]
+    log.info(f"Automatic memory recall added {len(hits)} note(s).")
+    return tag(
+        "MEMORY",
+        "\n".join(lines),
+        note="your saved notes that may relate to the last message; use them if relevant, ignore them if not",
+    )

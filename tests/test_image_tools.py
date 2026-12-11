@@ -174,8 +174,26 @@ def test_the_tool_carries_its_own_timeout() -> None:
     from bananabot.config import config
 
     declared = getattr(image_tools.generate_image, "__tool_timeout__", None)
-    assert declared is not None
-    assert declared > config.tool_timeout_seconds
+    assert callable(declared)
+    assert declared() > config.tool_timeout_seconds
+    # Past the HTTP wait, so a slow render ends with the backend's timeout.
+    assert declared() > config.image_timeout_seconds
+
+
+async def test_a_timed_out_render_says_so(monkeypatch) -> None:
+    """httpx timeouts have an empty message; the model used to read
+    'Error generating the image: ' and retry blind."""
+    import httpx
+
+    class _Slow:
+        async def generate(self, prompt, size):
+            raise httpx.ReadTimeout("")
+
+    from bananabot.model_targets import targets
+
+    monkeypatch.setattr(type(targets["image"]), "backend", property(lambda self: _Slow()))
+    out = await image_tools.generate_image("a banana")
+    assert "longer than" in out and "Don't retry" in out
 
 
 def test_filename_survives_a_hostile_prompt() -> None:

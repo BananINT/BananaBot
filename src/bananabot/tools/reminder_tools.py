@@ -162,3 +162,52 @@ def set_reminder(note: str, in_minutes: float, repeat_every_minutes: float = 0) 
     # who asked is still reading — not when nothing arrives tonight. It matters
     # more for a repeat, which gets that wrong on a schedule.
     return f"[Reminder #{reminder.id} scheduled for {_describe_delay(delay)} from now{every}]"
+
+
+def list_reminders() -> str:
+    """
+    List the requester's pending reminders, soonest first, with their ids.
+
+    Use for "what reminders do I have?", and before cancel_reminder to find the right id.
+    """
+    _, user_id, _ = _ORIGIN.get()
+    if not user_id:
+        return "Error: reminders can't be listed from here."
+    try:
+        waiting = reminders.pending(user_id=user_id)
+    except Exception as exc:
+        log.warning(f"Could not list reminders: {exc}")
+        return f"Error listing reminders: {exc}"
+    if not waiting:
+        return "The requester has no pending reminders."
+    now = time.time()
+    lines = []
+    for r in waiting[:25]:
+        line = f"#{r.id} in {_describe_delay(max(0.0, r.due_at - now))} (<t:{int(r.due_at)}:f>): {r.note[:150]}"
+        if r.repeats:
+            line += f" — repeats every {_describe_delay(r.repeat_minutes * 60)}"
+        lines.append(line)
+    more = f"\n(and {len(waiting) - 25} more)" if len(waiting) > 25 else ""
+    return "Pending reminders:\n" + "\n".join(lines) + more
+
+
+def cancel_reminder(reminder_id: int) -> str:
+    """
+    Cancel one of the requester's pending reminders (one-off or repeating).
+
+    Args:
+        reminder_id: The reminder's number, from list_reminders or the confirmation when it was set.
+    """
+    _, user_id, _ = _ORIGIN.get()
+    if not user_id:
+        return "Error: reminders can't be cancelled from here."
+    try:
+        rid = int(str(reminder_id).lstrip("#"))
+    except (TypeError, ValueError):
+        return f"Error: '{reminder_id}' isn't a reminder number."
+    # Scoped to the requester, like /reminders cancel: someone else's id and
+    # a missing one get the same answer.
+    if reminders.cancel(rid, user_id=user_id):
+        log.info(f"Reminder #{rid} cancelled by its owner via the model.")
+        return f"[Reminder #{rid} cancelled]"
+    return f"The requester has no pending reminder #{rid}."

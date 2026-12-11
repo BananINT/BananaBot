@@ -123,6 +123,99 @@ class GenerationRequest:
         return any(getattr(m, "images", None) for m in self.messages)
 
 
+# A model stuck in a loop repeats the same stretch of text over and over until
+# the token limit or the idle timeout ends it — minutes of channel lock and a
+# wall of garbage. LOOP_COPIES identical consecutive copies of one stretch at
+# least LOOP_MIN_PERIOD characters long is not something a real answer does
+# (a table's rows differ; code repeats lines, not whole multi-line runs six
+# times over), so the stream is ended there and the copies trimmed to one.
+LOOP_MIN_PERIOD = 30
+LOOP_MAX_PERIOD = 800
+LOOP_COPIES = 6
+LOOP_CHECK_EVERY = 200  # characters between checks
+
+
+def repeated_tail(text: str) -> int:
+    """Length of the stretch the end of `text` repeats LOOP_COPIES times, or 0."""
+    n = len(text)
+    for period in range(LOOP_MIN_PERIOD, min(LOOP_MAX_PERIOD, n // LOOP_COPIES) + 1):
+        chunk = text[n - period:]
+        if all(
+            text[n - (k + 1) * period:n - k * period] == chunk
+            for k in range(1, LOOP_COPIES)
+        ):
+            return period
+    return 0
+
+
+# ── Retrying a round that produced nothing ────────────────────────────────────
+#
+# Gateways (OmniRoute and friends) fail a request whose upstream never sent a
+# first event — "Stream produced no non-ping SSE event within 95000ms",
+# "Stream ended before producing a non-ping SSE event" — and a provider under
+# load answers 502/503/504/529. When that happens before a single token,
+# reasoning fragment or tool-call delta arrived, nothing of the round exists
+# yet: re-sending it replays no output and no side effect (tools of earlier
+# rounds already ran and their results are part of what is re-sent). Any
+# failure after output still propagates as it always has.
+
+_EMPTY_STREAM_MARKERS = (
+    "non-ping sse event",
+    "stream ended before",
+    "no non-ping",
+    "upstream connect error",
+    "empty response",
+)
+_TRANSIENT_STATUSES = {502, 503, 504, 520, 521, 522, 523, 524, 529}
+_TRANSIENT_CLASSES = {
+    "APIConnectionError", "APITimeoutError", "RemoteProtocolError",
+    "ReadError", "ConnectError", "ServerDisconnectedError",
+}
+
+
+def is_transient_empty_failure(exc: BaseException) -> bool:
+    """Whether `exc` is a provider failure worth re-sending a still-empty round for."""
+    if not isinstance(exc, Exception):
+        return False
+    text = str(exc).lower()
+    if any(marker in text for marker in _EMPTY_STREAM_MARKERS):
+        return True
+    status = getattr(exc, "status_code", None) or getattr(getattr(exc, "response", None), "status_code", None)
+    if isinstance(status, int):
+        return status in _TRANSIENT_STATUSES
+    return any(cls.__name__ in _TRANSIENT_CLASSES for cls in type(exc).__mro__)
+
+
+def round_output_mark(acc: "StreamAccumulator") -> tuple[int, int, int, int]:
+    """A fingerprint of everything a round can add, to tell whether it added any."""
+    return (len(acc.reply), len(acc.reasoning), len(acc.artifacts), len(acc.tool_events))
+
+
+async def retry_empty_round(acc: "StreamAccumulator", run: Callable[[], Awaitable[Any]]) -> Any:
+    """Run one model round, re-sending it (config.stream_retry_attempts times,
+    with backoff) when it fails transiently before producing anything."""
+    import asyncio
+
+    attempts = max(0, int(config.stream_retry_attempts))
+    for attempt in range(attempts + 1):
+        mark = round_output_mark(acc)
+        try:
+            return await run()
+        except Exception as exc:
+            if (
+                attempt >= attempts
+                or round_output_mark(acc) != mark
+                or not is_transient_empty_failure(exc)
+            ):
+                raise
+            delay = 2.0 * (attempt + 1)
+            log.warning(
+                f"{acc.model_id} failed before producing anything ({exc}); "
+                f"re-sending the round in {delay:.0f}s (retry {attempt + 1}/{attempts})."
+            )
+            await asyncio.sleep(delay)
+
+
 class StreamAccumulator:
     """The running state of one in-flight generation.
 
@@ -173,6 +266,10 @@ class StreamAccumulator:
         self.artifacts: list[str] = []
         self.used_vision = False
         self.timed_out = False
+        # Set when the reply or reasoning started repeating itself
+        # (repeated_tail); engines end the stream when they see it.
+        self.looping = False
+        self._next_loop_check = LOOP_CHECK_EVERY
         # Authoritative counts/rates, where the backend supplies them —
         # LM Studio's per-fragment `tokensCount` and prediction stats, or an
         # OpenAI-compatible server's `usage` chunk. These win at finalize.
@@ -196,6 +293,7 @@ class StreamAccumulator:
         self.token_count += max(tokens, 0)
         if self.reply.strip():
             self._state = "writing"
+        self._check_loop()
 
     def add_reasoning(self, text: str, tokens: int = 1) -> None:
         if not text:
@@ -203,6 +301,24 @@ class StreamAccumulator:
         self.reasoning += text
         self.token_count += max(tokens, 0)
         self._state = "animation"
+        self._check_loop()
+
+    def _check_loop(self) -> None:
+        """Flag (and trim) a reply or reasoning that has started repeating itself."""
+        if self.looping or len(self.reply) + len(self.reasoning) < self._next_loop_check:
+            return
+        self._next_loop_check = len(self.reply) + len(self.reasoning) + LOOP_CHECK_EVERY
+        for part in ("reply", "reasoning"):
+            text = getattr(self, part)
+            period = repeated_tail(text)
+            if period:
+                setattr(self, part, text[: len(text) - (LOOP_COPIES - 1) * period])
+                self.looping = True
+                log.warning(
+                    f"{self.model_id} started repeating a {period}-character stretch in its "
+                    f"{part}; ending the stream."
+                )
+                return
 
     def begin_reasoning(self, tokens: int = 0) -> None:
         """The model opened its reasoning channel, with no text yet."""
@@ -582,6 +698,8 @@ class InferenceEngine(abc.ABC):
                 f"\n\n⚠️ *(Response cut short: no output for "
                 f"{config.stream_idle_timeout_seconds}s)*"
             )
+        elif acc.looping:
+            acc.reply += "\n\n⚠️ *(Response cut short: the model started repeating itself)*"
 
         # Models without a separate reasoning channel inline it in the reply
         # behind <thought>/<|channel>thought/[THOUGHT] style delimiters.

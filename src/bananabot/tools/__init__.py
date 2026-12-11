@@ -6,7 +6,7 @@ from typing import Callable, Iterable
 
 from .math_tools import TOOLS as MATH_TOOLS
 from .time_tools import get_current_time, get_timestamp
-from .reminder_tools import set_reminder
+from .reminder_tools import cancel_reminder, list_reminders, set_reminder
 from .web_tools import web_search, fetch_webpage
 from .funny_tools import FUNNY_TOOLS
 from .image_tools import attach_image, generate_image
@@ -14,7 +14,7 @@ from .meme_tools import create_meme, fetch_meme
 from .gif_tools import caption_gif
 from .chart_tools import render_chart
 from .speech_tools import speak
-from .music_tools import list_music_tracks, play_music
+from .music_tools import generate_music, list_music_tracks, play_music
 from .audio_tools import AUDIO_TOOLS
 from .voice_tools import VOICE_TOOLS
 from .knowledge_tools import (
@@ -25,11 +25,14 @@ from .knowledge_tools import (
     recall,
     remember,
 )
-from .history_tools import ocr_image, recall_attachment, recall_history, reload_image as reload_image
+from .video_tools import watch_video
+from .history_tools import ocr_image, recall_attachment, recall_history as recall_history, reload_image as reload_image
 from .search_tools import (
+    catch_up,
     find_channel,
     find_member,
     find_role,
+    read_message,
     search_discord,
     search_messages as search_messages,
 )
@@ -65,11 +68,12 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     # ── Calculations & Time ──
     "math": list(MATH_TOOLS),
     "time": [get_current_time, get_timestamp],
-    "reminders": [set_reminder],
+    "reminders": [set_reminder, list_reminders, cancel_reminder],
 
     # ── Web & Network ──
     "web_search": [web_search],
     "web_fetch": [fetch_webpage],
+    "video": [watch_video],
 
     # ── Visual & Media ──
     "image_generation": [generate_image],
@@ -77,15 +81,20 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     "memes": [fetch_meme, create_meme, caption_gif],
     "charts": [render_chart],
     "music": [list_music_tracks, play_music],
+    "music_generation": [generate_music],
     "speech": [speak],
     "audio": list(AUDIO_TOOLS),
     "voice_channel": list(VOICE_TOOLS),
 
     # ── Discord Navigation & History ──
     "polls": [create_poll],
-    "history": [recall_attachment, recall_history],
+    # recall_history isn't offered: search_discord with no query reads the
+    # channel further back (with `before` to page), and a reply's parent is
+    # put in the prompt directly (context.build_conversation), which was most
+    # of what it got called for.
+    "history": [recall_attachment],
     "ocr": [ocr_image],
-    "search": [search_discord, find_member, find_channel, find_role],
+    "search": [search_discord, read_message, catch_up, find_channel, find_member, find_role],
 
     # ── Execution Sandbox ──
     "sandbox": list(SANDBOX_TOOLS),

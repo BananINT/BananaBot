@@ -33,6 +33,7 @@ import re
 from typing import Literal, NamedTuple
 
 import aiohttp
+import httpx
 
 from bananabot.log import get_logger
 from bananabot.network_safety import UnsafeURL, get_public, validate_public_url
@@ -74,10 +75,20 @@ def destination_upload_limit() -> int:
     guild = getattr(current_discord_context().channel, "guild", None)
     return int(getattr(guild, "filesize_limit", 10 * 1024 * 1024))
 
-# Read by tool_runner.run_tool in place of TOOL_TIMEOUT_SECONDS, which is
-# sized for a web fetch. A first render after a cold load is minutes: the
-# model weights come off disk, and the first pass builds the CUDA graphs.
-GENERATE_TIMEOUT_SECONDS = 600.0
+# Margin over the image endpoint's own HTTP timeout, so a slow render ends
+# with the backend's timeout (which says what happened) rather than
+# run_tool abandoning the call mid-wait.
+_TOOL_MARGIN_SECONDS = 30.0
+
+
+def generate_timeout_seconds() -> float:
+    """generate_image's budget, read by tool_runner.run_tool in place of
+    TOOL_TIMEOUT_SECONDS, which is sized for a web fetch. A first render
+    after a cold load is minutes: the model weights come off disk, and the
+    first pass builds the CUDA graphs."""
+    from bananabot.config import config
+
+    return float(config.image_timeout_seconds) + _TOOL_MARGIN_SECONDS
 
 
 class GeneratedImage(NamedTuple):
@@ -156,9 +167,20 @@ async def generate_image(prompt: str, size: ImageSize = DEFAULT_SIZE) -> str:
         data = await backend.generate(prompt, size)
     except ImageModelNotLoaded as exc:
         return f"Error: {exc} Ask an admin to run /admin load slot:image."
+    except httpx.TimeoutException:
+        # httpx's timeout errors carry no message, so the generic branch
+        # below told the model nothing ("Error generating the image: ").
+        from bananabot.config import config
+
+        log.warning(f"Image generation timed out after {config.image_timeout_seconds}s.")
+        return (
+            f"Error: the image took longer than {config.image_timeout_seconds}s "
+            "to render and was abandoned. Don't retry it in this reply; "
+            "say it timed out (an admin can raise the image generation timeout)."
+        )
     except Exception as exc:
         log.warning(f"Image generation failed: {exc}")
-        return f"Error generating the image: {exc}"
+        return f"Error generating the image: {exc or type(exc).__name__}"
 
     limit = destination_upload_limit()
     if len(data) > limit:
@@ -175,10 +197,10 @@ async def generate_image(prompt: str, size: ImageSize = DEFAULT_SIZE) -> str:
 # Announced as an attribute rather than an argument because run_tool is
 # handed the bare callable — there is no call site in between that knows this
 # tool is the slow one.
-generate_image.__tool_timeout__ = GENERATE_TIMEOUT_SECONDS
+generate_image.__tool_timeout__ = generate_timeout_seconds
 
 # Discord's own CDN can be slow on a cold fetch, but this is still "download
-# one file," not a render — nowhere near GENERATE_TIMEOUT_SECONDS territory.
+# one file," not a render — nowhere near a render's timeout.
 ATTACH_TIMEOUT_SECONDS = 20.0
 
 # Matches web_tools.fetch_webpage's — some hosts block requests with no

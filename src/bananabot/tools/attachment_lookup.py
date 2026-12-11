@@ -93,7 +93,22 @@ async def find_attachment(channel: Any, ref: str) -> Found | str:
     return await _find_by_name(channel, _clean_name(raw))
 
 
+def _seen_by_this_request() -> list[Any]:
+    from bananabot.tools.discord_context import current
+
+    unique = {m.id: m for m in current().seen.values()}
+    return sorted(unique.values(), key=lambda m: m.id, reverse=True)
+
+
 async def _find_by_id(channel: Any, wanted: int) -> Found | str:
+    from bananabot.tools.discord_context import current
+
+    if (message := current().seen.get(wanted)) is not None:
+        if message.id == wanted and len(message.attachments) == 1:
+            return Found(message.attachments[0], message)
+        for att in message.attachments:
+            if att.id == wanted:
+                return Found(att, message)
     recent: list[Found] = []
     try:
         async for message in channel.history(limit=HISTORY_SEARCH_LIMIT):
@@ -123,9 +138,20 @@ async def _find_by_name(channel: Any, name: str) -> Found | str:
     exact: list[Found] = []
     loose: list[Found] = []
     recent: list[Found] = []
-    try:
+
+    async def candidates():
+        for message in _seen_by_this_request():
+            yield message
         async for message in channel.history(limit=HISTORY_SEARCH_LIMIT):
+            yield message
+
+    counted: set[int] = set()
+    try:
+        async for message in candidates():
             for att in message.attachments:
+                if att.id in counted:
+                    continue
+                counted.add(att.id)
                 found = Found(att, message)
                 att_lower = att.filename.lower()
                 if att_lower == lower:

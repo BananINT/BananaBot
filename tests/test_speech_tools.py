@@ -102,10 +102,27 @@ def test_synthesis_asks_the_piper_worker():
         "speaker": None,
         "length_scale": pytest.approx(1.15 * 0.68),
         "noise_scale": None,
+        "robot": False,
     }
     # The pitch shift happens here, on the worker's plain WAV.
     with wave.open(io.BytesIO(data)) as w:
         assert w.getframerate() == int(22050 * 0.68)
+
+
+@pytest.mark.parametrize("voice, model", [
+    ("bonzi_tom", "fr_FR-tom-medium"),
+    ("bonzi_gilles", "fr_FR-gilles-low"),
+])
+def test_robot_voices_ask_the_worker_to_flatten(voice, model):
+    from bananabot.tools.speech_tools import VOICES, _synthesize_sync
+
+    worker_wav = _wav()
+    with patch("bananabot.tools.speech_tools.httpx.post", return_value=_piper_response(200, content=worker_wav)) as post:
+        assert _synthesize_sync("Salut", VOICES[voice]) == worker_wav
+
+    sent = post.call_args.kwargs["json"]
+    assert sent["voice"] == model
+    assert sent["robot"] is True
 
 
 def test_synthesis_reports_the_workers_error():

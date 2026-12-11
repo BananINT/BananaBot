@@ -36,6 +36,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     fonts-noto-color-emoji \
     && rm -rf /var/lib/apt/lists/*
 
+# JavaScript runtime yt-dlp needs to solve YouTube's player challenges
+# (watch_video); without one most YouTube formats come back unavailable.
+COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
+
 # Setup unprivileged user and persistence directories
 RUN useradd -m -u 1000 bananabot && \
     mkdir -p /data/rag /data/reminders /app/data/rag /app/data/reminders /app/data/music /app/config && \

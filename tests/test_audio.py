@@ -305,6 +305,18 @@ async def test_provider_failure_falls_back_to_piper() -> None:
     assert piper.called
 
 
+@pytest.mark.asyncio
+async def test_robot_voices_skip_the_provider() -> None:
+    from bananabot.tools import speech_tools
+
+    provider = AsyncMock(return_value=_wav())
+    with patch("bananabot.audio_state.get_speech_backend", return_value="provider"), \
+         patch("bananabot.audio.synthesize_with_provider", provider), \
+         patch.object(speech_tools, "_synthesize_sync", return_value=b"piper"):
+        assert await speech_tools.synthesize_speech("salut", "bonzi_tom") == b"piper"
+    provider.assert_not_called()
+
+
 def test_default_voice_is_the_admins() -> None:
     from bananabot.tools.speech_tools import VOICES, resolve_voice
 

@@ -21,15 +21,12 @@ import asyncio
 import base64
 from typing import Any, Callable, Optional, Protocol
 
-from bananabot.config import Endpoint
+from bananabot.config import Endpoint, config
 from bananabot.log import get_logger
 from bananabot.model_kinds import OTHER, can_serve, is_kind, model_kinds, states_kinds
 
 log = get_logger(__name__)
 
-# Diffusion is slow, and slower still on the first call after a load. Well
-# past config.tool_timeout_seconds, which is sized for a web fetch.
-IMAGE_TIMEOUT_SECONDS = 300.0
 # Loading a large checkpoint can take minutes (download, mmap, GPU offload).
 LOAD_TIMEOUT_SECONDS = 900.0
 ADMIN_TIMEOUT_SECONDS = 30.0
@@ -48,7 +45,13 @@ _IMAGE_FAMILIES = (
 EMBEDDING_HINTS = ("embed",)
 TRANSCRIPTION_HINTS = ("whisper", "transcri", "stt", "asr", "parakeet", "voxtral", "canary")
 SPEECH_HINTS = ("tts", "speech", "kokoro", "piper", "orpheus", "voice", "xtts", "chatterbox")
-_HINTS = {"embedding": EMBEDDING_HINTS, "transcription": TRANSCRIPTION_HINTS, "speech": SPEECH_HINTS}
+MUSIC_HINTS = ("music", "lyria", "suno", "udio", "stable-audio", "ace-step", "riffusion")
+_HINTS = {
+    "embedding": EMBEDDING_HINTS,
+    "transcription": TRANSCRIPTION_HINTS,
+    "speech": SPEECH_HINTS,
+    "music": MUSIC_HINTS,
+}
 
 _NOUNS = {
     "chat": "a chat model",
@@ -56,6 +59,7 @@ _NOUNS = {
     "embedding": "an embedding model",
     "transcription": "a transcription model",
     "speech": "a speech model",
+    "music": "a music model",
     OTHER: "a kind of model this bot doesn't use",
 }
 
@@ -309,7 +313,9 @@ class OpenAIImageBackend:
         from bananabot.engines.openai_engine import _error_detail
 
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(IMAGE_TIMEOUT_SECONDS, connect=10.0),
+            # Diffusion is slow, and slower still on the first call after a
+            # load: the admin-set image timeout, not the web-fetch one.
+            timeout=httpx.Timeout(float(config.image_timeout_seconds), connect=10.0),
             headers=_auth(self.endpoint),
         ) as http:
             response = await http.post(f"{self.endpoint.base_url}/images/generations", json=body)
@@ -454,6 +460,58 @@ class CatalogBackend:
         return None
 
 
+# ── Music ─────────────────────────────────────────────────────────────────────
+
+class MusicBackend(CatalogBackend):
+    """`POST /v1/music/generations`, the OpenAI-style shape OmniRoute puts in
+    front of ElevenLabs, Suno and the rest: `{model, prompt, duration,
+    instrumental}` in, `{data: [{b64_json, format}]}` out. Like the image
+    endpoint it isn't loaded, only named — so the catalog half is the same
+    as speech's, and only generation is new."""
+
+    def __init__(self, endpoint: Endpoint, model: Optional[str]) -> None:
+        super().__init__("music", endpoint, model)
+
+    async def generate(self, prompt: str, duration: int, instrumental: bool) -> tuple[bytes, str]:
+        """One track, as raw bytes and its file extension.
+
+        A server that answers with the audio itself rather than JSON (some
+        local wrappers do, the way /v1/audio/speech does) is taken as is.
+        """
+        import httpx
+
+        from bananabot.engines.openai_engine import _error_detail
+
+        body: dict[str, Any] = {"prompt": prompt, "duration": duration, "instrumental": instrumental}
+        if self.model:
+            body["model"] = self.model
+        async with httpx.AsyncClient(
+            timeout=httpx.Timeout(float(config.music_timeout_seconds), connect=10.0),
+            headers=_auth(self.endpoint),
+        ) as http:
+            response = await http.post(f"{self.endpoint.base_url}/music/generations", json=body)
+
+        if response.status_code >= 400:
+            raise RuntimeError(
+                _error_detail(response) or f"Music generation failed ({response.status_code})."
+            )
+        content_type = response.headers.get("Content-Type", "").split(";")[0].strip().lower()
+        if content_type.startswith("audio/"):
+            return response.content, _AUDIO_EXTENSIONS.get(content_type, "mp3")
+
+        data = (response.json() or {}).get("data") or []
+        item = data[0] if data and isinstance(data[0], dict) else {}
+        if not item.get("b64_json"):
+            raise RuntimeError("The music endpoint returned no audio.")
+        return base64.b64decode(item["b64_json"]), str(item.get("format") or "mp3").lower()
+
+
+_AUDIO_EXTENSIONS = {
+    "audio/mpeg": "mp3", "audio/mp3": "mp3", "audio/wav": "wav", "audio/x-wav": "wav",
+    "audio/ogg": "ogg", "audio/opus": "opus", "audio/flac": "flac", "audio/aac": "aac",
+}
+
+
 # ── Factory ───────────────────────────────────────────────────────────────────
 
 def backend_for(
@@ -476,4 +534,6 @@ def backend_for(
     if kind == "image":
         cls = UnslothImageBackend if engine_name == "unsloth" else OpenAIImageBackend
         return cls(endpoint, model, shares_chat=shares_chat)
+    if kind == "music":
+        return MusicBackend(endpoint, model)
     return CatalogBackend(kind, endpoint, model, probe=kind == "embedding")

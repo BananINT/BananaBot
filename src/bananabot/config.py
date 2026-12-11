@@ -231,6 +231,10 @@ class Config:
     # the admin panel's speech backend is "provider" rather than local Piper.
     speech: Endpoint
     speech_model: str
+    # Text-to-music over /v1/music/generations (OmniRoute's shape). Starts
+    # out as the chat endpoint; None leaves the pick to the catalog.
+    music: Endpoint
+    music_model: Optional[str]
 
     # ── RAG / Knowledge base ──────────────────────────────────────────────
     embedding_model: str
@@ -266,6 +270,22 @@ class Config:
     # above only covers reading from the model — so without this a tool that
     # never returns holds its channel's lock indefinitely.
     tool_timeout_seconds: int
+    # One image render, start to finish: the HTTP wait on the image endpoint
+    # and generate_image's tool budget both come from this. Diffusion on a
+    # local GPU can take many minutes, far past tool_timeout_seconds.
+    image_timeout_seconds: int
+    # The same for one generated track: a few minutes of audio can take as
+    # long to compose as it does to play.
+    music_timeout_seconds: int
+    # Tool calls one reply may make before tools are withdrawn and the model
+    # has to answer with what it has: the backstop for a model that keeps
+    # rotating between tools without converging (tool_guard.ToolGuard).
+    max_tool_calls: int
+    # How many times one model round is re-sent when the provider fails it
+    # before producing anything at all (a gateway's "stream produced no
+    # event" or a 502/503/504). Never after any output, so nothing is
+    # replayed. 0 turns it off.
+    stream_retry_attempts: int
     max_parallel_requests: int
     # Persisted runtime setting: largest attachment downloaded, in bytes;
     # zero disables the cap. Editable through the admin panel.
@@ -408,6 +428,8 @@ def load_config() -> Config:
         transcription_model=DEFAULT_TRANSCRIPTION_MODEL,
         speech=chat,
         speech_model=DEFAULT_SPEECH_MODEL,
+        music=chat,
+        music_model=None,
         embedding_model=_get("EMBEDDING_MODEL", "embeddinggemma-2"),
         rag_db_path=_get("RAG_DB_PATH", "/app/data/rag/knowledge.db" if is_cont else "data/rag/knowledge.db"),
         reminder_db_path=_get("REMINDER_DB_PATH", "/app/data/reminders/reminders.db" if is_cont else "data/reminders/reminders.db"),
@@ -415,6 +437,10 @@ def load_config() -> Config:
         model=None,
         stream_idle_timeout_seconds=_get_int("STREAM_IDLE_TIMEOUT_SECONDS", 180),
         tool_timeout_seconds=_get_int("TOOL_TIMEOUT_SECONDS", 30),
+        image_timeout_seconds=900,
+        music_timeout_seconds=600,
+        max_tool_calls=40,
+        stream_retry_attempts=2,
         max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),
         max_attachment_bytes=100 * 1024 * 1024,
         rate_limit_requests=_get_int("RATE_LIMIT_REQUESTS", 5),

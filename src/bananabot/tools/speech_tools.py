@@ -15,6 +15,8 @@ When the admin panel's speech backend is "provider", the words are spoken
 by the Speech provider target instead (audio.synthesize_with_provider), in
 the admin's provider voice; effect voices still bend that audio the same
 way. A provider that fails falls back to Piper rather than to silence.
+Robot voices are the exception and always use Piper: the worker does the
+flattening as it synthesises, so it has no provider audio to bend.
 """
 from __future__ import annotations
 
@@ -49,12 +51,14 @@ class VoiceSpec:
     # >1 is slower, <1 faster. Multiplied with the pitch compensation.
     speed: float = 1.0
     noise: float | None = None  # Piper noise_scale: higher is wobblier
+    robot: bool = False  # flattened to a 90s desktop-assistant voice by the worker
 
 
 VoiceName = Literal[
     "gilles", "siwis", "tom", "jessica", "pierre",
     "lessac", "ryan", "alan", "northern", "thorsten", "davefx",
     "chipmunk", "demon", "drunk", "hype", "narrator",
+    "bonzi_tom", "bonzi_gilles",
 ]
 
 VOICES: dict[str, VoiceSpec] = {
@@ -77,6 +81,8 @@ VOICES: dict[str, VoiceSpec] = {
     "drunk": VoiceSpec("fr_FR-gilles-low", "Drunk (FR, slurred and wobbly)", pitch=0.92, speed=1.45, noise=1.1),
     "hype": VoiceSpec("fr_FR-tom-medium", "Hype (FR, fast hype announcer)", pitch=1.12, speed=0.75),
     "narrator": VoiceSpec("fr_FR-upmc-medium", "Narrator (FR, slow and dramatic)", speaker=1, pitch=0.85, speed=1.3),
+    "bonzi_tom": VoiceSpec("fr_FR-tom-medium", "Bonzi Tom (FR, flat retro robot)", robot=True),
+    "bonzi_gilles": VoiceSpec("fr_FR-gilles-low", "Bonzi Gilles (FR, flat retro robot)", robot=True),
 }
 DEFAULT_VOICE = "gilles"
 
@@ -124,6 +130,7 @@ def _synthesize_sync(text: str, spec: VoiceSpec) -> bytes:
         # up by the same factor; synthesising that much slower cancels it.
         "length_scale": spec.speed * spec.pitch,
         "noise_scale": spec.noise,
+        "robot": spec.robot,
     }
     timeout = httpx.Timeout(PIPER_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
     try:
@@ -185,7 +192,7 @@ async def synthesize_speech(text: str, voice: str | None = None) -> bytes:
     spec = resolve_voice(voice)
     if spec is None:
         raise ValueError(f"unknown voice '{voice}'. Available: {', '.join(VOICES)}")
-    if get_speech_backend() == "provider":
+    if get_speech_backend() == "provider" and not spec.robot:
         try:
             # Piper's length_scale is "slower when bigger"; the provider's
             # speed is the opposite, and the pitch compensation is the same.

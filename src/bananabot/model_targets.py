@@ -1,8 +1,8 @@
 """
 model_targets.py — which provider and which model serve each kind of request.
 
-A *target* is one model position: chat, image, embedding, transcription or
-speech. Each is bound to a provider (provider_manager) and a model, and that
+A *target* is one model position: chat, image, embedding, transcription,
+speech or music. Each is bound to a provider (provider_manager) and a model, and that
 binding is the only thing persisted — under one key, `model_targets`, in
 data/config.json:
 
@@ -11,7 +11,7 @@ data/config.json:
 
 Everything else is derived from it, here and nowhere else:
 
-  - `config.chat/images/embeddings/transcription/speech` and the model
+  - `config.chat/images/embeddings/transcription/speech/music` and the model
     names beside them are mirrors that `_apply()` writes, so the engines,
     rag.py and audio.py keep reading config as they always have;
   - each target's backend (model_backends) is built on that target's own
@@ -59,7 +59,7 @@ from bananabot.provider_manager import (
 
 log = get_logger(__name__)
 
-TARGET_KINDS = ("chat", "image", "embedding", "transcription", "speech")
+TARGET_KINDS = ("chat", "image", "embedding", "transcription", "speech", "music")
 INHERIT = "inherit"
 DEFAULT = "default"
 
@@ -97,6 +97,7 @@ SPECS: dict[str, _Spec] = {
     "embedding": _Spec("embedding", "Embedding model", "🧠 Embeddings & Knowledge RAG", "embeddings", "embedding_model"),
     "transcription": _Spec("transcription", "Transcription model", "🎧 Speech-to-Text Transcription", "transcription", "transcription_model"),
     "speech": _Spec("speech", "Speech model", "🗣️ Text-to-Speech", "speech", "speech_model"),
+    "music": _Spec("music", "Music model", "🎼 Music Generation", "music", "music_model"),
 }
 
 # What config.load_config produced, before any binding was applied: the code
@@ -108,6 +109,7 @@ _BOOT_MODELS: dict[str, Optional[str]] = {
     "embedding": config.embedding_model,
     "transcription": DEFAULT_TRANSCRIPTION_MODEL,
     "speech": DEFAULT_SPEECH_MODEL,
+    "music": None,
 }
 
 
@@ -676,6 +678,21 @@ async def test_target(kind: str, bot: Any = None) -> tuple[bool, str]:
         return True, (
             f"🟢 Reachable: Image provider `{target.endpoint.engine}` at `{target.endpoint.base_url}`.\n"
             f"• Active image model: `{target.active or 'server default'}`\n"
+            f"• Models in catalog: **{len(available)}**\n"
+            f"• Mode: `{'Inherited from Chat' if target.inherited else 'Dedicated'}`"
+        )
+    if kind == "music":
+        target = targets["music"]
+        backend = target.backend
+        if backend is None:
+            return False, f"🔴 {target.provider.display_label} can't generate music."
+        try:
+            available = await backend.list_available(client)
+        except Exception as exc:
+            return False, f"🔴 **Error probing Music endpoint** `{target.endpoint.base_url}`: {exc}"
+        return True, (
+            f"🟢 Reachable: Music provider `{target.endpoint.engine}` at `{target.endpoint.base_url}`.\n"
+            f"• Active music model: `{target.active or 'first in catalog'}`\n"
             f"• Models in catalog: **{len(available)}**\n"
             f"• Mode: `{'Inherited from Chat' if target.inherited else 'Dedicated'}`"
         )

@@ -10,7 +10,7 @@ own shape; this reads all of them, so every target lists (and accepts) only
 what its provider says it can serve.
 
   Unsloth            `task`: text-to-image, automatic-speech-recognition, …
-  OmniRoute          `type` (+ `subtype` for audio): embedding, image, …
+  OmniRoute          `type` (+ `subtype` for audio): embedding, image, music, …
   LM Studio /api/v0  `type`: llm, vlm, embeddings
   OpenRouter-style   `architecture.output_modalities`: ["image", "text"]
   Ollama /api/show   `capabilities`: completion, embedding (fetched per model
@@ -27,18 +27,21 @@ from __future__ import annotations
 
 from typing import Any, Optional
 
-# A kind no target serves (video, rerank, music…): stated, just not ours.
+# A kind no target serves (video, rerank…): stated, just not ours.
 OTHER = "other"
 
 _TASKS = {
     "text-to-image": "image",
     "automatic-speech-recognition": "transcription",
     "text-to-speech": "speech",
+    # Hugging Face's word for MusicGen, Stable Audio and ACE-Step alike.
+    "text-to-audio": "music",
 }
 _TYPES = {
     "embedding": "embedding",
     "embeddings": "embedding",
     "image": "image",
+    "music": "music",
     "llm": "chat",
     "vlm": "chat",
 }

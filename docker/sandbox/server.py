@@ -89,8 +89,35 @@ DEFAULT_COMMON_HOSTS = {
     # Rust / Cargo / Go
     "crates.io",
     "*.crates.io",
+    "static.rust-lang.org",
+    "sh.rustup.rs",
     "proxy.golang.org",
     "sum.golang.org",
+    "go.dev",
+    "dl.google.com",
+    # Other package ecosystems and toolchains
+    "nodejs.org",
+    "*.nodejs.org",
+    "rubygems.org",
+    "*.rubygems.org",
+    "repo.maven.apache.org",
+    "repo1.maven.org",
+    "conda.anaconda.org",
+    "repo.anaconda.com",
+    "download.pytorch.org",
+    "huggingface.co",
+    "*.huggingface.co",
+    "*.hf.co",
+    "astral.sh",
+    "bun.sh",
+    "deno.land",
+    "dl.deno.land",
+    "objects.githubusercontent.com",
+    "codeload.github.com",
+    # Common public data/reference sources
+    "*.wikipedia.org",
+    "*.wikimedia.org",
+    "api.github.com",
     # DNS servers & localhost
     "127.0.0.11",
     "1.1.1.1",
@@ -504,9 +531,20 @@ async def handle_execute(request: web.Request) -> web.Response:
 
     # Subprocess environment routes all HTTP/HTTPS through the security proxy
     proxy_url = f"http://127.0.0.1:{security_proxy.port}"
+    # Commands run unprivileged, so installs go to the workspace (which is
+    # also $HOME and persists): pip falls back to a user install on its own
+    # (~/.local; PIP_USER is left unset so venvs keep working), npm's
+    # global prefix is moved under it, and both bin dirs come first on PATH
+    # so whatever was installed is runnable straight away.
+    user_bins = f"{ws_dir}/.local/bin:{ws_dir}/.npm-global/bin:{ws_dir}/node_modules/.bin"
     env = {
-        "PATH": os.getenv("PATH", "/usr/local/bin:/usr/bin:/bin"),
+        "PATH": f"{user_bins}:" + os.getenv("PATH", "/usr/local/bin:/usr/bin:/bin"),
         "HOME": str(ws_dir),
+        "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+        "PYTHONUSERBASE": f"{ws_dir}/.local",
+        "NPM_CONFIG_PREFIX": f"{ws_dir}/.npm-global",
+        "npm_config_prefix": f"{ws_dir}/.npm-global",
+        "MPLBACKEND": "Agg",
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
         "USER": "sandboxuser",

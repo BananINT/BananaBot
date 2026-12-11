@@ -48,15 +48,19 @@ async def validate_public_url(url: str) -> str:
     return url
 
 
-async def get_public(session: aiohttp.ClientSession, url: str, *, max_redirects: int = 5) -> aiohttp.ClientResponse:
+async def get_public(
+    session: aiohttp.ClientSession, url: str, *, max_redirects: int = 5, proxy: str | None = None,
+) -> aiohttp.ClientResponse:
     """Fetch a public URL, validating every DNS lookup and redirect hop.
 
     The caller owns and closes the returned response. Redirects are followed
     manually so aiohttp cannot connect to an internal destination first.
+    `proxy` is an HTTP proxy for aiohttp to use per request (outbound_proxy).
     """
     current = await validate_public_url(url)
+    extra = {"proxy": proxy} if proxy else {}
     for _ in range(max_redirects + 1):
-        req = session.get(current, allow_redirects=False)
+        req = session.get(current, allow_redirects=False, **extra)
         if inspect.isawaitable(req):
             response = await req
         elif hasattr(req, "__aenter__"):

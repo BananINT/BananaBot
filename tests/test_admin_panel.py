@@ -564,3 +564,18 @@ def test_gateway_dashboard_header_gating(clean_targets) -> None:
         container = _build_container("providers", "chat")
         texts = [item.content for item in container.children if isinstance(item, discord.ui.TextDisplay)]
         assert all("Gateway Dashboard" not in t for t in texts)
+
+
+def test_music_target_and_every_settings_modal_fit_discord() -> None:
+    """Music has a target button, and no settings button opens a modal with
+    more than Discord's five inputs."""
+    from bananabot.admin_panel import _build_container, _SettingsButton, _TargetSelectButton
+
+    providers = _build_container(active_tab="providers", selected_target="music")
+    targets_shown = [b.target for b in providers.walk_children() if isinstance(b, _TargetSelectButton)]
+    assert "music" in targets_shown
+
+    features = _build_container(active_tab="features")
+    buttons = [b for b in features.walk_children() if isinstance(b, _SettingsButton)]
+    assert any("music_timeout_seconds" in b.keys for b in buttons)
+    assert all(len(b.keys) <= 5 for b in buttons)

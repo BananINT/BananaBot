@@ -17,8 +17,8 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
-from typing import Iterator, Optional
+from dataclasses import dataclass, field
+from typing import Any, Iterable, Iterator, Optional
 
 import discord
 
@@ -30,6 +30,13 @@ class DiscordContext:
     requester_id: int = 0
     requester_name: str = ""
     anchor_message_id: int = 0
+    # Messages this request's own lookups (search, catch-up, read_message)
+    # returned with attachments, by message id and by attachment id. The
+    # attachment tools look here first, so a file found three channels away
+    # or a thousand messages back can be opened by the id it was shown with.
+    # Per request: what one requester was allowed to see never leaks into
+    # another's lookups.
+    seen: dict[int, Any] = field(default_factory=dict)
 
     @property
     def guild(self) -> Optional[discord.Guild]:
@@ -61,6 +68,21 @@ def bind(
 
 def current() -> DiscordContext:
     return _CONTEXT.get()
+
+
+def note_messages(messages: Iterable[Any]) -> None:
+    """Remember the messages a lookup showed, for find_attachment (see `seen`)."""
+    ctx = _CONTEXT.get()
+    if ctx is _NONE:
+        return
+    for message in messages:
+        attachments = getattr(message, "attachments", None) or []
+        if not attachments:
+            continue
+        ctx.seen[message.id] = message
+        for att in attachments:
+            if (att_id := getattr(att, "id", None)) is not None:
+                ctx.seen[att_id] = message
 
 
 def update_anchor_message_id(new_anchor_id: int) -> None:

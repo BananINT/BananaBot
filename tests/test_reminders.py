@@ -421,3 +421,28 @@ async def test_the_self_prompt_carries_the_note_and_not_its_orders(monkeypatch):
     assert sent["target"].requester_id == USER
     # Tools come along: a reminder that has to look something up can.
     assert sent["tools"]
+
+
+# ── Listing and cancelling from a reply ───────────────────────────────────────
+
+def test_model_lists_and_cancels_only_the_requesters_reminders():
+    from bananabot.tools.reminder_tools import cancel_reminder, list_reminders
+
+    mine = _schedule(note="water the plants", due_in=3600)
+    theirs = reminders.schedule(
+        channel_id=CHANNEL, user_id=USER + 1, user_name="Bob", note="secret", due_at=time.time() + 60,
+    )
+    with origin(CHANNEL, USER, "Alice"):
+        listing = list_reminders()
+        assert f"#{mine.id}" in listing and "water the plants" in listing
+        assert "secret" not in listing
+        assert "no pending reminder" in cancel_reminder(theirs.id)
+        assert "cancelled" in cancel_reminder(f"#{mine.id}")
+        assert list_reminders() == "The requester has no pending reminders."
+    assert [r.id for r in reminders.pending(user_id=USER + 1)] == [theirs.id]
+
+
+def test_reminder_listing_needs_a_requester():
+    from bananabot.tools.reminder_tools import list_reminders
+
+    assert list_reminders().startswith("Error")

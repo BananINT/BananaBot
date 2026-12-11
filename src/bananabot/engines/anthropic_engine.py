@@ -38,7 +38,7 @@ from anthropic import AsyncAnthropic
 from bananabot.config import config
 from bananabot.context import ImageSegment
 from bananabot.engines.payloads import describe_tool, prepare_image
-from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
+from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator, retry_empty_round
 from bananabot.log import get_logger
 from bananabot.tool_guard import ToolGuard, canonical_tool_name
 from bananabot.tool_runner import run_tool
@@ -220,15 +220,24 @@ class AnthropicEngine(InferenceEngine):
             tools=tools,
         )
 
-        # Productive chains remain uncapped; each tool has a circuit breaker.
+        # Each tool has a circuit breaker, and the whole chain a budget
+        # (config.max_tool_calls) so rotating between tools still ends.
         round_index = 0
         guard = ToolGuard()
+        budget_notified = False
 
         while True:
             round_index += 1
             calls = await self._run_round(acc, messages, system, state)
             if acc.timed_out or not calls:
                 break
+            if budget_notified:
+                # Told the budget was spent, and still asking for tools.
+                log.info(f"Tool budget of {guard.max_calls} calls used up; ending the tool chain.")
+                break
+            # This round's calls each get the "reply now" notice; one more
+            # round is allowed for the model to read them and answer.
+            budget_notified = guard.exhausted
 
             acc.record_calls(calls)
             await acc.push(force=True)
@@ -335,7 +344,20 @@ class AnthropicEngine(InferenceEngine):
         """Open one streamed request and read it to the end.
 
         Returns the tool calls Claude asked for (empty if it just answered).
+        A round that fails before producing anything is re-sent
+        (engines.retry_empty_round).
         """
+        return await retry_empty_round(
+            acc, lambda: self._run_round_once(acc, messages, system, state)
+        )
+
+    async def _run_round_once(
+        self,
+        acc: StreamAccumulator,
+        messages: list[dict[str, Any]],
+        system: str,
+        state: "_RequestState",
+    ) -> list[dict]:
         stream = await self._open_stream(acc, messages, system, state)
         if stream is None:
             return []
@@ -364,13 +386,15 @@ class AnthropicEngine(InferenceEngine):
                     break
 
                 await _consume_event(event, acc, blocks)
+                if acc.looping:
+                    break
         finally:
             # Closing the response is the cancel signal — Anthropic stops
             # generating for a client that has gone away, and an abandoned
             # stream would otherwise keep billing.
             await _abort_stream(stream)
 
-        if acc.timed_out:
+        if acc.timed_out or acc.looping:
             return []
 
         assistant_content = blocks.assistant_content()

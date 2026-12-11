@@ -16,16 +16,22 @@ image_tools' is) that generation.py drains onto the outgoing message.
 The library is wherever the admin panel points it (persisted as
 "music_library"): a JSON manifest at a URL, BananINT's by default, or the
 audio files in data/music, titled from their filenames.
+
+generate_music is the third tool: a new track composed by the music target's
+provider (model_targets, /v1/music/generations), sent the same way as a
+library one, so generation.py has one kind of track to drain, not two.
 """
 from __future__ import annotations
 
 import asyncio
 import difflib
+import re
 from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urljoin
 
 import aiohttp
+import httpx
 
 from bananabot.config import config
 from bananabot.context import tag
@@ -234,3 +240,75 @@ async def play_music(title: str) -> str:
 # Same reasoning as generate_image: the download can take longer than a plain
 # tool call, and run_tool reads this attribute off the bare callable.
 play_music.__tool_timeout__ = FETCH_TIMEOUT_SECONDS * 6 + 5.0
+
+
+DEFAULT_MUSIC_SECONDS = 30
+# Same margin as generate_image's: the endpoint's own timeout should be what
+# ends a slow render, since it says what happened.
+_GENERATE_MARGIN_SECONDS = 30.0
+
+
+def generate_timeout_seconds() -> float:
+    """generate_music's budget, read by run_tool at call time."""
+    return float(config.music_timeout_seconds) + _GENERATE_MARGIN_SECONDS
+
+
+def _track_filename(prompt: str, ext: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "-", prompt.lower()).strip("-")[:40].strip("-")
+    return f"{slug or 'track'}.{ext}"
+
+
+async def generate_music(prompt: str, duration: int = DEFAULT_MUSIC_SECONDS, instrumental: bool = False) -> str:
+    """
+    Compose an original piece of music or a song from a description, and attach it to your reply.
+
+    Use this when someone wants new music made (a song about something, a jingle, a beat in some style); use list_music_tracks and play_music for the existing banana library instead. Accompany the track with your natural commentary.
+
+    Args:
+        prompt: Genre, mood, instruments, tempo and subject in English; include the lyrics or their theme for a song with vocals.
+        duration: Length of the track in seconds.
+        instrumental: True for music with no vocals.
+    """
+    from bananabot.model_targets import targets
+
+    target = targets["music"]
+    backend = target.backend
+    if backend is None:
+        return f"Error: Music generation isn't available: {target.provider.display_label} can't do it."
+    if not prompt or not prompt.strip():
+        return "Error: no prompt given. Describe the music to compose."
+    if duration <= 0:
+        return f"Error: '{duration}' isn't a valid duration. Give a length in seconds."
+
+    if not target.active:
+        model = await targets.resolve("music")
+        if not model:
+            return "Error: the music provider lists no music model. Ask an admin to pick one in /admin panel."
+        backend = target.backend
+
+    try:
+        data, ext = await backend.generate(prompt, int(duration), bool(instrumental))
+    except httpx.TimeoutException:
+        log.warning(f"Music generation timed out after {config.music_timeout_seconds}s.")
+        return (
+            f"Error: the track took longer than {config.music_timeout_seconds}s "
+            "to compose and was abandoned. Don't retry it in this reply; "
+            "say it timed out (an admin can raise the music generation timeout)."
+        )
+    except Exception as exc:
+        log.warning(f"Music generation failed: {exc}")
+        return f"Error generating the music: {exc or type(exc).__name__}"
+
+    limit = destination_upload_limit()
+    if len(data) > limit:
+        return (
+            f"Error: the track came out at {len(data) // (1024 * 1024)}MB, over "
+            "this channel's upload limit. Ask for a shorter one."
+        )
+
+    _hold(SentTrack(_track_filename(prompt, ext), data, prompt))
+    log.info(f"Generated a {duration}s track ({len(data) // 1024}KB) for: {prompt[:60]}")
+    return f"[Track '{prompt[:50]}' composed ({duration}s) and attached to reply]"
+
+
+generate_music.__tool_timeout__ = generate_timeout_seconds

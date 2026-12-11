@@ -20,10 +20,21 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
     ca-certificates \
     procps \
+    ffmpeg \
+    imagemagick \
+    sqlite3 \
+    wget \
+    less \
+    file \
+    poppler-utils \
     && rm -rf /var/lib/apt/lists/*
 
-# Install server dependency
-RUN pip install --no-cache-dir aiohttp
+# Server dependency, plus the libraries models reach for most, so a quick
+# script doesn't start with a pip install. Commands run unprivileged and
+# can't apt-get; pip and npm install into the workspace instead (server.py).
+RUN pip install --no-cache-dir aiohttp \
+    numpy pandas matplotlib seaborn scipy sympy pillow requests httpx \
+    beautifulsoup4 lxml pyyaml openpyxl tabulate rich yt-dlp
 
 # Create unprivileged runtime user
 RUN groupadd -g 1000 sandboxuser && \

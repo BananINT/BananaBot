@@ -3,9 +3,10 @@ server.py — Piper text-to-speech worker for BananaBot.
 
 Runs inside the piper container. Provides:
   - POST /synthesize: {"text", "voice", "speaker", "length_scale",
-    "noise_scale"} → audio/wav. `voice` is a Piper model id such as
+    "noise_scale", "robot"} → audio/wav. `voice` is a Piper model id such as
     "fr_FR-gilles-low"; the bot's voice list (tools/speech_tools.py) is
-    what decides which ones exist and how effect voices bend them.
+    what decides which ones exist and how effect voices bend them. `robot`
+    flattens the speech into a 90s desktop-assistant voice (see robotize).
   - GET /health.
 
 Each voice is downloaded from Hugging Face the first time it's asked for,
@@ -37,6 +38,13 @@ VOICES_DIR = Path("/voices")
 PIPER_VOICES_URL = "https://huggingface.co/rhasspy/piper-voices/resolve/main"
 # lang_REGION-name-quality, the shape of every Piper model id
 VOICE_RE = re.compile(r"^[a-z]{2,3}_[A-Z]{2}-[A-Za-z0-9_]+-(x_low|low|medium|high)$")
+
+# What robotize bends speech towards, measured off the TruVoice voice
+# BonziBuddy used: a high, narrow pitch range, and 11 kHz audio.
+ROBOT_PITCH_HZ = 200.0
+ROBOT_KEEP_MELODY = 0.25  # 0 is one flat note, 1 leaves the melody alone
+ROBOT_RATE = 11025
+ROBOT_CUTOFF_HZ = 5000.0
 
 _voices: dict[str, Any] = {}
 _load_lock = threading.Lock()
@@ -89,8 +97,44 @@ def get_voice(model: str) -> Any:
         return voice
 
 
+def robotize(wav_bytes: bytes) -> bytes:
+    """Squeeze the melody towards one high note and dull the audio to 11 kHz:
+    still a person's French, but read out by a 90s desktop assistant."""
+    import numpy as np
+    import pyworld
+
+    with wave.open(io.BytesIO(wav_bytes), "rb") as src:
+        rate = src.getframerate()
+        samples = np.frombuffer(src.readframes(src.getnframes()), "<i2").astype(np.float64) / 32768
+
+    f0, times = pyworld.harvest(samples, rate)
+    voiced = f0 > 0
+    if not voiced.any():  # nothing but pauses: no melody to flatten
+        return wav_bytes
+    spectrum = pyworld.cheaptrick(samples, f0, times, rate)
+    aperiodicity = pyworld.d4c(samples, f0, times, rate)
+    # Geometric mean and power law, because pitch is heard on a log scale.
+    f0[voiced] = ROBOT_PITCH_HZ * (f0[voiced] / np.exp(np.log(f0[voiced]).mean())) ** ROBOT_KEEP_MELODY
+    bent = pyworld.synthesize(f0, spectrum, aperiodicity, rate)
+
+    # Low-passed and resampled in one go, by cutting the spectrum down to size.
+    bins = np.fft.rfft(bent)
+    bins /= np.sqrt(1 + (np.fft.rfftfreq(len(bent), 1 / rate) / ROBOT_CUTOFF_HZ) ** 4)
+    out_len = int(len(bent) * ROBOT_RATE / rate)
+    dulled = np.fft.irfft(bins[:out_len // 2 + 1], out_len)
+    pcm = (dulled / (np.abs(dulled).max() + 1e-9) * 0.9 * 32767).astype("<i2").tobytes()
+
+    out = io.BytesIO()
+    with wave.open(out, "wb") as dst:
+        dst.setnchannels(1)
+        dst.setsampwidth(2)
+        dst.setframerate(ROBOT_RATE)
+        dst.writeframes(pcm)
+    return out.getvalue()
+
+
 def synthesize(text: str, model: str, speaker: int | None, length_scale: float | None,
-               noise_scale: float | None) -> bytes:
+               noise_scale: float | None, robot: bool = False) -> bytes:
     from piper import SynthesisConfig
 
     voice = get_voice(model)
@@ -98,7 +142,7 @@ def synthesize(text: str, model: str, speaker: int | None, length_scale: float |
     buf = io.BytesIO()
     with _synth_lock, wave.open(buf, "wb") as wav_file:
         voice.synthesize_wav(text, wav_file, syn_config=syn_config)
-    return buf.getvalue()
+    return robotize(buf.getvalue()) if robot else buf.getvalue()
 
 
 def _optional(body: dict, key: str, kind: type) -> Any:
@@ -119,10 +163,14 @@ async def handle_synthesize(request: web.Request) -> web.Response:
             raise ValueError("'text' must be a non-empty string.")
         if not isinstance(model, str) or not VOICE_RE.match(model):
             raise ValueError("'voice' must be a Piper model id such as fr_FR-gilles-low.")
+        robot = body.get("robot", False)
+        if not isinstance(robot, bool):
+            raise ValueError("'robot' must be true or false.")
         args = (
             _optional(body, "speaker", int),
             _optional(body, "length_scale", float),
             _optional(body, "noise_scale", float),
+            robot,
         )
     except ValueError as exc:  # json.JSONDecodeError is one too
         return web.json_response({"error": str(exc)}, status=400)

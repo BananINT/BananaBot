@@ -51,7 +51,7 @@ def take_pending() -> list[ReloadedImage]:
 # IMAGE_SPLICING_TOOLS asked for them — one list, so a new alias can't work
 # in one engine and come back "tool not found" in another.
 RECALL_ALIASES = ("reload_image", "read_file", "reload_file", "read_attachment")
-IMAGE_SPLICING_TOOLS = ("recall_attachment", *RECALL_ALIASES)
+IMAGE_SPLICING_TOOLS = ("recall_attachment", "watch_video", *RECALL_ALIASES)
 
 
 def resolve_alias(tool_map: dict, name: str):
@@ -116,7 +116,8 @@ async def recall_attachment(
 ) -> str:
     """
     Retrieve a file, document, code, or image attached to a recent message in
-    this channel.
+    this channel — or to any message a Discord search, catch-up or message read
+    showed you this request, whatever channel or age.
 
     An empty tag pair like <FILE name id=…></FILE> or <IMAGE name id=…></IMAGE>
     means the attachment exists but was omitted from your prompt. Pass its id:
@@ -244,7 +245,8 @@ async def ocr_image(attachment_id: str) -> str:
 
     Use when exact wording matters and eyeballing the picture isn't enough:
     screenshots of code, error messages, logs, receipts, tables, long or small
-    print. Works on images in the current message as well as recent history.
+    print. Works on images in the current message, recent history, and any
+    message a Discord search or message read showed you.
 
     Args:
         attachment_id: The id from the image's <IMAGE name id=…> tag. Filenames are not unique.

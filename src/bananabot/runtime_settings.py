@@ -64,6 +64,18 @@ SETTINGS: dict[str, Setting] = {
     "tool_timeout_seconds": Setting(
         "tool_timeout_seconds", "Tool timeout (s)", int, 5, 600, "TOOL_TIMEOUT_SECONDS"
     ),
+    "image_timeout_seconds": Setting(
+        "image_timeout_seconds", "Image generation timeout (s)", int, 30, 3600,
+    ),
+    "music_timeout_seconds": Setting(
+        "music_timeout_seconds", "Music generation timeout (s)", int, 30, 3600,
+    ),
+    "max_tool_calls": Setting(
+        "max_tool_calls", "Max tool calls per reply", int, 1, 500,
+    ),
+    "stream_retry_attempts": Setting(
+        "stream_retry_attempts", "Retries of an empty model stream", int, 0, 5,
+    ),
     "rate_limit_requests": Setting(
         "rate_limit_requests", "Rate limit (requests)", int, 1, 1000, "RATE_LIMIT_REQUESTS"
     ),
@@ -134,6 +146,10 @@ _DEFAULTS_BY_ATTR: dict[str, Union[int, float]] = {
     "default_context_messages": 12,
     "stream_idle_timeout_seconds": 180,
     "tool_timeout_seconds": 30,
+    "image_timeout_seconds": 900,
+    "music_timeout_seconds": 600,
+    "max_tool_calls": 40,
+    "stream_retry_attempts": 2,
     "rate_limit_requests": 5,
     "rate_limit_window_seconds": 60,
     "scrollback_blob_messages": 0,

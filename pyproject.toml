@@ -5,6 +5,7 @@ description = "Discord AI bot powered by LM Studio — Python rewrite"
 requires-python = ">=3.11"
 dependencies = [
     "aiohttp>=3.14.0",
+    "aiohttp-socks>=0.10",
     "anthropic>=0.40",
     # FFmpeg's libraries, bundled in the wheel: it is what decodes video
     # attachments into frames, and what means the host needs no ffmpeg binary
@@ -31,6 +32,7 @@ dependencies = [
     "regex>=2024.0.0",
     "sqlite-vec>=0.1.9",
     "trafilatura>=2.0.0",
+    "yt-dlp[default]>=2025.10.0",
 ]
 
 [project.scripts]

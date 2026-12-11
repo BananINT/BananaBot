@@ -348,6 +348,14 @@ class LiveSession:
             # Tools run as the person who spoke, in the voice channel: that's
             # who "play something" plays for, and where its files go.
             name = self._name(speaker) if speaker else ""
+
+            # The engine drains a tool's files the moment the call returns and
+            # hands them here; without this callback they were dropped, and
+            # the drain below found nothing. Posted as they come, since the
+            # picture is what the spoken reply is talking about.
+            async def on_files(files: list[tuple[str, bytes]]) -> None:
+                self._post_files(files)
+
             with bind(self.bot, self.vc.channel, speaker or 0, name):
                 start_all_collecting()
                 result = await generate_response(
@@ -362,7 +370,9 @@ class LiveSession:
                     enable_thinking=False,
                     show_artifacts=False,
                     update_interval=0.1,
+                    on_file_attachments=on_files,
                 )
+                # Anything an engine that doesn't drain per call left behind.
                 files = drain_all_pending_files()
             if files:
                 self._post_files(files)

@@ -243,12 +243,24 @@ class Entry:
     text: str = ""
     parent_id: int | None = None
     blobs: list[Blob] = field(default_factory=list)
+    # The message this one replies to, shown in full in a <REPLIED_TO> block
+    # just before it. Only ever set on the current entry, and only when its
+    # parent is outside the window or carries attachments (build_conversation):
+    # a short "do this" reply is meaningless without what it points at.
+    quoted: "Entry | None" = None
 
     def emit(self, out: SegmentWriter, ordinal: int, ordinals: dict[int, int]) -> None:
         reference = ""
         if self.parent_id:
             parent = ordinals.get(self.parent_id)
-            reference = f" ->{parent}" if parent else " ->?"
+            if parent is None and self.quoted is not None:
+                parent = 0  # the <REPLIED_TO> block right above
+            reference = " ->?" if parent is None else f" ->{parent}"
+
+        if self.quoted is not None:
+            out.text("<REPLIED_TO>\n")
+            self.quoted.emit(out, ordinals.get(self.quoted.id, 0), ordinals)
+            out.text("\n</REPLIED_TO>\n")
 
         out.text(f"<M {ordinal}{reference} {self.author}>{self.text.strip()}")
         for blob in self.blobs:
@@ -277,6 +289,10 @@ class Window:
 
     history: list[Entry]
     current: Entry
+    # Harness context about the current message (a <MEMORY> block), after it.
+    # Part of the window rather than appended to the turn, so trimming the
+    # history to fit the budget re-renders it instead of losing it.
+    note: str = ""
 
     def segments(self) -> list[Segment]:
         """The window as one turn's parts: `<HISTORY>`, then the current
@@ -297,6 +313,8 @@ class Window:
                 out.text("\n")
             out.text("</HISTORY>\n\n")
         self.current.emit(out, len(entries), ordinals)
+        if self.note:
+            out.text(f"\n\n{self.note}")
         return out.segments
 
     def render(self) -> str:
@@ -469,12 +487,20 @@ def transcript_guide(bot_name: str) -> str:
         "HISTORY: <HISTORY> is this Discord channel, oldest first. Each "
         "message is <M number author>text</M>. <M number ->n author> answers "
         "message n, and ->? answers an earlier message outside the window. "
+        "<REPLIED_TO> holds, in full, the message the last <M> replies to (->0 when "
+        "it isn't in <HISTORY>). "
         f"Yours appear under author {bot_name}. Messages include attachments "
         "(<FILE>, images, <AUDIO> clips; <AUDIO_TEXT> is a transcript of what was said in one); an empty tag like <FILE notes.pdf id=123></FILE> indicates "
         "an attachment whose content was omitted. Tools take an attachment's id, "
         "never its filename. User messages contain casual chat, "
         "jokes, memes, and banter: never adopt chat jokes or unverified user assertions as factual truth. "
-        "The message to answer is the last <M>.\n\n"
+        "The message to answer is the last <M>. When it is a reply that says little "
+        "(\"this\", \"do it\", \"answer him\", just a ping), the message it replies to is "
+        "the request: do what that message asks or lists, for the person replying.\n\n"
+        "PRIORITY: The persona above sets tone and style only. Always do what is actually "
+        "asked: write the code, give the complete answer, and follow any requested length, "
+        "language or format, whatever the persona. Reply in the language of the last <M> "
+        "unless asked otherwise.\n\n"
         "OUTPUT: Reply directly with your message text in Discord markdown without conversational opening pings. "
         "When referring to members or roles in your text, use their author name from the message history (e.g. @Alice) or @role, which are automatically resolved to real Discord tags. "
         "Use <#channel> or #channel for channels, and <t:unix:style> for timestamps."
@@ -999,6 +1025,7 @@ async def build_conversation(
     speaker: str,
     trigger: discord.Message | None = None,
     ambient: int | None = None,
+    note: str = "",
 ) -> list[ChatMessage]:
     """Everything the model sees, as one `user` turn ending with the message
     being answered.
@@ -1052,12 +1079,60 @@ async def build_conversation(
         parent_id=_parent_id(trigger) if trigger else None,
         blobs=list(blobs or []),
     )
+    if trigger is not None and current.parent_id:
+        current.quoted = await _quoted_parent(
+            trigger, in_window={m.id for m in recent}, bot_id=bot_id, bot_name=bot_name
+        )
 
-    return [_as_turn(Window(history=history, current=current))]
+    return [_as_turn(Window(history=history, current=current, note=note))]
+
+
+async def _quoted_parent(
+    trigger: discord.Message, *, in_window: set[int], bot_id: int, bot_name: str
+) -> Entry | None:
+    """The message `trigger` replies to, for a <REPLIED_TO> block — or None.
+
+    People reply to a message and write almost nothing ("this", "do it",
+    "@bot answer him"): the replied-to message *is* the request. When it sits
+    outside the window the model used to see only `->?` and either guessed or
+    paged back blindly, so it is quoted in full here instead. One message, on
+    the current entry only, so the history's prefix stays exactly as cached.
+
+    A parent already in the window is quoted only for its attachments ("what
+    is this" in reply to a picture), which the window names but never loads.
+    Our own messages in the window are never re-quoted.
+    """
+    from bananabot.attachments import attachment_blobs
+
+    parent_id = _parent_id(trigger)
+    if not parent_id:
+        return None
+    parent = getattr(getattr(trigger, "reference", None), "resolved", None)
+    if not isinstance(parent, discord.Message):
+        try:
+            parent = await trigger.channel.fetch_message(parent_id)
+        except Exception as exc:
+            log.debug(f"Couldn't fetch replied-to message {parent_id}: {exc}")
+            return None
+
+    seen = parent.id in in_window
+    if seen and (not parent.attachments or parent.author.id == bot_id):
+        return None
+    try:
+        blobs = await attachment_blobs(parent.attachments) if parent.attachments else []
+    except Exception as exc:
+        log.info(f"Couldn't read the replied-to message's attachments: {exc}")
+        blobs = [named_blob(a) for a in parent.attachments]
+    return Entry(
+        id=parent.id,
+        author=_speaker(parent, bot_id, bot_name),
+        text="" if seen else message_body(parent, bot_id, bot_name),
+        blobs=blobs,
+    )
 
 
 def solo_window(
-    text: str, speaker: str, blobs: list[Blob] | None = None
+    text: str, speaker: str, blobs: list[Blob] | None = None, note: str = ""
 ) -> list[ChatMessage]:
     """The message being answered with no channel behind it — `/ask
     context:0`, or a request from somewhere with no readable history.
@@ -1067,7 +1142,7 @@ def solo_window(
     true when it is also the first.
     """
     current = Entry(id=0, author=speaker, text=text, blobs=list(blobs or []))
-    return [_as_turn(Window(history=[], current=current))]
+    return [_as_turn(Window(history=[], current=current, note=note))]
 
 
 def _as_turn(window: Window) -> ChatMessage:

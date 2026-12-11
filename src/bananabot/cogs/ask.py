@@ -34,6 +34,7 @@ from bananabot.mcp_client import (
 )
 from bananabot.permissions import is_admin
 from bananabot.tools import get_all_tools
+from bananabot.tools.knowledge_tools import auto_recall_note
 from bananabot.command_params import SHARED_DESCRIBES
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
@@ -98,8 +99,10 @@ TOOL_GUIDANCE = (
     "Call a tool only when the reply needs something you don't have. Banter, jokes "
     "and casual chat get a direct reply with no tool calls. If the message is about "
     "an attachment whose content was omitted, fetch that attachment by its id first "
-    "rather than guessing what it shows. Look further back in the channel only when "
-    "the message answers something outside the window (->?). "
+    "rather than guessing what it shows. The window is usually enough; look further "
+    "back in the channel only when the message depends on something you can't see. "
+    "Use as many calls as the task needs: \"find X\" often means listing or searching "
+    "first, then acting on what came back. "
     "For bulk data (long lists, files, many pages), filter and count with code "
     "instead of reading it by eye, say which rule you applied, and before trusting "
     "an empty result check that the rule catches an example you know should match. "
@@ -109,26 +112,78 @@ TOOL_GUIDANCE = (
     "and always finish with a reply to the last <M>."
 )
 
+# One line per capability, added only when a tool that provides it is offered,
+# so the prompt never points at something disabled. Keyed by the tool names
+# that provide it; worded by capability rather than by tool name, since the
+# schemas already carry the names and an admin can rename nothing here.
+_CAPABILITY_HINTS: list[tuple[frozenset[str], str]] = [
+    (
+        frozenset({"recall", "remember"}),
+        "Memory: when a message involves a person, this server, an earlier decision, "
+        "a running joke or someone's preferences, check your saved memory before "
+        "answering. When someone shares a lasting fact or preference, or asks you to "
+        "remember something, save it.",
+    ),
+    (
+        frozenset({"search_discord", "find_channel", "find_member"}),
+        "Discord: questions about who said what, what's in a channel, pins, links, "
+        "members or roles are answered by looking them up in the server, never by "
+        "saying you can't see it. Chain lookups: resolve the channel, member or role "
+        "first, pass its id or tag to the next lookup, and page further back when the "
+        "answer isn't in what you read. Files and images in messages a lookup found "
+        "can be opened by their id, wherever they were posted.",
+    ),
+    (
+        frozenset({"catch_up"}),
+        "Summaries: \"what did I miss\", \"tldr\", a recap of a channel, a debate or a "
+        "day, or notes written from a discussion: read the whole stretch in one call "
+        "with the catch-up lookup rather than summarising only your window.",
+    ),
+    (
+        frozenset({"list_reminders", "cancel_reminder"}),
+        "Reminders: you can list and cancel the requester's own reminders, not only set them.",
+    ),
+    (
+        frozenset({"watch_video"}),
+        "Video links (YouTube, Instagram, TikTok, X, Reddit…): watch the video itself "
+        "with the video tool; a web page fetch only sees the page around it.",
+    ),
+    (
+        frozenset({"web_search"}),
+        "News, prices, versions, recent events or anything you're unsure of: search the "
+        "web rather than answer from memory.",
+    ),
+    (
+        frozenset({"sandbox_run_bash"}),
+        "Code execution runs as an unprivileged user with no sudo or apt; pip and npm "
+        "install into your home and work. If one package won't install, switch library "
+        "or approach rather than giving up or retrying the same command.",
+    ),
+]
 
-def build_tool_guidance(active_families: Any = None) -> str:
+
+def build_tool_guidance(active_families: Any = None, tools: list | None = None) -> str:
     """Build the <TOOLS> guidance text for active tools.
 
     Returns the tool guidance string if tools are present, or empty string if not.
     """
     if active_families is not None and not active_families:
         return ""
-    return TOOL_GUIDANCE
+    names = {getattr(t, "__name__", "") for t in (tools or [])}
+    hints = [hint for providers, hint in _CAPABILITY_HINTS if names & providers]
+    return "\n\n".join([TOOL_GUIDANCE, *hints])
 
 
 def with_tool_guidance(prompt: str, tools: list) -> str:
     """Append the tool guidance as `<TOOLS>` when tools are present.
 
     Tool capabilities and schemas are provided natively by each tool's
-    function declaration; the prompt only provides failure-recovery guidance.
+    function declaration; the prompt adds the general policy and one line per
+    capability that is actually on offer.
     """
     if not tools:
         return prompt
-    return f"{prompt}\n\n{tag('TOOLS', TOOL_GUIDANCE)}"
+    return f"{prompt}\n\n{tag('TOOLS', build_tool_guidance(tools=tools))}"
 
 
 def _strip_own_mention(text: str, bot_user: discord.ClientUser) -> str:
@@ -160,6 +215,10 @@ class AskCog(commands.Cog):
         prompt="Your question or message",
         persona="Persona to answer as (default: channel or global default)",
         file="Optional file attachment (image, video, audio, PDF, text, etc.)",
+        file2="Another file to include",
+        file3="Another file to include",
+        file4="Another file to include",
+        file5="Another file to include",
         context="How many previous messages to include as context — 0 for none (default from config)",
         private=SHARED_DESCRIBES["private"],
         thinking="Allow the model to reason before answering? (default: model's own setting)",
@@ -180,6 +239,10 @@ class AskCog(commands.Cog):
         prompt: str,
         persona: str | None = None,
         file: discord.Attachment | None = None,
+        file2: discord.Attachment | None = None,
+        file3: discord.Attachment | None = None,
+        file4: discord.Attachment | None = None,
+        file5: discord.Attachment | None = None,
         context: app_commands.Range[int, 0, MAX_AMBIENT_MESSAGES] | None = None,
         private: bool = False,
         thinking: bool | None = None,
@@ -224,7 +287,10 @@ class AskCog(commands.Cog):
             # A file that couldn't be read still comes back as a named, empty
             # blob saying so, which the model relays far better than an
             # ephemeral warning would.
-            blobs = await attachment_blobs([file] if file else [])
+            # Discord takes one attachment per option, hence file…file5.
+            files = [f for f in (file, file2, file3, file4, file5) if f is not None]
+            blobs = await attachment_blobs(files)
+            memory = await auto_recall_note(prompt) if tools is not False else ""
 
             # A slash command isn't a message in the channel, so there is no
             # trigger to hold out of the history — but it still has an author,
@@ -238,10 +304,11 @@ class AskCog(commands.Cog):
                     blobs=blobs,
                     speaker=interaction.user.display_name,
                     ambient=take,
+                    note=memory,
                 )
             else:
                 user_messages = solo_window(
-                    text, interaction.user.display_name, blobs
+                    text, interaction.user.display_name, blobs, note=memory
                 )
 
             resolved_persona = resolve_persona(
@@ -391,6 +458,7 @@ class AskCog(commands.Cog):
                 )
 
             blobs = await attachment_blobs(message.attachments)
+            memory = "" if empty_ping else await auto_recall_note(prompt)
 
             # `trigger` keeps this message from appearing twice — the cleaned
             # form here, and again as the last entry of the channel history —
@@ -404,6 +472,7 @@ class AskCog(commands.Cog):
                 blobs=blobs,
                 speaker=message.author.display_name,
                 trigger=message,
+                note=memory,
             )
 
             active_tools = get_all_tools()

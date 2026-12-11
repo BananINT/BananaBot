@@ -165,6 +165,11 @@ def _build_container(
             discord.ui.ActionRow(
                 _TargetSelectButton("chat", "💬 Chat", active=(selected_target == "chat")),
                 _TargetSelectButton("image", "🎨 Images", active=(selected_target == "image")),
+                _TargetSelectButton("music", "🎼 Music", active=(selected_target == "music")),
+            )
+        )
+        container.add_item(
+            discord.ui.ActionRow(
                 _TargetSelectButton("embedding", "🧠 Embeddings", active=(selected_target == "embedding")),
                 _TargetSelectButton("transcription", "🎧 Transcription", active=(selected_target == "transcription")),
                 _TargetSelectButton("speech", "🗣️ Speech", active=(selected_target == "speech")),
@@ -294,17 +299,23 @@ def _build_container(
                     ],
                 ),
                 _SettingsButton(
-                    "Timeouts & limits",
+                    "Timeouts",
                     [
                         "stream_idle_timeout_seconds",
                         "tool_timeout_seconds",
-                        "rate_limit_requests",
-                        "rate_limit_window_seconds",
+                        "image_timeout_seconds",
+                        "music_timeout_seconds",
+                        "stream_retry_attempts",
                     ],
+                ),
+                _SettingsButton(
+                    "Rate limits",
+                    ["rate_limit_requests", "rate_limit_window_seconds"],
                 ),
                 _SettingsButton(
                     "Behaviour",
                     [
+                        "max_tool_calls",
                         "squeeze_code_chars",
                         "banter_chance",
                         "banter_min_messages",
@@ -334,6 +345,14 @@ def _build_container(
             "MCP servers are never offered to voice."
         ))
         container.add_item(discord.ui.ActionRow(_VoiceFamilySelect(TOOL_FAMILIES)))
+
+        from bananabot.outbound_proxy import describe as describe_proxies
+
+        container.add_item(discord.ui.TextDisplay(
+            "### 🕶️ Outbound Proxies\n-# Page fetches, video links and the DuckDuckGo fallback go out "
+            f"through a random one, so sites don't see this host's IP. Now: {describe_proxies()}."
+        ))
+        container.add_item(discord.ui.ActionRow(_ProxyButton()))
 
         container.add_item(discord.ui.Separator())
         container.add_item(discord.ui.TextDisplay("### 🔌 Model Context Protocol (MCP) Servers"))
@@ -799,6 +818,42 @@ class _SettingsModal(discord.ui.Modal):
         await self.panel_view.refresh(interaction)
 
 
+# ── Outbound proxies ──────────────────────────────────────────────────────────
+
+class _ProxyButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="Edit proxies…", style=discord.ButtonStyle.secondary)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.response.send_modal(_ProxyModal(self.view))  # type: ignore[arg-type]
+
+
+class _ProxyModal(discord.ui.Modal):
+    def __init__(self, panel_view: AdminPanelView) -> None:
+        super().__init__(title="Outbound proxies")
+        from bananabot.outbound_proxy import proxies
+
+        self.panel_view = panel_view
+        self.urls_input = discord.ui.TextInput(
+            label="One proxy URL per line (blank = direct)",
+            style=discord.TextStyle.paragraph,
+            default="\n".join(proxies())[:4000],
+            placeholder="socks5://user:pass@1.2.3.4:1080\nhttp://proxy.example:8080",
+            required=False,
+            max_length=4000,
+        )
+        self.add_item(self.urls_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        from bananabot.outbound_proxy import set_proxies
+
+        if err := set_proxies(self.urls_input.value):
+            await interaction.response.send_message(f"⚠️ {err}", ephemeral=True)
+            return
+        log.info(f"🕶️ Admin {interaction.user} updated outbound proxies via panel.")
+        await self.panel_view.refresh(interaction)
+
+
 # ── Audio Components ──────────────────────────────────────────────────────────
 
 # ── Feature switches ──────────────────────────────────────────────────────────
@@ -815,7 +870,7 @@ class _Switch(NamedTuple):
 def _switches(group: str) -> list[_Switch]:
     """The on/off settings one Features section shows, in display order."""
     from bananabot import audio_state, discussion_state, external_services_state, footer_state, render_state
-    from bananabot import banter_state
+    from bananabot import banter_state, memory_state
 
     groups = {
         "formatting": [
@@ -839,6 +894,8 @@ def _switches(group: str) -> list[_Switch]:
         "moderation": [
             _Switch("banter", "🎭 Banter", "Chime into busy channels unprompted, now and then",
                     banter_state.is_banter_enabled, banter_state.set_banter_enabled),
+            _Switch("auto_memory", "🧠 Auto memory", "Show the model saved notes that match each message",
+                    memory_state.is_auto_memory_enabled, memory_state.set_auto_memory_enabled),
             _Switch("external_web_fallback", "🌐 External web fallback", "Use outside services when web search fails",
                     external_services_state.is_external_web_fallback_enabled,
                     external_services_state.set_external_web_fallback_enabled),
@@ -1054,8 +1111,9 @@ class _LeaveVoiceButton(discord.ui.Button):
 # One per family, so the select reads at a glance.
 FAMILY_EMOJI = {
     "knowledge_recall": "🧠", "knowledge_manage": "📚", "math": "🧮", "time": "🕒",
-    "reminders": "⏰", "web_search": "🔎", "web_fetch": "🌐", "image_generation": "🎨",
-    "media": "🖼️", "memes": "🤡", "charts": "📈", "music": "🎵", "speech": "🗣️",
+    "reminders": "⏰", "web_search": "🔎", "web_fetch": "🌐", "video": "🎬", "image_generation": "🎨",
+    "media": "🖼️", "memes": "🤡", "charts": "📈", "music": "🎵",
+    "music_generation": "🎼", "speech": "🗣️",
     "audio": "🎧", "voice_channel": "🔊", "polls": "🗳️", "history": "📜", "ocr": "🔤",
     "search": "🧭", "sandbox": "🧪", "chaos": "🌀",
 }

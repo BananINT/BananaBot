@@ -31,7 +31,7 @@ from openai import AsyncOpenAI
 from bananabot.config import config
 from bananabot.context import ImageSegment
 from bananabot.engines.payloads import describe_tool, prepare_image
-from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
+from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator, retry_empty_round
 from bananabot.log import get_logger
 from bananabot.model_kinds import chat_ids
 from bananabot.tool_guard import ToolGuard, canonical_tool_name
@@ -543,8 +543,9 @@ class OpenAIEngine(InferenceEngine):
             getattr(t, "__name__", "tool"): t for t in (request.tools or [])
         }
 
-        # Productive chains remain uncapped; individual tools are removed
-        # when their calls fail repeatedly or cycle without progress.
+        # Individual tools are removed when their calls fail repeatedly or
+        # cycle without progress, and the whole chain has a budget
+        # (config.max_tool_calls) so rotating between tools still ends.
         round_index = 0
         guard = ToolGuard()
 
@@ -593,10 +594,19 @@ class OpenAIEngine(InferenceEngine):
                 payload.add_image_message(reloaded)
                 acc.used_vision = True
 
+            if guard.exhausted:
+                # Out of tool budget: one more round with tools withdrawn, so
+                # the model reads these results and answers instead of asking
+                # for more.
+                if not payload.want_tools:
+                    break
+                log.info(f"Tool budget of {guard.max_calls} calls used up; asking for the reply.")
+                payload.want_tools = False
+
         # A model can read its last tool result and stop without a word, which
         # sends the channel nothing at all. One more round, tools withdrawn so
         # the only thing left to do is answer, turns that into a reply.
-        if round_index > 1 and not acc.timed_out and not acc.reply.strip():
+        if round_index > 1 and not acc.timed_out and not acc.looping and not acc.reply.strip():
             payload.add_reply_prompt()
             payload.want_tools = False
             await self._run_round(acc, payload, round_index + 1)
@@ -610,7 +620,19 @@ class OpenAIEngine(InferenceEngine):
         """Open one streamed completion and read it to the end.
 
         Returns the tool calls the model asked for (empty if it just answered).
+        A round that fails before producing anything is re-sent
+        (engines.retry_empty_round).
         """
+        return await retry_empty_round(
+            acc, lambda: self._run_round_once(acc, payload, round_index)
+        )
+
+    async def _run_round_once(
+        self,
+        acc: StreamAccumulator,
+        payload: "_Payload",
+        round_index: int,
+    ) -> list[dict]:
         stream = await self._open_stream(acc, payload)
         if stream is None:
             return []
@@ -692,6 +714,8 @@ class OpenAIEngine(InferenceEngine):
                                 pending_reply_buf = ""
 
                 await acc.push()
+                if acc.looping:
+                    break
         finally:
             if pending_reply_buf:
                 if collected:
@@ -709,7 +733,7 @@ class OpenAIEngine(InferenceEngine):
             # read, which is what makes the *next* request look stuck too.
             await _abort_stream(stream)
 
-        if acc.timed_out or not collected:
+        if acc.timed_out or acc.looping or not collected:
             return []
 
         calls = self._finalize_tool_calls(collected, round_index)

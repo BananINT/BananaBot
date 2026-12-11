@@ -484,6 +484,9 @@ class LMStudioEngine(InferenceEngine):
 
                 self._consume_fragment(acc, fragment)
                 await acc.push()
+                if acc.looping:
+                    await stream.cancel()
+                    break
         finally:
             self._clear_cancel_handle(request.channel_id)
 
@@ -538,7 +541,7 @@ class LMStudioEngine(InferenceEngine):
             try:
                 await task
             except asyncio.CancelledError:
-                if not acc.timed_out:
+                if not (acc.timed_out or acc.looping):
                     raise
 
     async def _drain(
@@ -566,6 +569,9 @@ class LMStudioEngine(InferenceEngine):
             if kind == "fragment":
                 self._consume_fragment(acc, event[1])
                 await acc.push()
+                if acc.looping:
+                    task.cancel()
+                    return
             elif kind == "calls":
                 calls = event[1]
                 acc.record_calls(calls)

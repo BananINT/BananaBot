@@ -50,9 +50,14 @@ async def sandbox_run_bash(
 ) -> str:
     """
     Execute a bash command safely inside an isolated persistent workspace.
-    The sandbox has Python, Node.js, bash, git, curl, and build tools installed.
+    The sandbox has Python (numpy, pandas, matplotlib, scipy, requests, bs4, yt-dlp…),
+    Node.js, bash, git, curl, ffmpeg, imagemagick and build tools installed.
+    You run as an unprivileged user: no sudo, no apt-get. `pip install x` and
+    `npm install -g x` install into the workspace and work; prefer a pip/npm
+    package or a static binary over a system package. Installs persist.
     Data in the workspace persists across restarts. Private LAN access is blocked.
-    Outbound connections to uncommon hosts require real-time Discord authorization.
+    Package registries (PyPI, npm, GitHub, crates, Hugging Face…) are open; other
+    hosts require real-time Discord authorization, so don't retry one that was refused.
 
     Any newly created or updated image/plot files (e.g. matplotlib or seaborn plots saved to .png, .jpg, .svg)
     are automatically extracted and attached directly to your Discord reply.
@@ -321,8 +326,8 @@ async def sandbox_load_discord_file(
     workspace: str = "default",
 ) -> str:
     """
-    Download an attachment provided in Discord (current message or recent chat history)
-    and load it directly into the sandbox workspace.
+    Download an attachment provided in Discord (current message, recent chat history, or
+    a message a Discord search showed you) and load it directly into the sandbox workspace.
 
     Supports any file type: code files, CSVs, JSON, datasets, ZIP archives, images, binaries, etc.
 

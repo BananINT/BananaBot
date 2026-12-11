@@ -181,6 +181,10 @@ async def run_tool(
     # hung web request holding its channel for just as long.
     if timeout is None:
         timeout = getattr(tool, "__tool_timeout__", None)
+        # A callable reads an admin setting at call time, so a change in
+        # the panel applies to the next call without a restart.
+        if callable(timeout):
+            timeout = timeout()
     budget = float(config.tool_timeout_seconds if timeout is None else timeout)
     started = time.monotonic()
 

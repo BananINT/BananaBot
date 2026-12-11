@@ -29,6 +29,7 @@ from bananabot.context import neutralise_tags, tag, truncate
 from bananabot.external_services_state import is_external_web_fallback_enabled
 from bananabot.log import get_logger
 from bananabot.network_safety import UnsafeURL, get_public, validate_public_url
+from bananabot.outbound_proxy import aiohttp_session, pick_proxy, playwright_proxy
 
 log = get_logger(__name__)
 
@@ -177,7 +178,9 @@ async def _search_searxng(
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.get(url, params=params) as resp:
                 if resp.status != 200:
-                    log.debug(f"SearXNG returned HTTP {resp.status}")
+                    # 403 here almost always means `json` is missing from
+                    # search.formats in data/searxng/settings.yml.
+                    log.warning(f"SearXNG returned HTTP {resp.status} for a search; falling back.")
                     return None
                 data = await resp.json()
                 raw_results = data.get("results", [])
@@ -198,13 +201,15 @@ async def _search_searxng(
                     })
                 return hits
     except Exception as exc:
-        log.debug(f"SearXNG query failed ({exc}); will attempt fallback.")
+        log.warning(f"SearXNG query failed ({exc!r}); falling back.")
         return None
 
 
 def _search_ddg_sync(query: str, max_results: int) -> list[dict[str, Any]]:
     """Synchronous DuckDuckGo search fallback."""
-    results = list(DDGS().text(query, max_results=max_results))
+    proxy = pick_proxy()
+    client = DDGS(proxy=proxy) if proxy else DDGS()
+    results = list(client.text(query, max_results=max_results))
     hits: list[dict[str, Any]] = []
     for item in results:
         hits.append({
@@ -250,6 +255,10 @@ async def web_search(
 
     # 1. Try local SearXNG metasearch
     hits = await _search_searxng(clean_query, limit, category=category, time_range=time_range)
+    if hits == [] and (time_range or (category or "general") != "general"):
+        # A narrow category or recency filter that finds nothing shouldn't
+        # end the search; the same words across the whole web often do.
+        hits = await _search_searxng(clean_query, limit)
     if hits is not None and len(hits) > 0:
         return _format_search_hits(hits, clean_query, backend="searxng")
 
@@ -331,7 +340,11 @@ async def _fetch_via_playwright(url: str, timeout_seconds: int = 15) -> str | No
         async with async_playwright() as p:
             browser = await launch_browser(p)
             try:
-                page = await browser.new_page(user_agent=DEFAULT_USER_AGENT)
+                context_opts: dict[str, Any] = {"user_agent": DEFAULT_USER_AGENT}
+                if proxy := playwright_proxy(pick_proxy()):
+                    context_opts["proxy"] = proxy
+                context = await browser.new_context(**context_opts)
+                page = await context.new_page()
                 await page.goto(url, wait_until="domcontentloaded", timeout=timeout_seconds * 1000)
                 await asyncio.sleep(1.0)
                 rendered_html = await page.content()
@@ -360,8 +373,9 @@ async def _fetch_via_js_render(url: str, wait_selector: str) -> str | None:
             "x-no-cache": "true",
         }
         timeout = aiohttp.ClientTimeout(total=JS_RENDER_TIMEOUT + 5)
-        async with aiohttp.ClientSession(headers=headers, timeout=timeout) as session:
-            async with session.get(JINA_READER_URL + url) as response:
+        client, proxy = aiohttp_session(pick_proxy(), headers=headers, timeout=timeout)
+        async with client as session:
+            async with session.get(JINA_READER_URL + url, **({"proxy": proxy} if proxy else {})) as response:
                 if response.status != 200:
                     return None
                 text = (await response.text()).strip()
@@ -624,8 +638,9 @@ async def fetch_webpage(
         headers = {"User-Agent": DEFAULT_USER_AGENT}
         timeout = aiohttp.ClientTimeout(total=12)
 
-        async with aiohttp.ClientSession(headers=headers, timeout=timeout) as session:
-            response = await get_public(session, clean_url)
+        client, proxy = aiohttp_session(pick_proxy(), headers=headers, timeout=timeout)
+        async with client as session:
+            response = await get_public(session, clean_url, proxy=proxy)
             async with response:
                 if response.status != 200:
                     # The remote reader sees the requested URL, so it is an

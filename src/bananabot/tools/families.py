@@ -64,13 +64,14 @@ def list_families(families: dict[str, list[Callable]]) -> list[FamilyInfo]:
     from bananabot.model_targets import targets
 
     can_draw = targets["image"].backend is not None
+    can_compose = targets["music"].backend is not None
 
     infos = []
     for name, tools in families.items():
         is_enabled = name not in _disabled_families
         is_avail = True
         status_note = ""
-        if name == "image_generation" and not can_draw:
+        if (name == "image_generation" and not can_draw) or (name == "music_generation" and not can_compose):
             is_avail = False
             status_note = "unsupported by backend"
         infos.append(FamilyInfo(name, is_enabled, len(tools), is_avail, status_note))
@@ -99,12 +100,13 @@ def enabled_tools(families: dict[str, list[Callable]]) -> list[Callable]:
     from bananabot.model_targets import targets
 
     can_draw = targets["image"].backend is not None
+    can_compose = targets["music"].backend is not None
 
     active: list[Callable] = []
     for name, tools in families.items():
         if name in _disabled_families:
             continue
-        if name == "image_generation" and not can_draw:
+        if (name == "image_generation" and not can_draw) or (name == "music_generation" and not can_compose):
             continue
         active.extend(tools)
     return active
