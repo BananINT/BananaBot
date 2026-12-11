@@ -73,15 +73,16 @@ def update_anchor_message_id(new_anchor_id: int) -> None:
 
 def history_body(message) -> str:
     """Use the same artifact and markup rules as the ambient conversation."""
-    from bananabot.context import clean_bot_message, neutralise_tags
+    from bananabot.context import _join_extras, clean_bot_message, neutralise_tags
 
     ctx = current()
     author = getattr(message, "author", None)
     bot_id = getattr(getattr(ctx.bot, "user", None), "id", None)
     text = getattr(message, "clean_content", None) or getattr(message, "content", "")
-    if (bot_id is not None and getattr(author, "id", None) == bot_id) or getattr(author, "bot", False) is True:
+    own = bot_id is not None and getattr(author, "id", None) == bot_id
+    if own or getattr(author, "bot", False) is True:
         text = clean_bot_message(text)
-    return neutralise_tags(text)
+    return neutralise_tags(_join_extras(text, message, own=own))
 
 
 async def requester_can_read(channel, *, history: bool = False) -> bool:

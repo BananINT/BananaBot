@@ -373,6 +373,38 @@ async def test_footer_only_discord_page_is_omitted_from_history():
     assert "120 tok" not in window
 
 
+async def test_polls_and_other_bots_embeds_reach_the_window():
+    """A poll or a giveaway bot's embed has empty `content`; before, such a
+    message dropped out of the window and "who's winning?" had no answer."""
+    import discord
+
+    poll = discord.Poll("Pizza or sushi?", timedelta(hours=24))
+    poll.add_answer(text="Pizza")
+    poll.add_answer(text="Sushi")
+    poll.answers[0]._vote_count = 3
+    poll.answers[1]._vote_count = 1
+    poll._expiry = datetime(2026, 12, 13, 14, 0, tzinfo=timezone.utc)
+    voted = FakeMessage(1, user("Alice", 1), "", order=1)
+    voted.poll = poll
+
+    giveaway = FakeMessage(2, FakeAuthor(77, "GiveawayBot"), "", order=2)
+    embed = discord.Embed(title="🎉 Nitro giveaway", description="React to enter <@&1> ")
+    embed.add_field(name="Ends", value="Friday")
+    giveaway.embeds = [embed, discord.Embed.from_dict({"type": "link", "title": "preview"})]
+
+    ours = FakeMessage(3, bot(), "Summary below", order=3)
+    ours.embeds = [discord.Embed(description="secret footer-ish body")]
+
+    window = await window_for(FakeChannel([voted, giveaway, ours]))
+
+    assert "Pizza or sushi?" in window
+    assert "Pizza (3 votes)" in window and "Sushi (1 vote)" in window
+    assert "ends 2026-12-13 14:00 UTC" in window
+    assert "Nitro giveaway" in window and "Ends: Friday" in window
+    assert "preview" not in window  # link previews are noise
+    assert "secret footer-ish body" not in window  # our own embeds stay out
+
+
 # ── The window's opening holds still ──────────────────────────────────────────
 #
 # What a prefix cache can follow, stated as a property of the rendered text:

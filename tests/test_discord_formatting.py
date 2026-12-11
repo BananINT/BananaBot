@@ -427,6 +427,36 @@ def test_get_timestamp_raw_unix():
     assert get_timestamp("1700000000", style="d") == "<t:1700000000:d>"
 
 
+def test_get_timestamp_reads_how_people_say_times(monkeypatch):
+    """"Tomorrow 3pm", "next friday" and "2 hours 30 minutes" used to error,
+    and "8pm" for someone in Paris was silently read as UTC."""
+    from zoneinfo import ZoneInfo
+    from bananabot.tools import time_tools
+
+    # Friday 2026-12-11 10:00 UTC.
+    fixed = datetime(2026, 12, 11, 10, 0, tzinfo=timezone.utc)
+    monkeypatch.setattr(time_tools, "_now", lambda tz: fixed.astimezone(tz))
+
+    def unix(when: str, tz: str = "UTC") -> int:
+        match = re.fullmatch(r"<t:(\d+):f>", get_timestamp(when, timezone=tz))
+        assert match, get_timestamp(when, timezone=tz)
+        return int(match.group(1))
+
+    def at(*args, tz: str = "UTC") -> int:
+        return int(datetime(*args, tzinfo=ZoneInfo(tz)).timestamp())
+
+    base = int(fixed.timestamp())
+    assert unix("in 2 hours 30 minutes") == base + 9000
+    assert unix("2h30m") == base + 9000
+    assert unix("1.5 hours") == base + 5400
+    assert unix("tomorrow 15:00", "Europe/Paris") == at(2026, 12, 12, 15, 0, tz="Europe/Paris")
+    assert unix("8pm", "Europe/Paris") == at(2026, 12, 11, 20, 0, tz="Europe/Paris")
+    assert unix("friday 20:00") == at(2026, 12, 11, 20, 0)
+    assert unix("next friday 20:00") == at(2026, 12, 18, 20, 0)
+    assert unix("8pm EST") == at(2026, 12, 11, 20, 0, tz="America/New_York")
+    assert get_timestamp("8pm", timezone="Mars/Olympus").startswith("Error")
+
+
 # ── 6. search_tools (find_channel, find_role, find_member) ────────────────────
 
 @pytest.mark.asyncio

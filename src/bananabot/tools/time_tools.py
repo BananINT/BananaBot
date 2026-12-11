@@ -30,8 +30,62 @@ def get_current_time(timezone: str = "UTC") -> str:
 
 TimestampStyle = Literal["t", "T", "d", "D", "f", "F", "R"]
 
+# "in 2 hours 30 minutes", "1.5h", "2h30m", "3 days and 2 hours".
+_DURATION_PART = re.compile(
+    r"(\d+(?:\.\d+)?)\s*(s(?:ec(?:ond)?s?)?|m(?:in(?:ute)?s?)?|h(?:(?:ou)?rs?)?|d(?:ays?)?|w(?:eeks?)?)(?![a-z])",
+    re.IGNORECASE,
+)
+_DURATION = re.compile(rf"^(?:in\s+)?(?:{_DURATION_PART.pattern}(?:\s*,?\s*(?:and\s+)?))+$", re.IGNORECASE)
+_UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400, "w": 604800}
 
-def get_timestamp(when: str = "now", style: TimestampStyle = "f") -> str:
+# Abbreviations people actually type, which dateutil recognises but drops
+# (it warns and returns a naive time). Fixed offsets, as the abbreviation is.
+_TZ_ABBREVIATIONS = {
+    name: dt_timezone(timedelta(hours=hours))
+    for name, hours in {
+        "UTC": 0, "GMT": 0, "BST": 1, "CET": 1, "CEST": 2, "EET": 2, "EEST": 3,
+        "EST": -5, "EDT": -4, "CST": -6, "CDT": -5, "MST": -7, "MDT": -6,
+        "PST": -8, "PDT": -7, "IST": 5.5, "JST": 9, "AEST": 10, "AEDT": 11,
+    }.items()
+}
+
+_DAY_WORD = re.compile(r"^(today|tonight|tomorrow|next|this)\b\s*", re.IGNORECASE)
+
+
+def _now(tz: dt_timezone | ZoneInfo) -> datetime:
+    return datetime.now(tz)
+
+
+def _resolve(when: str, tz: dt_timezone | ZoneInfo) -> datetime:
+    """`when` as an aware datetime; a time without a zone is read in `tz`."""
+    now = _now(tz)
+    if _DURATION.match(when):
+        seconds = sum(
+            float(qty) * _UNIT_SECONDS[unit[0].lower()] for qty, unit in _DURATION_PART.findall(when)
+        )
+        return now + timedelta(seconds=seconds)
+
+    base = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    rest, next_week = when, False
+    if m := _DAY_WORD.match(rest):
+        word = m.group(1).lower()
+        rest = rest[m.end():]
+        if word == "tomorrow":
+            base += timedelta(days=1)
+        elif word == "tonight" and not rest:
+            rest = "20:00"
+        next_week = word == "next"
+    rest = rest.removeprefix("at ").strip()
+    if not rest:
+        return base
+    # dateutil moves a bare weekday to its next occurrence on or after `base`.
+    dt = dateutil.parser.parse(rest, default=base.replace(tzinfo=None), tzinfos=_TZ_ABBREVIATIONS)
+    if next_week and dt.date() == base.date():
+        dt += timedelta(days=7)
+    return dt if dt.tzinfo else dt.replace(tzinfo=tz)
+
+
+def get_timestamp(when: str = "now", style: TimestampStyle = "f", timezone: str = "UTC") -> str:
     """
     Generate a dynamic Discord timestamp tag (<t:UNIX:STYLE>) from a relative
     or absolute date/time expression. In Discord, dynamic timestamps automatically
@@ -47,10 +101,13 @@ def get_timestamp(when: str = "now", style: TimestampStyle = "f") -> str:
       - 'R': Relative dynamic time (e.g. 'in 2 hours', '5 minutes ago')
 
     Args:
-        when: Time specification — e.g. 'now', 'in 2 hours', '30m', '3 days',
-            'tomorrow 15:00', '2026-10-15 14:30', or a raw integer Unix timestamp.
+        when: Time specification — e.g. 'now', 'in 2 hours 30 minutes', '1.5h',
+            'tomorrow 15:00', 'next friday 8pm', 'friday 20:00 EST',
+            '2026-10-15 14:30', or a raw integer Unix timestamp.
         style: Discord timestamp style code ('t', 'T', 'd', 'D', 'f', 'F', 'R').
             Defaults to 'f'.
+        timezone: IANA timezone the time is meant in, e.g. 'Europe/Paris', when
+            the person gave a clock time ("8pm") without a zone. Defaults to UTC.
     """
     when_str = (when or "").strip()
     style_code = (style or "f").strip()
@@ -58,36 +115,17 @@ def get_timestamp(when: str = "now", style: TimestampStyle = "f") -> str:
         style_code = "f"
 
     try:
+        tz = ZoneInfo((timezone or "UTC").strip())
+    except (ZoneInfoNotFoundError, ValueError):
+        return f"Error: Unknown timezone '{timezone}'. Use an IANA timezone (e.g., 'America/New_York')."
+
+    try:
         if not when_str or when_str.lower() == "now":
-            unix = int(datetime.now(dt_timezone.utc).timestamp())
+            unix = int(_now(tz).timestamp())
         elif when_str.isdigit():
             unix = int(when_str)
         else:
-            rel = re.match(
-                r"^(?:in\s+)?(\d+)\s*(s(?:ec(?:ond)?s?)?|m(?:in(?:ute)?s?)?|h(?:(?:ou)?rs?)?|d(?:ays?)?|w(?:eeks?)?)$",
-                when_str,
-                re.IGNORECASE,
-            )
-            if rel:
-                qty, unit = int(rel.group(1)), rel.group(2).lower()[0]
-                now = datetime.now(dt_timezone.utc)
-                if unit == "s":
-                    delta = timedelta(seconds=qty)
-                elif unit == "m":
-                    delta = timedelta(minutes=qty)
-                elif unit == "h":
-                    delta = timedelta(hours=qty)
-                elif unit == "d":
-                    delta = timedelta(days=qty)
-                elif unit == "w":
-                    delta = timedelta(weeks=qty)
-                unix = int((now + delta).timestamp())
-            else:
-                dt = dateutil.parser.parse(when_str)
-                if dt.tzinfo is None:
-                    dt = dt.replace(tzinfo=dt_timezone.utc)
-                unix = int(dt.timestamp())
-
+            unix = int(_resolve(when_str, tz).timestamp())
         return f"<t:{unix}:{style_code}>"
     except Exception as exc:
         return f"Error parsing time '{when}': {exc}"

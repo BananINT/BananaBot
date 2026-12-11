@@ -21,16 +21,14 @@ from bananabot.tools.poll_tools import (
 
 
 def test_snap_duration():
-    assert _snap_duration(1) == 1
-    assert _snap_duration(2) == 1
-    assert _snap_duration(3) == 4
-    assert _snap_duration(6) == 4
-    assert _snap_duration(8) == 8
-    assert _snap_duration(12) == 8
-    assert _snap_duration(20) == 24
-    assert _snap_duration(24) == 24
-    assert _snap_duration(50) == 72
-    assert _snap_duration(150) == 168
+    # Any whole hour count Discord accepts passes through: "a 2-day poll" is
+    # 48h, not the nearest client preset (which used to tie-break to 24).
+    assert _snap_duration(48) == 48
+    assert _snap_duration(2) == 2
+    assert _snap_duration(1.6) == 2
+    assert _snap_duration(0) == 1
+    assert _snap_duration(1000) == 768
+    assert _snap_duration("oops") == 24
 
 
 def test_parse_answer_emoji():

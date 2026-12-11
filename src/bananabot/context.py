@@ -666,9 +666,57 @@ def message_body(message: discord.Message, bot_id: int, bot_name: str = "") -> s
     all, and what stops the model being shown an id it can do nothing with.
     """
     text = getattr(message, "clean_content", None) or message.content
-    if message.author.id == bot_id:
+    own = message.author.id == bot_id
+    if own:
         text = clean_bot_message(text, name=bot_name)
-    return neutralise_tags(text.strip())
+    return neutralise_tags(_join_extras(text.strip(), message, own=own))
+
+
+# A poll or another bot's embed is often the whole message ("who's winning the
+# poll?", "what did the giveaway bot post?"), and `content` is empty for both.
+
+
+def message_extras(message, *, own: bool) -> str:
+    """The text of a message's poll and rich embeds, which `content` leaves out.
+
+    Our own embeds are skipped: they carry the model/token footers that must
+    not re-enter as context (clean_bot_message), and the reply text they hold
+    was already in the conversation. Link previews (non-rich embeds) are
+    skipped as noise — the URL is in the text.
+    """
+    parts: list[str] = []
+    poll = getattr(message, "poll", None)
+    if isinstance(poll, discord.Poll):
+        try:
+            closed = poll.is_finalised()
+            answers = []
+            for answer in poll.answers:
+                votes = answer.vote_count
+                answers.append(f"{answer.text} ({votes} vote{'s' if votes != 1 else ''})")
+            head = f"[poll{' — closed' if closed else ''}{' — multiple choice' if poll.multiple else ''}] {poll.question}"
+            if not closed and poll.expires_at is not None:
+                head += f" (ends {poll.expires_at.strftime('%Y-%m-%d %H:%M UTC')})"
+            parts.append(head + "\n" + "\n".join(f"- {a}" for a in answers))
+        except Exception as exc:
+            log.debug(f"Could not render a poll: {exc}")
+    if not own:
+        for embed in getattr(message, "embeds", None) or []:
+            if not isinstance(embed, discord.Embed) or embed.type != "rich":
+                continue
+            lines = [
+                str(value)
+                for value in (getattr(embed.author, "name", None), embed.title, embed.description)
+                if value
+            ]
+            lines += [f"{f.name}: {f.value}" for f in embed.fields if f.name or f.value]
+            if lines:
+                parts.append("[embed] " + "\n".join(lines))
+    return "\n".join(parts)
+
+
+def _join_extras(text: str, message, *, own: bool) -> str:
+    extras = message_extras(message, own=own)
+    return f"{text}\n{extras}".strip() if extras else text
 
 
 # Named, not read. Reconstructing a PDF nobody is asking about is seconds of

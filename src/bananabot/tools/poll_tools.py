@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import datetime
 import re
-from typing import Literal, Optional
+from typing import Optional
 
 import discord
 
@@ -17,8 +17,9 @@ from bananabot.tools.discord_context import current
 
 log = get_logger(__name__)
 
-# Valid durations allowed by Discord API (in hours)
-_VALID_DURATIONS = [1, 4, 8, 24, 72, 168]
+# Discord takes any whole number of hours up to 32 days; the 1/4/8/24/72/168
+# presets are only what its client offers in the poll composer.
+_MAX_DURATION_HOURS = 32 * 24
 
 # Regex to detect a leading unicode or discord custom emoji (e.g. "🍕 Pizza" or "<:banana:123> Banana")
 _EMOJI_PREFIX_RE = re.compile(
@@ -27,12 +28,12 @@ _EMOJI_PREFIX_RE = re.compile(
 
 
 def _snap_duration(hours: int) -> int:
-    """Snap requested duration hours to the nearest valid Discord duration."""
+    """Requested hours as a whole number Discord accepts (1 to 768)."""
     try:
-        h = int(hours)
+        h = round(float(hours))
     except (TypeError, ValueError):
         return 24
-    return min(_VALID_DURATIONS, key=lambda d: abs(d - h))
+    return max(1, min(_MAX_DURATION_HOURS, h))
 
 
 def _parse_answer_emoji(answer_text: str) -> tuple[str, Optional[str]]:
@@ -46,13 +47,10 @@ def _parse_answer_emoji(answer_text: str) -> tuple[str, Optional[str]]:
     return text, None
 
 
-PollDuration = Literal[1, 4, 8, 24, 72, 168]
-
-
 async def create_poll(
     question: str,
     answers: list[str],
-    duration_hours: PollDuration = 24,
+    duration_hours: int = 24,
     allow_multiselect: bool = False,
 ) -> str:
     """Create a native Discord poll in the current channel.
@@ -60,7 +58,7 @@ async def create_poll(
     Args:
         question: The poll question or topic (1-300 characters).
         answers: List of 2 to 10 answer choices (max 55 characters each). Options may include leading emojis (e.g. '🍕 Pizza').
-        duration_hours: Poll duration in hours. Allowed standard values: 1, 4, 8, 24, 72, 168 (defaults to 24).
+        duration_hours: How long the poll stays open, in whole hours, 1 to 768 (32 days). Defaults to 24.
         allow_multiselect: Whether users can vote for multiple options (default False).
     """
     ctx = current()

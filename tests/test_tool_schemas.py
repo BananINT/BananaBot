@@ -282,7 +282,7 @@ def test_hardened_tool_schemas():
     poll_schema = describe_tool(create_poll)
     duration_prop = poll_schema.parameters["properties"]["duration_hours"]
     assert duration_prop["type"] == "integer"
-    assert duration_prop["enum"] == [1, 4, 8, 24, 72, 168]
+    assert "enum" not in duration_prop  # any 1..768, not the client presets
 
     img_schema = describe_tool(generate_image)
     size_prop = img_schema.parameters["properties"]["size"]
