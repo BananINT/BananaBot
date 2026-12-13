@@ -43,6 +43,31 @@ def _hold_file(file: AttachedSandboxFile) -> None:
     _collector.hold(file)
 
 
+def _auth_handler(workspace: str, command: str):
+    """The callback that asks Discord to approve a host the sandbox wants to reach."""
+    from bananabot.authorization import AuthorizableAction, authorization_manager
+    from bananabot.tools.discord_context import current as current_discord_context
+
+    async def _on_auth_request(auth_id: str, host: str) -> bool:
+        ctx = current_discord_context()
+        if not ctx.bot or not ctx.channel:
+            log.warning(f"No Discord context available to authorize network host '{host}'.")
+            return False
+
+        action = AuthorizableAction(
+            category="sandbox_network",
+            target=host,
+            description=f"Outbound network connection to `{host}`",
+            requester_id=ctx.requester_id,
+            requester_name=ctx.requester_name,
+            channel_id=ctx.channel.id,
+            details={"workspace": workspace, "command": command, "auth_id": auth_id},
+        )
+        return await authorization_manager.authorize_action(bot=ctx.bot, action=action)
+
+    return _on_auth_request
+
+
 async def sandbox_run_bash(
     command: str,
     workspace: str = "default",
@@ -52,9 +77,9 @@ async def sandbox_run_bash(
     Execute a bash command safely inside an isolated persistent workspace.
     The sandbox has Python (numpy, pandas, matplotlib, scipy, requests, bs4, yt-dlp…),
     Node.js, bash, git, curl, ffmpeg, imagemagick and build tools installed.
-    You run as an unprivileged user: no sudo, no apt-get. `pip install x` and
-    `npm install -g x` install into the workspace and work; prefer a pip/npm
-    package or a static binary over a system package. Installs persist.
+    You run as an unprivileged user: sudo and apt-get fail here. `pip install x`
+    and `npm install -g x` install into the workspace; for system packages
+    (libraries, GTK/X11, browser deps) call sandbox_install_packages. Installs persist.
     Data in the workspace persists across restarts. Private LAN access is blocked.
     Package registries (PyPI, npm, GitHub, crates, Hugging Face…) are open; other
     hosts require real-time Discord authorization, so don't retry one that was refused.
@@ -74,8 +99,7 @@ async def sandbox_run_bash(
         workspace: Workspace folder name (e.g. 'default', 'my-project', 'scraper'). Defaults to 'default'.
         timeout: Maximum seconds to allow the command to run (default 30, max 120).
     """
-    from bananabot.authorization import AuthorizableAction, authorization_manager
-    from bananabot.tools.discord_context import current as current_discord_context
+    from bananabot.authorization import authorization_manager
 
     IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".svg", ".webp"}
     pre_files: dict[str, int] = {}
@@ -90,30 +114,13 @@ async def sandbox_run_bash(
     except Exception as exc:
         log.debug(f"Pre-exec sandbox file snapshot failed: {exc}")
 
-    async def _on_auth_request(auth_id: str, host: str) -> bool:
-        ctx = current_discord_context()
-        if not ctx.bot or not ctx.channel:
-            log.warning(f"No Discord context available to authorize network host '{host}'.")
-            return False
-
-        action = AuthorizableAction(
-            category="sandbox_network",
-            target=host,
-            description=f"Outbound network connection to `{host}`",
-            requester_id=ctx.requester_id,
-            requester_name=ctx.requester_name,
-            channel_id=ctx.channel.id,
-            details={"workspace": workspace, "command": command, "auth_id": auth_id},
-        )
-        return await authorization_manager.authorize_action(bot=ctx.bot, action=action)
-
     allowed_hosts = authorization_manager.get_authorized_hosts()
     res = await sandbox_client.execute(
         command=command,
         workspace=workspace,
         timeout=timeout,
         allowed_hosts=allowed_hosts,
-        on_auth_request=_on_auth_request,
+        on_auth_request=_auth_handler(workspace, command),
     )
     exit_code = res.get("exit_code", -1)
     stdout = res.get("stdout", "").strip()
@@ -168,6 +175,48 @@ async def sandbox_run_bash(
 
 # Allocate generous tool timeout in tool_runner.py for shell executions and Discord reaction authorization
 setattr(sandbox_run_bash, "__tool_timeout__", 150.0)
+
+
+async def sandbox_install_packages(packages: list[str], workspace: str = "default") -> str:
+    """
+    Install Debian (apt) system packages in the sandbox, as root, for when sudo/apt-get fail.
+    For Playwright's browser libraries, run `playwright install-deps --dry-run chromium`
+    with sandbox_run_bash first and pass the package names it prints.
+
+    Args:
+        packages: Debian package names, e.g. ['libgtk-3-0', 'xvfb', 'tesseract-ocr'].
+        workspace: Workspace whose network approvals apply. Defaults to 'default'.
+    """
+    from bananabot.authorization import authorization_manager
+
+    names = [str(p).strip() for p in (packages or []) if str(p).strip()]
+    if not names:
+        return "Error: give at least one package name."
+    res = await sandbox_client.execute(
+        command="",
+        workspace=workspace,
+        timeout=600,
+        allowed_hosts=authorization_manager.get_authorized_hosts(),
+        on_auth_request=_auth_handler(workspace, "apt-get install " + " ".join(names)),
+        apt_packages=names,
+    )
+    if "error" in res:
+        return f"Error: {res['error']}"
+    exit_code = res.get("exit_code", -1)
+    stdout = (res.get("stdout") or "").strip()
+    stderr = (res.get("stderr") or "").strip()
+    if exit_code == 0:
+        return (
+            f"[Installed: {', '.join(names)} ({res.get('duration', 0.0):.0f}s); "
+            "kept across sandbox restarts]"
+        )
+    tail = (stderr or stdout)[-4000:]
+    status = " [TIMED OUT]" if res.get("timed_out") else ""
+    return f"[apt-get failed, exit code {exit_code}{status}]\n{tail}"
+
+
+# apt can take minutes on a big dependency set, plus time for a host approval.
+setattr(sandbox_install_packages, "__tool_timeout__", 700.0)
 
 
 async def sandbox_read_file(
@@ -367,6 +416,7 @@ async def sandbox_load_discord_file(
 
 SANDBOX_TOOLS = [
     sandbox_run_bash,
+    sandbox_install_packages,
     sandbox_read_file,
     sandbox_write_file,
     sandbox_load_discord_file,

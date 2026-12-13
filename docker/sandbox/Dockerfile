@@ -30,8 +30,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 # Server dependency, plus the libraries models reach for most, so a quick
-# script doesn't start with a pip install. Commands run unprivileged and
-# can't apt-get; pip and npm install into the workspace instead (server.py).
+# script doesn't start with a pip install. Commands run unprivileged: pip and
+# npm install into the workspace, and system packages go through the root
+# control plane's validated apt install (server.py, apt_packages).
 RUN pip install --no-cache-dir aiohttp \
     numpy pandas matplotlib seaborn scipy sympy pillow requests httpx \
     beautifulsoup4 lxml pyyaml openpyxl tabulate rich yt-dlp

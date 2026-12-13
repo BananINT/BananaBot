@@ -40,10 +40,13 @@ class SandboxClient:
         timeout: int = 30,
         allowed_hosts: list[str] | None = None,
         on_auth_request: Optional[Callable[[str, str], Awaitable[bool]]] = None,
+        apt_packages: list[str] | None = None,
     ) -> dict[str, Any]:
         """Execute a shell command inside the specified workspace.
 
         Supports in-flight streaming authorization for uncommon network hosts.
+        With `apt_packages`, `command` is ignored and the sandbox's privileged
+        control plane installs those Debian packages instead.
         """
         import json
 
@@ -54,6 +57,8 @@ class SandboxClient:
             "timeout": timeout,
             "allowed_hosts": allowed_hosts or [],
         }
+        if apt_packages:
+            payload["apt_packages"] = list(apt_packages)
         # Client-side timeout has generous buffer for user reaction wait time
         client_timeout = aiohttp.ClientTimeout(total=timeout + 75)
         headers = {"Accept": "application/x-ndjson"}

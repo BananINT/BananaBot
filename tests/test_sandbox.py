@@ -356,3 +356,93 @@ async def test_server_hands_created_paths_to_sandboxuser(tmp_path: Path, monkeyp
     assert ws / "out" in chowned
     assert ws / "out" / "sample.txt" in chowned
     assert tmp_path not in chowned
+
+
+# ── System packages (apt) ────────────────────────────────────────────────────
+#
+# Commands run as sandboxuser and can't apt-get; the root control plane
+# installs Debian packages for them from validated names only.
+
+class _FakeProcess:
+    returncode = 0
+    pid = 1
+
+    async def communicate(self):
+        return b"ok", b""
+
+
+def _capture_spawns(monkeypatch) -> list[dict]:
+    spawns: list[dict] = []
+
+    async def fake_spawn(command, **kwargs):
+        spawns.append({"command": command, **kwargs})
+        return _FakeProcess()
+
+    monkeypatch.setattr(server_module.asyncio, "create_subprocess_shell", fake_spawn)
+    return spawns
+
+
+def test_apt_package_names_are_validated() -> None:
+    ok, problem = server_module._validate_apt_packages(["libgtk-3-0", "g++", "libc6:amd64", "XVFB"])
+    assert problem == "" and ok == ["libgtk-3-0", "g++", "libc6:amd64", "xvfb"]
+    for bad in (["-o", "x"], ["foo; rm -rf /"], ["APT::Update::Pre-Invoke::=id"], ["sudo"], [], "curl"):
+        assert server_module._validate_apt_packages(bad)[1], bad
+
+
+async def test_apt_install_runs_as_root_and_is_recorded(tmp_path, monkeypatch):
+    from aiohttp.test_utils import TestServer
+
+    monkeypatch.setattr(server_module, "WORKSPACES_ROOT", tmp_path)
+    spawns = _capture_spawns(monkeypatch)
+    app = server_module.create_app()
+    app.on_startup.clear()
+    app.on_cleanup.clear()
+    async with TestServer(app) as server:
+        client = SandboxClient(base_url=str(server.make_url("")))
+        installed = await client.execute(command="ignored", apt_packages=["xvfb", "libgtk-3-0"], timeout=300)
+        refused = await client.execute(command="", apt_packages=["--allow-unauthenticated"])
+        plain = await client.execute(command="echo hi")
+
+    assert installed["exit_code"] == 0
+    assert spawns[0]["command"].startswith("apt-get update")
+    assert spawns[0]["command"].endswith("xvfb libgtk-3-0")
+    assert spawns[0]["preexec_fn"] is None  # root, not sandboxuser
+    assert spawns[0]["env"]["DEBIAN_FRONTEND"] == "noninteractive"
+    assert "HTTP error (400)" in refused["stderr"]
+    # Ordinary commands still drop privileges.
+    assert spawns[1]["command"] == "echo hi"
+    assert spawns[1]["preexec_fn"] is server_module._drop_to_sandbox_user
+    assert (tmp_path / ".system-packages").read_text().split() == ["xvfb", "libgtk-3-0"]
+
+
+async def test_reinstall_ignores_names_planted_by_sandboxed_code(tmp_path, monkeypatch):
+    """The record sits on a volume sandboxuser can write; root must not run
+    an apt option smuggled into it."""
+    monkeypatch.setattr(server_module, "WORKSPACES_ROOT", tmp_path)
+    monkeypatch.setattr(server_module.os, "geteuid", lambda: 0)
+    (tmp_path / ".system-packages").write_text("xvfb\n-o\nAPT::Update::Pre-Invoke::=id\nsudo\n")
+    spawns = _capture_spawns(monkeypatch)
+
+    await server_module._reinstall_system_packages()
+
+    assert len(spawns) == 1
+    assert spawns[0]["command"].endswith("--no-install-recommends -o DPkg::Lock::Timeout=120 xvfb")
+
+
+@pytest.mark.asyncio
+async def test_sandbox_install_packages_tool() -> None:
+    from bananabot.tools.sandbox_tools import sandbox_install_packages
+
+    assert sandbox_install_packages in SANDBOX_TOOLS
+    mock_client = SandboxClient(base_url="http://mock:8000")
+    with patch("bananabot.tools.sandbox_tools.sandbox_client", mock_client):
+        with patch.object(mock_client, "execute", new_callable=AsyncMock) as mock_exec:
+            mock_exec.return_value = {"exit_code": 0, "stdout": "", "stderr": "", "duration": 12.0}
+            ok = await sandbox_install_packages(["xvfb"])
+            assert mock_exec.call_args.kwargs["apt_packages"] == ["xvfb"]
+            assert "Installed: xvfb" in ok
+
+            mock_exec.return_value = {"exit_code": 100, "stdout": "", "stderr": "E: Unable to locate package nope"}
+            failed = await sandbox_install_packages(["nope"])
+            assert "exit code 100" in failed and "Unable to locate" in failed
+    assert (await sandbox_install_packages([])).startswith("Error")

@@ -51,6 +51,63 @@ PROXY_PORT = int(os.getenv("PROXY_PORT", "8888"))
 
 SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9_-][a-zA-Z0-9._-]*$")
 
+# System packages. Commands run as sandboxuser and can't apt-get, and handing
+# them root (sudo) would let them rewrite the iptables rules that force their
+# traffic through the approval proxy. Instead the root control plane runs
+# apt-get itself, from a command it builds out of validated package names
+# only — no options, no shell — so what the model controls is *which* Debian
+# packages, never how apt runs.
+APT_PACKAGE_RE = re.compile(r"^[a-z0-9][a-z0-9+.-]+(:(amd64|arm64|i386|all))?$")
+# Packages whose point is handing out root; installing one gives no root by
+# itself, but there's no legitimate reason for code in here to want them.
+APT_DENIED = frozenset({
+    "sudo", "sudo-ldap", "doas", "opendoas", "pkexec", "policykit-1", "polkitd",
+    "super", "calife", "really",
+})
+APT_TIMEOUT = 600  # a GUI/browser stack is a few hundred MB from a slow mirror
+# On the workspaces volume, so a recreated container reinstalls them
+# (_reinstall_system_packages) and "installs persist" holds for system
+# packages too. Sandboxed code can write there, so every name read back goes
+# through _validate_apt_packages again before root sees it.
+SYSTEM_PACKAGES_FILE = ".system-packages"
+
+
+def _validate_apt_packages(packages: Any) -> tuple[list[str], str]:
+    """(names, "") for a usable list, or ([], why not)."""
+    if not isinstance(packages, list) or not packages:
+        return [], "'apt_packages' must be a non-empty list of package names"
+    names: list[str] = []
+    for raw in packages:
+        name = str(raw).strip().lower() if isinstance(raw, str) else ""
+        if not APT_PACKAGE_RE.match(name):
+            return [], f"'{raw}' is not a Debian package name"
+        if name.split(":")[0] in APT_DENIED:
+            return [], f"'{name}' can't be installed in the sandbox"
+        if name not in names:
+            names.append(name)
+    return names, ""
+
+
+def _apt_command(packages: list[str]) -> str:
+    """The one command the control plane runs as root for an install."""
+    import shlex
+
+    return (
+        "apt-get update -qq && "
+        "apt-get install -y -q --no-install-recommends -o DPkg::Lock::Timeout=120 "
+        + " ".join(shlex.quote(p) for p in packages)
+    )
+
+
+def _record_system_packages(packages: list[str]) -> None:
+    path = WORKSPACES_ROOT / SYSTEM_PACKAGES_FILE
+    try:
+        known = path.read_text().split() if path.exists() else []
+        merged = known + [p for p in packages if p not in known]
+        path.write_text("\n".join(merged) + "\n")
+    except OSError as exc:
+        logger.warning(f"Could not record installed system packages: {exc}")
+
 DEFAULT_COMMON_HOSTS = {
     # GitHub & Git repos
     "github.com",
@@ -504,12 +561,19 @@ async def handle_execute(request: web.Request) -> web.Response:
     except Exception:
         return web.json_response({"error": "Invalid JSON body"}, status=400)
 
-    command = data.get("command", "").strip()
+    apt_packages: list[str] = []
+    if "apt_packages" in data:
+        apt_packages, problem = _validate_apt_packages(data.get("apt_packages"))
+        if problem:
+            return web.json_response({"error": problem}, status=400)
+        command = _apt_command(apt_packages)
+    else:
+        command = data.get("command", "").strip()
     if not command:
         return web.json_response({"error": "Missing 'command' parameter"}, status=400)
 
     workspace = data.get("workspace", "default")
-    timeout = min(int(data.get("timeout", DEFAULT_TIMEOUT)), MAX_EXECUTION_TIMEOUT)
+    timeout = min(int(data.get("timeout", DEFAULT_TIMEOUT)), APT_TIMEOUT if apt_packages else MAX_EXECUTION_TIMEOUT)
     if timeout <= 0:
         timeout = DEFAULT_TIMEOUT
 
@@ -558,6 +622,15 @@ async def handle_execute(request: web.Request) -> web.Response:
         "NO_PROXY": "localhost,127.0.0.1",
         "no_proxy": "localhost,127.0.0.1",
     }
+    if apt_packages:
+        # Root's own apt run: system paths, root's home, no prompts. Still
+        # through the proxy, so the same host approvals apply.
+        env.update(
+            PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            HOME="/root",
+            USER="root",
+            DEBIAN_FRONTEND="noninteractive",
+        )
 
     logger.info(f"Executing in '{workspace}' (timeout={timeout}s, stream={is_stream}): {command[:80]}")
     start_time = time.monotonic()
@@ -588,7 +661,7 @@ async def handle_execute(request: web.Request) -> web.Response:
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
             start_new_session=True,
-            preexec_fn=_drop_to_sandbox_user,
+            preexec_fn=None if apt_packages else _drop_to_sandbox_user,
         )
 
         try:
@@ -643,6 +716,9 @@ async def handle_execute(request: web.Request) -> web.Response:
     if len(stderr_text) > MAX_OUTPUT_BYTES:
         stderr_text = stderr_text[:MAX_OUTPUT_BYTES] + f"\n... [Output truncated at {MAX_OUTPUT_BYTES} chars]"
         truncated = True
+
+    if apt_packages and process.returncode == 0:
+        _record_system_packages(apt_packages)
 
     result_data = {
         "exit_code": process.returncode,
@@ -966,8 +1042,35 @@ async def handle_archive_workspace(request: web.Request) -> web.Response:
     )
 
 
+async def _reinstall_system_packages() -> None:
+    path = WORKSPACES_ROOT / SYSTEM_PACKAGES_FILE
+    try:
+        recorded = path.read_text().split() if path.exists() else []
+    except OSError:
+        return
+    packages = [p for p in recorded if not _validate_apt_packages([p])[1]]
+    if not packages or os.geteuid() != 0:
+        return
+    logger.info(f"Reinstalling {len(packages)} recorded system package(s) in the background.")
+    process = await asyncio.create_subprocess_shell(
+        _apt_command(packages),
+        env={
+            "PATH": "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+            "HOME": "/root",
+            "DEBIAN_FRONTEND": "noninteractive",
+        },
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, err = await process.communicate()
+    if process.returncode:
+        logger.warning(f"Reinstalling system packages failed: {err.decode(errors='replace')[-500:]}")
+
+
 async def _on_startup_proxy(app: web.Application) -> None:
     await security_proxy.start()
+    # Background: a slow mirror mustn't hold up the control plane.
+    app["system_packages"] = asyncio.create_task(_reinstall_system_packages())
 
 
 async def _on_cleanup_proxy(app: web.Application) -> None:
