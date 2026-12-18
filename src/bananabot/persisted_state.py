@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 from typing import Callable
 
 from bananabot.log import get_logger
@@ -74,14 +75,35 @@ def _load_all() -> dict:
         return {}
 
 
+def _write_atomic(path: str, data: dict) -> None:
+    """Write via a temp file and os.replace, so a concurrent reader (the admin
+    CLI runs in another process) never sees a truncated file."""
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".config-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=2, sort_keys=True)
+            f.flush()
+            os.fsync(f.fileno())
+        try:
+            os.chmod(tmp, os.stat(path).st_mode & 0o777)
+        except OSError:
+            pass
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def _save_key(key: str, value) -> None:
     path = _config_path()
     try:
         data = _load_all()
         data[key] = value
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        with open(path, "w") as f:
-            json.dump(data, f, indent=2, sort_keys=True)
+        _write_atomic(path, data)
     except Exception as exc:
         log.warning(f"Could not persist '{key}' to {path}: {exc}")
 
@@ -135,8 +157,7 @@ def replace_keys(updates: dict, removed: tuple[str, ...] = ()) -> None:
         for key in removed:
             data.pop(key, None)
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        with open(path, "w") as f:
-            json.dump(data, f, indent=2, sort_keys=True)
+        _write_atomic(path, data)
     except Exception as exc:
         log.warning(f"Could not persist {sorted(updates)} to {path}: {exc}")
 

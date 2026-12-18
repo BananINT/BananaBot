@@ -6,9 +6,10 @@ functions (admin.registry and the state modules), never config.json directly.
 
 Threat model: the page is published on the local network over plain HTTP, so
 any device on it can reach the port. Everything therefore hinges on the login
-token and on not leaking it:
-  - the token is only ever accepted in a POSTed form body, compared in
-    constant time, and failed attempts are throttled per client address and
+credentials (the token, or the optional password set with
+`python -m bananabot.admin --set-password`) and on not leaking them:
+  - a credential is only ever accepted in a POSTed form body, compared in
+    constant time (the password through a salted scrypt hash), and failed attempts are throttled per client address and
     globally;
   - a successful login gets a random server-side session whose cookie is
     HttpOnly + SameSite=Strict (it cannot be Secure over plain HTTP);
@@ -17,7 +18,7 @@ token and on not leaking it:
   - pages have no scripts and no external assets, and a strict CSP, no-store
     caching and anti-framing headers go on every response;
   - everything rendered is HTML-escaped; GETs never change anything.
-The token itself is never rendered, logged or placed in a URL.
+The token and password are never rendered, logged or placed in a URL.
 """
 from __future__ import annotations
 
@@ -123,9 +124,11 @@ class Session:
 
 
 def _fingerprint(token: str) -> str:
-    # Ties a session to the token it was created with, so a regenerated token
-    # kills old sessions even if nobody remembered to clear the store.
-    return hashlib.sha256(token.encode()).hexdigest()
+    # Ties a session to the token and password it was created under, so a
+    # regenerated token or a changed password kills old sessions even if
+    # nobody remembered to clear the store (e.g. a reset from the CLI).
+    material = token + "\0" + web_settings.password_hash()
+    return hashlib.sha256(material.encode()).hexdigest()
 
 
 class SessionStore:
@@ -310,9 +313,10 @@ def _login_page(message: str = "", status: int = 200, retry_after: int = 0) -> w
         "<main><h1>🍌 BananaBot admin</h1>"
         f"{notice}"
         '<form method=post action="/login">'
-        '<p><label>Login token<br><input type=password name=token autocomplete=off autofocus required></label></p>'
+        '<p><label>Login token or password<br><input type=password name=token autocomplete="current-password" autofocus required></label></p>'
         "<button>Sign in</button></form>"
-        '<p class=muted>The token is in the Discord admin panel: Diagnostics, then Web admin.</p></main>'
+        '<p class=muted>The token is in the Discord admin panel: Diagnostics, then Web admin. '
+        'Or run <code>docker compose exec -u bananabot bananabot python -m bananabot.admin</code>.</p></main>'
     )
     response = _html(_document("Sign in", body), status=status)
     if retry_after:
@@ -336,12 +340,16 @@ async def login_post(request: web.Request) -> web.Response:
     data = await request.post()
     submitted = _field(data, "token").strip()
     expected = web_settings.get_token()
-    if not hmac.compare_digest(submitted.encode(), expected.encode()):
+    ok = hmac.compare_digest(submitted.encode(), expected.encode())
+    if not ok and submitted and web_settings.has_password():
+        # scrypt is slow on purpose; keep it off the shared event loop.
+        ok = await asyncio.to_thread(web_settings.verify_password, submitted)
+    if not ok:
         throttle.record_failure(client)
         # The submitted value is deliberately not logged: it may be a typo of
-        # the real token.
+        # the real token or password.
         log.warning(f"Web admin: failed login from {client}.")
-        return _login_page("Wrong token.", status=401)
+        return _login_page("Wrong token or password.", status=401)
 
     sessions: SessionStore = request.app[APP_SESSIONS]
     sessions.drop(request[REQ_SID])

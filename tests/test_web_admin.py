@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from bananabot import admin_panel, runtime_settings
+from bananabot import admin_panel, persisted_state, runtime_settings
 from bananabot.admin import registry, web, web_settings
 
 TOKEN = "test-token-0123456789-abcdefghijklmnopqrstuvwxyz"
@@ -22,7 +22,8 @@ def isolated(tmp_path, monkeypatch):
     """A private config file and personas dir, and a known login token."""
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
     monkeypatch.setenv("PERSONAS_DIR", str(tmp_path / "personas"))
-    monkeypatch.setattr(web_settings, "_token_cache", TOKEN)
+    persisted_state.save_str("web_admin_token", TOKEN)
+    web_settings.reset_cache()
     yield
     for key in ("tool_timeout_seconds", "default_context_messages"):
         runtime_settings.clear_setting(key)
@@ -342,10 +343,11 @@ def test_settings_sections_cover_the_old_panel_buttons():
 # ── Web admin settings & server lifecycle ─────────────────────────────────────
 
 def test_token_is_generated_once_and_persisted(monkeypatch):
-    monkeypatch.setattr(web_settings, "_token_cache", None)
+    persisted_state.save_str("web_admin_token", "")
+    web_settings.reset_cache()
     first = web_settings.get_token()
     assert len(first) >= 32
-    monkeypatch.setattr(web_settings, "_token_cache", None)
+    web_settings.reset_cache()
     assert web_settings.get_token() == first
     assert web_settings.regenerate_token() != first
 

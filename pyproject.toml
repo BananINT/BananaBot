@@ -37,6 +37,7 @@ dependencies = [
 
 [project.scripts]
 bananabot = "bananabot.main:main"
+bananabot-admin = "bananabot.admin.cli:main"
 
 [tool.uv]
 package = true

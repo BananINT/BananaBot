@@ -1953,6 +1953,7 @@ class _WebAdminView(discord.ui.View):
             f"Open `http://<this machine's address>:{port}` from a device on your network "
             f"(`http://127.0.0.1:{port}` on the machine itself), then sign in with this token:\n"
             f"||`{web_settings.get_token()}`||\n"
+            "-# From a terminal: `docker compose exec -u bananabot bananabot python -m bananabot.admin`.\n"
             "-# Plain HTTP, so only use it on a network you trust. In Docker the port is "
             "published by compose.yaml (8090 by default); if you change the port here, change "
             "the mapping there too. Regenerating the token signs every browser out."
