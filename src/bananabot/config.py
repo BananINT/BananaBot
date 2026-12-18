@@ -277,6 +277,10 @@ class Config:
     # The same for one generated track: a few minutes of audio can take as
     # long to compose as it does to play.
     music_timeout_seconds: int
+    # How many messages per conversation the message record keeps (0 turns
+    # recording off), and for how many days (platform/record.py).
+    message_record_per_conversation: int
+    message_record_retention_days: int
     # Tool calls one reply may make before tools are withdrawn and the model
     # has to answer with what it has: the backstop for a model that keeps
     # rotating between tools without converging (tool_guard.ToolGuard).
@@ -439,6 +443,8 @@ def load_config() -> Config:
         tool_timeout_seconds=_get_int("TOOL_TIMEOUT_SECONDS", 30),
         image_timeout_seconds=900,
         music_timeout_seconds=600,
+        message_record_per_conversation=200,
+        message_record_retention_days=30,
         max_tool_calls=40,
         stream_retry_attempts=2,
         max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),

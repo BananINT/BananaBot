@@ -70,6 +70,13 @@ SETTINGS: dict[str, Setting] = {
     "music_timeout_seconds": Setting(
         "music_timeout_seconds", "Music generation timeout (s)", int, 30, 3600,
     ),
+    "message_record_per_conversation": Setting(
+        "message_record_per_conversation", "Message record per conversation (0=off)",
+        int, 0, 100_000,
+    ),
+    "message_record_retention_days": Setting(
+        "message_record_retention_days", "Message record retention (days)", int, 1, 3650,
+    ),
     "max_tool_calls": Setting(
         "max_tool_calls", "Max tool calls per reply", int, 1, 500,
     ),
@@ -148,6 +155,8 @@ _DEFAULTS_BY_ATTR: dict[str, Union[int, float]] = {
     "tool_timeout_seconds": 30,
     "image_timeout_seconds": 900,
     "music_timeout_seconds": 600,
+    "message_record_per_conversation": 200,
+    "message_record_retention_days": 30,
     "max_tool_calls": 40,
     "stream_retry_attempts": 2,
     "rate_limit_requests": 5,

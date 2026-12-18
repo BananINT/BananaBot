@@ -113,6 +113,7 @@ does not.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from dataclasses import dataclass, field
@@ -124,7 +125,10 @@ from bananabot.audio import is_audio_name
 from bananabot.engines.payloads import describe_tool
 from bananabot.helpers import FOOTER_DELIMITER
 from bananabot.log import get_logger
-from bananabot.platform.model import ensure_id
+from bananabot.platform import record
+from bananabot.platform.discord.convert import to_message
+from bananabot.platform.discord.extras import message_extras  # noqa: F401  (re-exported)
+from bananabot.platform.model import Attachment, Message, ensure_id
 
 log = get_logger(__name__)
 
@@ -232,17 +236,17 @@ class Entry:
 
     Ordinals are not stored: they are the entry's position at render time, so
     the budget dropping the oldest entries renumbers everything for free and
-    the sequence stays contiguous. `parent_id` is a Discord message id, and it
+    the sequence stays contiguous. `parent_id` is a namespaced message id, and it
     resolves to `->n` when that message is in the window and `->?` when it
     isn't — an honest "this answers something you cannot see", which costs one
     token where quoting the parent cost a network fetch and a duplicate copy
     of text usually sitting a few lines further up.
     """
 
-    id: int  # Discord message id; 0 for a message that isn't one (/ask)
+    id: str | int  # namespaced message id; 0 for a message that isn't one (/ask)
     author: str
     text: str = ""
-    parent_id: int | None = None
+    parent_id: str | int | None = None
     blobs: list[Blob] = field(default_factory=list)
     # The message this one replies to, shown in full in a <REPLIED_TO> block
     # just before it. Only ever set on the current entry, and only when its
@@ -250,7 +254,7 @@ class Entry:
     # a short "do this" reply is meaningless without what it points at.
     quoted: "Entry | None" = None
 
-    def emit(self, out: SegmentWriter, ordinal: int, ordinals: dict[int, int]) -> None:
+    def emit(self, out: SegmentWriter, ordinal: int, ordinals: dict[str | int, int]) -> None:
         reference = ""
         if self.parent_id:
             parent = ordinals.get(self.parent_id)
@@ -271,7 +275,7 @@ class Entry:
             out.text("\n")
         out.text("</M>")
 
-    def render(self, ordinal: int, ordinals: dict[int, int]) -> str:
+    def render(self, ordinal: int, ordinals: dict[str | int, int]) -> str:
         out = SegmentWriter()
         self.emit(out, ordinal, ordinals)
         return out.render()
@@ -679,11 +683,20 @@ def clean_bot_message(content: str, *, name: str = "") -> str:
 
 # ── Assembly ──────────────────────────────────────────────────────────────────
 
-def _speaker(message: discord.Message, bot_id: int, bot_name: str) -> str:
-    return bot_name if message.author.id == bot_id else message.author.display_name
+def _neutral(message, bot_id: int | str) -> Message:
+    """A neutral `Message` from either a neutral one or a platform's own."""
+    return message if isinstance(message, Message) else to_message(message, bot_id=bot_id)
 
 
-def message_body(message: discord.Message, bot_id: int, bot_name: str = "") -> str:
+def _is_own(message: Message, bot_id: int | str) -> bool:
+    return message.author.id == ensure_id(bot_id)
+
+
+def _speaker(message: Message, bot_id: int | str, bot_name: str) -> str:
+    return bot_name if _is_own(message, bot_id) else message.author.name
+
+
+def message_body(message, bot_id: int | str, bot_name: str = "") -> str:
     """One message's text, as the model should see it.
 
     Ours cleaned of harness decoration, anyone else's as they wrote it, and
@@ -692,53 +705,18 @@ def message_body(message: discord.Message, bot_id: int, bot_name: str = "") -> s
     is what keeps `<@1504993710893564044>` from reaching the neutraliser at
     all, and what stops the model being shown an id it can do nothing with.
     """
-    text = getattr(message, "clean_content", None) or message.content
-    own = message.author.id == bot_id
-    if own:
+    message = _neutral(message, bot_id)
+    text = message.text
+    if _is_own(message, bot_id):
         text = clean_bot_message(text, name=bot_name)
-    return neutralise_tags(_join_extras(text.strip(), message, own=own))
+    text = text.strip()
+    if message.extras:
+        text = f"{text}\n{message.extras}".strip()
+    return neutralise_tags(text)
 
 
 # A poll or another bot's embed is often the whole message ("who's winning the
 # poll?", "what did the giveaway bot post?"), and `content` is empty for both.
-
-
-def message_extras(message, *, own: bool) -> str:
-    """The text of a message's poll and rich embeds, which `content` leaves out.
-
-    Our own embeds are skipped: they carry the model/token footers that must
-    not re-enter as context (clean_bot_message), and the reply text they hold
-    was already in the conversation. Link previews (non-rich embeds) are
-    skipped as noise — the URL is in the text.
-    """
-    parts: list[str] = []
-    poll = getattr(message, "poll", None)
-    if isinstance(poll, discord.Poll):
-        try:
-            closed = poll.is_finalised()
-            answers = []
-            for answer in poll.answers:
-                votes = answer.vote_count
-                answers.append(f"{answer.text} ({votes} vote{'s' if votes != 1 else ''})")
-            head = f"[poll{' — closed' if closed else ''}{' — multiple choice' if poll.multiple else ''}] {poll.question}"
-            if not closed and poll.expires_at is not None:
-                head += f" (ends {poll.expires_at.strftime('%Y-%m-%d %H:%M UTC')})"
-            parts.append(head + "\n" + "\n".join(f"- {a}" for a in answers))
-        except Exception as exc:
-            log.debug(f"Could not render a poll: {exc}")
-    if not own:
-        for embed in getattr(message, "embeds", None) or []:
-            if not isinstance(embed, discord.Embed) or embed.type != "rich":
-                continue
-            lines = [
-                str(value)
-                for value in (getattr(embed.author, "name", None), embed.title, embed.description)
-                if value
-            ]
-            lines += [f"{f.name}: {f.value}" for f in embed.fields if f.name or f.value]
-            if lines:
-                parts.append("[embed] " + "\n".join(lines))
-    return "\n".join(parts)
 
 
 def _join_extras(text: str, message, *, own: bool) -> str:
@@ -754,7 +732,7 @@ def _join_extras(text: str, message, *, own: bool) -> str:
 _IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
 
 
-def named_blob(attachment: discord.Attachment) -> Blob:
+def named_blob(attachment: Attachment | discord.Attachment) -> Blob:
     """The empty pair for an attachment the model is told about but not shown."""
     filename = attachment.filename
     if filename.lower().endswith(_IMAGE_EXTENSIONS):
@@ -766,7 +744,7 @@ def named_blob(attachment: discord.Attachment) -> Blob:
     return Blob(kind=kind, name=filename, ref=str(getattr(attachment, "id", "") or ""))
 
 
-def _parent_id(message: discord.Message) -> int | None:
+def _parent_id(message: Message | discord.Message) -> str | None:
     """The message this one replies to, if it says so.
 
     Nothing is fetched to answer this: an id is all a reference has to give,
@@ -775,12 +753,12 @@ def _parent_id(message: discord.Message) -> int | None:
     MAX_REPLY_FETCHES round trips per request, all to quote 80 characters of a
     message usually sitting a few lines above in full.
     """
-    reference = getattr(message, "reference", None)
-    parent_id = getattr(reference, "message_id", None) if reference else None
-    return parent_id if parent_id != message.id else None
+    if not isinstance(message, Message):
+        message = to_message(message)
+    return message.reply_to if message.reply_to != message.id else None
 
 
-def _entry(message: discord.Message, bot_id: int, bot_name: str) -> Entry:
+def _entry(message: Message, bot_id: int | str, bot_name: str) -> Entry:
     """One scroll-back message as a window entry.
 
     Ours renders exactly like anyone else's, name included. It used to carry
@@ -837,7 +815,7 @@ def _language_for(extension: str) -> str:
 
 
 async def _fill_blobs(
-    messages: list[discord.Message], entries: list[Entry], *, bot_id: int
+    messages: list[Message], entries: list[Entry], *, bot_id: int | str
 ) -> None:
     """Read what the empty pairs in the scroll-back stand for, where policy
     says to.
@@ -867,7 +845,7 @@ async def _fill_blobs(
             entry.blobs = await attachment_blobs(message.attachments)
             continue
 
-        if message.author.id != bot_id or snippets_left <= 0:
+        if not _is_own(message, bot_id) or snippets_left <= 0:
             continue
 
         snippets = [a for a in message.attachments if _SNIPPET.match(a.filename)]
@@ -901,7 +879,7 @@ async def _fill_blobs(
 # default 12 are two different windows over the same channel, and one anchor
 # for both would let the shallower request drag the deeper one down to its own
 # size.
-_anchors: dict[tuple[str, int], int] = {}
+_anchors: dict[tuple[str, int], str] = {}
 
 # How far an anchored window may grow past `take` before the anchor moves.
 # 2 means the channel is re-read from the top once every `take` messages
@@ -911,8 +889,8 @@ ANCHOR_GROWTH = 2
 
 
 def _anchor_window(
-    kept: list[discord.Message], *, take: int, key: tuple[str, int]
-) -> list[discord.Message]:
+    kept: list[Message], *, take: int, key: tuple[str, int]
+) -> list[Message]:
     """Choose the slice of `kept` to show, holding its first message still.
 
     A window that is always "the last `take` messages" changes at the *front*
@@ -937,7 +915,7 @@ def _anchor_window(
     high_water = take * ANCHOR_GROWTH
     anchor = _anchors.get(key)
 
-    window: list[discord.Message] = []
+    window: list[Message] = []
     if anchor is not None:
         for index, message in enumerate(kept):
             if message.id == anchor:
@@ -957,21 +935,68 @@ def _anchor_window(
     return window
 
 
+# Write-through tasks in flight, held so they aren't garbage-collected mid-run.
+_record_tasks: set = set()
+
+
+def _write_through(messages: list[Message]) -> None:
+    """Record what a history fetch saw, without making the reply wait for it."""
+    if not messages or not record.enabled():
+        return
+    try:
+        task = asyncio.get_running_loop().create_task(record.record_many(messages))
+    except RuntimeError:
+        return
+    _record_tasks.add(task)
+    task.add_done_callback(_record_tasks.discard)
+
+
+async def recent_messages(
+    channel, limit: int, *, bot_id: int | str | None = None
+) -> list[Message]:
+    """The newest `limit` messages of a conversation, oldest first, as neutral
+    `Message`s.
+
+    A channel with a history API (Discord) is read live — that is the only way
+    edits, deletions and a poll's current counts are right — and what it
+    returned is written through to the record. A channel without one is served
+    from the record, and so is one whose history fetch just failed, which used
+    to mean an empty window.
+    """
+    history = getattr(channel, "history", None)
+    if callable(history):
+        try:
+            fetched = [m async for m in history(limit=limit)]
+        except Exception as exc:
+            log.error(f"Failed to fetch channel history: {exc}")
+        else:
+            messages = [to_message(m, bot_id=bot_id) for m in reversed(fetched)]
+            _write_through(messages)
+            return messages
+    channel_id = getattr(channel, "id", None)
+    if channel_id is None:
+        return []
+    return await record.recent(ensure_id(channel_id), limit)
+
+
 async def _recent_messages(
     channel: discord.abc.Messageable,
     *,
     take: int,
-    exclude: set[int],
-    bot_id: int,
+    exclude: set[int | str],
+    bot_id: int | str,
     bot_name: str = "",
     anchored: bool = False,
-) -> list[discord.Message]:
+) -> list[Message]:
     """The messages worth showing, oldest first.
 
     `anchored` asks for a window that holds its opening still across requests
     (`_anchor_window`) rather than the plain last `take`, which is what a
     conversation wants and what a one-shot summary of "the last N lines"
     (/tldr) does not.
+
+    `exclude` takes native ids (the trigger, the authorization manager's
+    pending messages) or namespaced ones.
     """
     if take <= 0:
         return []
@@ -982,11 +1007,7 @@ async def _recent_messages(
     # request — past 100 discord.py paginates, and a second round trip costs
     # more than re-anchoring a little early does.
     wanted = take * ANCHOR_GROWTH if anchored else take
-    try:
-        history = [m async for m in channel.history(limit=min(wanted + 10, 100))]
-    except Exception as exc:
-        log.error(f"Failed to fetch channel history: {exc}")
-        return []
+    history = await recent_messages(channel, min(wanted + 10, 100), bot_id=bot_id)
 
     try:
         from bananabot.authorization import authorization_manager
@@ -994,19 +1015,20 @@ async def _recent_messages(
         exclude = exclude | authorization_manager.get_pending_message_ids()
     except Exception:
         pass
+    excluded = {ensure_id(i) for i in exclude}
 
-    def _is_cancelled_message(m: discord.Message) -> bool:
-        if m.author.id != bot_id:
+    def _is_cancelled_message(m: Message) -> bool:
+        if not _is_own(m, bot_id):
             return False
-        content = getattr(m, "clean_content", None) or getattr(m, "content", "")
+        content = m.text
         if not content:
             return False
         return "🗑️" in content and ("cancelled" in content.lower() or "forget this garbage" in content.lower())
 
     kept = [
         m
-        for m in reversed(history)
-        if m.id not in exclude
+        for m in history
+        if m.id not in excluded
         and not _is_cancelled_message(m)
         and (message_body(m, bot_id, bot_name) or m.attachments)
     ]
@@ -1054,7 +1076,7 @@ async def build_conversation(
     if take > 0:
         # Only the trigger is held out, because the current entry is its cleaned
         # form. Everything else in the window renders, reply chain or not.
-        exclude = {trigger.id} if trigger else set()
+        exclude: set[int | str] = {trigger.id} if trigger else set()
         recent = await _recent_messages(
             channel,
             take=take,
@@ -1075,7 +1097,7 @@ async def build_conversation(
     # than by each caller, which is how the two entry points used to
     # disagree about whether the asker was named at all.
     current = Entry(
-        id=trigger.id if trigger else 0,
+        id=ensure_id(trigger.id) if trigger else 0,
         author=speaker,
         text=text,
         parent_id=_parent_id(trigger) if trigger else None,
@@ -1090,7 +1112,7 @@ async def build_conversation(
 
 
 async def _quoted_parent(
-    trigger: discord.Message, *, in_window: set[int], bot_id: int, bot_name: str
+    trigger: discord.Message, *, in_window: set[str], bot_id: int | str, bot_name: str
 ) -> Entry | None:
     """The message `trigger` replies to, for a <REPLIED_TO> block — or None.
 
@@ -1109,16 +1131,24 @@ async def _quoted_parent(
     parent_id = _parent_id(trigger)
     if not parent_id:
         return None
-    parent = getattr(getattr(trigger, "reference", None), "resolved", None)
-    if not isinstance(parent, discord.Message):
+    parent_native = getattr(getattr(trigger, "reference", None), "message_id", None)
+    resolved = getattr(getattr(trigger, "reference", None), "resolved", None)
+    parent: Message | None = None
+    if isinstance(resolved, discord.Message):
+        parent = to_message(resolved, bot_id=bot_id)
+    else:
         try:
-            parent = await trigger.channel.fetch_message(parent_id)
+            parent = to_message(
+                await trigger.channel.fetch_message(parent_native), bot_id=bot_id
+            )
         except Exception as exc:
             log.debug(f"Couldn't fetch replied-to message {parent_id}: {exc}")
-            return None
+            parent = await record.get(ensure_id(trigger.channel.id), parent_id)
+    if parent is None:
+        return None
 
     seen = parent.id in in_window
-    if seen and (not parent.attachments or parent.author.id == bot_id):
+    if seen and (not parent.attachments or _is_own(parent, bot_id)):
         return None
     try:
         blobs = await attachment_blobs(parent.attachments) if parent.attachments else []

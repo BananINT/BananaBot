@@ -17,6 +17,7 @@ from bananabot.platform.model import (
     Conversation,
     Message,
     User,
+    ensure_id,
     make_id,
 )
 
@@ -36,6 +37,8 @@ def to_user(user: Any) -> User:
 
 def to_conversation(channel: Any) -> Conversation:
     """A DM, a thread (which knows its parent), or anything else as a group."""
+    if channel is None:  # a fake or a partial object with no channel at all
+        return Conversation(make_id(PLATFORM, 0), "group")
     cid = make_id(PLATFORM, channel.id)
     name = getattr(channel, "name", None) or ""
     parent_id = getattr(channel, "parent_id", None)
@@ -81,7 +84,16 @@ def to_attachment(attachment: Any) -> Attachment:
     return neutral
 
 
-def to_message(message: Any) -> Message:
+def to_message(message: Any, *, bot_id: int | str | None = None) -> Message:
+    """`bot_id` (native or namespaced) says which author is us, which decides
+    whether embeds are rendered into `extras`: ours carry footers that must
+    not re-enter as context."""
+    from bananabot.platform.discord.extras import message_extras
+
+    edited = getattr(message, "edited_at", None)
+    own = False
+    if bot_id is not None:
+        own = make_id(PLATFORM, message.author.id) == ensure_id(bot_id, PLATFORM)
     reference = getattr(message, "reference", None)
     reply_id = getattr(reference, "message_id", None) if reference else None
     created = getattr(message, "created_at", None) or datetime.now(timezone.utc)
@@ -94,5 +106,7 @@ def to_message(message: Any) -> Message:
         mentions=tuple(to_user(m) for m in getattr(message, "mentions", None) or ()),
         reply_to=make_id(PLATFORM, reply_id) if reply_id else None,
         attachments=tuple(to_attachment(a) for a in getattr(message, "attachments", None) or ()),
+        extras=message_extras(message, own=own),
+        edited_at=edited if isinstance(edited, datetime) else None,
         raw=message,
     )

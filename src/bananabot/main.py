@@ -36,6 +36,7 @@ COGS = [
     "bananabot.cogs.speech",
     "bananabot.cogs.voice",
     "bananabot.cogs.dossier",
+    "bananabot.cogs.record",
 ]
 
 

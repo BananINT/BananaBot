@@ -122,4 +122,10 @@ class Message:
     mentions: tuple[User, ...] = ()
     reply_to: str | None = None
     attachments: tuple[Attachment, ...] = ()
+    # What `text` leaves out — a poll's live counts, another bot's rich embed —
+    # rendered to text when the message was read, since neither can be asked
+    # for again later. Already specific to who is reading: our own embeds are
+    # left out (see platform.discord.extras).
+    extras: str = ""
+    edited_at: datetime | None = None
     raw: Any = field(default=None, compare=False, repr=False)

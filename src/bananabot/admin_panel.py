@@ -334,6 +334,17 @@ def _build_container(
                 ),
             )
         )
+        container.add_item(
+            discord.ui.ActionRow(
+                _SettingsButton(
+                    "Message record",
+                    [
+                        "message_record_per_conversation",
+                        "message_record_retention_days",
+                    ],
+                ),
+            )
+        )
 
     # ── TAB 3: TOOLS & MCP ────────────────────────────────────────────────────
     elif active_tab == "tools":
