@@ -12,7 +12,6 @@ from discord.ext import commands
 
 from bananabot.attachments import attachment_blobs
 from bananabot.audio_state import is_voice_replies_enabled
-from bananabot.bot_chat_state import is_bot_replies_enabled
 from bananabot.config import config
 from bananabot.context import (
     MAX_AMBIENT_MESSAGES,
@@ -38,7 +37,9 @@ from bananabot.tools import get_all_tools
 from bananabot.platform.discord.adapter import discord_adapter_for
 from bananabot.tools.knowledge_tools import auto_recall_note
 from bananabot.command_params import SHARED_DESCRIBES
-from bananabot.rate_limiter import check_rate_limit, rate_limit_message
+from bananabot.core import handle_message
+from bananabot.platform.discord.convert import to_message
+from bananabot.rate_limiter import check_rate_limit
 from bananabot.log import get_logger
 from bananabot.persona_manager import (
     DEFAULT_PERSONA,
@@ -403,34 +404,31 @@ class AskCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
-        # Never our own messages, whatever the settings — that would be the
-        # bot answering itself. Other bots get through only when the admin
-        # allows it, and then only the same way a person does: by @mentioning
-        # us (or in a DM).
-        if message.author.id == self.bot.user.id:
-            return
-        from_bot = message.author.bot
-        if from_bot and not is_bot_replies_enabled():
-            return
+        # The gates every platform shares (own messages, other bots, "is this
+        # for us", rate limit) live in core.handle_message; `_answer` is the
+        # Discord-side context building. The rate limiter and the notice are
+        # looked up here, at call time, so this module stays the one place
+        # they are wired for Discord.
+        await handle_message(
+            discord_adapter_for(self.bot),
+            to_message(message, bot_id=self.bot.user.id),
+            lambda _neutral: self._answer(message),
+            rate_check=lambda user_id: check_rate_limit(user_id),
+            notify=lambda text: message.reply(text),
+        )
 
-        is_dm = not message.guild or isinstance(message.channel, discord.DMChannel)
-        
+    async def _answer(self, message: discord.Message) -> None:
         # More robust mention detection
         is_mentioned = (
-            self.bot.user in message.mentions 
-            or f"<@{self.bot.user.id}>" in message.content 
+            self.bot.user in message.mentions
+            or f"<@{self.bot.user.id}>" in message.content
             or f"<@!{self.bot.user.id}>" in message.content
         )
 
-        # A voice message can't hold an @mention, so replying to one of ours
-        # with a voice note has to count as addressing us — otherwise there
-        # is no way to talk to the bot by voice in a server at all.
+        # A voice message can't hold an @mention, so a voice reply is spoken
+        # back (see `speak_reply`); addressing itself was decided by the
+        # adapter's `is_addressed`.
         is_voice = any(a.is_voice_message() for a in message.attachments)
-        resolved = getattr(message.reference, "resolved", None) if message.reference else None
-        is_voice_reply = is_voice and getattr(getattr(resolved, "author", None), "id", None) == self.bot.user.id
-
-        if not is_dm and not is_mentioned and not is_voice_reply:
-            return
 
         # The body the model would see for this message as scroll-back —
         # other people's mentions resolved to @name, anything tag-shaped
@@ -445,18 +443,6 @@ class AskCog(commands.Cog):
         has_attachments = bool(message.attachments)
 
         empty_ping = not prompt and not has_attachments
-
-        # Check rate limit
-        allowed, retry_after = await check_rate_limit(message.author.id)
-        if not allowed:
-            # A bot is told nothing: the notice would ping it, and a bot that
-            # answers pings is exactly what got it rate-limited — the reply
-            # would just keep the two of us going back and forth.
-            if from_bot:
-                log.info("Rate-limited bot %s, ignoring its ping", message.author.display_name)
-                return
-            await message.reply(rate_limit_message(retry_after))
-            return
 
         log.info(f"Mention/DM from {message.author.display_name}: {prompt or '(image only)'}")
 

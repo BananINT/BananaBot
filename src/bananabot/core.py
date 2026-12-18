@@ -1,0 +1,117 @@
+"""
+core.py — the platform-neutral front door for an incoming message.
+
+`handle_message` runs the gates every platform shares, in the order they have
+always run on Discord, and only then hands off to `answer`, the part that
+still builds context and calls the model:
+
+    1. never answer ourselves
+    2. other bots only when the admin allows it
+    3. a pending text approval consumes "yes"/"no" (adapters without Reactions)
+    4. text commands (adapters without the Commands capability)
+    5. is it addressed to us at all (the adapter decides what that means)
+    6. rate limit (silent for bots, a notice for people)
+
+`answer` is supplied by the caller rather than imported here: the Discord cog
+still owns its context/tool plumbing (and the tests patch it there), so the
+core stays free of both discord.py and that plumbing.
+"""
+from __future__ import annotations
+
+from typing import Awaitable, Callable
+
+from bananabot.bot_chat_state import is_bot_replies_enabled
+from bananabot.commands import builtin  # noqa: F401 — registers the neutral commands
+from bananabot.commands.spec import CommandContext, CommandError, parse
+from bananabot.log import get_logger
+from bananabot.permissions import is_admin
+from bananabot.platform.adapter import Content, PlatformAdapter
+from bananabot.platform.capabilities import Commands, Reactions
+from bananabot.platform.model import Message, MessageRef
+from bananabot.rate_limiter import check_rate_limit, rate_limit_message
+
+log = get_logger(__name__)
+
+Answer = Callable[[Message], Awaitable[None]]
+RateCheck = Callable[[str], Awaitable[tuple[bool, float]]]
+Notify = Callable[[str], Awaitable[object]]
+
+
+async def handle_message(
+    adapter: PlatformAdapter,
+    message: Message,
+    answer: Answer,
+    *,
+    rate_check: RateCheck | None = None,
+    notify: Notify | None = None,
+) -> bool:
+    """Run the shared gates; return True when `answer` was invoked.
+
+    `rate_check` and `notify` let a platform keep its own mechanics where they
+    differ in detail (Discord's cog looks the limiter up through its own module
+    and replies with `message.reply`); by default the limiter is the shared one
+    and the notice goes out through `adapter.send` as a reply.
+    """
+    if message.author.id == adapter.self_user.id:
+        return False
+    if message.author.is_bot and not is_bot_replies_enabled():
+        return False
+
+    # A platform with reactions asks for approval with them; only the others
+    # read "yes"/"no" out of chat, so Discord never takes this branch.
+    if not isinstance(adapter, Reactions):
+        from bananabot.authorization import authorization_manager
+
+        if await authorization_manager.handle_text_reply(
+            message.conversation.id, message.author.id, message.text
+        ):
+            return False
+
+    # Likewise text commands: a platform with a command registry of its own
+    # must not start obeying `!ftg` typed into chat on top of it.
+    if not isinstance(adapter, Commands) and await _run_text_command(adapter, message):
+        return False
+
+    if not adapter.is_addressed(message):
+        return False
+
+    allowed, retry_after = await (rate_check or check_rate_limit)(message.author.id)
+    if not allowed:
+        # A bot is told nothing: the notice would ping it, and a bot that
+        # answers pings is exactly what got it rate-limited — the reply would
+        # just keep the two of us going back and forth.
+        if message.author.is_bot:
+            log.info("Rate-limited bot %s, ignoring its ping", message.author.name)
+            return False
+        text = rate_limit_message(retry_after)
+        if notify is not None:
+            await notify(text)
+        else:
+            await adapter.send(
+                message.conversation,
+                Content(text=text),
+                reply_to=MessageRef(message.id, message.conversation.id),
+            )
+        return False
+
+    await answer(message)
+    return True
+
+
+async def _run_text_command(adapter: PlatformAdapter, message: Message) -> bool:
+    """Run `!name args` if the text is one; True when it was consumed."""
+    ctx = CommandContext(adapter, message)
+    try:
+        parsed = parse(message.text)
+    except CommandError as err:
+        await ctx.reply(str(err))
+        return True
+    if parsed is None:
+        return False
+    spec, args = parsed
+    if spec.admin_only and not is_admin(message.author.id):
+        await ctx.reply("This command is admin only.")
+        return True
+    ctx.args = args
+    await spec.handler(ctx)
+    return True

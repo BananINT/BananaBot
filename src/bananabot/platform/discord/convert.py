@@ -111,7 +111,7 @@ def to_message(message: Any, *, bot_id: int | str | None = None) -> Message:
     reply_id = getattr(reference, "message_id", None) if reference else None
     created = getattr(message, "created_at", None) or datetime.now(timezone.utc)
     return Message(
-        id=make_id(PLATFORM, message.id),
+        id=make_id(PLATFORM, getattr(message, "id", 0)),
         conversation=to_conversation(message.channel),
         author=to_user(message.author),
         text=getattr(message, "clean_content", None) or getattr(message, "content", "") or "",

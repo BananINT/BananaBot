@@ -68,9 +68,13 @@ class DiscordAdapter:
         me = self.client.user
         if message.author.id == make_id(PLATFORM, me.id):
             return False
-        if message.conversation.kind == "dm":
-            return True
         raw = message.raw
+        # The old rule was `not message.guild`, which also covers group DMs
+        # (no guild at all); the neutral kind only knows 1:1 DMs.
+        if message.conversation.kind == "dm" or (
+            hasattr(raw, "guild") and getattr(raw, "guild") is None
+        ):
+            return True
         content = getattr(raw, "content", "") or ""
         if (
             any(m.id == make_id(PLATFORM, me.id) for m in message.mentions)

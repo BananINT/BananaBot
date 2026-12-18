@@ -772,6 +772,30 @@ def active_op_for(channel_id: int | str | None) -> ActiveOp | None:
     return active_ops.get(ensure_id(channel_id))
 
 
+async def cancel_active_op(
+    channel_id: int | str | None, by_id: int | str, by_name: str
+) -> bool:
+    """Abort the operation running in a channel, recording who did it.
+
+    Shared by the Discord `/ftg` command and the neutral `ftg` command so
+    both cancel the same way (stream first, else the task). Returns False
+    when nothing was running; the caller words the reply.
+    """
+    op = active_op_for(channel_id)
+    if not op:
+        return False
+    op.aborted_by_id = by_id  # type: ignore[assignment]
+    op.aborted_by_name = by_name
+    if op.stream:
+        try:
+            await op.stream.cancel()
+        except Exception:
+            pass
+    elif op.task:
+        op.task.cancel()
+    return True
+
+
 # ── Model listing / capabilities / generation — delegated to the active engine ─
 
 async def refresh_model_capabilities(client: Optional[Any] = None) -> None:

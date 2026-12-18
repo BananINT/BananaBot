@@ -7,7 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bananabot.generation import active_op_for
+from bananabot.generation import cancel_active_op
 
 
 class FtgCog(commands.Cog):
@@ -18,26 +18,14 @@ class FtgCog(commands.Cog):
     @app_commands.allowed_installs(guilds=True, users=True)
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     async def ftg(self, interaction: discord.Interaction) -> None:
-        channel_id = interaction.channel_id
-        op = active_op_for(channel_id)
-
-        if not op:
+        if not await cancel_active_op(
+            interaction.channel_id, interaction.user.id, interaction.user.display_name
+        ):
             await interaction.response.send_message(
                 "⚠️ There is no ongoing operation in this channel.",
                 ephemeral=True,
             )
             return
-
-        op.aborted_by_id = interaction.user.id
-        op.aborted_by_name = interaction.user.display_name
-
-        if op.stream:
-            try:
-                await op.stream.cancel()
-            except Exception:
-                pass
-        elif op.task:
-            op.task.cancel()
 
         await interaction.response.send_message(
             "🗑️ **Forget This Garbage!** Cancelling the ongoing operation...",

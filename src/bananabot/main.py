@@ -140,9 +140,8 @@ class BananaBot(commands.Bot):
         await super().close()
 
 
-def main() -> None:
-    engine.configure()
-
+def run_discord() -> None:
+    """Run the Discord client until it stops (blocks)."""
     bot = BananaBot()
     try:
         bot.run(config.discord_token, log_handler=None)
@@ -151,6 +150,12 @@ def main() -> None:
         sys.exit(1)
     except KeyboardInterrupt:
         pass
+
+
+def main() -> None:
+    from bananabot.bootstrap import main as bootstrap_main
+
+    bootstrap_main()
 
 
 if __name__ == "__main__":
