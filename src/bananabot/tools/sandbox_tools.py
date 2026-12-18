@@ -51,21 +51,44 @@ def _auth_handler(workspace: str, command: str):
 
     async def _on_auth_request(auth_id: str, host: str) -> bool:
         ctx = current_discord_context()
-        requester = current_request().requester
-        if not ctx.bot or not ctx.channel:
-            log.warning(f"No Discord context available to authorize network host '{host}'.")
-            return False
+        request = current_request()
+        requester = request.requester
+        details = {"workspace": workspace, "command": command, "auth_id": auth_id}
 
-        action = AuthorizableAction(
-            category="sandbox_network",
-            target=host,
-            description=f"Outbound network connection to `{host}`",
-            requester_id=ctx.requester_id,
-            requester_name=requester.name if requester is not None else "",
-            channel_id=ctx.channel.id,
-            details={"workspace": workspace, "command": command, "auth_id": auth_id},
-        )
-        return await authorization_manager.authorize_action(bot=ctx.bot, action=action)
+        if ctx.bot and ctx.channel:
+            action = AuthorizableAction(
+                category="sandbox_network",
+                target=host,
+                description=f"Outbound network connection to `{host}`",
+                requester_id=ctx.requester_id,
+                requester_name=requester.name if requester is not None else "",
+                channel_id=ctx.channel.id,
+                details=details,
+                conversation_id=request.conversation.id if request.conversation else "",
+                requester_key=request.requester_id_str,
+            )
+            return await authorization_manager.authorize_action(bot=ctx.bot, action=action)
+
+        if request.adapter is not None and request.conversation is not None:
+            # Another platform: no reactions to rely on, so the manager asks
+            # for a text reply through the adapter.
+            action = AuthorizableAction(
+                category="sandbox_network",
+                target=host,
+                description=f"Outbound network connection to `{host}`",
+                requester_id=0,
+                requester_name=requester.name if requester is not None else "",
+                channel_id=0,
+                details=details,
+                conversation_id=request.conversation.id,
+                requester_key=request.requester_id_str,
+            )
+            return await authorization_manager.authorize_action(
+                action=action, adapter=request.adapter, conversation=request.conversation
+            )
+
+        log.warning(f"No Discord context available to authorize network host '{host}'.")
+        return False
 
     return _on_auth_request
 
