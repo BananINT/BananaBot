@@ -870,7 +870,7 @@ class _Switch(NamedTuple):
 def _switches(group: str) -> list[_Switch]:
     """The on/off settings one Features section shows, in display order."""
     from bananabot import audio_state, discussion_state, external_services_state, footer_state, render_state
-    from bananabot import banter_state, memory_state
+    from bananabot import banter_state, bot_chat_state, memory_state
 
     groups = {
         "formatting": [
@@ -894,6 +894,8 @@ def _switches(group: str) -> list[_Switch]:
         "moderation": [
             _Switch("banter", "🎭 Banter", "Chime into busy channels unprompted, now and then",
                     banter_state.is_banter_enabled, banter_state.set_banter_enabled),
+            _Switch("bot_replies", "🤖 Talk to bots", "Answer other bots that @mention it",
+                    bot_chat_state.is_bot_replies_enabled, bot_chat_state.set_bot_replies_enabled),
             _Switch("auto_memory", "🧠 Auto memory", "Show the model saved notes that match each message",
                     memory_state.is_auto_memory_enabled, memory_state.set_auto_memory_enabled),
             _Switch("external_web_fallback", "🌐 External web fallback", "Use outside services when web search fails",

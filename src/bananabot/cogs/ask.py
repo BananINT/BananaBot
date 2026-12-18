@@ -12,6 +12,7 @@ from discord.ext import commands
 
 from bananabot.attachments import attachment_blobs
 from bananabot.audio_state import is_voice_replies_enabled
+from bananabot.bot_chat_state import is_bot_replies_enabled
 from bananabot.config import config
 from bananabot.context import (
     MAX_AMBIENT_MESSAGES,
@@ -401,7 +402,14 @@ class AskCog(commands.Cog):
 
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
-        if message.author.bot:
+        # Never our own messages, whatever the settings — that would be the
+        # bot answering itself. Other bots get through only when the admin
+        # allows it, and then only the same way a person does: by @mentioning
+        # us (or in a DM).
+        if message.author.id == self.bot.user.id:
+            return
+        from_bot = message.author.bot
+        if from_bot and not is_bot_replies_enabled():
             return
 
         is_dm = not message.guild or isinstance(message.channel, discord.DMChannel)
@@ -440,6 +448,12 @@ class AskCog(commands.Cog):
         # Check rate limit
         allowed, retry_after = await check_rate_limit(message.author.id)
         if not allowed:
+            # A bot is told nothing: the notice would ping it, and a bot that
+            # answers pings is exactly what got it rate-limited — the reply
+            # would just keep the two of us going back and forth.
+            if from_bot:
+                log.info("Rate-limited bot %s, ignoring its ping", message.author.display_name)
+                return
             await message.reply(rate_limit_message(retry_after))
             return
 
