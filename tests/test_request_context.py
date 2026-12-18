@@ -101,7 +101,7 @@ def test_adapter_protocol_and_capabilities():
     assert adapter.self_user.id == f"discord:{ME}"
     assert capabilities_of(adapter) == {
         "Editable", "History", "Typing", "Threads", "Reactions",
-        "Interactive", "Polls", "Directory", "Commands", "Voice",
+        "Interactive", "Polls", "Directory", "Commands", "Voice", "VoiceChannels",
     }
 
 

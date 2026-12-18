@@ -36,6 +36,7 @@ from typing import Any, Callable, Literal
 
 import discord
 
+from bananabot.platform.capabilities import requires
 from bananabot.context import named_blob, tag, truncate
 from bananabot.log import get_logger
 
@@ -227,6 +228,7 @@ async def _read(channel: Any, *, limit: int, before: Any, after: Any) -> list[An
 
 # ── search_discord ───────────────────────────────────────────────────────────
 
+@requires("History")
 async def search_discord(
     query: str = "",
     channel: str = "",
@@ -398,6 +400,7 @@ search_messages = search_discord
 
 # ── read_message ─────────────────────────────────────────────────────────────
 
+@requires("History")
 async def read_message(link: str) -> str:
     """Read one Discord message in full from its link or id, with what it replied to.
 
@@ -536,6 +539,7 @@ def _worth_logging(message: Any) -> bool:
     return bool(history_body(message).strip() or message.attachments)
 
 
+@requires("History")
 async def catch_up(channel: str = "", since: str = "", count: int = 0) -> str:
     """Read a long stretch of a channel in one call, to summarise or recap it.
 
@@ -685,6 +689,7 @@ def _describe_member(member: discord.abc.User) -> str:
     return f"{nick} (@{member.name}, id {member.id}, ping tag: <@{member.id}>)"
 
 
+@requires("Directory")
 async def find_member(query: str = "") -> str:
     """
     Look up server members by display name, nickname, username, id or <@mention>,
@@ -762,6 +767,7 @@ def _format_channel(c: Any) -> str:
     return f"#{getattr(c, 'name', '')}{type_label} (<#{getattr(c, 'id', '')}>){under}{about}"
 
 
+@requires("Directory")
 async def find_channel(query: str = "") -> str:
     """
     Resolve a channel or thread in this server by name, id or <#id> — to get its
@@ -803,6 +809,7 @@ async def find_channel(query: str = "") -> str:
     return tag("CHANNELS", "\n".join(results))
 
 
+@requires("Directory")
 async def find_role(query: str = "") -> str:
     """
     Resolve a role in this server by name, id or <@&id> — its mention tag

@@ -140,9 +140,14 @@ def set_voice_families(names: set[str]) -> None:
     log.info(f"Voice tool families set to {sorted(names)} by admin.")
 
 
-def voice_tools(families: dict[str, list[Callable]]) -> list[Callable]:
+def voice_tools(
+    families: dict[str, list[Callable]], adapter: object | None = None
+) -> list[Callable]:
     """Tools for the live voice model: its chosen families, where the admin
     hasn't disabled them globally and the backend supports them."""
+    from bananabot.platform.capabilities import supported_tools
+
     chosen = voice_families()
     allowed = set(enabled_tools({name: tools for name, tools in families.items() if name in chosen}))
-    return [tool for name in families if name in chosen for tool in families[name] if tool in allowed]
+    ordered = [tool for name in families if name in chosen for tool in families[name] if tool in allowed]
+    return supported_tools(ordered, adapter)

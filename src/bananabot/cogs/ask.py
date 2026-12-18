@@ -35,6 +35,7 @@ from bananabot.mcp_client import (
 )
 from bananabot.permissions import is_admin
 from bananabot.tools import get_all_tools
+from bananabot.platform.discord.adapter import discord_adapter_for
 from bananabot.tools.knowledge_tools import auto_recall_note
 from bananabot.command_params import SHARED_DESCRIBES
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
@@ -338,7 +339,7 @@ class AskCog(commands.Cog):
             # Unset `mcp` leaves the admin's enabled servers in place, so
             # nobody has to know which servers exist to ask a question.
             active_tools = (
-                get_all_tools(mcp_servers=mcp_servers)
+                get_all_tools(mcp_servers=mcp_servers, adapter=discord_adapter_for(self.bot))
                 if tools is not False
                 else []
             )
@@ -489,7 +490,7 @@ class AskCog(commands.Cog):
                 note=memory,
             )
 
-            active_tools = get_all_tools()
+            active_tools = get_all_tools(adapter=discord_adapter_for(self.bot))
             channel_id = getattr(message.channel, "id", None)
             resolved_persona = resolve_persona(channel_id=channel_id)
             active_sys_prompt = with_tool_guidance(

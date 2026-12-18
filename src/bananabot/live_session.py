@@ -344,7 +344,12 @@ class LiveSession:
             from bananabot.tools.families import voice_tools
             from bananabot.tools.file_collector import drain_all_pending_files, start_all_collecting
 
-            tools = for_request(voice_tools(TOOL_FAMILIES), self.vc.channel.id) or None
+            from bananabot.platform.discord.adapter import discord_adapter_for
+
+            tools = for_request(
+                voice_tools(TOOL_FAMILIES, adapter=discord_adapter_for(self.bot)),
+                self.vc.channel.id,
+            ) or None
             # Tools run as the person who spoke, in the voice channel: that's
             # who "play something" plays for, and where its files go.
             name = self._name(speaker) if speaker else ""

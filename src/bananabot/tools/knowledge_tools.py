@@ -282,9 +282,9 @@ async def recall(query: str, collection: str = "general", max_results: int = MAX
         is_all = collection.lower() == "all"
         if not results:
             tip = ""
-            from bananabot.platform.discord.request import current_discord as current
-            ctx = current()
-            if ctx.channel:
+            from bananabot.platform.request import current_request
+            # Only whether a conversation exists matters here, not its live object.
+            if current_request().conversation is not None:
                 clean_q = query.strip().strip("\"'").strip("<>").strip()
                 if clean_q in ("FILE", "IMAGE"):
                     clean_q = ""

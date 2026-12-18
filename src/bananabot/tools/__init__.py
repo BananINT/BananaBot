@@ -43,6 +43,7 @@ from .sandbox_tools import (
 )
 from .poll_tools import create_poll
 from .families import enabled_tools
+from bananabot.platform.capabilities import supported_tools
 from bananabot.mcp_client import get_mcp_tools
 
 # Every built-in tool, grouped into the families /admin panel toggles by
@@ -110,6 +111,7 @@ ALL_TOOLS: list[Callable] = [tool for tools in TOOL_FAMILIES.values() for tool i
 def get_all_tools(
     include_mcp: bool = True,
     mcp_servers: Iterable[str] | None = None,
+    adapter: object | None = None,
 ) -> list[Callable]:
     """Return every tool function active for a request.
 
@@ -123,8 +125,14 @@ def get_all_tools(
     which is what the paths with no parameters to carry a choice (@mention,
     DM, reactions) always get. `include_mcp` is for callers that want the
     built-ins alone regardless.
+
+    `adapter` is the platform the request runs on: tools that need a
+    capability it lacks (polls, member lookup, voice channels...) are dropped
+    here, before the schemas and the tool guidance are built, so the model is
+    never offered something that can only fail. None means no filtering. MCP
+    tools declare no requirements and are always kept.
     """
-    tools = enabled_tools(TOOL_FAMILIES)
+    tools = supported_tools(enabled_tools(TOOL_FAMILIES), adapter)
 
     return tools + (get_mcp_tools(mcp_servers) if include_mcp else [])
 

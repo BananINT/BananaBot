@@ -198,6 +198,28 @@ class DiscordAdapter:
             if needle in m.display_name.lower() or needle in m.name.lower()
         ]
 
+    async def find_channel(self, conversation: Conversation, query: str) -> list[Conversation]:
+        channel = await self._channel(conversation.id)
+        guild = getattr(channel, "guild", None)
+        if guild is None:
+            return []
+        needle = query.lower().lstrip("#")
+        pool = list(guild.channels) + list(getattr(guild, "threads", []))
+        return [
+            to_conversation(c)
+            for c in pool
+            if not isinstance(c, discord.CategoryChannel)
+            and needle in (getattr(c, "name", "") or "").lower()
+        ]
+
+    async def find_role(self, conversation: Conversation, query: str) -> list[str]:
+        channel = await self._channel(conversation.id)
+        guild = getattr(channel, "guild", None)
+        if guild is None:
+            return []
+        needle = query.lower().lstrip("@")
+        return [r.name for r in guild.roles if not r.is_default() and needle in r.name.lower()]
+
     # ── Commands ──────────────────────────────────────────────────────────────
 
     async def register_commands(self, commands: list[Any]) -> None:
@@ -218,6 +240,65 @@ class DiscordAdapter:
         Discord derives it from the file."""
         content = Content(files=(OutgoingFile("voice.ogg", audio),))
         return await self.send(conversation, content)
+
+    # ── VoiceChannels ─────────────────────────────────────────────────────────
+    # Thin wrappers over voice_player, which owns the queueing and idle logic.
+
+    async def _member(self, conversation: Conversation, user: User) -> Any:
+        guild = getattr((await self._channel(conversation.id)), "guild", None)
+        if guild is None:
+            return None
+        uid = native_int(user.id)
+        member = guild.get_member(uid)
+        if member is None:
+            try:
+                member = await guild.fetch_member(uid)
+            except discord.HTTPException:
+                return None
+        return member
+
+    async def join_voice(self, conversation: Conversation, user: User) -> str | None:
+        from bananabot import voice_player
+
+        member = await self._member(conversation, user)
+        if member is None:
+            return "could not find the requester in this server."
+        result = await voice_player.connect(member)
+        return result if isinstance(result, str) else None
+
+    async def play_audio(self, conversation: Conversation, label: str, audio: bytes) -> str:
+        from bananabot import voice_player
+
+        channel = await self._channel(conversation.id)
+        guild = getattr(channel, "guild", None)
+        vc = guild.voice_client if guild is not None else None
+        if vc is None:
+            return "not connected to a voice channel."
+        return await voice_player.enqueue(vc, label, audio)
+
+    async def leave_voice(self, conversation: Conversation) -> str:
+        from bananabot import voice_player
+
+        guild = getattr(await self._channel(conversation.id), "guild", None)
+        if guild is None:
+            return "voice channels only exist in servers."
+        return await voice_player.leave(guild)
+
+    # ── Per-conversation limits ───────────────────────────────────────────────
+
+    def upload_limit_for(self, conversation: Conversation) -> int:
+        """The guild's own upload allowance (boosts raise it). DMs and unknown
+        channels get 10 MB — deliberately below `limits.max_upload_bytes`, to
+        keep what the image tools have always assumed there. Uses the bound
+        request's live channel when it is the one asked about, else the cache,
+        so it never blocks."""
+        from bananabot.platform.discord.request import handles
+
+        channel = handles().channel
+        if channel is None or make_id(PLATFORM, getattr(channel, "id", 0)) != conversation.id:
+            channel = self.client.get_channel(native_int(conversation.id))
+        guild = getattr(channel, "guild", None)
+        return int(getattr(guild, "filesize_limit", 10 * 1024 * 1024))
 
     # ── Interactive ───────────────────────────────────────────────────────────
 

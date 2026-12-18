@@ -10,6 +10,7 @@ from __future__ import annotations
 import discord
 
 from bananabot import voice_player
+from bananabot.platform.capabilities import requires
 from bananabot.config import config
 from bananabot.log import get_logger
 from bananabot.platform.discord.request import current_discord as current
@@ -40,6 +41,7 @@ async def _requester_voice_client() -> discord.VoiceClient | str:
     return f"Error: {vc}" if isinstance(vc, str) else vc
 
 
+@requires("VoiceChannels")
 async def speak_in_voice(text: str, voice: VoiceName | None = None) -> str:
     # Docstring is generated from VOICES below the function.
     cleaned = (text or "").strip()
@@ -76,6 +78,7 @@ Args:
 """
 
 
+@requires("VoiceChannels")
 async def play_music_in_voice(title: str) -> str:
     """
     Play a track from the banana music library in the voice channel the
@@ -100,6 +103,7 @@ async def play_music_in_voice(title: str) -> str:
 play_music_in_voice.__tool_timeout__ = 120.0
 
 
+@requires("VoiceChannels")
 async def stop_voice() -> str:
     """
     Stop whatever is playing in this server's voice channel, clear the

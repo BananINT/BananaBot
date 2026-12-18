@@ -47,9 +47,11 @@ def _auth_handler(workspace: str, command: str):
     """The callback that asks Discord to approve a host the sandbox wants to reach."""
     from bananabot.authorization import AuthorizableAction, authorization_manager
     from bananabot.platform.discord.request import current_discord as current_discord_context
+    from bananabot.platform.request import current_request
 
     async def _on_auth_request(auth_id: str, host: str) -> bool:
         ctx = current_discord_context()
+        requester = current_request().requester
         if not ctx.bot or not ctx.channel:
             log.warning(f"No Discord context available to authorize network host '{host}'.")
             return False
@@ -59,7 +61,7 @@ def _auth_handler(workspace: str, command: str):
             target=host,
             description=f"Outbound network connection to `{host}`",
             requester_id=ctx.requester_id,
-            requester_name=ctx.requester_name,
+            requester_name=requester.name if requester is not None else "",
             channel_id=ctx.channel.id,
             details={"workspace": workspace, "command": command, "auth_id": auth_id},
         )

@@ -18,6 +18,7 @@ from typing import NamedTuple
 
 import discord
 
+from bananabot.platform.capabilities import requires
 from bananabot.log import get_logger
 from bananabot.tools.attachment_lookup import Found, find_attachment, is_image, poster
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
@@ -284,6 +285,7 @@ async def ocr_image(attachment_id: str) -> str:
     )
 
 
+@requires("History")
 async def recall_history(limit: int = 20) -> str:
     """Recall earlier messages from this channel before your current conversation window.
 

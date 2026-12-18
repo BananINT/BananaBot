@@ -72,6 +72,9 @@ class Conversation:
     kind: ConversationKind
     parent_id: str | None = None
     name: str = ""
+    # Age-restricted place; False (SFW) when unknown, so a platform without
+    # the notion never unlocks adult content by accident.
+    nsfw: bool = False
 
 
 @dataclass(frozen=True)

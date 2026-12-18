@@ -75,19 +75,12 @@ def sanitize_subreddit(raw: str) -> str:
 
 
 def is_current_channel_nsfw() -> bool:
-    """Check if the current Discord context channel allows NSFW content."""
-    try:
-        from bananabot.platform.discord.request import current_discord as current_discord_context
+    """Whether the current conversation allows NSFW content; SFW when there is
+    no conversation or the platform has no such notion."""
+    from bananabot.platform.request import current_request
 
-        ctx = current_discord_context()
-        channel = ctx.channel
-        if channel is None:
-            return False
-        if hasattr(channel, "is_nsfw") and callable(channel.is_nsfw):
-            return bool(channel.is_nsfw())
-        return bool(getattr(channel, "nsfw", False))
-    except Exception:
-        return False
+    conversation = current_request().conversation
+    return bool(conversation.nsfw) if conversation is not None else False
 
 
 async def fetch_meme_data(

@@ -35,6 +35,18 @@ def to_user(user: Any) -> User:
     )
 
 
+def _is_nsfw(channel: Any) -> bool:
+    """`is_nsfw()` when the channel has one, else the `nsfw` attribute; False
+    on any failure (SFW is the safe default, and what the old check returned)."""
+    try:
+        method = getattr(channel, "is_nsfw", None)
+        if callable(method):
+            return bool(method())
+        return bool(getattr(channel, "nsfw", False))
+    except Exception:
+        return False
+
+
 def to_conversation(channel: Any) -> Conversation:
     """A DM, a thread (which knows its parent), or anything else as a group."""
     if channel is None:  # a fake or a partial object with no channel at all
@@ -42,12 +54,13 @@ def to_conversation(channel: Any) -> Conversation:
     cid = make_id(PLATFORM, getattr(channel, "id", 0))
     name = getattr(channel, "name", None) or ""
     parent_id = getattr(channel, "parent_id", None)
+    nsfw = _is_nsfw(channel)
     # discord.Thread is the only channel type with both a parent and an owner.
     if parent_id is not None and hasattr(channel, "owner_id"):
-        return Conversation(cid, "thread", make_id(PLATFORM, parent_id), name)
+        return Conversation(cid, "thread", make_id(PLATFORM, parent_id), name, nsfw)
     if getattr(channel, "guild", "x") is None:
-        return Conversation(cid, "dm", None, name)
-    return Conversation(cid, "group", None, name)
+        return Conversation(cid, "dm", None, name, nsfw)
+    return Conversation(cid, "group", None, name, nsfw)
 
 
 def to_attachment(attachment: Any) -> Attachment:

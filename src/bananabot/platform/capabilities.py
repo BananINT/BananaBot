@@ -87,11 +87,22 @@ class Polls(Protocol):
 
 @runtime_checkable
 class Directory(Protocol):
-    """Look up people and roles by name."""
+    """Look up people, channels and roles by name."""
 
     async def find_member(
         self, conversation: Conversation, query: str
     ) -> list[User]: ...
+
+    async def find_channel(
+        self, conversation: Conversation, query: str
+    ) -> list[Conversation]: ...
+
+    async def find_role(
+        self, conversation: Conversation, query: str
+    ) -> list[str]:
+        """Names of the roles matching `query` (platforms without roles
+        simply don't implement `Directory`)."""
+        ...
 
 
 @runtime_checkable
@@ -110,6 +121,24 @@ class Voice(Protocol):
     ) -> MessageRef: ...
 
 
+@runtime_checkable
+class VoiceChannels(Protocol):
+    """Join the requester's voice channel, play audio into it, and leave.
+
+    Distinct from `Voice` (a spoken *message* in the text channel): this is a
+    live call. Each method returns a short status line for the model, since
+    that is all the tools built on it do with the outcome.
+    """
+
+    async def join_voice(self, conversation: Conversation, user: User) -> str | None:
+        """Join the voice channel `user` is in; None on success, else why not."""
+        ...
+
+    async def play_audio(self, conversation: Conversation, label: str, audio: bytes) -> str: ...
+
+    async def leave_voice(self, conversation: Conversation) -> str: ...
+
+
 CAPABILITIES: dict[str, type] = {
     "Editable": Editable,
     "History": History,
@@ -121,9 +150,43 @@ CAPABILITIES: dict[str, type] = {
     "Directory": Directory,
     "Commands": Commands,
     "Voice": Voice,
+    "VoiceChannels": VoiceChannels,
 }
 
 
 def capabilities_of(adapter: PlatformAdapter | object) -> frozenset[str]:
     """The names of the optional capabilities this adapter implements."""
     return frozenset(name for name, proto in CAPABILITIES.items() if isinstance(adapter, proto))
+
+
+def requires(*capability_names: str):
+    """Mark a tool as needing optional platform capabilities.
+
+    Sets `fn.__requires__` on the original function and returns it unwrapped:
+    tool schemas are derived from the function's own signature and docstring
+    (`engines.payloads.describe_tool`), so a wrapper would risk changing what
+    the model sees. Unknown names fail at import, so a typo can't silently
+    turn into a tool that no platform ever offers.
+    """
+    unknown = [n for n in capability_names if n not in CAPABILITIES]
+    if unknown:
+        raise ValueError(f"unknown capability name(s): {', '.join(unknown)}")
+
+    def mark(fn):
+        fn.__requires__ = frozenset(capability_names)
+        return fn
+
+    return mark
+
+
+def supported_tools(tools, adapter: PlatformAdapter | object | None):
+    """`tools` minus those needing a capability `adapter` lacks, order kept.
+
+    A tool without `__requires__` (every MCP tool, and most built-ins) is
+    always kept. `adapter=None` means "don't filter" — callers that have no
+    adapter (tests, schema dumps) get the full list as before.
+    """
+    if adapter is None:
+        return list(tools)
+    have = capabilities_of(adapter)
+    return [t for t in tools if getattr(t, "__requires__", frozenset()) <= have]

@@ -40,6 +40,7 @@ from bananabot.context import ChatMessage, neutralise_tags, tag
 from bananabot.generation import ChannelTarget, resolve_model, run_managed_request
 from bananabot.log import get_logger
 from bananabot.tools import get_all_tools
+from bananabot.platform.discord.adapter import discord_adapter_for
 
 log = get_logger(__name__)
 
@@ -161,7 +162,7 @@ class RemindersCog(commands.Cog):
         prompt = tag("REMINDER", f"{opening}:\n\n{neutralise_tags(reminder.note)}")
 
         bot_name = self.bot.user.display_name
-        active_tools = get_all_tools()
+        active_tools = get_all_tools(adapter=discord_adapter_for(self.bot))
         from bananabot.persona_manager import resolve_persona
 
         channel_id = getattr(channel, "id", None)

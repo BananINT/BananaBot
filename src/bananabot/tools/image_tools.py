@@ -37,7 +37,6 @@ import httpx
 
 from bananabot.log import get_logger
 from bananabot.network_safety import UnsafeURL, get_public, validate_public_url
-from bananabot.platform.discord.request import current_discord as current_discord_context
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
 log = get_logger(__name__)
@@ -71,9 +70,10 @@ SIZE_ALIASES: dict[str, str] = {
 }
 
 def destination_upload_limit() -> int:
-    """Discord's actual allowance for the request's guild/channel, not a guess."""
-    guild = getattr(current_discord_context().channel, "guild", None)
-    return int(getattr(guild, "filesize_limit", 10 * 1024 * 1024))
+    """The platform's actual allowance for this request's conversation, not a guess."""
+    from bananabot.platform.request import upload_limit
+
+    return upload_limit()
 
 # Margin over the image endpoint's own HTTP timeout, so a slow render ends
 # with the backend's timeout (which says what happened) rather than

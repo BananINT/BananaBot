@@ -12,6 +12,7 @@ from bananabot.context import solo_window
 from bananabot.generation import run_managed_request
 from bananabot.log import get_logger
 from bananabot.tools import get_all_tools
+from bananabot.platform.discord.adapter import discord_adapter_for
 
 log = get_logger(__name__)
 
@@ -293,7 +294,7 @@ class DossierCog(commands.Cog):
         )
 
         messages = solo_window(text=user_content, speaker=interaction.user.display_name)
-        tools = get_all_tools()
+        tools = get_all_tools(adapter=discord_adapter_for(self.bot))
 
         await run_managed_request(
             bot=self.bot,

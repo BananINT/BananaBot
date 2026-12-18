@@ -12,6 +12,7 @@ from typing import Optional
 
 import discord
 
+from bananabot.platform.capabilities import requires
 from bananabot.log import get_logger
 from bananabot.platform.discord.request import current_discord as current
 
@@ -47,6 +48,7 @@ def _parse_answer_emoji(answer_text: str) -> tuple[str, Optional[str]]:
     return text, None
 
 
+@requires("Polls")
 async def create_poll(
     question: str,
     answers: list[str],
