@@ -748,9 +748,9 @@ class InferenceEngine(abc.ABC):
         """
         if channel_id is None:
             return
-        from bananabot.generation import active_ops
+        from bananabot.generation import active_op_for
 
-        op = active_ops.get(channel_id)
+        op = active_op_for(channel_id)
         if op is not None:
             op.stream = handle
 

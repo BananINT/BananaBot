@@ -7,7 +7,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bananabot.generation import active_ops
+from bananabot.generation import active_op_for
 
 
 class FtgCog(commands.Cog):
@@ -19,7 +19,7 @@ class FtgCog(commands.Cog):
     @app_commands.allowed_contexts(guilds=True, dms=True, private_channels=True)
     async def ftg(self, interaction: discord.Interaction) -> None:
         channel_id = interaction.channel_id
-        op = active_ops.get(channel_id)
+        op = active_op_for(channel_id)
 
         if not op:
             await interaction.response.send_message(

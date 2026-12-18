@@ -1,0 +1,68 @@
+"""
+adapter.py — the minimum a chat platform must do for the core to run on it.
+
+Deliberately small: connect, say who we are, decide whether a message is
+addressed to us, and send. Everything else (edits, history, typing, threads,
+reactions, polls…) is an optional capability in `capabilities.py`; the core
+checks for one before using it and degrades when it is absent. A platform
+that implements only this file is a complete, if plain, chat bot.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Literal, Protocol, runtime_checkable
+
+from bananabot.platform.model import Conversation, Message, MessageRef, User
+
+
+@dataclass(frozen=True)
+class Limits:
+    """What the platform will accept, so delivery can split and fall back
+    instead of being rejected. `markdown` names the dialect the model's output
+    should be formatted in (e.g. "discord", "plain")."""
+
+    max_message_len: int
+    max_upload_bytes: int
+    markdown: str = "plain"
+
+
+@dataclass(frozen=True)
+class OutgoingFile:
+    filename: str
+    data: bytes
+
+
+@dataclass(frozen=True)
+class Content:
+    """One outgoing message: text and/or files."""
+
+    text: str = ""
+    files: tuple[OutgoingFile, ...] = ()
+
+
+@runtime_checkable
+class PlatformAdapter(Protocol):
+    name: str
+    limits: Limits
+
+    @property
+    def self_user(self) -> User: ...
+
+    async def start(self) -> None: ...
+
+    async def stop(self) -> None: ...
+
+    def is_addressed(self, message: Message) -> bool:
+        """Whether this message is talking to the bot (a DM, a mention, a
+        reply to us) — the platform decides what that means."""
+        ...
+
+    async def send(
+        self,
+        conversation: Conversation,
+        content: Content,
+        reply_to: MessageRef | None = None,
+    ) -> MessageRef: ...
+
+
+PlatformName = Literal["discord"]

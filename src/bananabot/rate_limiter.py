@@ -17,14 +17,19 @@ import time
 from collections import defaultdict, deque
 
 from bananabot.config import config
+from bananabot.platform.model import ensure_id
 
-# user_id → deque of request timestamps (monotonic)
-_buckets: dict[int, deque[float]] = defaultdict(deque)
+# namespaced user id ("discord:123") → deque of request timestamps (monotonic)
+_buckets: dict[str, deque[float]] = defaultdict(deque)
 
 
-async def check_rate_limit(user_id: int) -> tuple[bool, float]:
+async def check_rate_limit(user_id: int | str) -> tuple[bool, float]:
     """
     Check whether the user is within their rate limit.
+
+    `user_id` is a namespaced id ("discord:123"); a bare int is a Discord id
+    and shares its bucket with the namespaced form, so existing callers need
+    no change while another platform's user 123 gets a bucket of their own.
 
     Returns:
         (allowed, retry_after_seconds)
@@ -34,7 +39,7 @@ async def check_rate_limit(user_id: int) -> tuple[bool, float]:
     window = config.rate_limit_window_seconds
     limit = config.rate_limit_requests
 
-    bucket = _buckets[user_id]
+    bucket = _buckets[ensure_id(user_id)]
 
     # Prune timestamps outside the window
     while bucket and bucket[0] < now - window:

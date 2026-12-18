@@ -1,0 +1,98 @@
+"""
+convert.py — `discord.py` objects to the neutral model.
+
+Everything uses `getattr` with a default rather than isinstance checks: the
+tests (and a few callers) hand in lightweight fakes, and a conversion that
+raises on a missing optional attribute would turn a cosmetic gap into a
+failed request.
+"""
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from typing import Any
+
+from bananabot.platform.discord import PLATFORM
+from bananabot.platform.model import (
+    Attachment,
+    Conversation,
+    Message,
+    User,
+    make_id,
+)
+
+
+def to_user(user: Any) -> User:
+    name = (
+        getattr(user, "display_name", None)
+        or getattr(user, "name", None)
+        or str(getattr(user, "id", ""))
+    )
+    return User(
+        id=make_id(PLATFORM, user.id),
+        name=name,
+        is_bot=bool(getattr(user, "bot", False)),
+    )
+
+
+def to_conversation(channel: Any) -> Conversation:
+    """A DM, a thread (which knows its parent), or anything else as a group."""
+    cid = make_id(PLATFORM, channel.id)
+    name = getattr(channel, "name", None) or ""
+    parent_id = getattr(channel, "parent_id", None)
+    # discord.Thread is the only channel type with both a parent and an owner.
+    if parent_id is not None and hasattr(channel, "owner_id"):
+        return Conversation(cid, "thread", make_id(PLATFORM, parent_id), name)
+    if getattr(channel, "guild", "x") is None:
+        return Conversation(cid, "dm", None, name)
+    return Conversation(cid, "group", None, name)
+
+
+def to_attachment(attachment: Any) -> Attachment:
+    """A neutral attachment whose `fetch` is the existing download path.
+
+    The download goes through `attachments._download` (size cap, shared
+    session, chunked read) rather than `discord.Attachment.read()`, so the
+    cap and the error messages stay exactly what they were. `raw` keeps the
+    original for the few Discord-only callers.
+    """
+    if isinstance(attachment, Attachment):
+        return attachment
+
+    neutral: Attachment
+
+    async def fetch() -> bytes:
+        from bananabot.attachments import _download
+
+        return await _download(neutral)
+
+    is_voice = getattr(attachment, "is_voice_message", None)
+    duration = getattr(attachment, "duration", None)
+    neutral = Attachment(
+        id=str(getattr(attachment, "id", "") or ""),
+        filename=attachment.filename,
+        content_type=getattr(attachment, "content_type", None) or "",
+        size=int(getattr(attachment, "size", 0) or 0),
+        url=getattr(attachment, "url", "") or "",
+        is_voice=bool(is_voice()) if callable(is_voice) else False,
+        duration=float(duration) if isinstance(duration, (int, float)) else None,
+        raw=attachment,
+        _fetch=fetch,
+    )
+    return neutral
+
+
+def to_message(message: Any) -> Message:
+    reference = getattr(message, "reference", None)
+    reply_id = getattr(reference, "message_id", None) if reference else None
+    created = getattr(message, "created_at", None) or datetime.now(timezone.utc)
+    return Message(
+        id=make_id(PLATFORM, message.id),
+        conversation=to_conversation(message.channel),
+        author=to_user(message.author),
+        text=getattr(message, "clean_content", None) or getattr(message, "content", "") or "",
+        created_at=created,
+        mentions=tuple(to_user(m) for m in getattr(message, "mentions", None) or ()),
+        reply_to=make_id(PLATFORM, reply_id) if reply_id else None,
+        attachments=tuple(to_attachment(a) for a in getattr(message, "attachments", None) or ()),
+        raw=message,
+    )

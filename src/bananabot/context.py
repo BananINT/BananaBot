@@ -124,6 +124,7 @@ from bananabot.audio import is_audio_name
 from bananabot.engines.payloads import describe_tool
 from bananabot.helpers import FOOTER_DELIMITER
 from bananabot.log import get_logger
+from bananabot.platform.model import ensure_id
 
 log = get_logger(__name__)
 
@@ -895,11 +896,12 @@ async def _fill_blobs(
 # losing it on restart costs one channel its prefix once, which is what a
 # restart costs anyway.
 #
-# Keyed by depth as well as channel because `/ask context:3` and an @mention's
+# Keyed by namespaced channel id ("discord:123") so channels on different
+# platforms can't share a window, and by depth as well as channel because `/ask context:3` and an @mention's
 # default 12 are two different windows over the same channel, and one anchor
 # for both would let the shallower request drag the deeper one down to its own
 # size.
-_anchors: dict[tuple[int, int], int] = {}
+_anchors: dict[tuple[str, int], int] = {}
 
 # How far an anchored window may grow past `take` before the anchor moves.
 # 2 means the channel is re-read from the top once every `take` messages
@@ -909,7 +911,7 @@ ANCHOR_GROWTH = 2
 
 
 def _anchor_window(
-    kept: list[discord.Message], *, take: int, key: tuple[int, int]
+    kept: list[discord.Message], *, take: int, key: tuple[str, int]
 ) -> list[discord.Message]:
     """Choose the slice of `kept` to show, holding its first message still.
 
@@ -1012,7 +1014,7 @@ async def _recent_messages(
     channel_id = getattr(channel, "id", 0) if anchored else 0
     if not channel_id:
         return kept[-take:]
-    return _anchor_window(kept, take=take, key=(channel_id, take))
+    return _anchor_window(kept, take=take, key=(ensure_id(channel_id), take))
 
 
 async def build_conversation(

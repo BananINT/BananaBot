@@ -253,9 +253,11 @@ class AuthorizationManager:
                 log.warning(f"Could not fetch channel {action.channel_id} for authorization: {exc}")
                 return False
 
-        from bananabot.generation import active_ops
+        from bananabot.generation import active_op_for
 
-        op = active_ops.get(action.channel_id)
+        # AuthorizableAction.channel_id stays a native int until the approvals
+        # move to the neutral model; active_op_for namespaces it.
+        op = active_op_for(action.channel_id)
         prev_pause_status = op.pause_status if op else None
         if op:
             op.pause_status = f"⏳ Waiting for authorization to contact {action.target}…"

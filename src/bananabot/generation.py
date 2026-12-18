@@ -26,6 +26,7 @@ import discord
 from bananabot.config import config
 from bananabot.context import ChatMessage, environment_tag, fit_messages_to_context
 from bananabot.log import get_logger
+from bananabot.platform.model import ensure_id
 
 log = get_logger(__name__)
 
@@ -51,22 +52,24 @@ class RequestManager:
         # Note: We use the value from config. In a more advanced version,
         # we could try to probe LM Studio's actual maxConcurrentPredictions.
         self._semaphore = asyncio.Semaphore(config.max_parallel_requests)
-        self._channel_locks: dict[int, asyncio.Lock] = defaultdict(asyncio.Lock)
+        # Keyed by namespaced conversation id ("discord:123"), so two
+        # platforms whose channels share a number don't queue behind each other.
+        self._channel_locks: dict[str, asyncio.Lock] = defaultdict(asyncio.Lock)
         self._waiting_count = 0
 
-    def get_lock(self, channel_id: int) -> asyncio.Lock:
-        return self._channel_locks[channel_id]
+    def get_lock(self, channel_id: int | str) -> asyncio.Lock:
+        return self._channel_locks[ensure_id(channel_id)]
 
     @property
     def waiting_count(self) -> int:
         return self._waiting_count
 
-    def get_context(self, channel_id: int):
+    def get_context(self, channel_id: int | str):
         return RequestContext(self, channel_id)
 
 
 class RequestContext:
-    def __init__(self, manager: RequestManager, channel_id: int):
+    def __init__(self, manager: RequestManager, channel_id: int | str):
         self.manager = manager
         self.channel_id = channel_id
         self._channel_lock = manager.get_lock(channel_id)
@@ -541,7 +544,7 @@ async def run_managed_request(
                 requester_name=requester_name,
                 task=asyncio.current_task(),
             )
-            active_ops[channel_id] = op
+            active_ops[ensure_id(channel_id)] = op
 
             # A tool call arrives as a bare function call with model-supplied
             # arguments — no Discord anywhere in it — so a tool that has to
@@ -787,8 +790,8 @@ async def run_managed_request(
         # register itself — popping blindly here would deregister that one
         # instead, leaving /ftg reporting "no ongoing operation" for a
         # request that is very much running.
-        if active_ops.get(channel_id) is op:
-            active_ops.pop(channel_id, None)
+        if active_op_for(channel_id) is op:
+            active_ops.pop(ensure_id(channel_id), None)
         if typing_task:
             typing_task.cancel()
         _stop_animating()
@@ -855,8 +858,17 @@ class ActiveOp:
     pause_status: str | None = None
 
 
-# Global registry (module-level, single-process)
-active_ops: dict[int, ActiveOp] = {}
+# Global registry (module-level, single-process), keyed by namespaced
+# conversation id ("discord:123"). Read it through `active_op_for` rather than
+# indexing it with a raw channel id.
+active_ops: dict[str, ActiveOp] = {}
+
+
+def active_op_for(channel_id: int | str | None) -> ActiveOp | None:
+    """The operation running in a channel, whichever form its id is in."""
+    if channel_id is None:
+        return None
+    return active_ops.get(ensure_id(channel_id))
 
 
 # ── Model listing / capabilities / generation — delegated to the active engine ─

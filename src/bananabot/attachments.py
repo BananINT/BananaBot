@@ -1,5 +1,9 @@
 """
-attachments.py — Turn Discord attachments into prompt material.
+attachments.py — Turn chat attachments into prompt material.
+
+Everything below the public entry points works on the neutral
+`platform.model.Attachment`; the entry points accept a `discord.Attachment`
+too and convert it on the way in, so callers that still hold one keep working.
 
 Every path that can receive a file comes through here: /ask's `file:`
 parameter, the @mention handler, the reaction handlers, and the history
@@ -23,12 +27,13 @@ import re
 from typing import Awaitable, Callable, Sequence
 
 import aiohttp
-import discord
 
 from bananabot.audio import is_audio_name
 from bananabot.config import config
 from bananabot.context import Blob, neutralise_tags, truncate
 from bananabot.log import get_logger
+from bananabot.platform.discord.convert import to_attachment
+from bananabot.platform.model import Attachment
 
 log = get_logger(__name__)
 
@@ -88,7 +93,7 @@ async def close_session() -> None:
     _session = None
 
 
-async def _download(attachment: discord.Attachment) -> bytes:
+async def _download(attachment: Attachment) -> bytes:
     """An attachment's bytes, refusing anything past the size cap.
 
     Discord reports `size` before we ask for a single byte, so an oversized
@@ -357,7 +362,7 @@ def _block(kind: str, filename: str, body: str) -> Blob:
 # ── Per-format handlers ───────────────────────────────────────────────────────
 
 async def _handle_image(
-    attachment: discord.Attachment, data: bytes
+    attachment: Attachment, data: bytes
 ) -> list[Blob]:
     """Turn an image into prompt material.
 
@@ -388,7 +393,7 @@ async def _handle_image(
 
 
 async def _handle_video(
-    attachment: discord.Attachment, data: bytes
+    attachment: Attachment, data: bytes
 ) -> list[Blob]:
     """A video as VIDEO_FRAMES stills, evenly spaced and timestamped.
 
@@ -442,7 +447,7 @@ async def _handle_video(
     return blobs + soundtrack
 
 
-async def _transcript_blobs(attachment: discord.Attachment, data: bytes) -> list[Blob]:
+async def _transcript_blobs(attachment: Attachment, data: bytes) -> list[Blob]:
     """A clip's speech as an `<AUDIO_TEXT>` blob, from the Transcription provider.
 
     Header first — length, detected language, and whether the clip ran past
@@ -459,7 +464,7 @@ async def _transcript_blobs(attachment: discord.Attachment, data: bytes) -> list
     return [_block("AUDIO_TEXT", attachment.filename, f"{transcript.header()}\n{body}")]
 
 
-async def _handle_audio(attachment: discord.Attachment, data: bytes) -> list[Blob]:
+async def _handle_audio(attachment: Attachment, data: bytes) -> list[Blob]:
     """Voice messages and audio files, as what was said in them.
 
     No backend in reach takes audio input either, so — like video frames —
@@ -474,7 +479,7 @@ async def _handle_audio(attachment: discord.Attachment, data: bytes) -> list[Blo
     return await _transcript_blobs(attachment, data)
 
 
-async def _soundtrack_blobs(attachment: discord.Attachment, data: bytes) -> list[Blob]:
+async def _soundtrack_blobs(attachment: Attachment, data: bytes) -> list[Blob]:
     """A video's speech, when it has any sound and transcription is on.
 
     Best-effort: the frames are the main content, so a soundtrack that won't
@@ -492,7 +497,7 @@ async def _soundtrack_blobs(attachment: discord.Attachment, data: bytes) -> list
         return []
 
 
-async def _handle_pdf(attachment: discord.Attachment, data: bytes) -> list[Blob]:
+async def _handle_pdf(attachment: Attachment, data: bytes) -> list[Blob]:
     text = await asyncio.to_thread(_pdf_text, data, MAX_EXTRACTED_CHARS)
     if not text:
         # Worth saying out loud rather than returning nothing: the model can
@@ -509,14 +514,14 @@ async def _handle_pdf(attachment: discord.Attachment, data: bytes) -> list[Blob]
     return [_block("FILE", attachment.filename, text)]
 
 
-async def _handle_text(attachment: discord.Attachment, data: bytes) -> list[Blob]:
+async def _handle_text(attachment: Attachment, data: bytes) -> list[Blob]:
     text = data.decode("utf-8", errors="replace").strip()
     return [_block("FILE", attachment.filename, text or "(empty file)")]
 
 
 # ── Dispatch ──────────────────────────────────────────────────────────────────
 
-Handler = Callable[[discord.Attachment, bytes], Awaitable[list[Blob]]]
+Handler = Callable[[Attachment, bytes], Awaitable[list[Blob]]]
 
 # Filename fallback for the types Discord declines to label. Code files very
 # often arrive as application/octet-stream, and matching on content type alone
@@ -548,7 +553,7 @@ TEXT_CONTENT_TYPES = {
 }
 
 
-def _handler_for(attachment: discord.Attachment) -> Handler | None:
+def _handler_for(attachment: Attachment) -> Handler | None:
     """The handler for this attachment, or None if we have nothing for it."""
     content_type = (attachment.content_type or "").lower()
     filename = attachment.filename.lower()
@@ -570,7 +575,7 @@ def _handler_for(attachment: discord.Attachment) -> Handler | None:
     return None
 
 
-def _named_only(attachment: discord.Attachment, note: str = "") -> list[Blob]:
+def _named_only(attachment: Attachment, note: str = "") -> list[Blob]:
     """An attachment we have nothing to show for: the same empty pair the
     scroll-back uses, which already means "this exists and you were not given
     it". A note goes inside it when there is something worth saying about
@@ -585,11 +590,11 @@ def _named_only(attachment: discord.Attachment, note: str = "") -> list[Blob]:
     return [Blob(kind=kind, name=attachment.filename, text=note, ref=_ref(attachment))]
 
 
-def _ref(attachment: discord.Attachment) -> str:
+def _ref(attachment: Attachment) -> str:
     return str(getattr(attachment, "id", "") or "")
 
 
-async def process_attachment(attachment: discord.Attachment) -> list[Blob]:
+async def process_attachment(attachment: Attachment | object) -> list[Blob]:
     """Turn one attachment into the blobs its message carries.
 
     Total: never raises. An unsupported type yields an empty pair and a
@@ -597,7 +602,10 @@ async def process_attachment(attachment: discord.Attachment) -> list[Blob]:
     bad upload is worse than one that answers around it — and because a file
     the model is never told about is a file it will cheerfully claim to have
     read.
+
+    Accepts a neutral `Attachment` or a platform's own object (converted here).
     """
+    attachment = to_attachment(attachment)
     handler = _handler_for(attachment)
     if handler is None:
         log.debug(
@@ -622,7 +630,7 @@ async def process_attachment(attachment: discord.Attachment) -> list[Blob]:
 
 
 async def attachment_blobs(
-    attachments: Sequence[discord.Attachment],
+    attachments: Sequence[Attachment | object],
 ) -> list[Blob]:
     """Every attachment on one message, read concurrently, in the order they
     were attached.
@@ -634,6 +642,7 @@ async def attachment_blobs(
     if not attachments:
         return []
 
+    attachments = [to_attachment(a) for a in attachments]
     results = await asyncio.gather(
         *(process_attachment(a) for a in attachments), return_exceptions=True
     )
@@ -651,12 +660,13 @@ async def attachment_blobs(
     return blobs
 
 
-async def download_image_as_base64(attachment: discord.Attachment) -> str | None:
+async def download_image_as_base64(attachment: Attachment | object) -> str | None:
     """An image attachment as base64, with no text extraction.
 
     For callers that only want pixels (the reaction handlers): same size cap
     and same shared session as the full pipeline, none of the OCR.
     """
+    attachment = to_attachment(attachment)
     try:
         return base64.b64encode(await _download(attachment)).decode("utf-8")
     except AttachmentError as exc:
@@ -668,7 +678,7 @@ async def download_image_as_base64(attachment: discord.Attachment) -> str | None
 
 
 async def download_attachment_bytes(
-    attachment: discord.Attachment, *, raise_errors: bool = False
+    attachment: Attachment | object, *, raise_errors: bool = False
 ) -> bytes | None:
     """Any attachment's raw bytes, with no type-specific parsing.
 
@@ -679,6 +689,7 @@ async def download_attachment_bytes(
     not an error here, only a file with no other meaning attached to it.
     Tools use raise_errors=True to retain the cause in their response.
     """
+    attachment = to_attachment(attachment)
     try:
         return await _download(attachment)
     except AttachmentError as exc:

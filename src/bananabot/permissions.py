@@ -12,7 +12,18 @@ import discord
 from bananabot.config import config
 
 
-def is_admin(user_id: int) -> bool:
+def is_admin(user_id: int | str) -> bool:
+    """Whether this user is the configured admin.
+
+    Accepts a bare Discord id (int) or a namespaced id. The admin id is a
+    Discord id, so only `discord:<n>` can match; another platform's user is
+    never the admin until that platform has an admin setting of its own.
+    """
+    if isinstance(user_id, str):
+        platform, sep, native = user_id.partition(":")
+        if not sep or platform != "discord" or not native.isdigit():
+            return False
+        user_id = int(native)
     return user_id == config.admin_user_id
 
 
