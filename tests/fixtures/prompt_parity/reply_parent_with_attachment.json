@@ -1,0 +1,10 @@
+[
+  {
+    "role": "user",
+    "segments": [
+      {
+        "text": "<HISTORY>\n<M 1 Alice>look\n<FILE notes.txt id=501></FILE>\n</M>\n</HISTORY>\n\n<REPLIED_TO>\n<M 1 Alice>\n<FILE notes.txt id=501>\ncontents of notes.txt\n</FILE>\n</M>\n</REPLIED_TO>\n<M 2 ->1 Bob>what is this</M>"
+      }
+    ]
+  }
+]

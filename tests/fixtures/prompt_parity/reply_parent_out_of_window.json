@@ -1,0 +1,10 @@
+[
+  {
+    "role": "user",
+    "segments": [
+      {
+        "text": "<HISTORY>\n<M 1 Bob>filler 3</M>\n<M 2 Bob>filler 4</M>\n<M 3 Bob>filler 5</M>\n</HISTORY>\n\n<REPLIED_TO>\n<M 0 Alice>please list the three colours of the flag</M>\n</REPLIED_TO>\n<M 4 ->0 Alice>this</M>"
+      }
+    ]
+  }
+]

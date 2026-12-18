@@ -1,0 +1,10 @@
+[
+  {
+    "role": "user",
+    "segments": [
+      {
+        "text": "<HISTORY>\n<M 1 Alice>my screenshot\n<IMAGE shot.png id=601></IMAGE>\n</M>\n<M 2 Bob>\n<AUDIO voice.ogg id=602></AUDIO>\n</M>\n<M 3 Alice>the report\n<FILE report.pdf id=603></FILE>\n</M>\n<M 4 BananaBot>here is the code\n```python\ncontents of snippet-1.py\n```\n</M>\n<M 5 BananaBot>\n<IMAGE diagram-1.png id=605></IMAGE>\n</M>\n</HISTORY>\n\n<M 6 Alice>summarise</M>"
+      }
+    ]
+  }
+]

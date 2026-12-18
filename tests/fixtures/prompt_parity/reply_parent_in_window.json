@@ -1,0 +1,10 @@
+[
+  {
+    "role": "user",
+    "segments": [
+      {
+        "text": "<HISTORY>\n<M 1 Alice>what's 2+2?</M>\n<M 2 Bob>4</M>\n<M 3 ->1 Alice>ok</M>\n</HISTORY>\n\n<M 4 ->1 Bob>do it</M>"
+      }
+    ]
+  }
+]

@@ -1,0 +1,10 @@
+[
+  {
+    "role": "user",
+    "segments": [
+      {
+        "text": "<HISTORY>\n<M 1 Alice>who's winning?</M>\n<M 2 GiveawayBot>[embed] Giveaway\nWin a banana\nEnds: tomorrow</M>\n<M 3 GiveawayBot>See https://x.example</M>\n</HISTORY>\n\n<M 4 Alice>what did the giveaway bot post?</M>"
+      }
+    ]
+  }
+]

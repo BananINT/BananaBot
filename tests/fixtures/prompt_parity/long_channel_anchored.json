@@ -1,0 +1,10 @@
+[
+  {
+    "role": "user",
+    "segments": [
+      {
+        "text": "<HISTORY>\n<M 1 Bob>line 36</M>\n<M 2 Alice>line 37</M>\n<M 3 Bob>line 38</M>\n<M 4 Alice>line 39</M>\n</HISTORY>\n\n<M 5 Alice>latest</M>"
+      }
+    ]
+  }
+]

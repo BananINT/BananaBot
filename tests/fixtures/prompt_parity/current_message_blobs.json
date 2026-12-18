@@ -1,0 +1,16 @@
+[
+  {
+    "role": "user",
+    "segments": [
+      {
+        "text": "<HISTORY>\n<M 1 Alice>check this</M>\n</HISTORY>\n\n<M 2 Alice>what is in these\n<FILE data.csv id=700>\na,b\n1,2\n</FILE>\n<IMAGE chart.png id=701>\n"
+      },
+      {
+        "image": "QUJD"
+      },
+      {
+        "text": "</IMAGE>\n```python\nprint(1)\n```\n</M>"
+      }
+    ]
+  }
+]

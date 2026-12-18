@@ -1,0 +1,10 @@
+[
+  {
+    "role": "user",
+    "segments": [
+      {
+        "text": "<M 1 Alice>solo question</M>"
+      }
+    ]
+  }
+]

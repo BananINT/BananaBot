@@ -1,0 +1,10 @@
+[
+  {
+    "role": "user",
+    "segments": [
+      {
+        "text": "<HISTORY>\n<M 1 Alice>hi</M>\n<M 2 BananaBot>hello!\n\n-# ​​some footer</M>\n<M 3 BananaBot>final answer</M>\n<M 4 BananaBot>copied header</M>\n</HISTORY>\n\n<M 5 Alice>and?</M>"
+      }
+    ]
+  }
+]

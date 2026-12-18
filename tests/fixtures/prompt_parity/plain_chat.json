@@ -1,0 +1,10 @@
+[
+  {
+    "role": "user",
+    "segments": [
+      {
+        "text": "<HISTORY>\n<M 1 Alice>anyone got the deploy script</M>\n<M 2 Bob>it's in ops/</M>\n<M 3 ->1 BananaBot>ops/deploy.sh, yes</M>\n</HISTORY>\n\n<M 4 Alice>thanks</M>"
+      }
+    ]
+  }
+]
