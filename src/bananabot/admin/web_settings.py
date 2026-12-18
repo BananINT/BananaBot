@@ -47,9 +47,9 @@ def config_signature() -> tuple:
     path = _config_path()
     try:
         st = os.stat(path)
-        return (path, st.st_mtime_ns, st.st_size)
+        return (path, st.st_mtime_ns, st.st_size, st.st_ino)
     except OSError:
-        return (path, None, None)
+        return (path, None, None, None)
 
 
 def _snapshot() -> tuple[tuple, str, str, bool]:
