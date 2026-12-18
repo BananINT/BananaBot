@@ -39,7 +39,7 @@ def to_conversation(channel: Any) -> Conversation:
     """A DM, a thread (which knows its parent), or anything else as a group."""
     if channel is None:  # a fake or a partial object with no channel at all
         return Conversation(make_id(PLATFORM, 0), "group")
-    cid = make_id(PLATFORM, channel.id)
+    cid = make_id(PLATFORM, getattr(channel, "id", 0))
     name = getattr(channel, "name", None) or ""
     parent_id = getattr(channel, "parent_id", None)
     # discord.Thread is the only channel type with both a parent and an owner.

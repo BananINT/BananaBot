@@ -795,7 +795,7 @@ class LiveView:
         guild = self._guild
         if guild is None:
             try:
-                from bananabot.tools.discord_context import current as current_discord_context
+                from bananabot.platform.discord.request import current_discord as current_discord_context
                 guild = current_discord_context().guild
             except Exception:
                 guild = None

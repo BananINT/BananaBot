@@ -94,14 +94,14 @@ async def find_attachment(channel: Any, ref: str) -> Found | str:
 
 
 def _seen_by_this_request() -> list[Any]:
-    from bananabot.tools.discord_context import current
+    from bananabot.platform.discord.request import current_discord as current
 
     unique = {m.id: m for m in current().seen.values()}
     return sorted(unique.values(), key=lambda m: m.id, reverse=True)
 
 
 async def _find_by_id(channel: Any, wanted: int) -> Found | str:
-    from bananabot.tools.discord_context import current
+    from bananabot.platform.discord.request import current_discord as current
 
     if (message := current().seen.get(wanted)) is not None:
         if message.id == wanted and len(message.attachments) == 1:

@@ -13,7 +13,7 @@ from typing import Optional
 import discord
 
 from bananabot.log import get_logger
-from bananabot.tools.discord_context import current
+from bananabot.platform.discord.request import current_discord as current
 
 log = get_logger(__name__)
 

@@ -221,7 +221,7 @@ async def run_managed_request(
         attribution,
     )
     from bananabot.tools.reminder_tools import origin as reminder_origin
-    from bananabot.tools import discord_context
+    from bananabot.platform.discord.request import bind_discord
 
     is_interaction = isinstance(target, discord.Interaction)
     # Self-addressed: no message to reply to and no interaction to answer, so
@@ -564,7 +564,7 @@ async def run_managed_request(
             with (
                 attribution(requester_name, bot_name),
                 reminder_origin(channel_id, requester_id, requester_name),
-                discord_context.bind(bot, channel, requester_id, requester_name, anchor_message_id=anchor_msg_id),
+                bind_discord(bot, channel, requester_id, requester_name, anchor_message_id=anchor_msg_id),
             ):
                 result = await generate_response(
                     client=bot.client,

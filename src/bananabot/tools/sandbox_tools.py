@@ -46,7 +46,7 @@ def _hold_file(file: AttachedSandboxFile) -> None:
 def _auth_handler(workspace: str, command: str):
     """The callback that asks Discord to approve a host the sandbox wants to reach."""
     from bananabot.authorization import AuthorizableAction, authorization_manager
-    from bananabot.tools.discord_context import current as current_discord_context
+    from bananabot.platform.discord.request import current_discord as current_discord_context
 
     async def _on_auth_request(auth_id: str, host: str) -> bool:
         ctx = current_discord_context()
@@ -387,7 +387,7 @@ async def sandbox_load_discord_file(
     """
     from bananabot.attachments import AttachmentError, download_attachment_bytes
     from bananabot.tools.attachment_lookup import find_attachment
-    from bananabot.tools.discord_context import current as current_discord_context
+    from bananabot.platform.discord.request import current_discord as current_discord_context
 
     found = await find_attachment(current_discord_context().channel, attachment_id)
     if isinstance(found, str):

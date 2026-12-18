@@ -12,7 +12,7 @@ import discord
 from bananabot import voice_player
 from bananabot.config import config
 from bananabot.log import get_logger
-from bananabot.tools.discord_context import current
+from bananabot.platform.discord.request import current_discord as current
 from bananabot.tools.music_tools import download_track, resolve_track
 from bananabot.tools.speech_tools import (
     MAX_SPEECH_CHARS,

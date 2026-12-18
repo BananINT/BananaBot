@@ -144,7 +144,7 @@ async def _resolve_attachment(attachment_id: str) -> tuple[bytes, str, str, str 
     """
     from bananabot.attachments import download_attachment_bytes
     from bananabot.tools.attachment_lookup import find_attachment
-    from bananabot.tools.discord_context import current
+    from bananabot.platform.discord.request import current_discord as current
 
     found = await find_attachment(current().channel, attachment_id)
     if isinstance(found, str):
@@ -282,7 +282,7 @@ async def recall(query: str, collection: str = "general", max_results: int = MAX
         is_all = collection.lower() == "all"
         if not results:
             tip = ""
-            from bananabot.tools.discord_context import current
+            from bananabot.platform.discord.request import current_discord as current
             ctx = current()
             if ctx.channel:
                 clean_q = query.strip().strip("\"'").strip("<>").strip()

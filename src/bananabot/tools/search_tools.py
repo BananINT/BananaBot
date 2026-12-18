@@ -191,7 +191,7 @@ def _hit_head(message: Any, *, where: str = "") -> str:
 
 
 def _render_hit(message: Any, *, where: str = "") -> str:
-    from bananabot.tools.discord_context import history_body
+    from bananabot.platform.discord.request import history_body
 
     body = history_body(message)
     snippet = truncate(body, MAX_SNIPPET_CHARS) or "(no text — attachment only)"
@@ -254,7 +254,7 @@ async def search_discord(
         after: Only newer than this: message id/link, date or age ("2w").
         limit: Max matches to return (default 20, max 50).
     """
-    from bananabot.tools.discord_context import current, history_body, note_messages, requester_can_read
+    from bananabot.platform.discord.request import current_discord as current, history_body, note_messages, requester_can_read
 
     ctx = current()
     guild = ctx.guild
@@ -407,7 +407,7 @@ async def read_message(link: str) -> str:
     Args:
         link: A discord.com/channels/… message link, or a message id from this channel.
     """
-    from bananabot.tools.discord_context import current, history_body, note_messages, requester_can_read
+    from bananabot.platform.discord.request import current_discord as current, history_body, note_messages, requester_can_read
 
     ctx = current()
     if ctx.channel is None:
@@ -477,7 +477,7 @@ def _catch_up_budget() -> int:
 
 
 def _log_line(message: Any, cap: int, *, dated: bool) -> str:
-    from bananabot.tools.discord_context import history_body
+    from bananabot.platform.discord.request import history_body
 
     created = getattr(message, "created_at", None)
     stamp = ""
@@ -531,7 +531,7 @@ async def _read_until_requester_left(channel: Any, requester_id: int, anchor: in
 
 
 def _worth_logging(message: Any) -> bool:
-    from bananabot.tools.discord_context import history_body
+    from bananabot.platform.discord.request import history_body
 
     return bool(history_body(message).strip() or message.attachments)
 
@@ -548,7 +548,7 @@ async def catch_up(channel: str = "", since: str = "", count: int = 0) -> str:
         since: Where to start: message id/link, date (2026-01-31) or age ("12h", "2d"). Empty = since the requester last spoke there.
         count: The last N messages instead of `since` (max 1000).
     """
-    from bananabot.tools.discord_context import current, note_messages, requester_can_read
+    from bananabot.platform.discord.request import current_discord as current, note_messages, requester_can_read
 
     ctx = current()
     guild = ctx.guild
@@ -637,7 +637,7 @@ async def catch_up(channel: str = "", since: str = "", count: int = 0) -> str:
 
 
 async def _catch_up_server(guild: Any, bound: Any, ctx: Any) -> str:
-    from bananabot.tools.discord_context import note_messages, requester_can_read
+    from bananabot.platform.discord.request import note_messages, requester_can_read
 
     if bound is None:
         bound = datetime.now(timezone.utc) - timedelta(days=1)
@@ -695,7 +695,7 @@ async def find_member(query: str = "") -> str:
     Args:
         query: Name or nickname prefix, numeric user id or <@id>. Empty to list members.
     """
-    from bananabot.tools.discord_context import current
+    from bananabot.platform.discord.request import current_discord as current
 
     guild = current().guild
     if guild is None:
@@ -772,7 +772,7 @@ async def find_channel(query: str = "") -> str:
     Args:
         query: Channel name (with or without #), numeric id or <#id>. Empty to list all channels.
     """
-    from bananabot.tools.discord_context import current
+    from bananabot.platform.discord.request import current_discord as current
 
     guild = current().guild
     if guild is None:
@@ -812,7 +812,7 @@ async def find_role(query: str = "") -> str:
     Args:
         query: Role name (with or without @), numeric id or <@&id>. Empty to list all roles.
     """
-    from bananabot.tools.discord_context import current
+    from bananabot.platform.discord.request import current_discord as current
 
     guild = current().guild
     if guild is None:

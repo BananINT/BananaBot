@@ -37,7 +37,7 @@ import httpx
 
 from bananabot.log import get_logger
 from bananabot.network_safety import UnsafeURL, get_public, validate_public_url
-from bananabot.tools.discord_context import current as current_discord_context
+from bananabot.platform.discord.request import current_discord as current_discord_context
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
 log = get_logger(__name__)

@@ -340,7 +340,7 @@ class LiveSession:
 
         async def generate():
             from bananabot.tools import TOOL_FAMILIES, for_request
-            from bananabot.tools.discord_context import bind
+            from bananabot.platform.discord.request import bind_discord
             from bananabot.tools.families import voice_tools
             from bananabot.tools.file_collector import drain_all_pending_files, start_all_collecting
 
@@ -356,7 +356,7 @@ class LiveSession:
             async def on_files(files: list[tuple[str, bytes]]) -> None:
                 self._post_files(files)
 
-            with bind(self.bot, self.vc.channel, speaker or 0, name):
+            with bind_discord(self.bot, self.vc.channel, speaker or 0, name):
                 start_all_collecting()
                 result = await generate_response(
                     client=self.bot.client,

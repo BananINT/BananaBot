@@ -30,7 +30,7 @@ def has_sound(found: Found) -> bool:
 
 async def _find_clip(attachment_id: str) -> tuple[Found, bytes] | str:
     """The attachment and its bytes, or an error string for the model."""
-    from bananabot.tools.discord_context import current
+    from bananabot.platform.discord.request import current_discord as current
 
     ctx = current()
     if ctx.channel is None:

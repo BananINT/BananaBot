@@ -138,7 +138,7 @@ async def recall_attachment(
         download_image_as_base64,
     )
     from bananabot.context import neutralise_tags, tag
-    from bananabot.tools.discord_context import current
+    from bananabot.platform.discord.request import current_discord as current
 
     ctx = current()
     if ctx.channel is None:
@@ -252,7 +252,7 @@ async def ocr_image(attachment_id: str) -> str:
         attachment_id: The id from the image's <IMAGE name id=…> tag. Filenames are not unique.
     """
     from bananabot.context import neutralise_tags, tag, truncate
-    from bananabot.tools.discord_context import current
+    from bananabot.platform.discord.request import current_discord as current
 
     ctx = current()
     if ctx.channel is None:
@@ -298,7 +298,7 @@ async def recall_history(limit: int = 20) -> str:
         limit: Number of older messages to recall (default: 20, max: 50).
     """
     from bananabot.context import named_blob, tag, truncate
-    from bananabot.tools.discord_context import current, history_body, update_anchor_message_id
+    from bananabot.platform.discord.request import current_discord as current, history_body, update_anchor_message_id
 
     ctx = current()
     if ctx.channel is None:

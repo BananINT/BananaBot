@@ -77,7 +77,7 @@ def sanitize_subreddit(raw: str) -> str:
 def is_current_channel_nsfw() -> bool:
     """Check if the current Discord context channel allows NSFW content."""
     try:
-        from bananabot.tools.discord_context import current as current_discord_context
+        from bananabot.platform.discord.request import current_discord as current_discord_context
 
         ctx = current_discord_context()
         channel = ctx.channel
@@ -588,7 +588,7 @@ def _template_key(template: Any) -> str:
 
 
 async def _create_meme(template: Any, captions: Any) -> str:
-    from bananabot.tools.discord_context import current
+    from bananabot.platform.discord.request import current_discord as current
 
     key = _template_key(template)
     if key not in MEME_SPECS:
