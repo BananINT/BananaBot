@@ -56,5 +56,8 @@ COPY README.md /app/
 
 VOLUME ["/data"]
 
+# Web admin page (port is editable in the Discord admin panel; keep compose in step).
+EXPOSE 8090
+
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
 CMD ["python", "-m", "bananabot.main"]

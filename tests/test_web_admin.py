@@ -1,0 +1,385 @@
+"""
+Tests for the web admin page (admin/web.py) and the neutral registry the
+Discord panel shares with it. The page is LAN-exposed over plain HTTP, so most
+of these exercise the security surface: login throttling, sessions, CSRF.
+"""
+from __future__ import annotations
+
+import re
+from types import SimpleNamespace
+
+import pytest
+from aiohttp.test_utils import TestClient, TestServer
+
+from bananabot import admin_panel, runtime_settings
+from bananabot.admin import registry, web, web_settings
+
+TOKEN = "test-token-0123456789-abcdefghijklmnopqrstuvwxyz"
+
+
+@pytest.fixture(autouse=True)
+def isolated(tmp_path, monkeypatch):
+    """A private config file and personas dir, and a known login token."""
+    monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setenv("PERSONAS_DIR", str(tmp_path / "personas"))
+    monkeypatch.setattr(web_settings, "_token_cache", TOKEN)
+    yield
+    for key in ("tool_timeout_seconds", "default_context_messages"):
+        runtime_settings.clear_setting(key)
+
+
+@pytest.fixture
+async def client():
+    app = web.create_app(SimpleNamespace(client=None))
+    async with TestClient(TestServer(app)) as c:
+        yield c
+
+
+def _origin(client: TestClient) -> dict[str, str]:
+    return {"Origin": f"http://{client.server.host}:{client.server.port}"}
+
+
+async def _login(client: TestClient) -> str:
+    resp = await client.post("/login", data={"token": TOKEN}, headers=_origin(client), allow_redirects=False)
+    assert resp.status == 303
+    page = await (await client.get("/")).text()
+    return re.search(r'name=csrf value="([^"]+)"', page).group(1)
+
+
+async def _post(client, path, csrf, **fields):
+    return await client.post(
+        path, data={"csrf": csrf, **fields}, headers=_origin(client), allow_redirects=False
+    )
+
+
+# ── Login, throttle, sessions ─────────────────────────────────────────────────
+
+async def test_unauthenticated_get_redirects_to_login(client):
+    resp = await client.get("/", allow_redirects=False)
+    assert resp.status == 303
+    assert resp.headers["Location"] == "/login"
+    assert (await client.get("/settings", allow_redirects=False)).headers["Location"] == "/login"
+
+
+async def test_wrong_token_is_rejected(client):
+    resp = await client.post("/login", data={"token": "nope"}, headers=_origin(client))
+    assert resp.status == 401
+    assert COOKIE not in resp.cookies
+
+
+COOKIE = web.COOKIE_NAME
+
+
+async def test_throttle_after_five_failures(client):
+    for _ in range(5):
+        assert (await client.post("/login", data={"token": "bad"}, headers=_origin(client))).status == 401
+    resp = await client.post("/login", data={"token": "bad"}, headers=_origin(client))
+    assert resp.status == 429
+    assert int(resp.headers["Retry-After"]) > 0
+    # Even the right token is refused while throttled: no guessing oracle.
+    assert (await client.post("/login", data={"token": TOKEN}, headers=_origin(client))).status == 429
+
+
+def test_throttle_window_expires():
+    now = [0.0]
+    throttle = web.LoginThrottle(clock=lambda: now[0])
+    for _ in range(web.THROTTLE_PER_CLIENT):
+        throttle.record_failure("1.2.3.4")
+    assert throttle.retry_after("1.2.3.4") > 0
+    assert throttle.retry_after("5.6.7.8") == 0
+    now[0] += web.THROTTLE_WINDOW_SECONDS + 1
+    assert throttle.retry_after("1.2.3.4") == 0
+
+
+def test_global_throttle_cap():
+    throttle = web.LoginThrottle(clock=lambda: 0.0)
+    for i in range(web.THROTTLE_GLOBAL):
+        throttle.record_failure(f"10.0.0.{i}")
+    assert throttle.retry_after("192.168.1.1") > 0
+
+
+async def test_login_sets_strict_httponly_cookie_and_never_echoes_token(client):
+    resp = await client.post("/login", data={"token": TOKEN}, headers=_origin(client), allow_redirects=False)
+    cookie = resp.cookies[COOKIE]
+    assert cookie["httponly"] and cookie["samesite"] == "Strict" and cookie["path"] == "/"
+    assert TOKEN not in resp.headers.get("Location", "")
+    assert TOKEN not in await resp.text()
+    for path in ("/", "/settings", "/tools", "/personas", "/models", "/providers", "/login"):
+        body = await (await client.get(path)).text()
+        assert TOKEN not in body, path
+
+
+async def test_idle_session_expires():
+    now = [0.0]
+    store = web.SessionStore(clock=lambda: now[0])
+    sid, _ = store.create()
+    assert store.get(sid) is not None
+    now[0] += web.SESSION_IDLE_SECONDS + 1
+    assert store.get(sid) is None
+
+
+async def test_regenerating_token_invalidates_sessions(client):
+    await _login(client)
+    assert (await client.get("/", allow_redirects=False)).status == 200
+    web_settings.regenerate_token()
+    assert (await client.get("/", allow_redirects=False)).status == 303
+
+
+async def test_logout_drops_session(client):
+    csrf = await _login(client)
+    assert (await _post(client, "/logout", csrf)).status == 303
+    assert (await client.get("/", allow_redirects=False)).status == 303
+
+
+# ── CSRF & origin ─────────────────────────────────────────────────────────────
+
+async def test_post_requires_csrf_token(client):
+    await _login(client)
+    no_token = await client.post("/switch", data={"key": "footer", "value": "off"}, headers=_origin(client))
+    assert no_token.status == 403
+    bad = await client.post("/switch", data={"key": "footer", "value": "off", "csrf": "wrong"}, headers=_origin(client))
+    assert bad.status == 403
+
+
+async def test_cross_site_origin_is_refused(client):
+    csrf = await _login(client)
+    resp = await client.post(
+        "/switch", data={"csrf": csrf, "key": "footer", "value": "off"},
+        headers={"Origin": "http://evil.example"}, allow_redirects=False,
+    )
+    assert resp.status == 403
+    resp = await client.post(
+        "/switch", data={"csrf": csrf, "key": "footer", "value": "off"},
+        headers={"Referer": "http://evil.example/x"}, allow_redirects=False,
+    )
+    assert resp.status == 403
+
+
+async def test_get_does_not_change_state(client):
+    await _login(client)
+    before = [sw.getter() for g in registry.SWITCH_GROUP_TITLES for sw in registry.switches(g)]
+    await client.get("/switch?key=footer&value=off")
+    await client.get("/lockdown?value=on")
+    after = [sw.getter() for g in registry.SWITCH_GROUP_TITLES for sw in registry.switches(g)]
+    assert before == after and not registry.is_locked()
+
+
+async def test_security_headers_on_every_response(client):
+    pages = [await client.get("/login"), await client.get("/", allow_redirects=False)]
+    await _login(client)
+    pages.append(await client.get("/settings"))
+    pages.append(await client.get("/nope"))
+    for resp in pages:
+        h = resp.headers
+        assert h["Content-Security-Policy"] == (
+            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
+            "frame-ancestors 'none'; base-uri 'none'"
+        )
+        assert h["X-Frame-Options"] == "DENY"
+        assert h["Referrer-Policy"] == "no-referrer"
+        assert h["X-Content-Type-Options"] == "nosniff"
+        assert h["Cache-Control"] == "no-store"
+
+
+async def test_oversized_body_is_refused(client):
+    csrf = await _login(client)
+    resp = await _post(client, "/settings", csrf, key="tool_timeout_seconds", value="x" * (web.MAX_BODY_BYTES + 10))
+    assert resp.status == 413
+
+
+# ── Behaviour shared with the Discord panel ───────────────────────────────────
+
+async def test_switch_toggle_uses_registry_setter(client):
+    switch = next(sw for sw in registry.switches("formatting") if sw.key == "footer")
+    original = switch.getter()
+    try:
+        csrf = await _login(client)
+        resp = await _post(client, "/switch", csrf, key="footer", value="off" if original else "on")
+        assert resp.status == 303
+        assert switch.getter() is (not original)
+        # The Discord panel reads the same registry, so it sees the change.
+        discord_switch = next(s for s in admin_panel._switches("formatting") if s.key == "footer")
+        assert discord_switch.getter() is (not original)
+    finally:
+        switch.setter(original)
+
+
+async def test_unknown_switch_is_reported(client):
+    csrf = await _login(client)
+    resp = await _post(client, "/switch", csrf, key="bogus", value="on")
+    assert resp.status == 303
+    assert "Unknown switch" in await (await client.get("/")).text()
+
+
+async def test_runtime_setting_range_error_and_clear(client):
+    csrf = await _login(client)
+    default = runtime_settings._DEFAULTS_BY_ATTR["tool_timeout_seconds"]
+    await _post(client, "/settings", csrf, key="tool_timeout_seconds", value="99999", action="set")
+    page = await (await client.get("/settings")).text()
+    assert "must be between" in page
+    assert runtime_settings.current("tool_timeout_seconds") != 99999
+
+    await _post(client, "/settings", csrf, key="tool_timeout_seconds", value="77", action="set")
+    assert runtime_settings.current("tool_timeout_seconds") == 77
+    await _post(client, "/settings", csrf, key="tool_timeout_seconds", action="clear")
+    assert runtime_settings.current("tool_timeout_seconds") == default
+
+
+async def test_web_admin_port_not_editable_from_page(client):
+    csrf = await _login(client)
+    before = runtime_settings.current("web_admin_port")
+    await _post(client, "/settings", csrf, key="web_admin_port", value="9999", action="set")
+    assert runtime_settings.current("web_admin_port") == before
+
+
+async def test_thinking_mode_and_lockdown(client):
+    csrf = await _login(client)
+    original = registry.thinking_mode()
+    try:
+        await _post(client, "/thinking", csrf, mode="off")
+        assert registry.thinking_mode() == "off"
+        await _post(client, "/thinking", csrf, mode="bogus")
+        assert registry.thinking_mode() == "off"
+        await _post(client, "/lockdown", csrf, value="on")
+        assert registry.is_locked()
+    finally:
+        registry.set_thinking_mode(original)
+        registry.lift_lockdown()
+    assert not registry.is_locked()
+
+
+async def test_persona_prompt_is_escaped(client):
+    from bananabot.persona_manager import save_custom_persona
+
+    save_custom_persona("xss", "<b>Name</b>", "<i>d</i>", "<script>alert(1)</script>", "🎭")
+    await _login(client)
+    for path in ("/personas/edit?id=xss", "/personas"):
+        body = await (await client.get(path)).text()
+        assert "<script>alert(1)</script>" not in body
+        assert "<b>Name</b>" not in body
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in await (await client.get("/personas/edit?id=xss")).text()
+
+
+async def test_persona_create_default_delete(client):
+    from bananabot import persona_manager as pm
+
+    csrf = await _login(client)
+    await _post(client, "/personas/save", csrf, id="web1", name="Web", description="d", system_prompt="be web", icon="🕸️")
+    assert pm.get_persona("web1").system_prompt == "be web"
+    await _post(client, "/personas/default", csrf, id="web1")
+    assert pm.get_global_default_persona_id() == "web1"
+    await _post(client, "/personas/save", csrf, id="serious", name="x", system_prompt="y")
+    assert "built-in" in await (await client.get("/personas")).text()
+    await _post(client, "/personas/delete", csrf, id="web1")
+    assert pm.get_persona("web1") is None
+
+
+async def test_provider_blank_api_key_keeps_old_and_never_rendered(client, fresh_targets):
+    from bananabot.provider_manager import get_provider, save_custom_provider
+
+    secret = "sk-very-secret-key-123"
+    save_custom_provider(id="lan_box", name="LAN", engine="openai", host="http://10.0.0.5:1234", api_key=secret)
+    csrf = await _login(client)
+    for path in ("/providers", "/providers/edit?id=lan_box"):
+        assert secret not in await (await client.get(path)).text()
+
+    await _post(client, "/providers/save", csrf, id="lan_box", name="LAN 2", engine="openai",
+                host="http://10.0.0.6:1234", api_key="", icon="🔌")
+    saved = get_provider("lan_box")
+    assert saved.name == "LAN 2" and saved.host == "10.0.0.6:1234" and saved.api_key == secret
+
+    await _post(client, "/providers/save", csrf, id="lan_box", name="LAN 2", engine="openai",
+                host="http://10.0.0.6:1234", api_key="new-key", icon="🔌")
+    assert get_provider("lan_box").api_key == "new-key"
+
+    await _post(client, "/providers/save", csrf, id="lan_box", name="LAN 2", engine="openai",
+                host="http://10.0.0.6:1234", api_key="", clear_api_key="1", icon="🔌")
+    assert get_provider("lan_box").api_key == ""
+
+    await _post(client, "/providers/delete", csrf, id="lan_box")
+    assert get_provider("lan_box") is None
+
+
+async def test_builtin_provider_cannot_be_overwritten(client):
+    csrf = await _login(client)
+    await _post(client, "/providers/save", csrf, id="omniroute", name="x", engine="openai", host="evil:1")
+    assert "built-in" in await (await client.get("/providers")).text()
+
+
+# ── Registry parity with the Discord panel ────────────────────────────────────
+
+EXPECTED_SWITCHES = {
+    "formatting": ["footer", "mermaid", "math", "table"],
+    "traces": ["show_thinking", "show_artifacts", "show_tools"],
+    "moderation": ["banter", "bot_replies", "auto_memory", "external_web_fallback", "external_chart_fallback"],
+    "audio": ["transcription", "voice_replies", "live_transcript"],
+}
+
+
+@pytest.mark.parametrize("group", EXPECTED_SWITCHES)
+def test_admin_panel_switches_unchanged(group):
+    switches = admin_panel._switches(group)
+    assert [s.key for s in switches] == EXPECTED_SWITCHES[group]
+    assert switches == registry.switches(group)
+    assert all(s.label and s.description for s in switches)
+
+
+def test_settings_sections_cover_the_old_panel_buttons():
+    labels = [s.label for s in registry.SETTINGS_SECTIONS]
+    assert labels == ["Context & limits", "Timeouts", "Rate limits", "Behaviour", "Audio & voice", "Message record"]
+    for section in registry.SETTINGS_SECTIONS:
+        assert all(k in runtime_settings.SETTINGS for k in section.keys)
+
+
+# ── Web admin settings & server lifecycle ─────────────────────────────────────
+
+def test_token_is_generated_once_and_persisted(monkeypatch):
+    monkeypatch.setattr(web_settings, "_token_cache", None)
+    first = web_settings.get_token()
+    assert len(first) >= 32
+    monkeypatch.setattr(web_settings, "_token_cache", None)
+    assert web_settings.get_token() == first
+    assert web_settings.regenerate_token() != first
+
+
+def test_bind_host_default(monkeypatch):
+    monkeypatch.setattr(web_settings, "_is_container", lambda: True)
+    assert web_settings.bind_host() == "0.0.0.0"
+    monkeypatch.setattr(web_settings, "_is_container", lambda: False)
+    assert web_settings.bind_host() == "127.0.0.1"
+
+
+def test_web_admin_port_default_and_range():
+    assert runtime_settings._DEFAULTS_BY_ATTR["web_admin_port"] == 8090
+    assert runtime_settings.set_setting("web_admin_port", "80")
+    assert runtime_settings.set_setting("web_admin_port", "70000")
+
+
+async def test_server_follows_enable_flag_and_port(monkeypatch):
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        port = s.getsockname()[1]
+    monkeypatch.setattr(web_settings, "bind_host", lambda: "127.0.0.1")
+    monkeypatch.setattr(web_settings, "port", lambda: port)
+    state = {"on": True}
+    monkeypatch.setattr(web_settings, "is_enabled", lambda: state["on"])
+
+    server = web.WebAdminServer(SimpleNamespace(client=None))
+    await server.reconcile()
+    try:
+        assert server.running
+        import aiohttp
+
+        async with aiohttp.ClientSession() as http:
+            async with http.get(f"http://127.0.0.1:{port}/login") as resp:
+                assert resp.status == 200
+        state["on"] = False
+        await server.reconcile()
+        assert not server.running
+        with pytest.raises(aiohttp.ClientConnectionError):
+            async with aiohttp.ClientSession() as http:
+                await http.get(f"http://127.0.0.1:{port}/login")
+    finally:
+        await server.stop()

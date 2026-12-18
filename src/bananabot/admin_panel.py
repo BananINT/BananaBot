@@ -26,6 +26,7 @@ from typing import Any, NamedTuple
 import discord
 
 from bananabot import runtime_settings
+from bananabot.admin import registry
 from bananabot.helpers import BOT_IDENTITY_COLOR
 from bananabot.log import get_logger
 from bananabot.persona_manager import (
@@ -287,64 +288,9 @@ def _build_container(
         container.add_item(discord.ui.ActionRow(_MusicLibrarySelect()))
 
         container.add_item(discord.ui.TextDisplay("### ⚙️ Runtime Settings"))
-        container.add_item(
-            discord.ui.ActionRow(
-                _SettingsButton(
-                    "Context & limits",
-                    [
-                        "default_context_messages",
-                        "context_length",
-                        "scrollback_blob_messages",
-                        "max_attachment_bytes",
-                    ],
-                ),
-                _SettingsButton(
-                    "Timeouts",
-                    [
-                        "stream_idle_timeout_seconds",
-                        "tool_timeout_seconds",
-                        "image_timeout_seconds",
-                        "music_timeout_seconds",
-                        "stream_retry_attempts",
-                    ],
-                ),
-                _SettingsButton(
-                    "Rate limits",
-                    ["rate_limit_requests", "rate_limit_window_seconds"],
-                ),
-                _SettingsButton(
-                    "Behaviour",
-                    [
-                        "max_tool_calls",
-                        "squeeze_code_chars",
-                        "banter_chance",
-                        "banter_min_messages",
-                        "banter_cooldown_seconds",
-                    ],
-                ),
-                _SettingsButton(
-                    "Audio & voice",
-                    [
-                        "max_transcription_seconds",
-                        "max_voice_playback_seconds",
-                        "voice_volume_percent",
-                        "voice_idle_disconnect_seconds",
-                        "live_silence_ms",
-                    ],
-                ),
-            )
-        )
-        container.add_item(
-            discord.ui.ActionRow(
-                _SettingsButton(
-                    "Message record",
-                    [
-                        "message_record_per_conversation",
-                        "message_record_retention_days",
-                    ],
-                ),
-            )
-        )
+        buttons = [_SettingsButton(sec.label, list(sec.keys)) for sec in registry.SETTINGS_SECTIONS]
+        for start in range(0, len(buttons), 5):
+            container.add_item(discord.ui.ActionRow(*buttons[start:start + 5]))
 
     # ── TAB 3: TOOLS & MCP ────────────────────────────────────────────────────
     elif active_tab == "tools":
@@ -508,6 +454,7 @@ def _build_container(
                 _DiagnosticsRefreshButton(),
                 _LeaveVoiceButton(disabled=not voice),
                 _WorkersButton(),
+                _WebAdminButton(),
             )
         )
 
@@ -745,29 +692,17 @@ class _ToggleButton(discord.ui.Button):
         await view.refresh(interaction)
 
     async def _toggle_lockdown(self, interaction: discord.Interaction) -> None:
-        from bananabot.lockdown_state import is_locked, set_locked
+        from bananabot.lockdown_state import is_locked
 
         if is_locked():
-            set_locked(False)
+            registry.lift_lockdown()
             log.info(f"🔓 Admin {interaction.user} lifted lockdown via panel.")
             return
 
         await interaction.response.defer()
-        from bananabot.generation import active_ops
-
-        set_locked(True)
-        cancelled = 0
-        for op in list(active_ops.values()):
-            op.aborted_by_id = interaction.user.id
-            op.aborted_by_name = interaction.user.display_name
-            if op.stream:
-                try:
-                    await op.stream.cancel()
-                except Exception:
-                    pass
-            elif op.task:
-                op.task.cancel()
-            cancelled += 1
+        cancelled = await registry.engage_lockdown(
+            interaction.user.id, interaction.user.display_name
+        )
 
         log.info(
             f"🔒 Admin {interaction.user} engaged lockdown via panel, "
@@ -870,62 +805,14 @@ class _ProxyModal(discord.ui.Modal):
 # ── Feature switches ──────────────────────────────────────────────────────────
 
 
-class _Switch(NamedTuple):
-    key: str
-    label: str
-    description: str
-    getter: Any
-    setter: Any
+# The definitions live in admin.registry so the web admin page edits the very
+# same switches; this module only draws them.
+_Switch = registry.Switch
 
 
 def _switches(group: str) -> list[_Switch]:
     """The on/off settings one Features section shows, in display order."""
-    from bananabot import audio_state, discussion_state, external_services_state, footer_state, render_state
-    from bananabot import banter_state, bot_chat_state, memory_state
-
-    groups = {
-        "formatting": [
-            _Switch("footer", "📝 Footer", "Model, speed and tools under each reply",
-                    footer_state.is_footer_enabled, footer_state.set_footer_enabled),
-            _Switch("mermaid", "📊 Mermaid source", "Keep diagram source next to the rendered image",
-                    render_state.is_mermaid_text_enabled, render_state.set_mermaid_text_enabled),
-            _Switch("math", "🧮 Math source", "Keep LaTeX next to the rendered formula",
-                    render_state.is_math_text_enabled, render_state.set_math_text_enabled),
-            _Switch("table", "📋 Table source", "Keep the markdown table next to its image",
-                    render_state.is_table_text_enabled, render_state.set_table_text_enabled),
-        ],
-        "traces": [
-            _Switch("show_thinking", "💭 Thinking trace", "Post the model's reasoning in a thread",
-                    discussion_state.is_show_thinking_enabled, discussion_state.set_show_thinking_enabled),
-            _Switch("show_artifacts", "🧩 Artifacts", "Show generated artifacts in the trace",
-                    discussion_state.is_show_artifacts_enabled, discussion_state.set_show_artifacts_enabled),
-            _Switch("show_tools", "🔧 Tool calls", "List the tools a reply used",
-                    discussion_state.is_show_tools_enabled, discussion_state.set_show_tools_enabled),
-        ],
-        "moderation": [
-            _Switch("banter", "🎭 Banter", "Chime into busy channels unprompted, now and then",
-                    banter_state.is_banter_enabled, banter_state.set_banter_enabled),
-            _Switch("bot_replies", "🤖 Talk to bots", "Answer other bots that @mention it",
-                    bot_chat_state.is_bot_replies_enabled, bot_chat_state.set_bot_replies_enabled),
-            _Switch("auto_memory", "🧠 Auto memory", "Show the model saved notes that match each message",
-                    memory_state.is_auto_memory_enabled, memory_state.set_auto_memory_enabled),
-            _Switch("external_web_fallback", "🌐 External web fallback", "Use outside services when web search fails",
-                    external_services_state.is_external_web_fallback_enabled,
-                    external_services_state.set_external_web_fallback_enabled),
-            _Switch("external_chart_fallback", "📈 External chart fallback", "Use an outside renderer when charts fail",
-                    external_services_state.is_external_chart_fallback_enabled,
-                    external_services_state.set_external_chart_fallback_enabled),
-        ],
-        "audio": [
-            _Switch("transcription", "🎧 Transcription", "Hear voice messages, audio and video sound",
-                    audio_state.is_transcription_enabled, audio_state.set_transcription_enabled),
-            _Switch("voice_replies", "🗣️ Spoken replies", "Answer a voice message out loud as well",
-                    audio_state.is_voice_replies_enabled, audio_state.set_voice_replies_enabled),
-            _Switch("live_transcript", "🎙️ Live transcript", "Write /voice live exchanges into the channel chat",
-                    audio_state.is_live_transcript_enabled, audio_state.set_live_transcript_enabled),
-        ],
-    }
-    return groups[group]
+    return registry.switches(group)
 
 
 class _SwitchSelect(discord.ui.Select):
@@ -2029,3 +1916,99 @@ async def send_panel(
     else:
         await interaction.response.send_message(view=view, ephemeral=True)
         view.message = await interaction.original_response()
+
+
+# ── Web admin access ──────────────────────────────────────────────────────────
+
+class _WebAdminButton(discord.ui.Button):
+    def __init__(self) -> None:
+        super().__init__(label="🌐 Web admin", style=discord.ButtonStyle.secondary)
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        # Always ephemeral: the message carries the login token, which must
+        # reach only the admin who asked and never a channel anyone can read.
+        view = _WebAdminView(interaction.user.id)
+        await interaction.response.send_message(view.render(), view=view, ephemeral=True)
+
+
+class _WebAdminView(discord.ui.View):
+    """The web admin page's address and login token, with its controls.
+
+    Separate from the main panel (and ephemeral) so the token is shown only
+    on request; it is never written to logs or to the panel's shared message.
+    """
+
+    def __init__(self, admin_id: int) -> None:
+        super().__init__(timeout=300)
+        self.admin_id = admin_id
+        self._sync_buttons()
+
+    def render(self) -> str:
+        from bananabot.admin import web_settings
+
+        state = "🟢 on" if web_settings.is_enabled() else "⚪ off"
+        port = web_settings.port()
+        return (
+            f"### 🌐 Web admin — {state}\n"
+            f"Open `http://<this machine's address>:{port}` from a device on your network "
+            f"(`http://127.0.0.1:{port}` on the machine itself), then sign in with this token:\n"
+            f"||`{web_settings.get_token()}`||\n"
+            "-# Plain HTTP, so only use it on a network you trust. In Docker the port is "
+            "published by compose.yaml (8090 by default); if you change the port here, change "
+            "the mapping there too. Regenerating the token signs every browser out."
+        )
+
+    def _sync_buttons(self) -> None:
+        from bananabot.admin import web_settings
+
+        self.toggle.label = "Turn off" if web_settings.is_enabled() else "Turn on"
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id != self.admin_id:
+            await interaction.response.send_message("🚫 This isn't yours.", ephemeral=True)
+            return False
+        return True
+
+    async def _redraw(self, interaction: discord.Interaction) -> None:
+        self._sync_buttons()
+        await interaction.response.edit_message(content=self.render(), view=self)
+
+    @discord.ui.button(label="Turn off", style=discord.ButtonStyle.secondary)
+    async def toggle(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        from bananabot.admin import web_settings
+
+        web_settings.set_enabled(not web_settings.is_enabled())
+        await self._redraw(interaction)
+
+    @discord.ui.button(label="Regenerate token", style=discord.ButtonStyle.danger)
+    async def regenerate(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        from bananabot.admin import web_settings
+
+        web_settings.regenerate_token()
+        await self._redraw(interaction)
+
+    @discord.ui.button(label="Port…", style=discord.ButtonStyle.secondary)
+    async def set_port(self, interaction: discord.Interaction, button: discord.ui.Button) -> None:
+        await interaction.response.send_modal(_WebPortModal(self))
+
+
+class _WebPortModal(discord.ui.Modal):
+    def __init__(self, parent: _WebAdminView) -> None:
+        super().__init__(title="Web admin port")
+        self.parent = parent
+        setting = runtime_settings.SETTINGS["web_admin_port"]
+        self.port_input = discord.ui.TextInput(
+            label=f"Port ({int(setting.minimum)}-{int(setting.maximum)}, 'default' to reset)",
+            default=str(runtime_settings.current("web_admin_port")),
+            max_length=10,
+        )
+        self.add_item(self.port_input)
+
+    async def on_submit(self, interaction: discord.Interaction) -> None:
+        from bananabot.admin import web_settings
+
+        if err := runtime_settings.set_setting("web_admin_port", self.port_input.value):
+            await interaction.response.send_message(f"⚠️ {err}", ephemeral=True)
+            return
+        web_settings.notify_changed()
+        await self.parent._redraw(interaction)

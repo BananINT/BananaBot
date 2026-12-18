@@ -121,6 +121,9 @@ SETTINGS: dict[str, Setting] = {
     "live_silence_ms": Setting(
         "live_silence_ms", "Live: pause that ends a turn (ms)", int, 200, 5000,
     ),
+    "web_admin_port": Setting(
+        "web_admin_port", "Web admin port", int, 1024, 65535,
+    ),
 }
 
 
@@ -171,6 +174,7 @@ _DEFAULTS_BY_ATTR: dict[str, Union[int, float]] = {
     "voice_volume_percent": 100,
     "voice_idle_disconnect_seconds": 300,
     "live_silence_ms": 700,
+    "web_admin_port": 8090,
 }
 
 

@@ -37,6 +37,7 @@ COGS = [
     "bananabot.cogs.voice",
     "bananabot.cogs.dossier",
     "bananabot.cogs.record",
+    "bananabot.cogs.web_admin",
 ]
 
 

@@ -356,6 +356,11 @@ class Config:
     # turn counts as finished. Lower answers sooner and cuts people off more.
     live_silence_ms: int
 
+    # ── Web admin ─────────────────────────────────────────────────────────
+    # TCP port of the web admin page (admin/web.py). Code default only; the
+    # enable flag and login token live in persisted state.
+    web_admin_port: int
+
     # ── Music ─────────────────────────────────────────────────────────────
     # The library the bot can pick tracks from and attach, as a JSON manifest
     # `{tracks: [{title, filename, url, bytes, mimeType}, ...]}`. `url` is
@@ -463,6 +468,7 @@ def load_config() -> Config:
         voice_volume_percent=100,
         voice_idle_disconnect_seconds=300,
         live_silence_ms=700,
+        web_admin_port=8090,
         searxng_host=_get("SEARXNG_HOST", "http://searxng:8080" if is_cont else "http://localhost:8080"),
         sandbox_host=_get("SANDBOX_HOST", "http://sandbox:8000" if is_cont else "http://localhost:8000"),
     )

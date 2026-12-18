@@ -31,6 +31,10 @@ services:
     # reverse proxy) be reached as host.docker.internal, which Linux lacks by default.
     extra_hosts:
       - "host.docker.internal:host-gateway"
+    # Web admin page: reachable from the local network over plain HTTP. The
+    # login token is shown only in the Discord admin panel (Diagnostics, Web admin).
+    ports:
+      - "8090:8090"
     volumes:
       - type: volume
         source: bananabot_config
