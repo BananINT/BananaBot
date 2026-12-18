@@ -15,25 +15,32 @@ credentials (the token, or the optional password set with
     HttpOnly + SameSite=Strict (it cannot be Secure over plain HTTP);
   - every state change is a POST carrying a per-session CSRF token, and an
     Origin/Referer, when the browser sends one, must match the Host;
-  - pages have no scripts and no external assets, and a strict CSP, no-store
-    caching and anti-framing headers go on every response;
+  - the only script is the served /static/admin.js (a module) plus an inline
+    importmap pinned by hash in the CSP; the Material Web library, its fonts and
+    their CSS load from esm.run / jsDelivr / Google Fonts, and nothing else is
+    allowed. Every page works without any of it (see admin.js), so a LAN with no
+    internet still gets a usable page. A strict CSP, no-store caching and
+    anti-framing headers go on every response;
   - everything rendered is HTML-escaped; GETs never change anything.
 The token and password are never rendered, logged or placed in a URL.
 """
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
 import hmac
 import html
 import secrets
 import time
 from collections import deque
+from pathlib import Path
 from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
 from aiohttp import web
 
+from bananabot import runtime_settings
 from bananabot.admin import registry, web_settings
 from bananabot.log import get_logger
 
@@ -57,10 +64,20 @@ APP_THROTTLE = web.AppKey("throttle", object)
 REQ_SESSION = web.RequestKey("session", object)
 REQ_SID = web.RequestKey("sid", object)
 
+# Material Web, pinned exactly (the project is in maintenance mode, so a floating
+# version could change under us). esm.run redirects to jsDelivr, whose bundles
+# import Lit from jsDelivr too, hence both hosts in script-src. No SRI: these
+# are dynamically built bundles (and Google Fonts CSS varies per browser).
+# The importmap is the page's one inline script; the CSP allows exactly it by
+# hash, so the string below is hashed byte for byte as it is served.
+IMPORTMAP = '{"imports":{"@material/web/":"https://esm.run/@material/web@2.5.0/"}}'
+IMPORTMAP_HASH = "sha256-" + base64.b64encode(hashlib.sha256(IMPORTMAP.encode()).digest()).decode()
+
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
-        "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
-        "frame-ancestors 'none'; base-uri 'none'"
+        f"default-src 'none'; script-src 'self' https://esm.run https://cdn.jsdelivr.net '{IMPORTMAP_HASH}'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+        "img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
     ),
     "X-Frame-Options": "DENY",
     # Not "no-referrer": under it browsers send `Origin: null` on the page's own
@@ -176,30 +193,39 @@ class SessionStore:
 
 # ── HTML helpers ──────────────────────────────────────────────────────────────
 
-_CSS = """
-body{font:15px/1.45 system-ui,sans-serif;margin:0;background:#16181c;color:#e6e6e6}
-header{background:#22252b;padding:.6rem 1rem;display:flex;flex-wrap:wrap;gap:.4rem 1rem;align-items:center}
-header a{color:#ffd84a;text-decoration:none}
-header form{margin:0 0 0 auto}
-main{max-width:60rem;margin:1rem auto;padding:0 1rem}
-h1{font-size:1.4rem} h2{font-size:1.1rem;margin-top:1.6rem;border-bottom:1px solid #333}
-.row{display:flex;flex-wrap:wrap;gap:.5rem;align-items:center;padding:.35rem 0;border-bottom:1px solid #2a2d33}
-.row .grow{flex:1 1 16rem} .muted{color:#9aa0a6;font-size:.85rem}
-input,select,textarea,button{font:inherit;background:#2b2f36;color:#e6e6e6;border:1px solid #444;border-radius:4px;padding:.25rem .5rem}
-textarea{width:100%;box-sizing:border-box;min-height:14rem} input[type=text],input[type=password]{min-width:14rem}
-button{cursor:pointer} button.danger{border-color:#c0392b;color:#ff8a80}
-.flash{padding:.5rem .8rem;border-radius:4px;margin:.5rem 0} .ok{background:#1e3a26} .err{background:#4a1f1f}
-.on{color:#6fdc8c} .off{color:#9aa0a6} code{background:#2b2f36;padding:0 .25rem;border-radius:3px}
-""".strip()
+_STATIC_DIR = Path(__file__).resolve().parent / "static"
+# Exactly these two files are served under /static/. Read from a path next to
+# this module (the Docker image installs with --no-install-project, so there is
+# no package-data lookup); no directory listing, no other paths.
+_STATIC_FILES = {
+    "/static/admin.js": ("admin.js", "text/javascript; charset=utf-8"),
+    "/static/admin.css": ("admin.css", "text/css; charset=utf-8"),
+}
 
-_NAV = (
-    ("/", "Overview"),
-    ("/settings", "Settings"),
-    ("/tools", "Tools & MCP"),
-    ("/personas", "Personas"),
-    ("/models", "Models"),
-    ("/providers", "Providers"),
+_FONT_LINKS = (
+    "<link rel=preconnect href=https://fonts.googleapis.com>"
+    "<link rel=preconnect href=https://fonts.gstatic.com crossorigin>"
+    "<link rel=stylesheet href=\"https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&amp;display=swap\">"
+    "<link rel=stylesheet href=\"https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@24,400,0,0&amp;display=block\">"
 )
+
+# (path, label, Material Symbols icon)
+_NAV = (
+    ("/", "Overview", "dashboard"),
+    ("/settings", "Settings", "tune"),
+    ("/tools", "Tools & MCP", "build"),
+    ("/personas", "Personas", "theater_comedy"),
+    ("/models", "Models", "psychology"),
+    ("/providers", "Providers", "hub"),
+)
+
+_SWITCH_ICONS = {
+    "footer": "dock_to_bottom", "mermaid": "account_tree", "math": "function", "table": "table_chart",
+    "show_thinking": "psychology_alt", "show_artifacts": "inventory_2", "show_tools": "construction",
+    "banter": "chat_bubble", "bot_replies": "smart_toy", "auto_memory": "memory",
+    "external_web_fallback": "travel_explore", "external_chart_fallback": "bar_chart",
+    "transcription": "mic", "voice_replies": "record_voice_over", "live_transcript": "closed_caption",
+}
 
 
 def e(value: Any) -> str:
@@ -210,10 +236,18 @@ def e(value: Any) -> str:
 
 
 def _document(title: str, body: str) -> str:
+    # The page is fully usable from this markup alone. admin.css only styles it;
+    # admin.js (the one external script) upgrades it when Material Web loads.
     return (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width,initial-scale=1">'
-        f"<title>{e(title)} · BananaBot admin</title><style>{_CSS}</style></head><body>{body}</body></html>"
+        '<meta name=color-scheme content="light dark">'
+        f"<title>{e(title)} · BananaBot admin</title>"
+        f"{_FONT_LINKS}"
+        '<link rel=stylesheet href="/static/admin.css">'
+        f"<script type=importmap>{IMPORTMAP}</script>"
+        '<script type=module src="/static/admin.js"></script>'
+        f"</head><body>{body}</body></html>"
     )
 
 
@@ -225,27 +259,102 @@ def _csrf(session: Session) -> str:
     return f'<input type=hidden name=csrf value="{e(session.csrf)}">'
 
 
-def _post_form(session: Session, action: str, inner: str, *, cls: str = "") -> str:
-    return f'<form method=post action="{e(action)}"{f" class={cls}" if cls else ""}>{_csrf(session)}{inner}</form>'
+def _post_form(session: Session, action: str, inner: str, *, cls: str = "", confirm: str = "") -> str:
+    attrs = (f" class={cls}" if cls else "") + (f' data-confirm="{e(confirm)}"' if confirm else "")
+    return f'<form method=post action="{e(action)}"{attrs}>{_csrf(session)}{inner}</form>'
 
 
-def _page(session: Session, title: str, content: str) -> web.Response:
-    nav = "".join(f'<a href="{href}">{e(label)}</a>' for href, label in _NAV)
-    flashes = "".join(
-        f'<div class="flash {"err" if kind == "error" else "ok"}">{e(text)}</div>'
-        for kind, text in session.flashes
+def _icon(name: str) -> str:
+    return f'<span class="icon material-symbols-outlined" aria-hidden="true">{e(name)}</span>'
+
+
+def _button(text: str, kind: str = "tonal", *, name: str = "", value: str = "", cls: str = "", extra: str = "") -> str:
+    """A native submit button. `kind` (filled/tonal/outlined/text) picks the
+    look in admin.css and the Material component admin.js may swap in."""
+    attrs = f' name={name} value={value}' if name else ""
+    return f'<button class="btn {kind}{f" {cls}" if cls else ""}" data-md={kind}{attrs}{extra}>{e(text)}</button>'
+
+
+def _chip(text: str, cls: str = "") -> str:
+    return f'<span class="chip{f" {cls}" if cls else ""}">{e(text)}</span>'
+
+
+def _row(
+    label: str, support: str = "", control: str = "", *, icon: str = "", emoji: str = "",
+    label_for: str = "", tags: str = "", filter_text: str = "",
+) -> str:
+    """One list row: leading icon, label with supporting text, control(s).
+    `support`, `control` and `tags` are markup the caller has already escaped."""
+    lead = _icon(icon) if icon else (f'<span class=emoji aria-hidden="true">{e(emoji)}</span>' if emoji else "")
+    tag = "label" if label_for else "span"
+    target = f' for="{e(label_for)}"' if label_for else ""
+    data = f' data-filter="{e(filter_text.lower())}"' if filter_text else ""
+    return (
+        f'<div class=row{data}>{lead}<div class=grow><{tag} class=label{target}>{e(label)}</{tag}>{tags}'
+        f'{f"<p class=support>{support}</p>" if support else ""}</div>'
+        f'{f"<div class=control>{control}</div>" if control else ""}</div>'
     )
-    session.flashes.clear()
-    logout = _post_form(session, "/logout", "<button>Sign out</button>")
-    return _html(_document(
-        title, f"<header><strong>🍌 BananaBot</strong>{nav}{logout}</header><main><h1>{e(title)}</h1>{flashes}{content}</main>"
-    ))
+
+
+def _card(title: str, inner: str, *, cls: str = "", attrs: str = "") -> str:
+    return f'<section class="card{f" {cls}" if cls else ""}"{attrs}><h2>{e(title)}</h2>{inner}</section>'
 
 
 def _field(data: Any, name: str) -> str:
     """A form value as a string ('' if absent or an uploaded file)."""
     value = data.get(name, "")
     return value if isinstance(value, str) else ""
+
+
+def _text_input(
+    name: str, label: str, value: str = "", *, hint: str = "", type: str = "text", extra: str = "", md: bool = True,
+) -> str:
+    """A labelled outlined field: <label for> above a native input. `label`,
+    `value` and `hint` are escaped here; `extra` is code-controlled attributes."""
+    hint_id = f"f-{name}-hint"
+    hint_html = f'<p class=hint id="{hint_id}">{e(hint)}</p>' if hint else ""
+    described = f' aria-describedby="{hint_id}"' if hint else ""
+    return (
+        f'<div class=field><label for="f-{name}">{e(label)}</label>'
+        f'<input type={type} id="f-{name}" name={name} value="{e(value)}"{" data-md=text" if md else ""}{described} {extra}>'
+        f"{hint_html}</div>"
+    )
+
+
+def _confirm_dialog(dialog_id: str, title: str, body: str, confirm_label: str) -> str:
+    """A closed native modal dialog; admin.js opens it for forms whose
+    data-confirm names it. Without JS the guarded form simply posts directly."""
+    return (
+        f'<dialog id="{e(dialog_id)}" aria-labelledby="{e(dialog_id)}-title">'
+        f'<h1 id="{e(dialog_id)}-title">{e(title)}</h1><p>{e(body)}</p>'
+        '<form method=dialog>'
+        '<button class="btn text" value=cancel autofocus>Cancel</button>'
+        f'<button class="btn filled danger" value=confirm>{e(confirm_label)}</button>'
+        "</form></dialog>"
+    )
+
+
+def _page(session: Session, title: str, content: str, *, current: str = "/") -> web.Response:
+    nav = "".join(
+        f'<a href="{href}"{" aria-current=page" if href == current else ""}>'
+        f'<span class=pill>{_icon(icon)}</span><span class=label>{e(label)}</span></a>'
+        for href, label, icon in _NAV
+    )
+    flashes = "".join(
+        f'<div class="banner err" role=alert>{e(text)}</div>' if kind == "error"
+        else f'<div class="banner ok" role=status>{e(text)}</div>'
+        for kind, text in session.flashes
+    )
+    session.flashes.clear()
+    status = _chip("Lockdown", "error dot") if registry.is_locked() else _chip("Online", "tonal dot")
+    logout = _post_form(session, "/logout", _button("Sign out", "text"))
+    return _html(_document(
+        title,
+        '<a class=skip href="#main">Skip to content</a>'
+        f'<header class=app-bar><span class=brand>🍌 BananaBot</span>{status}<span class=spacer></span>{logout}</header>'
+        f'<div class=shell><nav class=nav aria-label="Sections">{nav}</nav>'
+        f'<main id=main><h1>{e(title)}</h1><div class=banners>{flashes}</div>{content}</main></div>',
+    ))
 
 
 def _redirect(location: str) -> web.HTTPSeeOther:
@@ -286,6 +395,13 @@ async def _security_middleware(
     request[REQ_SESSION] = session
     request[REQ_SID] = sid
 
+    if request.path.startswith("/static/"):
+        # Public, so the login page can be styled, but only the two known files:
+        # anything else under /static/ is a plain 404, never a redirect or a file.
+        if request.path not in _STATIC_FILES:
+            raise web.HTTPNotFound()
+        return await handler(request)
+
     if request.method == "POST":
         if not _origin_ok(request):
             raise web.HTTPForbidden(text="Cross-site request refused.")
@@ -308,15 +424,19 @@ async def _apply_headers(request: web.Request, response: web.StreamResponse) -> 
 # ── Handlers ──────────────────────────────────────────────────────────────────
 
 def _login_page(message: str = "", status: int = 200, retry_after: int = 0) -> web.Response:
-    notice = f'<div class="flash err">{e(message)}</div>' if message else ""
+    notice = ""
+    if message:
+        notice = f'<div class="banner err" role=alert>{e(message)}</div>'
     body = (
-        "<main><h1>🍌 BananaBot admin</h1>"
+        '<div class=login><main id=main><section class=card><h1>🍌 BananaBot admin</h1>'
         f"{notice}"
         '<form method=post action="/login">'
-        '<p><label>Login token or password<br><input type=password name=token autocomplete="current-password" autofocus required></label></p>'
-        "<button>Sign in</button></form>"
-        '<p class=muted>The token is in the Discord admin panel: Diagnostics, then Web admin. '
-        'Or run <code>docker compose exec -u bananabot bananabot python -m bananabot.admin</code>.</p></main>'
+        '<div class=field><label for=token>Login token or password</label>'
+        '<input type=password id=token name=token autocomplete="current-password" required autofocus></div>'
+        f'{_button("Sign in", "filled")}</form>'
+        '<p class=hint>The token is in the Discord admin panel: Diagnostics, then Web admin. '
+        'Or run <code>docker compose exec -u bananabot bananabot python -m bananabot.admin</code>.</p>'
+        "</section></main></div>"
     )
     response = _html(_document("Sign in", body), status=status)
     if retry_after:
@@ -371,47 +491,61 @@ def _flash(request: web.Request, kind: str, text: str) -> None:
     request[REQ_SESSION].flashes.append((kind, text))
 
 
-def _badge(on: bool) -> str:
-    return f'<span class="{"on" if on else "off"}">{"on" if on else "off"}</span>'
-
-
-def _toggle_form(session: Session, action: str, hidden: dict[str, str], on: bool) -> str:
+def _toggle_form(
+    session: Session, action: str, hidden: dict[str, str], on: bool, cid: str, *, confirm: str = ""
+) -> str:
+    """A switch as a native form: a role=switch button that posts the *next*
+    state in the hidden `value`. admin.js may swap the button for an <md-switch>."""
     fields = "".join(f'<input type=hidden name="{e(k)}" value="{e(v)}">' for k, v in hidden.items())
     nxt = "off" if on else "on"
-    return _post_form(session, action, f'{fields}<input type=hidden name=value value={nxt}><button>Turn {nxt}</button>')
+    button = (
+        f'<button type=submit class=toggle id="{e(cid)}" role=switch aria-checked={"true" if on else "false"} '
+        f'data-md=switch><span class=thumb></span><span class=sr-only>Turn {nxt}</span></button>'
+    )
+    return _post_form(session, action, f"{fields}<input type=hidden name=value value={nxt}>{button}", confirm=confirm)
 
 
 async def overview(request: web.Request) -> web.Response:
     session: Session = request[REQ_SESSION]
     parts: list[str] = []
     for group, title in registry.SWITCH_GROUP_TITLES.items():
-        parts.append(f"<h2>{e(title)}</h2>")
+        rows = []
         for sw in registry.switches(group):
             on = bool(sw.getter())
-            parts.append(
-                f'<div class=row><div class=grow><strong>{e(sw.label)}</strong> {_badge(on)}'
-                f'<div class=muted>{e(sw.description)}</div></div>'
-                f'{_toggle_form(session, "/switch", {"key": sw.key, "group": group}, on)}</div>'
-            )
+            cid = f"sw-{sw.key}"
+            rows.append(_row(
+                sw.label, e(sw.description),
+                _toggle_form(session, "/switch", {"key": sw.key, "group": group}, on, cid),
+                icon=_SWITCH_ICONS.get(sw.key, "toggle_on"), label_for=cid,
+            ))
+        parts.append(_card(title, "".join(rows)))
     locked = registry.is_locked()
-    parts.append("<h2>Lockdown</h2>")
-    parts.append(
-        f'<div class=row><div class=grow><strong>🔒 Lockdown</strong> {_badge(locked)}'
-        '<div class=muted>Refuses every new request and cancels the ones in flight.</div></div>'
-        f'{_toggle_form(session, "/lockdown", {}, locked)}</div>'
-    )
+    # Lockdown cancels work in flight, so turning it on asks first (with JS).
+    parts.append(_card("Lockdown", _row(
+        "Lockdown", "Refuses every new request and cancels the ones in flight.",
+        _toggle_form(session, "/lockdown", {}, locked, "sw-lockdown", confirm="" if locked else "confirm-lockdown"),
+        icon="lock", label_for="sw-lockdown",
+    ), cls="danger"))
     mode = registry.thinking_mode()
     options = "".join(
         f'<option value="{m}"{" selected" if m == mode else ""}>{m}</option>' for m in registry.THINKING_MODES
     )
-    parts.append("<h2>Thinking</h2>")
-    parts.append(
-        '<div class=row><div class=grow><strong>🧠 Thinking mode</strong>'
-        '<div class=muted>auto defers to the model; on and off force it.</div></div>'
-        + _post_form(session, "/thinking", f"<select name=mode>{options}</select><button>Apply</button>")
-        + "</div>"
-    )
-    return _page(session, "Overview", "".join(parts))
+    parts.append(_card("Thinking", _row(
+        "Thinking mode", "auto defers to the model; on and off force it.",
+        _post_form(
+            session, "/thinking",
+            f'<label class=sr-only for=thinking-mode>Thinking mode</label>'
+            f"<select id=thinking-mode name=mode data-md=select>{options}</select>{_button('Apply', 'tonal')}",
+        ),
+        icon="psychology",
+    )))
+    if not locked:
+        parts.append(_confirm_dialog(
+            "confirm-lockdown", "Engage lockdown?",
+            "Every new request will be refused and the ones in flight will be cancelled until you lift it.",
+            "Engage lockdown",
+        ))
+    return _page(session, "Overview", "".join(parts), current="/")
 
 
 async def switch_post(request: web.Request) -> web.Response:
@@ -456,25 +590,37 @@ def _show(value: Any) -> str:
 
 async def settings_page(request: web.Request) -> web.Response:
     session: Session = request[REQ_SESSION]
-    parts = ['<p class=muted>Type a value and press Set, or Clear to restore the default.</p>']
+    # Rendered hidden: admin.js unhides it and filters the rows client-side.
+    parts = [
+        '<search class=search data-filter-box hidden><label for=settings-filter>Filter settings</label>'
+        '<input type=search id=settings-filter autocomplete=off autocapitalize=none spellcheck=false enterkeyhint=search></search>',
+        '<p class=hint id=filter-empty role=status hidden>No settings match that filter.</p>',
+        '<p class=support>Type a value and press Set, or Clear to restore the default.</p>',
+    ]
     for section in registry.SETTINGS_SECTIONS:
-        parts.append(f"<h2>{e(section.label)}</h2>")
+        rows = []
         for key in section.keys:
             v = registry.describe_setting(key)
-            parts.append(
-                f'<div class=row><div class=grow><strong>{e(v.label)}</strong>'
-                f'<div class=muted>now <code>{e(_show(v.current))}</code> · default <code>{e(_show(v.default))}</code>'
-                f' · range {e(v.minimum)} to {e(v.maximum)}</div></div>'
-                + _post_form(
+            numeric = runtime_settings.SETTINGS[key].kind
+            mode = "numeric" if numeric is int else "decimal" if numeric is float else "text"
+            cid = f"setting-{key}"
+            rows.append(_row(
+                v.label,
+                f'now <code>{e(_show(v.current))}</code> · default <code>{e(_show(v.default))}</code>'
+                f' · range {e(v.minimum)} to {e(v.maximum)}',
+                _post_form(
                     session, "/settings",
                     f'<input type=hidden name=key value="{e(key)}">'
-                    f'<input type=text name=value value="{e("" if v.current is None else v.current)}" size=14>'
-                    "<button name=action value=set>Set</button>"
-                    "<button name=action value=clear>Clear</button>",
-                )
-                + "</div>"
-            )
-    return _page(session, "Runtime settings", "".join(parts))
+                    f'<input type=text id="{e(cid)}" name=value value="{e("" if v.current is None else v.current)}" '
+                    f'class=num inputmode={mode} autocomplete=off autocapitalize=none spellcheck=false '
+                    f'data-md=text data-label-visible>'
+                    + _button("Set", "filled", name="action", value="set")
+                    + _button("Clear", "text", name="action", value="clear"),
+                ),
+                label_for=cid, filter_text=f"{v.label} {key} {section.label}",
+            ))
+        parts.append(_card(section.label, "".join(rows), attrs=" data-filter-card"))
+    return _page(session, "Runtime settings", "".join(parts), current="/settings")
 
 
 async def settings_post(request: web.Request) -> web.Response:
@@ -500,26 +646,32 @@ async def tools_page(request: web.Request) -> web.Response:
     from bananabot.tools.families import list_families
 
     session: Session = request[REQ_SESSION]
-    parts = ["<h2>Built-in tool families</h2>"]
+    rows = []
     for fam in list_families(TOOL_FAMILIES):
-        note = f' <span class=muted>({e(fam.status_note)})</span>' if fam.status_note else ""
-        parts.append(
-            f'<div class=row><div class=grow><strong>{e(fam.name)}</strong> {_badge(fam.enabled)}{note}'
-            f'<div class=muted>{fam.tool_count} tools</div></div>'
-            f'{_toggle_form(session, "/tools/family", {"name": fam.name}, fam.enabled)}</div>'
-        )
-    parts.append("<h2>MCP servers</h2>")
+        note = f" · {e(fam.status_note)}" if fam.status_note else ""
+        cid = f"fam-{fam.name}"
+        rows.append(_row(
+            fam.name, f"{fam.tool_count} tools{note}",
+            _toggle_form(session, "/tools/family", {"name": fam.name}, fam.enabled, cid),
+            icon="build", label_for=cid,
+        ))
+    parts = [_card("Built-in tool families", "".join(rows))]
     servers = list_mcp_servers()
     if not servers:
-        parts.append("<p class=muted>No MCP servers configured.</p>")
-    for srv in servers:
-        admin = " · admin-only" if srv.admin_only else ""
-        parts.append(
-            f'<div class=row><div class=grow><strong>{e(srv.name)}</strong> {_badge(srv.enabled)}'
-            f'<div class=muted>{srv.tool_count} tools{admin}</div></div>'
-            f'{_toggle_form(session, "/tools/mcp", {"name": srv.name}, srv.enabled)}</div>'
-        )
-    return _page(session, "Tools & MCP", "".join(parts))
+        mcp_inner = "<p class=support>No MCP servers configured.</p>"
+    else:
+        mcp_rows = []
+        for srv in servers:
+            admin = " · admin-only" if srv.admin_only else ""
+            cid = f"mcp-{srv.name}"
+            mcp_rows.append(_row(
+                srv.name, f"{srv.tool_count} tools{admin}",
+                _toggle_form(session, "/tools/mcp", {"name": srv.name}, srv.enabled, cid),
+                icon="dns", label_for=cid,
+            ))
+        mcp_inner = "".join(mcp_rows)
+    parts.append(_card("MCP servers", mcp_inner))
+    return _page(session, "Tools & MCP", "".join(parts), current="/tools")
 
 
 async def family_post(request: web.Request) -> web.Response:
@@ -557,29 +709,33 @@ async def personas_page(request: web.Request) -> web.Response:
     session: Session = request[REQ_SESSION]
     default_id = pm.get_global_default_persona_id()
     voice_id = pm.get_voice_persona_id()
-    parts = ['<p><a href="/personas/edit">+ New persona</a></p>']
+    parts = ['<div class=actions><a class="btn filled" href="/personas/edit">+ New persona</a></div>']
+    rows = []
     for p in pm.list_personas():
         tags = []
         if p.id == default_id:
-            tags.append("⭐ default")
+            tags.append(_chip("default", "tonal"))
         if p.id == voice_id:
-            tags.append("🎙️ voice")
+            tags.append(_chip("voice", "tonal"))
         if p.is_builtin:
-            tags.append("built-in")
+            tags.append(_chip("built-in"))
         controls = [
-            _post_form(session, "/personas/default", f'<input type=hidden name=id value="{e(p.id)}"><button>Make default</button>'),
-            _post_form(session, "/personas/voice", f'<input type=hidden name=id value="{e(p.id)}"><button>Use for voice</button>'),
+            _post_form(session, "/personas/default", f'<input type=hidden name=id value="{e(p.id)}">{_button("Make default", "outlined")}'),
+            _post_form(session, "/personas/voice", f'<input type=hidden name=id value="{e(p.id)}">{_button("Use for voice", "outlined")}'),
         ]
         if not p.is_builtin:
-            controls.append(f'<a href="/personas/edit?id={e(p.id)}">Edit</a>')
-        parts.append(
-            f'<div class=row><div class=grow><strong>{e(p.display_label)}</strong> '
-            f'<span class=muted>{e(", ".join(tags))}</span><div class=muted>{e(p.description)}</div></div>'
-            + "".join(controls) + "</div>"
-        )
+            controls.append(f'<a class="btn text" href="/personas/edit?id={e(p.id)}">Edit</a>')
+        rows.append(_row(
+            p.display_label, e(p.description), "".join(controls), emoji=p.icon or "🎭",
+            tags=f'<span class=tags>{"".join(tags)}</span>' if tags else "",
+        ))
+    parts.append(_card("Personas", "".join(rows)))
     if voice_id:
-        parts.append(_post_form(session, "/personas/voice", '<input type=hidden name=id value=""><button>Voice follows the default again</button>'))
-    return _page(session, "Personas", "".join(parts))
+        parts.append(_post_form(
+            session, "/personas/voice",
+            f'<input type=hidden name=id value="">{_button("Voice follows the default again", "outlined")}',
+        ))
+    return _page(session, "Personas", "".join(parts), current="/personas")
 
 
 async def persona_edit(request: web.Request) -> web.Response:
@@ -591,26 +747,39 @@ async def persona_edit(request: web.Request) -> web.Response:
     if pid and (persona is None or persona.is_builtin):
         _flash(request, "error", "That persona can't be edited.")
         raise _redirect("/personas")
-    id_input = (
-        f'<input type=hidden name=id value="{e(persona.id)}"><code>{e(persona.id)}</code>'
-        if persona
-        else '<input type=text name=id required maxlength=64 pattern="[A-Za-z0-9_\\-]+">'
-    )
+    if persona:
+        id_input = (
+            f'<div class=field><span class=label>ID</span><input type=hidden name=id value="{e(persona.id)}">'
+            f"<code>{e(persona.id)}</code></div>"
+        )
+    else:
+        id_input = _text_input(
+            "id", "ID", hint="Letters, digits, - and _ only.",
+            extra='required maxlength=64 pattern="[A-Za-z0-9_\\-]+" autocapitalize=none spellcheck=false',
+        )
     form = (
-        f'<p>ID<br>{id_input}</p>'
-        f'<p>Name<br><input type=text name=name required maxlength=80 value="{e(persona.name if persona else "")}"></p>'
-        f'<p>Icon<br><input type=text name=icon maxlength=16 value="{e(persona.icon if persona else "🎭")}"></p>'
-        f'<p>Description<br><input type=text name=description maxlength=300 size=60 value="{e(persona.description if persona else "")}"></p>'
-        f'<p>System prompt<br><textarea name=system_prompt required maxlength={MAX_PERSONA_PROMPT}>'
-        f'{e(persona.system_prompt if persona else "")}</textarea></p><button>Save</button>'
+        id_input
+        + _text_input("name", "Name", persona.name if persona else "", extra="required maxlength=80")
+        + _text_input("icon", "Icon", persona.icon if persona else "🎭", extra="maxlength=16")
+        + _text_input("description", "Description", persona.description if persona else "", extra="maxlength=300")
+        + '<div class=field><label for=f-system_prompt>System prompt</label>'
+        f'<textarea id=f-system_prompt name=system_prompt required maxlength={MAX_PERSONA_PROMPT}>'
+        f'{e(persona.system_prompt if persona else "")}</textarea></div>'
+        + f'<div class=actions>{_button("Save", "filled")}<a class="btn text" href="/personas">Cancel</a></div>'
     )
-    content = _post_form(session, "/personas/save", form)
+    content = _card("Persona" if persona else "New persona", _post_form(session, "/personas/save", form))
     if persona:
         content += _post_form(
             session, "/personas/delete",
-            f'<input type=hidden name=id value="{e(persona.id)}"><button class=danger>Delete this persona</button>',
+            f'<input type=hidden name=id value="{e(persona.id)}">{_button("Delete this persona", "outlined", cls="danger")}',
+            confirm="confirm-delete",
         )
-    return _page(session, "Edit persona" if persona else "New persona", content)
+        # Without JS the form posts directly; with it, this dialog asks first.
+        content += _confirm_dialog(
+            "confirm-delete", "Delete this persona?",
+            f"{persona.display_label} will be removed permanently. This cannot be undone.", "Delete",
+        )
+    return _page(session, "Edit persona" if persona else "New persona", content, current="/personas")
 
 
 async def persona_save(request: web.Request) -> web.Response:
@@ -683,31 +852,34 @@ async def models_page(request: web.Request) -> web.Response:
 
     session: Session = request[REQ_SESSION]
     client = _bot_client(request)
-    parts = ['<p class=muted>The catalog fills in the background; reload after Refresh. You can also type a model name.</p>']
+    parts = ['<p class=support>The catalog fills in the background; reload after Refresh. You can also type a model name.</p>']
     for kind in TARGET_KINDS:
         try:
             info = targets.info(kind)
             catalog = model_cache.get_cached_available_sync(kind, client)
         except Exception as exc:
-            parts.append(f'<div class=row><strong>{e(kind)}</strong> <span class=muted>unavailable: {e(exc)}</span></div>')
+            parts.append(_card(kind, f'<p class=support>unavailable: {e(exc)}</p>'))
             continue
         listing = f"models-{kind}"
         options = "".join(f'<option value="{e(m)}">' for m in catalog[:500])
         hidden = f'<input type=hidden name=kind value="{e(kind)}">'
-        parts.append(
-            f"<h2>{e(info.title)}</h2>"
-            f'<div class=muted>{e(info.provider.display_label)} · {e(info.describe)}</div>'
-            f'<div class=row><div class=grow>Model: <code>{e(info.model or "none")}</code></div>'
-            + _post_form(
-                session, "/models/select",
-                f'{hidden}<input type=text name=model list="{listing}" size=34 placeholder="model name">'
-                f"<datalist id=\"{listing}\">{options}</datalist><button>Load</button>",
-            )
-            + _post_form(session, "/models/clear", f"{hidden}<button class=danger>Clear</button>")
-            + _post_form(session, "/models/refresh", f"{hidden}<button>Refresh catalog</button>")
-            + "</div>"
+        load = (
+            f'<div class=field><label for="model-{e(kind)}">Model name</label>'
+            f'<input type=text id="model-{e(kind)}" name=model list="{listing}" placeholder="model name" '
+            f'autocomplete=off autocapitalize=none spellcheck=false>'
+            f"<datalist id=\"{listing}\">{options}</datalist></div>"
+            f'{_button("Load", "filled")}'
         )
-    return _page(session, "Model targets", "".join(parts))
+        parts.append(_card(info.title, (
+            f'<p class="support intro">{e(info.provider.display_label)} · {e(info.describe)}</p>'
+            f'<p>Current model: <code>{e(info.model or "none")}</code></p>'
+            + _post_form(session, "/models/select", hidden + load, cls="inline-form")
+            + '<div class=actions>'
+            + _post_form(session, "/models/clear", hidden + _button("Clear", "outlined", cls="danger"))
+            + _post_form(session, "/models/refresh", hidden + _button("Refresh catalog", "text"))
+            + "</div>"
+        )))
+    return _page(session, "Model targets", "".join(parts), current="/models")
 
 
 def _valid_kind(request_data: Any) -> str | None:
@@ -765,16 +937,19 @@ async def providers_page(request: web.Request) -> web.Response:
     from bananabot.provider_manager import list_providers
 
     session: Session = request[REQ_SESSION]
-    parts = ['<p><a href="/providers/edit">+ New provider</a></p>']
+    parts = ['<div class=actions><a class="btn filled" href="/providers/edit">+ New provider</a></div>']
+    rows = []
     for p in list_providers():
         has_key = bool(p.api_key)
-        edit = "" if p.is_builtin else f'<a href="/providers/edit?id={e(p.id)}">Edit</a>'
-        parts.append(
-            f'<div class=row><div class=grow><strong>{e(p.display_label)}</strong> '
-            f'<span class=muted>{"built-in" if p.is_builtin else "custom"}</span>'
-            f'<div class=muted>{e(p.engine)} · {e(p.root_url)} · API key: {"set" if has_key else "none"}</div></div>{edit}</div>'
-        )
-    return _page(session, "Providers", "".join(parts))
+        edit = "" if p.is_builtin else f'<a class="btn text" href="/providers/edit?id={e(p.id)}">Edit</a>'
+        rows.append(_row(
+            p.display_label,
+            f'{e(p.engine)} · {e(p.root_url)} · API key: {"set" if has_key else "none"}',
+            edit, icon="cloud",
+            tags=f'<span class=tags>{_chip("built-in" if p.is_builtin else "custom", "" if p.is_builtin else "tonal")}</span>',
+        ))
+    parts.append(_card("Providers", "".join(rows)))
+    return _page(session, "Providers", "".join(parts), current="/providers")
 
 
 async def provider_edit(request: web.Request) -> web.Response:
@@ -792,11 +967,16 @@ async def provider_edit(request: web.Request) -> web.Response:
         f'<option value="{e(name)}"{" selected" if name == current_engine else ""}>{e(name)}</option>'
         for name in _ENGINES
     )
-    id_input = (
-        f'<input type=hidden name=id value="{e(provider.id)}"><code>{e(provider.id)}</code>'
-        if provider
-        else '<input type=text name=id required maxlength=64 pattern="[A-Za-z0-9_\\-]+">'
-    )
+    if provider:
+        id_input = (
+            f'<div class=field><span class=label>ID</span><input type=hidden name=id value="{e(provider.id)}">'
+            f"<code>{e(provider.id)}</code></div>"
+        )
+    else:
+        id_input = _text_input(
+            "id", "ID", hint="Letters, digits, - and _ only.",
+            extra='required maxlength=64 pattern="[A-Za-z0-9_\\-]+" autocapitalize=none spellcheck=false',
+        )
     # The stored key is never put back into the page: blank keeps it.
     key_hint = "A key is saved. Leave blank to keep it." if provider and provider.api_key else "No key saved."
     clear_box = (
@@ -805,21 +985,35 @@ async def provider_edit(request: web.Request) -> web.Response:
         else ""
     )
     form = (
-        f"<p>ID<br>{id_input}</p>"
-        f'<p>Name<br><input type=text name=name required maxlength=80 value="{e(provider.name if provider else "")}"></p>'
-        f'<p>Icon<br><input type=text name=icon maxlength=16 value="{e(provider.icon if provider else "🔌")}"></p>'
-        f"<p>Engine<br><select name=engine>{engines}</select></p>"
-        f'<p>Address<br><input type=text name=host required maxlength=300 size=50 value="{e(provider.root_url if provider else "")}" placeholder="http://host:1234"></p>'
-        f'<p>API key (write-only)<br><input type=password name=api_key autocomplete=off size=40> '
-        f'<span class=muted>{e(key_hint)}</span><br>{clear_box}</p><button>Save</button>'
+        id_input
+        + _text_input("name", "Name", provider.name if provider else "", extra="required maxlength=80")
+        + _text_input("icon", "Icon", provider.icon if provider else "🔌", extra="maxlength=16")
+        + f'<div class=field><label for=f-engine>Engine</label><select id=f-engine name=engine data-md=select>{engines}</select></div>'
+        + _text_input(
+            "host", "Address", provider.root_url if provider else "",
+            extra='required maxlength=300 placeholder="http://host:1234" inputmode=url autocapitalize=none spellcheck=false',
+        )
+        # Write-only: a plain password field (never a Material one, so password
+        # managers see it) that is never filled in from the stored key.
+        + _text_input(
+            "api_key", "API key (write-only)", hint=key_hint, type="password", md=False,
+            extra="autocomplete=new-password",
+        )
+        + clear_box
+        + f'<div class=actions>{_button("Save", "filled")}<a class="btn text" href="/providers">Cancel</a></div>'
     )
-    content = _post_form(session, "/providers/save", form)
+    content = _card("Provider" if provider else "New provider", _post_form(session, "/providers/save", form))
     if provider:
         content += _post_form(
             session, "/providers/delete",
-            f'<input type=hidden name=id value="{e(provider.id)}"><button class=danger>Delete this provider</button>',
+            f'<input type=hidden name=id value="{e(provider.id)}">{_button("Delete this provider", "outlined", cls="danger")}',
+            confirm="confirm-delete",
         )
-    return _page(session, "Edit provider" if provider else "New provider", content)
+        content += _confirm_dialog(
+            "confirm-delete", "Delete this provider?",
+            f"{provider.display_label} will be removed permanently. This cannot be undone.", "Delete",
+        )
+    return _page(session, "Edit provider" if provider else "New provider", content, current="/providers")
 
 
 async def provider_save(request: web.Request) -> web.Response:
@@ -869,6 +1063,17 @@ async def provider_delete(request: web.Request) -> web.Response:
     raise _redirect("/providers")
 
 
+# Static assets ----------------------------------------------------------------
+
+async def static_file(request: web.Request) -> web.Response:
+    name, content_type = _STATIC_FILES[request.path]
+    try:
+        body = (_STATIC_DIR / name).read_bytes()
+    except OSError:
+        raise web.HTTPNotFound()
+    return web.Response(body=body, headers={"Content-Type": content_type})
+
+
 # ── App & server ──────────────────────────────────────────────────────────────
 
 def create_app(
@@ -883,6 +1088,7 @@ def create_app(
     app[APP_THROTTLE] = throttle or LoginThrottle()
     app.on_response_prepare.append(_apply_headers)
     app.add_routes([
+        *(web.get(path, static_file) for path in _STATIC_FILES),
         web.get("/login", login_get), web.post("/login", login_post), web.post("/logout", logout_post),
         web.get("/", overview), web.post("/switch", switch_post),
         web.post("/lockdown", lockdown_post), web.post("/thinking", thinking_post),

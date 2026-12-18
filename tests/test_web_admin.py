@@ -173,21 +173,117 @@ async def test_get_does_not_change_state(client):
     assert before == after and not registry.is_locked()
 
 
+def _importmap_hash(page: str) -> str:
+    import base64
+    import hashlib
+
+    body = re.search(r"<script type=importmap>(.*?)</script>", page, re.S).group(1)
+    return "sha256-" + base64.b64encode(hashlib.sha256(body.encode()).digest()).decode()
+
+
 async def test_security_headers_on_every_response(client):
+    login_page = await (await client.get("/login")).text()
     pages = [await client.get("/login"), await client.get("/", allow_redirects=False)]
     await _login(client)
     pages.append(await client.get("/settings"))
     pages.append(await client.get("/nope"))
+    pages.append(await client.get("/static/admin.js"))
+    expected_csp = (
+        f"default-src 'none'; script-src 'self' https://esm.run https://cdn.jsdelivr.net '{_importmap_hash(login_page)}'; "
+        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+        "img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
+    )
     for resp in pages:
         h = resp.headers
-        assert h["Content-Security-Policy"] == (
-            "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; "
-            "frame-ancestors 'none'; base-uri 'none'"
-        )
+        assert h["Content-Security-Policy"] == expected_csp
         assert h["X-Frame-Options"] == "DENY"
         assert h["Referrer-Policy"] == "same-origin"
         assert h["X-Content-Type-Options"] == "nosniff"
         assert h["Cache-Control"] == "no-store"
+    assert _importmap_hash(login_page) == web.IMPORTMAP_HASH
+    assert "@material/web@2.5.0/" in web.IMPORTMAP
+
+
+async def test_static_assets_are_public_with_security_headers(client):
+    for path, ctype in (("/static/admin.js", "text/javascript; charset=utf-8"), ("/static/admin.css", "text/css; charset=utf-8")):
+        resp = await client.get(path, allow_redirects=False)
+        assert resp.status == 200
+        assert resp.headers["Content-Type"] == ctype
+        assert resp.headers["X-Content-Type-Options"] == "nosniff"
+        assert "Content-Security-Policy" in resp.headers
+        assert len(await resp.read()) > 100
+
+
+async def test_only_the_two_static_files_are_served(client):
+    for path in ("/static/", "/static", "/static/web.py", "/static/..%2fweb.py", "/static/%2e%2e/web.py",
+                 "/static/admin.js/", "/static/admin.js.map", "/static/sub/admin.css"):
+        resp = await client.get(path, allow_redirects=False)
+        assert resp.status in (404, 301, 303, 308) and resp.status != 200, path
+        assert b"CSRF" not in await resp.read()
+    # Anything under /static/ other than the two files is a hard 404, logged in or not.
+    for path in ("/static/web.py", "/static/..%2fweb.py", "/static/"):
+        assert (await client.get(path, allow_redirects=False)).status == 404, path
+    # Everything else still needs a login.
+    assert (await client.get("/settings", allow_redirects=False)).headers["Location"] == "/login"
+    assert (await client.get("/personas", allow_redirects=False)).status == 303
+
+
+async def test_static_post_is_not_allowed(client):
+    resp = await client.post("/static/admin.js", data={}, headers=_origin(client), allow_redirects=False)
+    assert resp.status == 405
+
+
+async def _all_pages(client):
+    from bananabot.persona_manager import save_custom_persona
+    from bananabot.provider_manager import save_custom_provider
+
+    save_custom_persona("pg1", "Pg", "d", "prompt", "🎭")
+    save_custom_provider(id="pg_box", name="PgBox", engine="openai", host="http://10.0.0.5:1234", api_key="")
+    paths = ["/", "/settings", "/tools", "/personas", "/personas/edit", "/personas/edit?id=pg1",
+             "/models", "/providers", "/providers/edit", "/providers/edit?id=pg_box"]
+    return {path: await (await client.get(path)).text() for path in paths}
+
+
+async def test_every_post_form_carries_csrf(client, fresh_targets):
+    csrf = await _login(client)
+    pages = await _all_pages(client)
+    seen = 0
+    for path, page in pages.items():
+        for form in re.findall(r"<form method=post.*?</form>", page, re.S):
+            seen += 1
+            assert f'<input type=hidden name=csrf value="{csrf}">' in form, (path, form[:120])
+        assert page.count("<form method=post") == len(re.findall(r"<form method=post.*?</form>", page, re.S)), path
+    assert seen > 20
+
+
+async def test_pages_have_no_inline_script_other_than_the_importmap(client, fresh_targets):
+    login_page = await (await client.get("/login")).text()
+    await _login(client)
+    pages = {**await _all_pages(client), "/login": login_page}
+    for path, page in pages.items():
+        tags = re.findall(r"<script[^>]*>", page)
+        assert tags == ["<script type=importmap>", '<script type=module src="/static/admin.js">'], path
+        assert not re.search(r"\son\w+\s*=", page), path  # no inline event handlers
+        assert 'rel=stylesheet href="/static/admin.css"' in page
+
+
+async def test_nav_marks_current_page_and_dialogs_are_closed_and_labelled(client, fresh_targets):
+    await _login(client)
+    pages = await _all_pages(client)
+    assert 'href="/settings" aria-current=page' in pages["/settings"]
+    assert pages["/settings"].count("aria-current=page") == 1
+    for path in ("/personas/edit?id=pg1", "/providers/edit?id=pg_box"):
+        assert re.search(r'<dialog id="confirm-delete" aria-labelledby="confirm-delete-title">', pages[path])
+        assert 'data-confirm="confirm-delete"' in pages[path]
+        assert "<dialog open" not in pages[path]
+    assert 'data-confirm="confirm-lockdown"' in pages["/"]
+
+
+async def test_login_form_is_autofill_friendly(client):
+    page = await (await client.get("/login")).text()
+    assert '<label for=token>' in page
+    assert re.search(r'<input type=password id=token name=token autocomplete="current-password" required autofocus>', page)
+    assert "python -m bananabot.admin" in page
 
 
 async def test_oversized_body_is_refused(client):
