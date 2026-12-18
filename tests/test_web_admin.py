@@ -153,6 +153,14 @@ async def test_cross_site_origin_is_refused(client):
         headers={"Referer": "http://evil.example/x"}, allow_redirects=False,
     )
     assert resp.status == 403
+    # An opaque origin (sandboxed frame, data: URL) is refused too — which is
+    # why the page must not use "no-referrer": that makes browsers send
+    # `Origin: null` on the page's own forms and locks everyone out.
+    resp = await client.post(
+        "/switch", data={"csrf": csrf, "key": "footer", "value": "off"},
+        headers={"Origin": "null"}, allow_redirects=False,
+    )
+    assert resp.status == 403
 
 
 async def test_get_does_not_change_state(client):
@@ -176,7 +184,7 @@ async def test_security_headers_on_every_response(client):
             "frame-ancestors 'none'; base-uri 'none'"
         )
         assert h["X-Frame-Options"] == "DENY"
-        assert h["Referrer-Policy"] == "no-referrer"
+        assert h["Referrer-Policy"] == "same-origin"
         assert h["X-Content-Type-Options"] == "nosniff"
         assert h["Cache-Control"] == "no-store"
 
