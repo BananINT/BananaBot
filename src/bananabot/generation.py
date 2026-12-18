@@ -24,9 +24,11 @@ from typing import Any, Awaitable, Callable, Optional
 import discord
 
 from bananabot.config import config
-from bananabot.context import ChatMessage, environment_tag, fit_messages_to_context
+from bananabot.context import ChatMessage, fit_messages_to_context
 from bananabot.log import get_logger
+from bananabot.platform.discord.reply import ChannelTarget, DiscordReplySink  # noqa: F401  (ChannelTarget is re-exported: cogs import it from here)
 from bananabot.platform.model import ensure_id
+from bananabot.platform.reply import ReplySink
 
 log = get_logger(__name__)
 
@@ -101,44 +103,6 @@ class RequestContext:
 request_manager = RequestManager()
 
 
-@dataclass
-class ChannelTarget:
-    """A request nobody sent: the bot addressing a channel on its own account.
-
-    `run_managed_request` reads who asked and where to answer off the
-    Interaction or Message that triggered it. A reminder has neither — it is
-    fired by a clock, hours after the request that scheduled it, and that
-    request may have been a slash command (no message to reply to) or a
-    message since deleted. Carrying the same three facts by hand keeps every
-    other part of the pipeline — the queue, the channel lock, /ftg, the live
-    view, the context budget — exactly as it is for a request with a person
-    behind it.
-
-    The reply is a plain message rather than a reply-to-something, which is
-    also the honest rendering: there is nothing in the channel it answers.
-    """
-
-    channel: discord.abc.Messageable
-    requester_id: int
-    requester_name: str
-
-    @property
-    def guild(self) -> discord.Guild | None:
-        return getattr(self.channel, "guild", None)
-
-
-async def _keep_typing(channel: discord.abc.Messageable) -> None:
-    """Send typing indicator repeatedly until cancelled."""
-    try:
-        while True:
-            await channel.typing()
-            await asyncio.sleep(8)
-    except asyncio.CancelledError:
-        pass
-    except Exception:
-        pass
-
-
 async def _spoken_reply(reply: str) -> bytes | None:
     """The reply read aloud in the default voice; None when there's nothing
     sayable or synthesis fails — the text reply stands either way."""
@@ -159,7 +123,9 @@ async def _spoken_reply(reply: str) -> bytes | None:
 async def run_managed_request(
     *,
     bot: discord.Client,
-    target: discord.Interaction | discord.Message | ChannelTarget,
+    # Where the reply goes: a Discord trigger (wrapped in a DiscordReplySink
+    # here), or a ReplySink built by another platform.
+    target: discord.Interaction | discord.Message | ChannelTarget | ReplySink,
     system_prompt: str,
     messages: list[ChatMessage],
     response_format: dict | None = None,
@@ -197,8 +163,6 @@ async def run_managed_request(
         get_message_footer,
         is_abort_error,
         lms_error_msg,
-        send_cancellation_dms,
-        send_private_error,
         split_message,
         format_tool_events,
         format_thinking_trace,
@@ -211,7 +175,7 @@ async def run_managed_request(
     from bananabot.diagrams import image_name, render_mermaid
     from bananabot.latex import render_latex
     from bananabot.tables import render_table
-    from bananabot.live_view import CHUNK_LIMIT, MATH, TABLE, LiveView
+    from bananabot.live_view import MATH, TABLE, LiveView
     from bananabot.tools.file_collector import (
         drain_all_pending_files,
         start_all_collecting,
@@ -221,22 +185,15 @@ async def run_managed_request(
         attribution,
     )
     from bananabot.tools.reminder_tools import origin as reminder_origin
-    from bananabot.platform.discord.request import bind_discord
 
-    is_interaction = isinstance(target, discord.Interaction)
-    # Self-addressed: no message to reply to and no interaction to answer, so
-    # every send is a plain one into the channel.
-    is_self = isinstance(target, ChannelTarget)
-    channel_id = target.channel_id if is_interaction else target.channel.id
+    sink = target if isinstance(target, ReplySink) else DiscordReplySink.from_target(
+        bot, target, requester_id, requester_name
+    )
+    channel_id = sink.channel_key
     if requester_id is None:
-        if is_interaction:
-            requester_id, requester_name = target.user.id, target.user.display_name
-        elif is_self:
-            requester_id, requester_name = target.requester_id, target.requester_name
-        else:
-            requester_id, requester_name = target.author.id, target.author.display_name
+        requester_id = sink.requester_key
+        requester_name = sink.requester.name if sink.requester is not None else ""
     bot_name = bot.user.display_name if bot.user else DEFAULT_ATTRIBUTION
-    channel = target.channel
 
     from bananabot.discussion_state import (
         is_show_artifacts_enabled,
@@ -257,8 +214,6 @@ async def run_managed_request(
         try:
             from bananabot.persona_manager import resolve_persona
 
-            target_channel = getattr(target, "channel", target)
-            channel_id = getattr(target, "channel_id", None) or getattr(target_channel, "id", None)
             persona = resolve_persona(channel_id=channel_id)
         except Exception as exc:
             log.debug(f"Could not auto-resolve persona for footer: {exc}")
@@ -275,12 +230,7 @@ async def run_managed_request(
 
     if is_locked() and not is_admin(requester_id):
         lockdown_msg = "🔒 The bot is locked down by an admin. Try again later."
-        if is_interaction:
-            await target.followup.send(lockdown_msg, ephemeral=True)
-        else:
-            await send_private_error(
-                bot, requester_id, lockdown_msg, fallback=channel if is_self else target
-            )
+        await sink.notice_private(lockdown_msg)
         return
 
     # Fresh per request, and before any tool can run: tool attachments drop
@@ -294,12 +244,7 @@ async def run_managed_request(
         no_model_msg = (
             "⚠️ No model is loaded. Ask an admin to configure or load a model via `/admin panel` or `/admin load`."
         )
-        if is_interaction:
-            await target.followup.send(no_model_msg, ephemeral=True)
-        else:
-            await send_private_error(
-                bot, requester_id, no_model_msg, fallback=channel if is_self else target
-            )
+        await sink.notice_private(no_model_msg)
         return
 
     # Before anything measures or sends them: a tool whose description varies
@@ -308,10 +253,8 @@ async def run_managed_request(
 
     tools = for_request(tools, channel_id)
 
-    # Inject environment context into the system prompt. A ChannelTarget is
-    # not a thing environment_tag can read a channel off, so it is handed the
-    # channel itself — the branch it already has for a bare Messageable.
-    active_sys_prompt = system_prompt + environment_tag(channel if is_self else target)
+    # Inject environment context into the system prompt.
+    active_sys_prompt = system_prompt + sink.environment_note()
 
     # Fit the conversation to the context window before it reaches any engine.
     messages = fit_messages_to_context(
@@ -323,11 +266,12 @@ async def run_managed_request(
 
     # 1. Setup typing management
     op: ActiveOp | None = None
-    # For interactions, we rely on the native "thinking" bubble.
-    # For messages (pings/reactions), we start typing immediately since there is no other feedback.
+    # An interaction relies on the native "thinking" bubble, so its sink has no
+    # typing loop; for messages (pings/reactions) we start typing immediately
+    # since there is no other feedback.
     typing_task: Optional[asyncio.Task] = None
-    if not is_interaction:
-        typing_task = asyncio.create_task(_keep_typing(channel))
+    if not isinstance(target, discord.Interaction):
+        typing_task = asyncio.create_task(sink.typing_loop())
 
     sent_message: discord.Message | None = None
     send_lock = asyncio.Lock()
@@ -359,27 +303,6 @@ async def run_managed_request(
             anim_task.cancel()
             anim_task = None
 
-    async def _send_first(content: str, files: list[discord.File] | None = None) -> discord.Message:
-        content = (content or "").strip() or ("\u200b" if files else "...")
-        if is_interaction:
-            kwargs: dict = {"content": content}
-            if files:
-                kwargs["attachments"] = files
-            await target.edit_original_response(**kwargs)
-            return await target.original_response()
-        if is_self:
-            return await channel.send(content, files=files or None, suppress_embeds=True)
-        return await target.reply(content, files=files or None, suppress_embeds=True)
-
-    async def _send_next(content: str, files: list[discord.File] | None = None) -> discord.Message:
-        content = (content or "").strip() or ("\u200b" if files else "...")
-        if is_interaction:
-            kwargs: dict = {"content": content, "wait": True, "suppress_embeds": True}
-            if files:
-                kwargs["files"] = files
-            return await target.followup.send(**kwargs)
-        return await target.channel.send(content, files=files or None, suppress_embeds=True)
-
     op: ActiveOp | None = None
 
     # The plain-text default reply path renders through a LiveView; cogs that
@@ -387,16 +310,8 @@ async def run_managed_request(
     # do their own rendering and never build one.
     live: LiveView | None = None
     if on_update_callback is None:
-        known_users: list[discord.abc.User] = []
-        requester = target.user if is_interaction else getattr(target, "author", None)
-        if requester:
-            known_users.append(requester)
-        if getattr(target, "mentions", None):
-            known_users.extend(getattr(target, "mentions"))
-
         live = LiveView(
-            send_first=_send_first,
-            send_next=_send_next,
+            sink=sink,
             status_line=lambda: (
                 op.pause_status
                 if (op and op.pause_status)
@@ -411,8 +326,6 @@ async def run_managed_request(
             # The bot's own name rather than a fixed one: it is whatever the
             # guild renamed it to, which is the name the person is expecting.
             opening_notice=OPENING_NOTICE.format(bot=bot_name),
-            guild=getattr(channel, "guild", None) or getattr(target, "guild", None),
-            extra_users=known_users,
         )
 
     async def _notify_cancelled() -> None:
@@ -430,11 +343,11 @@ async def run_managed_request(
                 elif sent_message is not None:
                     current = sent_message.content or ""
                     suffix = f"\n\n{CANCELLED_MARKER}" if current else CANCELLED_MARKER
-                    if len(current) + len(suffix) > 2000:
-                        current = current[: 2000 - len(suffix)]
+                    if len(current) + len(suffix) > sink.hard_limit:
+                        current = current[: sink.hard_limit - len(suffix)]
                     await sent_message.edit(content=current + suffix)
-                elif is_interaction:
-                    await target.followup.send(CANCELLED_MARKER, ephemeral=True)
+                else:
+                    await sink.notice_ephemeral(CANCELLED_MARKER)
         except Exception:
             pass
 
@@ -444,7 +357,7 @@ async def run_managed_request(
         if anim_done:
             return
         if typing_task is None:
-            typing_task = asyncio.create_task(_keep_typing(channel))
+            typing_task = asyncio.create_task(sink.typing_loop())
 
         now = time.monotonic()
         if last_update is None or (partial, state) != (last_update[0], last_update[2]):
@@ -558,13 +471,13 @@ async def run_managed_request(
                     anchor_msg_id = win.history[0].id
                 elif getattr(win, "current", None) and win.current.id:
                     anchor_msg_id = win.current.id
-            if not anchor_msg_id and isinstance(target, discord.Message):
-                anchor_msg_id = target.id
+            if not anchor_msg_id:
+                anchor_msg_id = sink.anchor_native_id
 
             with (
                 attribution(requester_name, bot_name),
                 reminder_origin(channel_id, requester_id, requester_name),
-                bind_discord(bot, channel, requester_id, requester_name, anchor_message_id=anchor_msg_id),
+                sink.bind_request(anchor_message_id=anchor_msg_id),
             ):
                 result = await generate_response(
                     client=bot.client,
@@ -595,14 +508,12 @@ async def run_managed_request(
                 await live.close()
             await on_finalize_callback(reply, model, used_vision, tokens, tps, reasoning, sent_message, tool_events)
         else:
-            guild = target.guild
-
             # Filter events based on show_thinking, show_tools, and show_artifacts.
             # Thinking artifacts do not trigger a thread to be created; only thinking traces
             # or tool executions trigger thread creation.
             has_thinking = any(e.get("type") == "thinking" for e in tool_events) and bool(show_thinking)
             has_tools = any(e.get("type") == "call" for e in tool_events) and bool(show_tools)
-            should_thread = bool(guild) and (has_thinking or has_tools)
+            should_thread = sink.can_thread and (has_thinking or has_tools)
 
             # If a thread is created, thinking artifacts should appear in it in their right place
             # (interleaved chronologically with thinking and tool events).
@@ -620,7 +531,7 @@ async def run_managed_request(
             if show_tools and not should_thread:
                 formatted_tools = format_tool_events(display_events)
                 if formatted_tools.strip():
-                    extra_blocks = split_message(formatted_tools.strip(), CHUNK_LIMIT)
+                    extra_blocks = split_message(formatted_tools.strip(), sink.chunk_limit)
 
             footer = get_message_footer(
                 model, used_vision, extra_info, tokens, tps, reasoning, tool_events, persona=persona
@@ -714,7 +625,9 @@ async def run_managed_request(
                             log.debug(f"Could not auto-attach referenced sandbox file '{raw_name}': {exc}")
 
             async with send_lock:
-                sent_messages = await live.finalize(footer=footer, extra_blocks=extra_blocks) if live else []
+                if live:
+                    await live.finalize(footer=footer, extra_blocks=extra_blocks)
+                sent_messages = live.sent if live else []
 
             main_sent = sent_messages[0] if sent_messages else None
             # Create a thread with the reasoning + tool-call trace, in order
@@ -726,14 +639,9 @@ async def run_managed_request(
                         thread_name = "🔧 Tool Execution Logs"
                     else:
                         thread_name = "💭 Generation Trace"
-                    thread = await main_sent.create_thread(
-                        name=thread_name,
-                        auto_archive_duration=60
+                    await sink.post_trace(
+                        main_sent, thread_name, format_thinking_trace(display_events)
                     )
-                    logs = format_thinking_trace(display_events)
-                    # Send logs in chunks if needed
-                    for chunk in split_message(logs, 2000):
-                        await thread.send(content=chunk)
                 except Exception as e:
                     log.warning(f"Failed to create thinking/tool log thread: {e}")
 
@@ -747,12 +655,12 @@ async def run_managed_request(
         # frozen on their last animation/tool-call/partial-reply state forever.
         if op and op.aborted_by_id:
             await _notify_cancelled()
-            await send_cancellation_dms(bot, op, channel)
+            await sink.notify_cancelled(op)
         raise
     except Exception as err:
         if is_abort_error(err) and op and op.aborted_by_id:
             await _notify_cancelled()
-            await send_cancellation_dms(bot, op, channel)
+            await sink.notify_cancelled(op)
         else:
             log.error(f"Error in managed request: {err}")
             _stop_animating()
@@ -770,16 +678,9 @@ async def run_managed_request(
                     pass
             error_text = lms_error_msg(err)
             try:
-                if is_interaction:
-                    if live is None or not live.started:
-                        await target.edit_original_response(content=error_text)
-                    else:
-                        await target.followup.send(error_text, ephemeral=True)
-                else:
-                    await send_private_error(
-                        bot, requester_id, error_text,
-                        fallback=channel if is_self else target,
-                    )
+                await sink.report_error(
+                    error_text, started=live is not None and live.started
+                )
             except Exception:
                 pass
     finally:

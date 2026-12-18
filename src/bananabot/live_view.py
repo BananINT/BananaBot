@@ -38,33 +38,42 @@ from __future__ import annotations
 
 import io
 import re
-from dataclasses import dataclass
-from typing import Awaitable, Callable, Iterable, NamedTuple
-
-import discord
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, Iterable, NamedTuple
 
 from bananabot.helpers import (
     LANG_TO_EXT,
-    resolve_discord_mentions,
     strip_horizontal_rules,
     unescape_ansi_blocks,
 )
 from bananabot.log import get_logger
+from bananabot.platform.adapter import Content, OutgoingFile
+from bananabot.platform.reply import (
+    EmptyMessageRejected,
+    MessageGone,
+    ReplySink,
+    SentMessage,
+)
 
 log = get_logger(__name__)
 
-# Discord's hard cap is 2000 characters; CHUNK_LIMIT is what a page is
-# allowed to *commit*, leaving room for the trailing status line while
-# streaming and for the footer at finalize.
+# Discord's values, kept as module constants for the callers (and tests) that
+# size things against them. LiveView itself sizes pages from its sink's
+# limits (`ReplySink.chunk_limit` / `.hard_limit`), which for Discord come out
+# to exactly these: a hard cap of 2000 characters, and a page allowed to
+# *commit* 1900, leaving room for the trailing status line while streaming and
+# for the footer at finalize.
 CHUNK_LIMIT = 1900
 HARD_LIMIT = 2000
 
 # Discord's hard cap on attachments in one message. Past this the whole
 # request is rejected — not just the extras — so _attach_files batches
-# rather than trusting a page never accumulates more than this.
+# rather than trusting a page never accumulates more than this. (Most
+# platforms allow at least as many; a stricter one would need this in Limits.)
 MAX_ATTACHMENTS_PER_MESSAGE = 10
 
-Sender = Callable[..., Awaitable[discord.Message]]
+# A bare send callable `(text, files) -> message`; see LiveView's `send_first`.
+Sender = Callable[..., Awaitable[Any]]
 
 
 MERMAID = "mermaid"
@@ -133,34 +142,60 @@ class _Attachment(NamedTuple):
 
 @dataclass
 class _Page:
-    """One Discord message. `text` is content that has been placed for good;
-    `displayed` is what Discord is currently showing (which may additionally
-    carry the provisional tail and the status line)."""
+    """One message of the reply. `text` is content that has been placed for
+    good; `displayed` is what the platform is currently showing (which may
+    additionally carry the provisional tail and the status line).
+
+    In buffered mode nothing is shown until the end, so `pending` / `files`
+    hold what the page will be sent with instead."""
 
     text: str = ""
-    message: discord.Message | None = None
+    sent: SentMessage | None = None
     displayed: str | None = None
+    pending: str | None = None
+    files: list[OutgoingFile] = field(default_factory=list)
 
 
 class LiveView:
+    """Paginates a streaming reply into messages and keeps them current.
+
+    It talks to a `ReplySink` and nothing else. When the sink can edit, pages
+    are sent as soon as they have something to show and edited as the reply
+    grows. When it can't (`can_edit` False) the view is *buffered*: the same
+    pagination, fence handling and squeezing run, but nothing is sent until
+    `finalize()` (or `mark_cancelled()`), which then sends each page once, in
+    order, with its files — so a platform without edits gets the finished
+    reply and not a pile of half-written messages.
+    """
+
     def __init__(
         self,
         *,
-        send_first: Sender,
-        send_next: Sender,
+        sink: ReplySink | None = None,
+        send_first: Sender | None = None,
+        send_next: Sender | None = None,
         status_line: Callable[[], str],
         squeeze_threshold: int,
         header: str = "",
         opening_notice: str = "",
-        guild: discord.Guild | None = None,
-        extra_users: Iterable[discord.abc.User] | None = None,
+        guild: Any = None,
+        extra_users: Iterable[Any] | None = None,
     ) -> None:
-        self._send_first = send_first
-        self._send_next = send_next
+        if sink is None:
+            # The original construction: two bare send callables (plus the
+            # guild and users mentions resolve against). Wrapped in a Discord
+            # sink so they get exactly the handling they always had.
+            if send_first is None or send_next is None:
+                raise TypeError("LiveView needs a sink, or send_first and send_next")
+            from bananabot.platform.discord.reply import DiscordReplySink
+
+            sink = DiscordReplySink.from_callables(send_first, send_next, guild, extra_users)
+        self._sink = sink
+        self._chunk_limit = sink.chunk_limit
+        self._hard_limit = sink.hard_limit
+        self._buffered = not sink.can_edit
         self._status_line = status_line
         self._threshold = squeeze_threshold
-        self._guild = guild
-        self._extra_users = list(extra_users) if extra_users else []
         # What the very first message says at the moment it is *created* —
         # see _render. Empty means "no different from any other draw", which
         # is the old behaviour and what a caller with nothing to announce
@@ -208,12 +243,32 @@ class LiveView:
     # ── Public API ────────────────────────────────────────────────────────
 
     @property
-    def messages(self) -> list[discord.Message]:
-        return [p.message for p in self._pages if p.message is not None]
+    def messages(self) -> list[Any]:
+        """The platform's own objects for the messages sent so far."""
+        return [p.sent.raw for p in self._pages if p.sent is not None]
+
+    @property
+    def sent(self) -> list[SentMessage]:
+        return [p.sent for p in self._pages if p.sent is not None]
+
+    @property
+    def _has_sent(self) -> bool:
+        return any(p.sent is not None for p in self._pages)
 
     @property
     def started(self) -> bool:
-        return any(p.message is not None for p in self._pages)
+        """Whether any of the reply is out — or, buffered, has been written
+        (it is only out at the end, but a failure should still deliver it)."""
+        if self._has_sent:
+            return True
+        if not self._buffered:
+            return False
+        # Written but not yet committed to a page still counts: it is what a
+        # failure has to deliver.
+        return bool(
+            self._tail or self._buf or self._in_code
+            or any(p.pending is not None or p.text.strip() for p in self._pages)
+        )
 
     def attach(
         self, filename: str, data: bytes, *, near: str = "", page_index: int = -1
@@ -305,12 +360,13 @@ class LiveView:
 
         page = self._last()
         suffix = f"\n\n{marker}" if page.text else marker
-        if len(page.text) + len(suffix) > HARD_LIMIT:
+        if len(page.text) + len(suffix) > self._hard_limit:
             page = self._new_page()
             page.text = marker
         else:
             page.text += suffix
         await self._flush(page)
+        await self._deliver()
 
     async def close(self) -> None:
         """Commit whatever is still in flight (an unterminated code block, or
@@ -340,7 +396,7 @@ class LiveView:
             await self._close_fence()
         self._commit_tail()
         for page in self._pages:
-            if page.text or page.message is not None:
+            if page.text or page.sent is not None:
                 await self._flush(page)
 
     async def finalize(
@@ -348,7 +404,7 @@ class LiveView:
         *,
         footer: str = "",
         extra_blocks: list[str] | None = None,
-    ) -> list[discord.Message]:
+    ) -> list[Any]:
         """Close out the generation: append any inline blocks and the footer,
         then attach each snippet file to the page that mentions it. No page
         content is re-rendered — everything was already placed for good while
@@ -366,7 +422,7 @@ class LiveView:
 
         if footer:
             page = self._last()
-            if page.text and len(page.text) + len(footer) > HARD_LIMIT - 20:
+            if page.text and len(page.text) + len(footer) > self._hard_limit - 20:
                 page = self._new_page()
                 page.text = footer.lstrip("\n")
             else:
@@ -374,6 +430,7 @@ class LiveView:
             await self._flush(page)
 
         await self._attach_files()
+        await self._deliver()
         return self.messages
 
     # ── Ingestion ─────────────────────────────────────────────────────────
@@ -537,7 +594,7 @@ class LiveView:
         CHUNK_LIMIT; the rest starts a new page."""
         while True:
             page = self._last()
-            room = CHUNK_LIMIT - len(page.text)
+            room = self._chunk_limit - len(page.text)
             if len(self._tail) <= room:
                 return
             if room <= 0:
@@ -660,7 +717,7 @@ class LiveView:
                     block = f"```{fence_lang}\n{body_content}```"
                     if page.text and not page.text.endswith("\n"):
                         page.text += "\n"
-                    if page.text and len(page.text) + len(block) > CHUNK_LIMIT:
+                    if page.text and len(page.text) + len(block) > self._chunk_limit:
                         await self._flush(page)
                         page = self._new_page()
                         page.text = block
@@ -693,7 +750,7 @@ class LiveView:
             block = f"```{lang}\n{content}```"
             if page.text and not page.text.endswith("\n"):
                 page.text += "\n"
-            if page.text and len(page.text) + len(block) > CHUNK_LIMIT:
+            if page.text and len(page.text) + len(block) > self._chunk_limit:
                 await self._flush(page)
                 page = self._new_page()
                 page.text = block
@@ -751,7 +808,7 @@ class LiveView:
         partial_content = content + self._buf if (self._closer == "table_end" and self._buf) else content
         body_content = partial_content if partial_content.endswith("\n") else f"{partial_content}\n"
         block = f"```{fence_lang}\n{body_content}```"
-        if len(self._last().text) + len(block) > CHUNK_LIMIT:
+        if len(self._last().text) + len(block) > self._chunk_limit:
             # Too big for the page it started in; it'll get its own message
             # once it closes — showing a truncated half of it until then
             # would only be misleading.
@@ -759,6 +816,11 @@ class LiveView:
         return block
 
     async def _render(self) -> None:
+        if self._buffered:
+            # A draw is a status line over a reply still being written; with
+            # nowhere to show it, the only thing worth sending is the finished
+            # page (see `_deliver`).
+            return
         page = self._last()
         body = page.text + self._tail_render()
 
@@ -782,8 +844,8 @@ class LiveView:
         # own, which used to put four of them above the notice this send is
         # being read for.
         display = f"{body.rstrip()}\n\n{status}" if body.strip() else status
-        if len(display) > HARD_LIMIT:
-            display = body[:HARD_LIMIT]
+        if len(display) > self._hard_limit:
+            display = body[:self._hard_limit]
         await self._show(page, display)
 
     async def _flush(self, page: _Page) -> None:
@@ -791,22 +853,14 @@ class LiveView:
         text = (page.text or "").strip()
         await self._show(page, text or "...")
 
-    async def _show(self, page: _Page, content: str, files: list[discord.File] | None = None) -> None:
-        guild = self._guild
-        if guild is None:
-            try:
-                from bananabot.platform.discord.request import current_discord as current_discord_context
-                guild = current_discord_context().guild
-            except Exception:
-                guild = None
-
+    async def _show(self, page: _Page, content: str, files: list[OutgoingFile] | None = None) -> None:
         prepared = unescape_ansi_blocks(content)
         prepared = strip_horizontal_rules(prepared)
-        prepared = resolve_discord_mentions(prepared, guild, self._extra_users)
+        prepared = self._sink.format_outgoing(prepared)
         from bananabot.output_pipeline import transform_text
 
         prepared = transform_text(prepared)
-        prepared = prepared[:HARD_LIMIT]
+        prepared = prepared[:self._hard_limit]
 
         # Guard against empty content (prevents Discord error 50006)
         if not prepared.strip():
@@ -815,52 +869,52 @@ class LiveView:
         if prepared == page.displayed and not files:
             return
 
-        if page.message is None:
+        if self._buffered:
+            # Nothing goes out until the reply is finished: remember what this
+            # page would say (and carry), and let `_deliver` send it.
+            if page.sent is not None:
+                return
+            page.pending = prepared
+            if files:
+                page.files = list(files)
+            page.displayed = prepared
+            return
+
+        if page.sent is None:
             # The first message of a reply has to go out through the
             # interaction's original response; everything after it is a
             # followup. An empty leading page (nothing was ever committed to
             # it) never gets sent, so "first" means "first one actually sent".
-            sender = self._send_next if self.started else self._send_first
-            try:
-                page.message = await sender(prepared, files)
-            except discord.HTTPException as err:
-                if err.code == 50006:
-                    page.message = await sender("\u200b", files)
-                else:
-                    raise
+            page.sent = await self._send(prepared, files)
         else:
-            kwargs: dict = {"content": prepared}
-            if files:
-                # `attachments` defaults to a sentinel meaning "leave alone";
-                # passing None/[] would clear whatever is already there.
-                kwargs["attachments"] = files
-            if not isinstance(page.message, discord.InteractionMessage):
-                kwargs["suppress"] = True
             try:
-                await page.message.edit(**kwargs)
-            except TypeError:
-                kwargs.pop("suppress", None)
-                await page.message.edit(**kwargs)
-            except discord.NotFound:
+                page.sent = await self._sink.edit(page.sent, Content(prepared, tuple(files or ())))
+            except MessageGone:
                 # Target message was deleted during generation; recover by creating a new message
                 log.debug("LiveView page message was deleted (10008); creating a new message.")
-                page.message = None
-                sender = self._send_next if self.started else self._send_first
-                page.message = await sender(prepared, files)
-            except discord.RateLimited as rl:
-                log.debug(f"Discord rate limited live edit: {rl.retry_after}s")
-            except discord.HTTPException as err:
-                if err.code == 50006:
-                    kwargs["content"] = "\u200b"
-                    try:
-                        await page.message.edit(**kwargs)
-                    except Exception:
-                        pass
-                elif err.status == 429:
-                    log.debug(f"Discord 429 rate limit on edit: {err}")
-                else:
-                    raise
+                page.sent = None
+                page.sent = await self._send(prepared, files)
         page.displayed = prepared
+
+    async def _send(self, text: str, files: list[OutgoingFile] | None) -> SentMessage:
+        """Send one message — the first of the reply if none is out yet — and
+        retry once with a placeholder if the platform rejects it as empty."""
+        send = self._sink.send_next if self._has_sent else self._sink.send_first
+        try:
+            return await send(Content(text, tuple(files or ())))
+        except EmptyMessageRejected:
+            return await send(Content("\u200b", tuple(files or ())))
+
+    async def _deliver(self) -> None:
+        """Buffered mode: send every page that has something to say, once, in
+        order. A no-op when the sink edits (pages are already out) and for
+        pages already sent, so it is safe to call from every way a reply ends."""
+        if not self._buffered:
+            return
+        for page in self._pages:
+            if page.sent is not None or page.pending is None:
+                continue
+            page.sent = await self._send(page.pending, page.files)
 
     # ── Pages ─────────────────────────────────────────────────────────────
 
@@ -909,7 +963,7 @@ class LiveView:
         if not block:
             return
         page = self._last()
-        if page.text and len(page.text) + len(block) + 2 > CHUNK_LIMIT:
+        if page.text and len(page.text) + len(block) + 2 > self._chunk_limit:
             await self._flush(page)
             page = self._new_page()
             page.text = block
@@ -955,12 +1009,11 @@ class LiveView:
                 )
             by_page.setdefault(target, []).append(attachment)
 
-        def _build(pairs: list[_Attachment]) -> list[discord.File]:
-            # A discord.File's buffer is consumed by the request it's sent
-            # with, so each attempt needs freshly built objects.
-            return [
-                discord.File(io.BytesIO(a.data), filename=a.filename) for a in pairs
-            ]
+        def _build(pairs: list[_Attachment]) -> list[OutgoingFile]:
+            # Neutral files: the sink makes fresh platform objects for every
+            # attempt (a Discord File's buffer is consumed by the call it is
+            # sent with), so retrying here costs nothing.
+            return [OutgoingFile(a.filename, a.data) for a in pairs]
 
         overflow: list[_Attachment] = []
         for idx, pairs in by_page.items():
@@ -989,7 +1042,11 @@ class LiveView:
             batch = overflow[start : start + MAX_ATTACHMENTS_PER_MESSAGE]
             try:
                 page = self._new_page()
-                page.message = await self._send_next("\u200b", files=_build(batch))
+                if self._buffered:
+                    page.pending = "\u200b"
+                    page.files = _build(batch)
+                else:
+                    page.sent = await self._sink.send_next(Content("\u200b", tuple(_build(batch))))
                 page.displayed = "\u200b"
             except Exception as exc:
                 log.warning(
