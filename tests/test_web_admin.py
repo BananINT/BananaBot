@@ -877,7 +877,7 @@ async def test_mcp_delete_and_unknown(client, mcp):
 async def test_mcp_routes_require_csrf(client, mcp):
     await _login(client)
     for path, fields in [("/tools/mcp/save", {"name": "x", "transport": "command", "command": "c"}),
-                         ("/tools/mcp/delete", {"name": "x"}), ("/tools/voice", {}), ("/tools/proxies", {"proxies": ""}),
+                         ("/tools/mcp/delete", {"name": "x"}), ("/tools/voice", {}), ("/tools/families", {}), ("/tools/proxies", {"proxies": ""}),
                          ("/tools/music", {"choice": "local"}), ("/settings/abort", {}),
                          ("/settings/leave_voice", {}), ("/settings/workers", {})]:
         resp = await client.post(path, data=fields, headers=_origin(client), allow_redirects=False)
@@ -906,6 +906,27 @@ async def test_voice_families_save(client, mcp):
     assert len(re.findall(r"<input type=checkbox name=family[^>]* checked>", page)) == 2
     await _post(client, "/tools/voice", csrf)
     assert voice_families() == set()
+
+
+async def test_tool_families_save_as_a_checkbox_grid(client, mcp):
+    from bananabot.tools import TOOL_FAMILIES
+    from bananabot.tools.families import is_family_enabled
+
+    csrf = await _login(client)
+    names = list(TOOL_FAMILIES)
+    keep, drop = names[0], names[1:]
+    try:
+        resp = await client.post("/tools/families", data={"csrf": csrf, "enabled": [keep, "bogus"]},
+                                 headers=_origin(client), allow_redirects=False)
+        assert resp.status == 303 and resp.headers["Location"] == "/tools"
+        assert is_family_enabled(keep) and not any(is_family_enabled(n) for n in drop)
+        page = await _flash_text(client)
+        assert f"1 of {len(names)} on" in page
+        assert len(re.findall(r"<input type=checkbox name=enabled[^>]* checked>", page)) == 1
+    finally:
+        await client.post("/tools/families", data={"csrf": csrf, "enabled": names},
+                          headers=_origin(client), allow_redirects=False)
+    assert all(is_family_enabled(n) for n in names)
 
 
 async def test_proxies_save_error_and_masking(client, mcp):

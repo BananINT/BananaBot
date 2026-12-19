@@ -968,16 +968,17 @@ async def tools_page(request: web.Request) -> web.Response:
     from bananabot.tools.families import is_family_enabled, list_families, voice_families
 
     session: Session = request[REQ_SESSION]
-    rows = []
-    for fam in list_families(TOOL_FAMILIES):
-        note = f" · {e(fam.status_note)}" if fam.status_note else ""
-        cid = f"fam-{fam.name}"
-        rows.append(_row(
-            fam.name, f"{fam.tool_count} tools{note}",
-            _toggle_form(session, "/tools/family", {"name": fam.name}, fam.enabled, cid),
-            icon="build", label_for=cid,
-        ))
-    parts = [_card("Built-in tool families", "".join(rows))]
+    families = list_families(TOOL_FAMILIES)
+    fam_boxes = "".join(
+        f'<label><input type=checkbox name=enabled value="{e(fam.name)}"{" checked" if fam.enabled else ""}> '
+        f'{e(fam.name)} ({fam.tool_count}){f" · {e(fam.status_note)}" if fam.status_note else ""}</label>'
+        for fam in families
+    )
+    parts = [_card("Built-in tool families", _post_form(
+        session, "/tools/families",
+        "<p class=support>The tool families the bot may use in chat. Unticked families are off everywhere, voice included.</p>"
+        f'<div class=checks>{fam_boxes}</div><div class=actions>{_button("Save", "filled")}</div>',
+    ), icon="build")]
 
     # MCP servers
     servers = list_mcp_servers()
@@ -1068,17 +1069,16 @@ async def tools_page(request: web.Request) -> web.Response:
     return _page(session, "Tools & MCP", "".join(parts), current="/tools")
 
 
-async def family_post(request: web.Request) -> web.Response:
+async def families_post(request: web.Request) -> web.Response:
     from bananabot.tools import TOOL_FAMILIES
-    from bananabot.tools.families import set_family_enabled
+    from bananabot.tools.families import is_family_enabled, set_family_enabled
 
     data = await request.post()
-    name = _field(data, "name")
-    if name not in TOOL_FAMILIES:
-        _flash(request, "error", "Unknown tool family.")
-    else:
-        set_family_enabled(name, _field(data, "value") == "on")
-        _flash(request, "ok", f"{name} updated.")
+    chosen = {v for v in data.getall("enabled", []) if isinstance(v, str) and v in TOOL_FAMILIES}
+    for name in TOOL_FAMILIES:
+        if is_family_enabled(name) != (name in chosen):
+            set_family_enabled(name, name in chosen)
+    _flash(request, "ok", f"Tool families saved ({len(chosen)} of {len(TOOL_FAMILIES)} on).")
     raise _redirect("/tools")
 
 
@@ -1912,7 +1912,7 @@ def create_app(
         web.get("/", overview), web.post("/switch", switch_post), web.get("/social", social_page),
         web.post("/lockdown", lockdown_post), web.post("/thinking", thinking_post),
         web.get("/settings", settings_page), web.post("/settings", settings_post),
-        web.get("/tools", tools_page), web.post("/tools/family", family_post), web.post("/tools/mcp", mcp_post),
+        web.get("/tools", tools_page), web.post("/tools/families", families_post), web.post("/tools/mcp", mcp_post),
         web.get("/tools/mcp/edit", mcp_edit), web.post("/tools/mcp/save", mcp_save),
         web.post("/tools/mcp/delete", mcp_delete), web.post("/tools/voice", voice_families_post),
         web.post("/tools/proxies", proxies_post), web.post("/tools/music", music_post),
