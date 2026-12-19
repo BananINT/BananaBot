@@ -2,8 +2,10 @@
 config.py — Loads and validates all environment variables.
 Exposes a single `config` singleton used across the bot.
 
-No default values for secrets — DISCORD_TOKEN and ADMIN_USER_ID must be set in
-.env. See .env.example for all recognised keys.
+Chat-platform tokens and admins are not required here: they are set on the
+admin page (data/config.json). DISCORD_TOKEN and ADMIN_USER_ID are still read
+as a fallback so a deployment that has them keeps working. See .env.example for
+all recognised keys.
 
 Prompts are not here, and are not configurable. Each one lives beside the code
 that sends it — the /ask persona in cogs/ask.py, the summariser in cogs/tldr.py
@@ -79,13 +81,16 @@ def _get_optional_int(key: str) -> Optional[int]:
         return None
 
 
-def _require_int(key: str) -> int:
-    raw = _require(key)
+def _legacy_admin_id() -> Optional[int]:
+    """ADMIN_USER_ID if set (an older deployment's admin); not required."""
+    raw = _get("ADMIN_USER_ID")
+    if not raw:
+        return None
     try:
         return int(raw)
     except ValueError:
-        log.error(f"{key} must be an integer Discord user ID, got '{raw}'.")
-        sys.exit(1)
+        log.warning(f"ADMIN_USER_ID must be an integer Discord user ID, got '{raw}'. Ignoring it.")
+        return None
 
 
 def _require_log_level() -> str:
@@ -205,8 +210,7 @@ def _endpoint(prefix: str, fallback: "Endpoint | None" = None) -> Endpoint:
 @dataclass
 class Config:
     # ── Discord ──────────────────────────────────────────────────────────
-    discord_token: str
-    admin_user_id: int  # only this user can load/unload models
+    admin_user_id: Optional[int]  # legacy: a Discord admin from ADMIN_USER_ID (see permissions)
     log_level: str
 
     # ── Backends ─────────────────────────────────────────────────────────
@@ -425,8 +429,7 @@ def load_config() -> Config:
 
     return Config(
         # Required
-        discord_token=_require("DISCORD_TOKEN"),
-        admin_user_id=_require_int("ADMIN_USER_ID"),
+        admin_user_id=_legacy_admin_id(),
         log_level=_require_log_level(),
 
         # Optional with safe defaults

@@ -253,7 +253,7 @@ async def run_managed_request(
     # generation the channel watches happen.
     if not await resolve_model(client):
         no_model_msg = (
-            "⚠️ No model is loaded. Ask an admin to configure or load a model via `/admin panel` or `/admin load`."
+            "⚠️ No model is loaded. Ask an admin to configure or load a model on the admin page or with `/admin load`."
         )
         await sink.notice_private(no_model_msg)
         return

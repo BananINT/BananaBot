@@ -36,7 +36,9 @@ def ensure_id(value: int | str, platform: str = "discord") -> str:
     """A namespaced id from either form: a bare int is taken to be a native id
     on `platform` (Discord, for every existing caller), a string is assumed to
     be namespaced already. This is what lets in-memory keys move to namespaced
-    ids without touching each of the callers that still hold an int."""
+    ids without touching each of the callers that still hold an int. The
+    default is Discord on purpose, because those callers are Discord's; new
+    code passes a namespaced string (or `platform`) rather than a bare int."""
     return make_id(platform, value) if isinstance(value, int) else value
 
 

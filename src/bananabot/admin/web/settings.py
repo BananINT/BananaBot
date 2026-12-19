@@ -9,7 +9,7 @@ from aiohttp import web
 from bananabot.admin import registry
 from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session, _flash
 from bananabot.admin.web.layout import (
-    _button, _card, _chip, _confirm_dialog, _field, _page, _post_form, _redirect, _return_to, _row, _safe_url,
+    _button, _card, _chip, _confirm_dialog, _field, _page, _post_form, _redirect, _return_field, _return_to, _row, _safe_url,
     _setting_row, _text_input, e,
 )
 from bananabot.log import get_logger
@@ -121,6 +121,74 @@ def _workers_card(session: Session) -> str:
     ), icon="hub")
 
 
+def _admins_card(session: Session) -> str:
+    from bananabot import permissions
+
+    legacy = permissions.legacy_admin()
+    persisted = permissions.persisted_admins()
+    rows = []
+    for pid in sorted(permissions.effective_admins()):
+        if pid in persisted:
+            control = _post_form(
+                session, "/settings/admins/remove",
+                f'<input type=hidden name=id value="{e(pid)}">{_return_field("/settings")}'
+                + _button("Remove", "text", icon="delete"),
+                confirm="confirm-remove-admin",
+            )
+            rows.append(_row(pid, "", control, icon="lock"))
+        else:
+            rows.append(_row(pid, "From legacy config, can't be removed here.", icon="lock"))
+    bad = permissions.invalid_legacy_admin()
+    if bad:
+        rows.insert(0, _row(
+            "Legacy ADMIN_USER_ID ignored",
+            f"The value {e(bad)} is not a number, so it grants nothing. Add the admin below instead.",
+            _chip("warning", "error"), icon="lock",
+        ))
+    if not rows:
+        rows.append(_row("No admins", "Add one below to use the admin-only commands.", icon="lock"))
+    add = _post_form(
+        session, "/settings/admins/add",
+        f'{_return_field("/settings")}'
+        + _text_input(
+            "admin_id", "Add an admin", "", hint="A platform and user id, such as discord:123456789.",
+            extra='maxlength=200 autocomplete=off autocapitalize=none spellcheck=false placeholder="discord:123456789"',
+        )
+        + f'<div class=actions>{_button("Add", "filled")}</div>',
+    )
+    return _card("Admins", "".join(rows) + add, icon="lock") + _confirm_dialog(
+        "confirm-remove-admin", "Remove this admin?", "They lose access to the admin-only commands.", "Remove",
+    )
+
+
+async def admin_add_post(request: web.Request) -> web.Response:
+    from bananabot import permissions
+
+    data = await request.post()
+    back = _return_to(data, "/settings")
+    try:
+        pid = permissions.add_admin(_field(data, "admin_id"))
+    except ValueError as exc:
+        _flash(request, "error", str(exc))
+    else:
+        _flash(request, "ok", f"{pid} added as an admin.")
+    raise _redirect(back)
+
+
+async def admin_remove_post(request: web.Request) -> web.Response:
+    from bananabot import permissions
+
+    data = await request.post()
+    back = _return_to(data, "/settings")
+    try:
+        pid = permissions.remove_admin(_field(data, "id"))
+    except ValueError as exc:
+        _flash(request, "error", str(exc))
+    else:
+        _flash(request, "ok", f"{pid} is no longer an admin.")
+    raise _redirect(back)
+
+
 async def abort_post(request: web.Request) -> web.Response:
     from bananabot import generation
 
@@ -171,6 +239,7 @@ async def settings_page(request: web.Request) -> web.Response:
     parts = [
         await _diagnostics_card(session, request.app[APP_HOST]),
         _workers_card(session),
+        _admins_card(session),
         '<search class=search data-filter-box><label for=settings-filter>Filter settings</label>'
         '<input type=search id=settings-filter autocomplete=off autocapitalize=none spellcheck=false enterkeyhint=search></search>',
         '<p class=hint id=filter-empty role=status hidden>No settings match that filter.</p>',
@@ -213,4 +282,6 @@ ROUTES = [
     web.post("/settings/abort", abort_post),
     web.post("/settings/leave_voice", leave_voice_post),
     web.post("/settings/workers", workers_post),
+    web.post("/settings/admins/add", admin_add_post),
+    web.post("/settings/admins/remove", admin_remove_post),
 ]

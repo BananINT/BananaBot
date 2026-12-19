@@ -11,10 +11,9 @@ adapter's `start` returns or fails, it winds everything down in reverse: the
 web admin, the clock, the adapters, the inference client, the attachment
 session, MCP, the message record.
 
-Platforms are named in `ENABLED_ADAPTERS` and built by `ADAPTER_FACTORIES`;
-a new platform adds one line there (a callable returning its
-`PlatformAdapter`, imported lazily so a platform nobody enabled is never
-loaded). Its adapter's `start` runs the platform's client on this loop until it
+Platforms are the persisted `enabled_platforms` (default: Discord), built by
+the factory of their `PlatformSpec` in `platform.catalog`; a new platform adds
+one line there. Its adapter's `start` runs the platform's client on this loop until it
 stops, and its `stop` makes that return.
 """
 from __future__ import annotations
@@ -22,15 +21,13 @@ from __future__ import annotations
 import asyncio
 import signal
 import sys
-from typing import Callable, Sequence
+from typing import Sequence
 
 from bananabot.log import get_logger
-from bananabot.platform import registry
-from bananabot.platform.adapter import AdapterStartError, PlatformAdapter
+from bananabot.platform import catalog, registry
+from bananabot.platform.adapter import AdapterNeedsSetup, AdapterStartError, PlatformAdapter
 
 log = get_logger(__name__)
-
-ENABLED_ADAPTERS: tuple[str, ...] = ("discord",)
 
 # The whole cleanup has to fit in Docker's default 10 s stop timeout before
 # SIGKILL, so every shutdown step shares one deadline this long (`_Deadline`);
@@ -41,6 +38,11 @@ SHUTDOWN_FLOOR_SECONDS = 0.1
 # An adapter's stop, and the wait for its `start` to return, get at most this
 # long, so MCP and the message record still have time left in the budget.
 ADAPTER_STOP_SECONDS = 4.0
+
+# The part of the shutdown budget kept back for the message record's final
+# writes and close: every step before it (MCP included) is given the budget
+# minus this, so a slow step cannot use up the record's time.
+RECORD_RESERVE_SECONDS = 1.0
 
 # How often old messages are deleted from the message record even when nothing
 # new is recorded.
@@ -54,30 +56,71 @@ class _Deadline:
     def __init__(self) -> None:
         self._end = asyncio.get_running_loop().time() + SHUTDOWN_BUDGET_SECONDS
 
-    def left(self) -> float:
-        return max(SHUTDOWN_FLOOR_SECONDS, self._end - asyncio.get_running_loop().time())
-
-
-def _discord() -> PlatformAdapter:
-    from bananabot.main import create_discord_adapter
-
-    return create_discord_adapter()
-
-
-# Platform name -> builder of its adapter. A new platform adds one line.
-ADAPTER_FACTORIES: dict[str, Callable[[], PlatformAdapter]] = {
-    "discord": _discord,
-}
+    def left(self, reserve: float = 0.0) -> float:
+        """Seconds left, less `reserve` kept for later steps (never below the floor)."""
+        return max(SHUTDOWN_FLOOR_SECONDS, self._end - asyncio.get_running_loop().time() - reserve)
 
 
 def build_adapters(names: Sequence[str]) -> list[PlatformAdapter]:
-    unknown = [n for n in names if n not in ADAPTER_FACTORIES]
+    known = catalog.specs()
+    unknown = [n for n in names if n not in known]
     if unknown:
         raise ValueError(
             f"unknown platform(s) {', '.join(map(repr, unknown))}; "
-            f"known: {', '.join(sorted(ADAPTER_FACTORIES))}"
+            f"known: {', '.join(sorted(known))}"
         )
-    return [ADAPTER_FACTORIES[name]() for name in names]
+    built: list[PlatformAdapter] = []
+    for name in names:
+        try:
+            built.append(known[name].factory())
+        except Exception as exc:  # one platform failing to build must not stop the others
+            reason = _scrub(name, str(exc) or type(exc).__name__)
+            registry.set_state(name, "failed", reason)
+            log.error(f"Platform {name} could not be built: {reason}")
+    return built
+
+
+def _web_admin_available(started: bool) -> bool:
+    """Whether the admin page is being served, so an operator can still fix a
+    platform that did not start."""
+    from bananabot.admin import web_settings
+
+    return started and web_settings.is_enabled()
+
+
+def _scrub(platform: str, text: str) -> str:
+    """`text` without any of the platform's credential values."""
+    for cred in (catalog.spec_for(platform).credentials if catalog.spec_for(platform) else ()):
+        try:
+            value = catalog.credential(platform, cred.key)
+        except ValueError:
+            value = None
+        if value:
+            text = text.replace(value, "…")
+    return text
+
+
+def _scrubbed(exc: BaseException, platform: str) -> BaseException:
+    """`exc` with no credential in its message: a start error is rebuilt from
+    the scrubbed text, any other kind is passed on as it is (it is logged
+    scrubbed, see `_record_end`)."""
+    if isinstance(exc, AdapterStartError):
+        return type(exc)(_scrub(platform, str(exc)))
+    return exc
+
+
+def _record_end(adapter: PlatformAdapter, error: BaseException | None) -> None:
+    """Remember, for the admin page, why this platform is not running."""
+    if error is None:
+        registry.set_state(adapter.name, "stopped", "The platform stopped.")
+        log.info(f"Platform {adapter.name} stopped.")
+    elif isinstance(error, AdapterNeedsSetup):
+        registry.set_state(adapter.name, "needs_setup", _scrub(adapter.name, str(error)))
+        log.error(f"Platform {adapter.name} needs setup: {error}")
+    else:
+        reason = _scrub(adapter.name, str(error) or type(error).__name__)
+        registry.set_state(adapter.name, "failed", reason)
+        log.error(f"Platform {adapter.name} failed: {reason}")
 
 
 async def _quietly(what: str, awaitable, *, timeout: float | None = None) -> None:
@@ -177,10 +220,12 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
     runners: dict[asyncio.Task, PlatformAdapter] = {}
     waiter: asyncio.Future | None = None
     failure: BaseException | None = None
+    failed_platform = ""
     sweeper: asyncio.Task | None = None
     services: list[asyncio.Task] = []
     announcers: list[asyncio.Task] = []
     web_admin = None
+    web_started = False
     try:
         try:
             loop.add_signal_handler(signal.SIGTERM, stop_requested.set)
@@ -202,6 +247,7 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
         web_admin = WebAdminService(AdminHost())
         try:
             await web_admin.start()
+            web_started = True
         except Exception as exc:  # the page is optional; the bot runs without it
             log.error(f"Web admin failed to start: {exc}")
 
@@ -215,15 +261,43 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
         for adapter in adapters:
             runners[asyncio.ensure_future(adapter.start())] = adapter
             announcers.append(asyncio.ensure_future(_announce_commands(adapter)))
-        if runners:
+        # One platform ending (a missing credential, a rejected login, a
+        # crash) takes down neither the others nor the web admin page, where
+        # its state and reason are shown. The process ends on its own only when
+        # no platform is left and the page cannot be reached either.
+        transient: BaseException | None = None  # a start that failed for no reason an operator fixes
+        while True:
+            if not runners:
+                # Nothing left running. Stay up for the operator only when every
+                # platform that ended asked for their action (setup, a rejected
+                # login); an unexpected error exits non-zero so that the restart
+                # policy retries.
+                if transient is None and _web_admin_available(web_started):
+                    log.warning("No platform is running; the web admin page stays up until stopped.")
+                    failure = None
+                    await waiter
+                elif transient is not None:
+                    failure = transient
+                elif failure is None and registry.unhealthy_platforms():
+                    failure = AdapterStartError("No platform could be started; see the log.")
+                break
             done, _ = await asyncio.wait(
                 [*runners, waiter], return_when=asyncio.FIRST_COMPLETED
             )
+            if waiter in done:
+                break
             for task in done:
-                if task in runners and not task.cancelled() and task.exception():
-                    failure = failure or task.exception()
-                elif task in runners:
-                    log.info(f"Platform {runners[task].name} stopped.")
+                adapter = runners.pop(task)
+                error = None if task.cancelled() else task.exception()
+                _record_end(adapter, error)
+                if error is not None:
+                    failure, failed_platform = error, adapter.name
+                    if not isinstance(error, AdapterStartError):
+                        transient = error
+                # Its `stop` still runs with the others at shutdown (idempotent).
+                registry.unregister(adapter.name)
+        if waiter.done():
+            failure = None  # stopped on request: not a failure
     finally:
         if waiter is not None:
             waiter.cancel()
@@ -241,15 +315,17 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
             task.cancel()
         await asyncio.gather(*announcers, *services, return_exceptions=True)
         if web_admin is not None:
-            await _quietly("web admin", web_admin.stop(), timeout=deadline.left())
-        await _quietly("reminder clock", scheduler.stop(), timeout=deadline.left())
-        await _quietly("active streams", _cancel_streams(), timeout=deadline.left())
+            await _quietly("web admin", web_admin.stop(), timeout=deadline.left(RECORD_RESERVE_SECONDS))
+        await _quietly("reminder clock", scheduler.stop(), timeout=deadline.left(RECORD_RESERVE_SECONDS))
+        await _quietly("active streams", _cancel_streams(), timeout=deadline.left(RECORD_RESERVE_SECONDS))
         # Edits of a streamed reply are written to the record after a delay;
         # write them now, and once more below for anything late.
-        await _quietly("pending record writes", drain_recordings(), timeout=deadline.left())
+        await _quietly(
+            "pending record writes", drain_recordings(), timeout=deadline.left(RECORD_RESERVE_SECONDS)
+        )
         # One allowance for stopping every adapter and waiting for its start
         # to return, so MCP and the record keep time in the budget.
-        adapter_end = asyncio.get_running_loop().time() + min(deadline.left(), ADAPTER_STOP_SECONDS)
+        adapter_end = asyncio.get_running_loop().time() + min(deadline.left(RECORD_RESERVE_SECONDS), ADAPTER_STOP_SECONDS)
 
         def adapter_left() -> float:
             return max(SHUTDOWN_FLOOR_SECONDS, adapter_end - asyncio.get_running_loop().time())
@@ -263,15 +339,18 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
             for task in hung:
                 log.warning(f"Platform {runners[task].name} did not stop; cancelling it.")
                 task.cancel()
-            for outcome in await asyncio.gather(*runners, return_exceptions=True):
+            names = [a.name for a in runners.values()]
+            outcomes = await asyncio.gather(*runners, return_exceptions=True)
+            for name, outcome in zip(names, outcomes):
                 if isinstance(outcome, Exception) and outcome is not failure:
-                    log.error(f"Platform task ended with an error: {outcome!r}")
+                    log.error(f"Platform {name} ended with an error: {_scrub(name, str(outcome) or type(outcome).__name__)}")
         # The *current* client: a chat-engine switch replaces it (and closes
         # the old one itself).
         current = llm_client()
         if current is not None:
             await _quietly(
-                "inference client", engine.close_client(current), timeout=deadline.left()
+                "inference client", engine.close_client(current),
+                timeout=deadline.left(RECORD_RESERVE_SECONDS),
             )
             log.info("Closed inference client.")
         set_llm_client(None)
@@ -281,16 +360,20 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
         from bananabot.attachments import close_session
         from bananabot.mcp_client import mcp_manager
 
-        await _quietly("attachment session", close_session(), timeout=deadline.left())
-        left = deadline.left()
-        await _quietly("MCP", mcp_manager.shutdown(timeout=left), timeout=left + 0.5)
+        await _quietly(
+            "attachment session", close_session(), timeout=deadline.left(RECORD_RESERVE_SECONDS)
+        )
+        # MCP counts its own straggler wait inside `left`; the small slack only
+        # lets it return before this step gives up on it.
+        left = deadline.left(RECORD_RESERVE_SECONDS)
+        await _quietly("MCP", mcp_manager.shutdown(timeout=left), timeout=left + 0.1)
         # The message record is shared by every platform, so it is closed here
         # and not by any one platform's cog: last, after the final writes, and
         # for good (later writes are dropped, not reopened).
         await _quietly("pending record writes", drain_recordings(), timeout=deadline.left())
         await _quietly("message record", asyncio.to_thread(record.shutdown), timeout=deadline.left())
     if failure is not None:
-        raise failure
+        raise _scrubbed(failure, failed_platform) if failed_platform else failure
 
 
 async def _cancel_streams() -> None:
@@ -304,9 +387,12 @@ async def _cancel_streams() -> None:
                 pass
 
 
-def run_adapters(names: Sequence[str] = ENABLED_ADAPTERS) -> None:
-    """Build the named platforms and run them (blocks). An unknown name
-    raises `ValueError` before anything starts."""
+def run_adapters(names: Sequence[str] | None = None) -> None:
+    """Build the named platforms (by default the persisted `enabled_platforms`,
+    see `platform.catalog`) and run them (blocks). An unknown name passed
+    explicitly raises `ValueError` before anything starts."""
+    if names is None:
+        names = catalog.enabled_platforms()
     adapters = build_adapters(names)
     try:
         asyncio.run(run(adapters))

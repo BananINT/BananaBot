@@ -34,6 +34,15 @@ from bananabot.log import get_logger
 log = get_logger(__name__)
 
 
+class SaveFailed(ValueError):
+    """A change was not written to config.json (see the warning logged before)."""
+
+
+# Bumped on every write by this process, so a cache keyed on `config_signature`
+# notices a rewrite even when mtime, size and inode happen to repeat.
+_writes = 0
+
+
 def create_persisted_flag(
     key: str,
     default: bool = True,
@@ -83,24 +92,46 @@ def _load_all() -> dict:
 
 def _write_atomic(path: str, data: dict) -> None:
     """Write via a temp file and os.replace, so a concurrent reader (the admin
-    CLI runs in another process) never sees a truncated file."""
+    CLI runs in another process) never sees a truncated file. The file is
+    always written with mode 0600 (owner only): it can hold platform
+    credentials."""
+    global _writes
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".config-", suffix=".tmp")
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(data, f, indent=2, sort_keys=True)
             f.flush()
             os.fsync(f.fileno())
-        try:
-            os.chmod(tmp, os.stat(path).st_mode & 0o777)
-        except OSError:
-            pass
+        os.chmod(tmp, 0o600)
         os.replace(tmp, path)
+        _writes += 1
     except BaseException:
         try:
             os.unlink(tmp)
         except OSError:
             pass
         raise
+
+
+def _read_for_update() -> dict:
+    """The whole file for a read-patch-write. A file that exists but cannot be
+    parsed is never rewritten (that would drop everything else in it): this
+    raises `SaveFailed` instead, while plain reads keep returning defaults."""
+    path = _config_path()
+    try:
+        with open(path, "r") as f:
+            raw = f.read()
+        # An empty file (e.g. one made by `touch`) holds nothing to lose.
+        data = json.loads(raw) if raw.strip() else {}
+    except FileNotFoundError:
+        return {}
+    except Exception as exc:
+        log.error(f"{path} cannot be parsed ({exc}); refusing to overwrite it.")
+        raise SaveFailed(f"{path} exists but cannot be read; fix or remove it first.") from exc
+    if not isinstance(data, dict):
+        log.error(f"{path} does not hold a JSON object; refusing to overwrite it.")
+        raise SaveFailed(f"{path} exists but cannot be read; fix or remove it first.")
+    return data
 
 
 @contextlib.contextmanager
@@ -125,7 +156,7 @@ def _save_key(key: str, value) -> None:
     path = _config_path()
     try:
         with _write_lock(path):
-            data = _load_all()
+            data = _read_for_update()
             data[key] = value
             _write_atomic(path, data)
     except Exception as exc:
@@ -177,7 +208,7 @@ def replace_keys(updates: dict, removed: tuple[str, ...] = ()) -> None:
     path = _config_path()
     try:
         with _write_lock(path):
-            data = _load_all()
+            data = _read_for_update()
             data.update(updates)
             for key in removed:
                 data.pop(key, None)
@@ -188,3 +219,61 @@ def replace_keys(updates: dict, removed: tuple[str, ...] = ()) -> None:
 
 def has_key(key: str) -> bool:
     return key in _load_all()
+
+
+def config_signature() -> tuple:
+    """Changes whenever config.json is rewritten, by this process or another;
+    what a cache of a parsed snapshot is keyed on."""
+    path = _config_path()
+    try:
+        st = os.stat(path)
+        return (path, st.st_mtime_ns, st.st_size, st.st_ino, _writes)
+    except OSError:
+        return (path, None, None, None, _writes)
+
+
+def modify_checked(key: str, change: Callable[[object], object]):
+    """Read `key`, store `change(current)` and read it back, all under the write
+    lock, so two writers cannot interleave and the result is verified. Whatever
+    `change` raises (a `ValueError` for a refused edit) propagates and nothing
+    is written; a write that did not land raises `SaveFailed`. Returns the new
+    value."""
+    path = _config_path()
+    try:
+        with _write_lock(path):
+            data = _read_for_update()
+            new = change(data.get(key))
+            data[key] = new
+            _write_atomic(path, data)
+    except ValueError:
+        raise
+    except Exception as exc:
+        log.warning(f"Could not persist '{key}' to {path}: {exc}")
+        raise SaveFailed("The change could not be saved to config.json.") from exc
+    if _load_all().get(key) != new:
+        raise SaveFailed("The change could not be saved to config.json.")
+    return new
+
+
+def save_checked(key: str, value) -> None:
+    """Save `value` under `key` and verify it landed (see `modify_checked`)."""
+    modify_checked(key, lambda _current: value)
+
+
+def remove_checked(key: str) -> None:
+    """Drop `key` (restoring its code default), verified like `save_checked`."""
+    path = _config_path()
+    try:
+        with _write_lock(path):
+            data = _read_for_update()
+            if key not in data:
+                return
+            data.pop(key)
+            _write_atomic(path, data)
+    except SaveFailed:
+        raise
+    except Exception as exc:
+        log.warning(f"Could not remove {key} from {path}: {exc}")
+        raise SaveFailed("The change could not be saved to config.json.") from exc
+    if key in _read_for_update():
+        raise SaveFailed("The change could not be saved to config.json.")

@@ -21,7 +21,13 @@ if TYPE_CHECKING:
 class AdapterStartError(Exception):
     """`PlatformAdapter.start` raises this when the platform cannot start for a
     reason the operator has to fix (a bad token, say). The message is shown
-    as is and the process exits with an error, without a traceback."""
+    as is, without a traceback. Only that platform stops: the others and the
+    web admin keep running (see `bootstrap.run`)."""
+
+
+class AdapterNeedsSetup(AdapterStartError):
+    """The platform has not been configured yet (a missing credential). It is
+    shown as "needs setup", not as a failure."""
 
 
 @dataclass(frozen=True)
@@ -106,4 +112,4 @@ class PlatformAdapter(Protocol):
         ...
 
 
-PlatformName = Literal["discord"]
+PlatformName = str  # a platform's catalogue name, e.g. "discord"

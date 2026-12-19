@@ -7,7 +7,7 @@ import pytest
 
 from bananabot import bootstrap, llm_client
 from bananabot.platform import registry
-from bananabot.platform.adapter import AdapterStartError
+from bananabot.platform.adapter import AdapterNeedsSetup, AdapterStartError
 from fakes import NoHistoryAdapter
 
 _real_start_services = bootstrap._start_services
@@ -30,6 +30,15 @@ class RunningAdapter(NoHistoryAdapter):
     async def stop(self):
         self.log.append("stop")
         self.done.set()
+
+
+@pytest.fixture
+def web_up(monkeypatch):
+    """The web admin page is enabled (and `life` started it): a platform
+    ending does not end the process."""
+    from bananabot.admin import web_settings
+
+    monkeypatch.setattr(web_settings, "is_enabled", lambda: True)
 
 
 @pytest.fixture
@@ -89,6 +98,11 @@ def life(monkeypatch):
     monkeypatch.setattr(attachments, "close_session", close_session)
     monkeypatch.setattr(reminder_scheduler.scheduler, "start", lambda: log.append("scheduler_start"))
     monkeypatch.setattr(reminder_scheduler.scheduler, "stop", scheduler_stop)
+    # Most tests below end the run by ending the adapter; that only works when
+    # the admin page is not left serving (see `web_up`).
+    from bananabot.admin import web_settings
+
+    monkeypatch.setattr(web_settings, "is_enabled", lambda: False)
     llm_client.set_llm_client(None)
     log.closed = closed  # type: ignore[attr-defined]
     yield log, client
@@ -122,28 +136,104 @@ async def test_run_starts_everything_and_stops_it_in_order(life):
     assert registry.adapter_for("fake") is None
 
 
-async def test_one_adapter_exiting_stops_the_rest(life):
+async def test_one_adapter_exiting_does_not_stop_the_rest(life, web_up):
     log, _ = life
     quits = RunningAdapter(log, "quits")
     stays = RunningAdapter(log, "stays")
     quits.done.set()  # its client is already gone
-    await asyncio.wait_for(bootstrap.run([quits, stays]), 5)
-    assert "stop" in log and log.count("stop") == 2
-    assert "scheduler_stop" in log and "close_client" in log
+    task = asyncio.ensure_future(bootstrap.run([quits, stays]))
+    await asyncio.sleep(0.1)
+    assert not task.done()  # the other platform (and the web admin) keep running
+    assert registry.adapter_for("stays") is stays and registry.adapter_for("quits") is None
+    state = registry.platform_state("quits")
+    assert state is not None and state.kind == "stopped"
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert log.count("stop") == 2 and "scheduler_stop" in log and "close_client" in log
     assert registry.adapters() == []
 
 
-async def test_an_adapter_that_fails_to_start_still_shuts_everything_down(life):
+async def test_a_platform_that_fails_to_start_leaves_the_others_and_the_web_admin_up(life, web_up):
     log, _ = life
 
     class Broken(RunningAdapter):
         async def start(self):
             raise AdapterStartError("bad token")
 
+    class NeedsSetup(RunningAdapter):
+        async def start(self):
+            raise AdapterNeedsSetup("No token configured")
+
+    fine = RunningAdapter(log, "fine")
+    task = asyncio.ensure_future(bootstrap.run([Broken(log, "broken"), NeedsSetup(log, "needs"), fine]))
+    await asyncio.sleep(0.1)
+    assert not task.done()
+    assert registry.platform_state("broken") == ("failed", "bad token")
+    assert registry.platform_state("needs") == ("needs_setup", "No token configured")
+    assert registry.adapter_for("fine") is fine
+    assert "web_stop" not in log
+    fine.done.set()  # the last platform ends; the page stays up on its own
+    await asyncio.sleep(0.1)
+    assert not task.done()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert log[-3:] == ["close_client", "close_session", "mcp_shutdown"]
+
+
+async def test_a_missing_token_keeps_the_web_admin_up_and_exits_cleanly_on_a_signal(life, web_up, monkeypatch):
+    log, _ = life
+    monkeypatch.delenv("DISCORD_TOKEN", raising=False)
+    from bananabot.platform.discord.adapter import DiscordAdapter
+
+    class Client:
+        async def start(self, token): raise AssertionError("must not connect")
+        async def close(self): ...
+        def is_closed(self): return True
+
+    task = asyncio.ensure_future(bootstrap.run([DiscordAdapter(Client())]))  # type: ignore[arg-type]
+    await asyncio.sleep(0.1)
+    assert not task.done() and "web_start" in log and "web_stop" not in log
+    state = registry.platform_state("discord")
+    assert state.kind == "needs_setup" and "Social page" in state.reason
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_all_platforms_failed_and_no_web_admin_exits_with_the_error(life, monkeypatch):
+    from bananabot.admin import web_settings
+
+    log, _ = life
+    monkeypatch.setattr(web_settings, "is_enabled", lambda: False)
+
+    class Broken(RunningAdapter):
+        async def start(self):
+            raise AdapterStartError("bad token")
+
     with pytest.raises(AdapterStartError, match="bad token"):
-        await asyncio.wait_for(bootstrap.run([Broken(log)]), 5)
+        await asyncio.wait_for(bootstrap.run([Broken(log, "a"), Broken(log, "b")]), 5)
     assert log[-3:] == ["close_client", "close_session", "mcp_shutdown"]
     assert llm_client.llm_client() is None
+
+
+async def test_all_platforms_failed_and_web_admin_failed_to_start_exits(life, monkeypatch):
+    from bananabot.admin.web.service import WebAdminService
+
+    log, _ = life
+
+    async def web_fail(self):
+        raise OSError("port in use")
+
+    monkeypatch.setattr(WebAdminService, "start", web_fail)
+
+    class Broken(RunningAdapter):
+        async def start(self):
+            raise AdapterStartError("bad token")
+
+    with pytest.raises(AdapterStartError):
+        await asyncio.wait_for(bootstrap.run([Broken(log)]), 5)
 
 
 def test_unknown_platform_names_raise_a_clear_error():
@@ -155,7 +245,11 @@ def test_run_adapters_builds_from_the_factory_table(monkeypatch, life):
     log, _ = life
     adapter = RunningAdapter(log)
     adapter.done.set()
-    monkeypatch.setitem(bootstrap.ADAPTER_FACTORIES, "fake", lambda: adapter)
+    from bananabot.platform import catalog
+
+    monkeypatch.setitem(
+        catalog.specs(), "fake", catalog.PlatformSpec("fake", "Fake", lambda: adapter)
+    )
     bootstrap.run_adapters(("fake",))
     assert "start returned" in log and "close_client" in log
 
@@ -202,9 +296,11 @@ async def test_a_hung_adapter_stop_does_not_hang_shutdown(life, monkeypatch):
             await asyncio.sleep(60)
 
     stuck = Stuck(log, "stuck")
-    task = asyncio.ensure_future(bootstrap.run([stuck, RunningAdapter(log, "fine")]))
+    fine = RunningAdapter(log, "fine")
+    task = asyncio.ensure_future(bootstrap.run([stuck, fine]))
     await asyncio.sleep(0.05)
     stuck.done.set()
+    fine.done.set()  # every platform ended: with no page to keep up, the run ends
     await asyncio.wait_for(task, 5)
     assert log.count("stop") == 2  # the second adapter was still stopped
     assert log.closed == [client] and "mcp_shutdown" in log
@@ -298,6 +394,7 @@ async def test_hung_steps_share_one_shutdown_budget(life, monkeypatch):
     start = loop.time()
     stuck_adapters = [Stuck(log, "a"), Stuck(log, "b")]
     stuck_adapters[0].done.set()
+    stuck_adapters[1].done.set()
     task = asyncio.ensure_future(bootstrap.run(stuck_adapters))
     await asyncio.wait_for(task, 5)
     elapsed = loop.time() - start
@@ -450,3 +547,79 @@ async def test_adapter_stop_is_capped_so_mcp_and_the_record_keep_their_time(life
     for t in asyncio.all_tasks():
         if t is not asyncio.current_task() and "Stuck.stop" in repr(t):
             t.cancel()
+
+
+async def test_an_unexpected_start_error_exits_even_with_the_web_admin_up(life, web_up):
+    """A transient failure (a network error at login) must end the process so
+    the restart policy retries; only errors an operator fixes keep it up."""
+    log, _ = life
+
+    class Flaky(RunningAdapter):
+        async def start(self):
+            raise OSError("connection refused")
+
+    with pytest.raises(OSError, match="connection refused"):
+        await asyncio.wait_for(bootstrap.run([Flaky(log)]), 5)
+    assert registry.platform_state("fake").kind == "failed"
+    assert log[-3:] == ["close_client", "close_session", "mcp_shutdown"]
+
+
+async def test_an_operator_error_keeps_the_process_up_until_a_signal(life, web_up):
+    log, _ = life
+
+    class Rejected(RunningAdapter):
+        async def start(self):
+            raise AdapterStartError("rejected")
+
+    task = asyncio.ensure_future(bootstrap.run([Rejected(log)]))
+    await asyncio.sleep(0.1)
+    assert not task.done()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+async def test_a_transient_failure_among_operator_errors_still_exits(life, web_up):
+    log, _ = life
+
+    class Rejected(RunningAdapter):
+        async def start(self):
+            raise AdapterStartError("rejected")
+
+    class Flaky(RunningAdapter):
+        async def start(self):
+            raise OSError("down")
+
+    with pytest.raises(OSError):
+        await asyncio.wait_for(bootstrap.run([Rejected(log, "a"), Flaky(log, "b")]), 5)
+
+
+def test_a_factory_that_raises_does_not_stop_the_other_platforms(monkeypatch):
+    from bananabot.platform import catalog
+
+    good = object()
+
+    def boom():
+        raise RuntimeError("cannot build")
+
+    monkeypatch.setitem(catalog.specs(), "bad", catalog.PlatformSpec("bad", "Bad", boom))
+    monkeypatch.setitem(catalog.specs(), "good", catalog.PlatformSpec("good", "Good", lambda: good))
+    assert bootstrap.build_adapters(["bad", "good"]) == [good]
+    state = registry.platform_state("bad")
+    assert state.kind == "failed" and "cannot build" in state.reason
+
+
+async def test_with_no_adapter_built_the_web_admin_stays_up_or_the_run_fails(life, web_up, monkeypatch):
+    from bananabot.admin import web_settings
+
+    log, _ = life
+    registry.set_state("bad", "failed", "cannot build")
+    task = asyncio.ensure_future(bootstrap.run([]))
+    await asyncio.sleep(0.1)
+    assert not task.done()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    monkeypatch.setattr(web_settings, "is_enabled", lambda: False)
+    with pytest.raises(AdapterStartError):
+        await asyncio.wait_for(bootstrap.run([]), 5)

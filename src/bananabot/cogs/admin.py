@@ -1,7 +1,7 @@
 """
 cogs/admin.py — Admin-only model lifecycle control.
 
-Nothing else in the bot picks a model. Only the single admin (ADMIN_USER_ID)
+Nothing else in the bot picks a model. Only an admin (see permissions.py)
 can put one in a slot or take it out, via these commands.
 
 `slot` is the model target being acted on — "chat" for the LLM, "image" for
@@ -56,7 +56,7 @@ class AdminCog(commands.Cog):
         description="Admin-only model control",
         default_permissions=discord.Permissions(administrator=True),
         # Usable in any DM too (user install) so the admin can e.g. /admin load
-        # from anywhere; the real gate is ADMIN_USER_ID, checked per command.
+        # from anywhere; the real gate is permissions.is_admin, checked per command.
         allowed_contexts=app_commands.AppCommandContext(guild=True, dm_channel=True, private_channel=True),
         allowed_installs=app_commands.AppInstallationType(guild=True, user=True),
     )

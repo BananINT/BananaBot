@@ -21,7 +21,7 @@ from typing import Any, AsyncIterator
 
 import discord
 
-from bananabot.platform.adapter import AdapterStartError, Content, Limits, OutgoingFile
+from bananabot.platform.adapter import AdapterNeedsSetup, AdapterStartError, Content, Limits, OutgoingFile
 from bananabot.platform.discord import PLATFORM
 from bananabot.platform.discord.convert import to_conversation, to_message, to_user
 from bananabot.platform.model import (
@@ -86,12 +86,21 @@ class DiscordAdapter:
     async def start(self) -> None:
         """Log in and run the gateway until the client closes. The loop
         belongs to `bootstrap.run`, so this is `client.start`, not `run`."""
-        from bananabot.config import config
+        from bananabot.platform.catalog import credential
+        from bananabot.platform.discord.spec import MISSING_TOKEN, TOKEN
 
+        token = credential(PLATFORM, TOKEN.key)
+        if not token:
+            raise AdapterNeedsSetup(MISSING_TOKEN)
         try:
-            await self.client.start(config.discord_token)
+            await self.client.start(token)
         except discord.LoginFailure as exc:
             raise AdapterStartError("Discord rejected the bot token.") from exc
+        except discord.PrivilegedIntentsRequired as exc:
+            raise AdapterStartError(
+                "Discord refused the Message Content intent; enable it for the bot "
+                "in the Discord Developer Portal, then restart."
+            ) from exc
         finally:
             # `Client.close` awaits one closing task shared by every caller, so
             # a cancel landing here must not reach it (shield), and a client

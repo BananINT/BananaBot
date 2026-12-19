@@ -11,8 +11,8 @@ about how they read config changed.
 Deliberately a fixed table, not reflection over the Config dataclass: a field
 becomes editable here because it's listed, never by accident just because it
 exists on Config. Two categories are excluded on purpose:
-  - Bootstrap/secrets/connection info (DISCORD_TOKEN, ADMIN_USER_ID,
-    INFERENCE_*/EMBEDDING_*/IMAGE_*, DB paths, MUSIC_MANIFEST_URL) — needed to
+  - Bootstrap/secrets/connection info (platform credentials and admins, which
+    have their own pages; legacy DISCORD_TOKEN/ADMIN_USER_ID; INFERENCE_*/EMBEDDING_*/IMAGE_*, DB paths, MUSIC_MANIFEST_URL) — needed to
     even reach Discord, or not something that belongs passing through a
     Discord interaction.
   - max_parallel_requests — RequestManager (generation.py) builds its

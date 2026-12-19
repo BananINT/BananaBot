@@ -7,7 +7,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
-from contextlib import AsyncExitStack
+from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from inspect import Parameter, Signature
 from typing import Annotated, Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set
@@ -91,34 +91,64 @@ class McpManager:
         self._guidance: Dict[str, str] = {}  # server -> cached usage notes
         self._holders: Dict[str, _Holder] = {}
         self._locks: Dict[str, asyncio.Lock] = {}
+        self._lock_users: Dict[str, int] = {}  # callers holding or queued on a server's lock
+        # Set by `shutdown`: nothing connects, and nothing is published, after.
+        self._closed = False
 
     def _lock(self, name: str) -> asyncio.Lock:
         return self._locks.setdefault(name, asyncio.Lock())
+
+    @asynccontextmanager
+    async def _locked(self, name: str):
+        """The server's lock, counting who holds or waits for it so an unused
+        lock can be dropped."""
+        self._lock_users[name] = self._lock_users.get(name, 0) + 1
+        try:
+            async with self._lock(name):
+                yield
+        finally:
+            left = self._lock_users[name] - 1
+            if left:
+                self._lock_users[name] = left
+            else:
+                del self._lock_users[name]
 
     # ── public API ────────────────────────────────────────────────────────
 
     async def connect_to_server(self, name: str, config: McpServerConfig):
         """Connect to an MCP server and discover its tools."""
-        async with self._lock(name):
+        async with self._locked(name):
             # Store config for possible reconnections
             self.configs[name] = config
             await self._release(name)
             await self._establish_connection(name)
 
     async def disconnect_server(self, name: str) -> None:
-        """Disconnect an MCP server and clean up its tools."""
+        """Disconnect an MCP server and clean up its tools.
+
+        The state is dropped inside the server's lock, after the connection is
+        released: a connect still in flight holds that lock until it has
+        published, so it can never write its session and tools back afterwards."""
+        async with self._locked(name):
+            await self._release(name)
+            self._forget(name)
+        if name not in self._lock_users:  # nobody holds or waits for it: drop it
+            self._locks.pop(name, None)
+        log.info(f"Disconnected MCP server: {name}")
+
+    def _forget(self, name: str) -> None:
         self.sessions.pop(name, None)
         self.last_errors.pop(name, None)
         self.configs.pop(name, None)
         self._guidance.pop(name, None)
+        self._drop_tools(name)
+
+    def _drop_tools(self, name: str) -> None:
         self.tool_map = {
             t_name: (s_name, tool_obj)
             for t_name, (s_name, tool_obj) in self.tool_map.items()
             if s_name != name
         }
-        async with self._lock(name):
-            await self._release(name)
-        log.info(f"Disconnected MCP server: {name}")
 
     async def _release(self, name: str) -> None:
         """Close a server's contexts: tell its holder task to exit them and wait
@@ -197,12 +227,14 @@ class McpManager:
     async def _establish_connection(self, name: str):
         """Connect `name`; the caller holds the server's lock."""
         config = self.configs.get(name)
-        if not config:
+        if not config or self._closed:
             return
 
         log.info(f"Establishing connection to MCP server: {name}")
         loop = asyncio.get_running_loop()
         ready: asyncio.Future = loop.create_future()
+        # A connect cancelled while waiting never reads the outcome; mark it read.
+        ready.add_done_callback(lambda f: f.cancelled() or f.exception())
         stop = asyncio.Event()
         task = loop.create_task(self._hold(name, config, ready, stop), name=f"mcp-{name}")
         self._holders[name] = _Holder(task, stop)
@@ -211,11 +243,21 @@ class McpManager:
             if session is None:  # nothing to connect to (already logged)
                 await self._release(name)
                 return
+            if self._closed:  # shutdown began while connecting: publish nothing
+                await self._release(name)
+                return
             self.sessions[name] = session
 
             # Discover tools
             async with asyncio.timeout(MCP_OP_TIMEOUT_SECONDS):
                 tools_result = await session.list_tools()
+            if self._closed:
+                self.sessions.pop(name, None)
+                await self._release(name)
+                return
+            # A reconnect finds the same tools again; the old entries go first
+            # so they are not kept beside new `<server>_<tool>` copies.
+            self._drop_tools(name)
             for tool in tools_result.tools:
                 unique_name = f"{name}_{tool.name}" if tool.name in self.tool_map else tool.name
                 self.tool_map[unique_name] = (name, tool)
@@ -235,11 +277,21 @@ class McpManager:
             self.sessions.pop(name, None)
             await self._release(name)
 
+    def _is_gone(self, name: str) -> bool:
+        """Whether the server's holder task has ended, so its session is dead
+        even though nothing has failed a call on it yet."""
+        holder = self._holders.get(name)
+        return holder is not None and holder.task.done()
+
     async def ensure_session(self, server_name: str) -> ClientSession:
         """Ensure a session is active, reconnecting if necessary."""
+        if server_name in self.sessions and self._is_gone(server_name):
+            self.sessions.pop(server_name, None)
         session = self.sessions.get(server_name)
         if not session:
-            async with self._lock(server_name):
+            async with self._locked(server_name):
+                if self._is_gone(server_name):
+                    self.sessions.pop(server_name, None)
                 if server_name not in self.sessions:  # another caller got there first
                     await self._release(server_name)
                     await self._establish_connection(server_name)
@@ -262,7 +314,7 @@ class McpManager:
         except Exception as e:
             # Discard a broken session for a future, independently requested call.
             # Never replay a call: it may already have committed a side effect.
-            if "ClosedResourceError" in str(e) or "stream is closed" in str(e).lower():
+            if _is_closed_error(e):
                 self.sessions.pop(server_name, None)
             raise
         
@@ -286,20 +338,30 @@ class McpManager:
         scopes, waited for at most `timeout` (default `MCP_OP_TIMEOUT_SECONDS`),
         and cancelled if still running. Queues behind nothing."""
         log.info("Shutting down all MCP sessions...")
+        self._closed = True
         holders = list(self._holders.items())
         self._holders.clear()
         for _, holder in holders:
             holder.stop.set()
         limit = MCP_OP_TIMEOUT_SECONDS if timeout is None else timeout
         if holders:
-            await asyncio.wait([h.task for _, h in holders], timeout=limit)
-            for name, holder in holders:
-                if not holder.task.done():
-                    log.warning(f"MCP server {name} did not close in time; cancelling it.")
-                    holder.task.cancel()
-            await asyncio.wait([h.task for _, h in holders], timeout=1.0)
+            # The straggler wait is part of `limit`, not added to it.
+            loop = asyncio.get_running_loop()
+            end = loop.time() + limit
+            grace = min(1.0, limit / 4)
+            await asyncio.wait([h.task for _, h in holders], timeout=max(0.0, limit - grace))
+            stragglers = [(n, h) for n, h in holders if not h.task.done()]
+            for name, holder in stragglers:
+                log.warning(f"MCP server {name} did not close in time; cancelling it.")
+                holder.task.cancel()
+            if stragglers:
+                await asyncio.wait([h.task for _, h in stragglers], timeout=max(0.0, end - loop.time()))
         self._clear()
         log.info("All MCP sessions closed.")
+
+    def reopen(self) -> None:
+        """Allow connections again (startup, after a previous `shutdown`)."""
+        self._closed = False
 
     def _clear(self) -> None:
         self.sessions.clear()
@@ -341,8 +403,23 @@ class McpManager:
             log.warning(f"Failed to fetch prompts from {name}: {e}")
 
         guidance = " ".join(" ".join(parts).split())[:MAX_SERVER_GUIDANCE_CHARS]
-        self._guidance[name] = guidance
+        if not self._closed:  # shutdown has cleared the caches; do not refill them
+            self._guidance[name] = guidance
         return guidance
+
+def _is_closed_error(exc: BaseException) -> bool:
+    """A transport that has gone away. anyio's errors have an empty message, so
+    the type is what identifies them."""
+    import anyio
+    from mcp.shared.exceptions import McpError
+
+    if isinstance(exc, BaseExceptionGroup):
+        return any(_is_closed_error(inner) for inner in exc.exceptions)
+    if isinstance(exc, (anyio.ClosedResourceError, anyio.BrokenResourceError)):
+        return True
+    text = str(exc).lower()
+    return "stream is closed" in text or (isinstance(exc, McpError) and "connection closed" in text)
+
 
 async def _finish(task: asyncio.Task, timeout: float, what: str) -> None:
     """Wait for `task` at most `timeout`, then cancel it (and give it a moment)."""
@@ -513,6 +590,7 @@ async def init_mcp():
     from bananabot.persisted_state import load_dict
 
     servers_dict = load_dict(_MCP_CONFIGS_KEY)
+    mcp_manager.reopen()
 
     for name, srv_data in servers_dict.items():
         if isinstance(srv_data, dict):

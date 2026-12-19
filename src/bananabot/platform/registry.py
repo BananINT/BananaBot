@@ -11,9 +11,21 @@ Registering a name again replaces the entry. No platform imports in here.
 """
 from __future__ import annotations
 
+from typing import NamedTuple
+
 from bananabot.platform.adapter import PlatformAdapter
 
+
+class PlatformState(NamedTuple):
+    """Why an enabled platform is not running: `kind` is "needs_setup",
+    "failed" or "stopped"; `reason` is a one-line, secret-free explanation."""
+
+    kind: str
+    reason: str
+
+
 _ADAPTERS: dict[str, PlatformAdapter] = {}
+_STATES: dict[str, PlatformState] = {}
 # Platform name -> the neutral command names it serves natively (what its
 # `register_commands` returned); absent until it has been announced.
 _NATIVE_COMMANDS: dict[str, frozenset[str]] = {}
@@ -29,6 +41,24 @@ def register(adapter: PlatformAdapter) -> None:
 def unregister(name: str) -> None:
     _ADAPTERS.pop(name, None)
     _NATIVE_COMMANDS.pop(name, None)
+
+
+def set_state(name: str, kind: str, reason: str) -> None:
+    _STATES[name] = PlatformState(kind, reason)
+
+
+def platform_state(name: str) -> PlatformState | None:
+    """Set when an enabled platform stopped or could not start; None otherwise."""
+    return _STATES.get(name)
+
+
+def unhealthy_platforms() -> list[str]:
+    """Platforms that need setup or failed (not those that merely stopped)."""
+    return [n for n, st in _STATES.items() if st.kind != "stopped"]
+
+
+def clear_state(name: str) -> None:
+    _STATES.pop(name, None)
 
 
 def set_native_commands(name: str, commands: "set[str] | frozenset[str]") -> None:

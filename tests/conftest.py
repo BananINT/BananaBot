@@ -26,9 +26,11 @@ def _isolated_platform_registry():
 
     saved = dict(registry._ADAPTERS)
     saved_commands = dict(registry._NATIVE_COMMANDS)
+    registry._STATES.clear()
     registry._ADAPTERS.clear()
     registry._NATIVE_COMMANDS.clear()
     yield
+    registry._STATES.clear()
     registry._ADAPTERS.clear()
     registry._ADAPTERS.update(saved)
     registry._NATIVE_COMMANDS.clear()

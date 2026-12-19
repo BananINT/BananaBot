@@ -126,8 +126,27 @@ async def test_discord_login_failure_is_an_adapter_start_error():
     assert closed  # the half-started client is closed
 
 
+async def test_discord_missing_intent_is_an_adapter_start_error():
+    import discord
+
+    from bananabot.platform.adapter import AdapterStartError
+    from bananabot.platform.discord.adapter import DiscordAdapter
+
+    async def start(token):
+        raise discord.PrivilegedIntentsRequired(None)
+
+    async def close(): ...
+
+    adapter = DiscordAdapter(  # type: ignore[arg-type]
+        SimpleNamespace(start=start, close=close, is_closed=lambda: False)
+    )
+    with pytest.raises(AdapterStartError, match="Message Content intent"):
+        await adapter.start()
+
+
 async def test_discord_start_passes_the_configured_token():
-    from bananabot.config import config
+    import os
+
     from bananabot.platform.discord.adapter import DiscordAdapter
 
     seen: list[str] = []
@@ -138,7 +157,7 @@ async def test_discord_start_passes_the_configured_token():
     async def close(): ...
 
     await DiscordAdapter(SimpleNamespace(start=start, close=close, is_closed=lambda: False)).start()  # type: ignore[arg-type]
-    assert seen == [config.discord_token]
+    assert seen == [os.environ["DISCORD_TOKEN"]]  # the legacy fallback
 
 
 async def test_discord_start_does_not_cancel_the_shared_closing_task():

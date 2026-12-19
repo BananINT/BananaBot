@@ -20,12 +20,11 @@ BananaBot's default `compose.yaml` starts BananaBot and OmniRoute together with 
 1. **Configure `.env`**:
    ```bash
    cp .env.example .env
-   # Set your DISCORD_TOKEN and ADMIN_USER_ID
+   # Nothing else to set here: after the stack starts, open the web admin page
+   # and set the Discord bot token (Social page) and your admin id (Settings page).
+   # `docker compose exec -u bananabot bananabot python -m bananabot.admin` prints its address and login token.
    ```
-   ```env
-   DISCORD_TOKEN=your-bot-token-here
-   ADMIN_USER_ID=your-discord-user-id-here
-   ```
+   *(An existing `DISCORD_TOKEN` / `ADMIN_USER_ID` in `.env` keeps working as a legacy value.)*
    *(No extra inference variables needed — BananaBot connects to OmniRoute inside Docker on `http://omniroute:20128` by default).*
 
 2. **Start the stack**:

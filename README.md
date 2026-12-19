@@ -27,13 +27,21 @@ Create a `.env` file from the template:
 cp .env.example .env
 ```
 
-Only three environment variables are required:
+Only one environment variable is required:
 
 | Variable | Description |
 |---|---|
-| `DISCORD_TOKEN` | Bot token from the [Discord Developer Portal](https://discord.com/developers/applications) |
-| `ADMIN_USER_ID` | Your numeric Discord user ID (grants access to `/admin` commands) |
 | `LOG_LEVEL` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
+
+The chat platform token and the admins are not environment settings. Start the
+stack, then run `python -m bananabot.admin` (in Docker: `docker compose exec
+-u bananabot bananabot python -m bananabot.admin`) to get the web admin address and login
+token. On the admin page, set the Discord bot token (from the
+[Discord Developer Portal](https://discord.com/developers/applications)) on the
+**Social** page and add yourself as an admin (`discord:<your numeric user ID>`) on
+the **Settings** page; both apply after a restart. A deployment that already has
+`DISCORD_TOKEN` and `ADMIN_USER_ID` in `.env` keeps working: they are still read
+as legacy values.
 
 ### 2. Start the Stack
 
