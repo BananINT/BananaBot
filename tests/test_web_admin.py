@@ -657,11 +657,79 @@ async def test_social_page_without_client_shows_static_discord_limits(client):
     page = await (await client.get("/social")).text()
     assert "Not connected" in page and "Connected as" not in page
     assert "2,000" in page and "25 MB" in page and "markdown: discord" in page
-    assert '<li>Editable</li>' in page  # capabilities of the class, no client needed
+    assert "offline" in page and "Live replies" in page  # capabilities of the class, no client needed
     assert 'href="/social" aria-current=page' in page and page.count("aria-current=page") == 1
     for key in registry.SOCIAL_SWITCH_KEYS + registry.SOCIAL_SETTING_KEYS:
         assert (f'id="sw-{key}"' in page) or (f'id="setting-{key}"' in page), key
     assert len(re.findall(r'name="?return_to"? value="/social"', page)) == len(registry.SOCIAL_SWITCH_KEYS + registry.SOCIAL_SETTING_KEYS)
+
+
+async def test_social_page_has_a_card_per_capability_with_controls_and_a_list_for_the_rest(client):
+    from bananabot.admin.web import e
+
+    await _login(client)
+    page = await (await client.get("/social")).text()
+    with_controls = {"Threads", "Voice", "VoiceChannels", "Polls", "History", "Directory"}
+    other = set(registry.CAPABILITY_INFO) - with_controls
+    head, _, other_card = page.partition("Other capabilities")
+    for cap in with_controls:
+        assert f"{e(registry.CAPABILITY_INFO[cap].label)}</h2>" in head
+    for cap in other:
+        assert registry.CAPABILITY_INFO[cap].label in other_card
+        assert f"{registry.CAPABILITY_INFO[cap].label}</h2>" not in head
+    for key in ("show_thinking", "voice_replies", "live_transcript"):
+        assert f'id="sw-{key}"' in page
+    assert "polls" in page and "voice_channel" in page and 'href="/tools"' in page
+
+
+async def test_moved_switches_leave_overview(client):
+    await _login(client)
+    overview = await (await client.get("/")).text()
+    for key in ("show_thinking", "voice_replies", "live_transcript"):
+        assert f'id="sw-{key}"' not in overview
+    assert 'id="sw-show_tools"' in overview
+
+
+async def test_unsupported_capability_shows_not_on_chip_fallback_and_still_posts(client, monkeypatch):
+    from dataclasses import replace
+
+    from bananabot.platform import running
+
+    real = running.running_platforms(SimpleNamespace(client=None))[0]
+    bare = replace(real, capabilities=frozenset(real.capabilities - {"Voice", "Threads"}))
+    monkeypatch.setattr("bananabot.platform.running.running_platforms", lambda bot: [bare])
+    csrf = await _login(client)
+    page = await (await client.get("/social")).text()
+    assert "Not on Discord" in page
+    assert "Replies are text only." in page
+    assert "No connected platform supports this" in page
+    assert 'id="sw-voice_replies"' in page
+    resp = await _post(client, "/switch", csrf, key="voice_replies", group="audio", value="on", return_to="/social")
+    assert resp.status == 303 and resp.headers["Location"] == "/social"
+
+
+def test_social_switch_keys_are_the_capability_switches_plus_conversation():
+    dependent = {sw.key for g in registry.SWITCH_GROUP_TITLES for sw in registry.switches(g) if sw.requires}
+    assert set(registry.SOCIAL_SWITCH_KEYS) == dependent | {"bot_replies", "banter"}
+
+
+def test_make_switch_rejects_unknown_capability():
+    with pytest.raises(ValueError, match="Nope"):
+        registry.make_switch("x", "X", "d", lambda: True, lambda v: None, requires=("Nope",))
+    sw = registry.make_switch("x", "X", "d", lambda: True, lambda v: None, requires=("Threads",))
+    assert sw.requires == frozenset({"Threads"})
+
+
+def test_families_requiring_is_derived_from_tool_marks():
+    from bananabot.tools import TOOL_FAMILIES
+
+    assert "polls" in registry.families_requiring("Polls")
+    assert "voice_channel" in registry.families_requiring("VoiceChannels")
+    assert {"search"} <= set(registry.families_requiring("History")) & set(registry.families_requiring("Directory"))
+    for fam in registry.families_requiring("Polls"):
+        assert any("Polls" in getattr(t, "__requires__", ()) for t in TOOL_FAMILIES[fam])
+    assert [s.key for s in registry.switches_requiring("Threads")] == ["show_thinking"]
+    assert registry.families_requiring("Typing") == []
 
 
 async def test_social_page_with_ready_client_escapes_the_bot_name():

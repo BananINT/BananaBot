@@ -553,7 +553,7 @@ async def overview(request: web.Request) -> web.Response:
     session: Session = request[REQ_SESSION]
     parts: list[str] = []
     for group, title in registry.SWITCH_GROUP_TITLES.items():
-        # bot_replies and banter live on the Social page.
+        # Platform-dependent switches live on the Social page.
         rows = [
             _switch_row(session, sw, group)
             for sw in registry.switches(group) if sw.key not in registry.SOCIAL_SWITCH_KEYS
@@ -845,71 +845,87 @@ async def settings_post(request: web.Request) -> web.Response:
 
 # Social ------------------------------------------------------------------------
 
-def _discord_ready(client: Any) -> bool:
-    """A logged-in, ready client. Only reads attributes: no network calls."""
-    if client is None or getattr(client, "user", None) is None:
-        return False
-    is_ready = getattr(client, "is_ready", None)
-    try:
-        return bool(is_ready()) if callable(is_ready) else True
-    except Exception:
-        return False
+def _platform_card(platforms: list[Any]) -> str:
+    rows = []
+    for p in platforms:
+        limits = p.limits
+        facts = (
+            f"{e(p.status)}<br>Message limit {limits.max_message_len:,} characters · "
+            f"upload limit {limits.max_upload_bytes / (1024 * 1024):g} MB · markdown: {e(limits.markdown)}"
+        )
+        rows.append(_row(
+            p.label, facts, icon="forum", avatar=True,
+            tags=f'<span class=tags>{_chip("connected" if p.connected else "offline", "tonal" if p.connected else "")}</span>',
+        ))
+    return _card("Platforms", "".join(rows))
 
 
-def _platform_card(client: Any) -> str:
-    from bananabot.platform.capabilities import capabilities_of
-    from bananabot.platform.discord.adapter import DiscordAdapter, discord_adapter_for
-
-    adapter: Any = None
-    status = "Not connected"
-    if _discord_ready(client):
-        try:
-            adapter = discord_adapter_for(client)
-            status = f"Connected as {adapter.self_user.name}"
-        except Exception:
-            adapter, status = None, "Not connected"
-    limits = (adapter or DiscordAdapter).limits  # class attribute: no client needed
-    capabilities: frozenset[str] = frozenset()
-    try:
-        # A client-less adapter only answers isinstance checks on its methods.
-        capabilities = capabilities_of(adapter or DiscordAdapter(None))  # type: ignore[arg-type]
-    except Exception:
-        pass
-    chips = "".join(f"<li>{e(name)}</li>" for name in sorted(capabilities))
-    facts = (
-        f"<p class=support>{e(status)}</p>"
-        f"<p class=support>Message limit {limits.max_message_len:,} characters · "
-        f"upload limit {limits.max_upload_bytes / (1024 * 1024):g} MB · markdown: {e(limits.markdown)}</p>"
-        + (f'<ul class=caps aria-label="Capabilities">{chips}</ul>' if chips else "")
+def _support_chips(platforms: list[Any], capability: str) -> str:
+    chips = "".join(
+        _chip(p.label, "tonal", icon="check_circle") if capability in p.capabilities else _chip(f"Not on {p.label}")
+        for p in platforms
     )
-    row = (
-        f'<div class=row><span class=avatar>{_icon("forum")}</span>'
-        f"<div class=grow><span class=label>Discord</span>{facts}</div></div>"
-    )
-    return _card("Platforms", row)
+    return f'<span class=tags>{chips}</span>'
+
+
+def _capability_card(
+    session: Session, capability: str, platforms: list[Any], switches: list[registry.Switch],
+    families: list[Any], group_of: dict[str, str],
+) -> str:
+    info = registry.CAPABILITY_INFO[capability]
+    supported = [p for p in platforms if capability in p.capabilities]
+    notes = [e(info.enables)]
+    if info.fallback and len(supported) < len(platforms):
+        notes.append(f"Where it is missing: {e(info.fallback)}")
+    if not supported:
+        notes.append("No connected platform supports this; the setting is kept for when one does.")
+    inner = [f'<div class=row>{_support_chips(platforms, capability)}<div class=grow><p class=support>{" ".join(notes)}</p></div></div>']
+    inner += [
+        _switch_row(session, sw, group_of[sw.key], return_to="/social", card_title=info.label) for sw in switches
+    ]
+    for fam in families:
+        count = f"{fam.tool_count} tool{'s' if fam.tool_count != 1 else ''}"
+        inner.append(_row(fam.name, f"{'On' if fam.enabled else 'Off'} · {count}", icon="build"))
+    if families:
+        inner.append(f'<div class=actions>{_link_button("Manage in Tools & MCP", "/tools", "text", icon="build")}</div>')
+    return _card(info.label, "".join(inner), icon=info.icon)
 
 
 async def social_page(request: web.Request) -> web.Response:
+    from bananabot.platform.running import running_platforms
+    from bananabot.tools import TOOL_FAMILIES
+    from bananabot.tools.families import list_families
+
     session: Session = request[REQ_SESSION]
     back = "/social"
+    platforms = running_platforms(request.app[APP_BOT])
     switches = {sw.key: sw for g in registry.SWITCH_GROUP_TITLES for sw in registry.switches(g)}
     group_of = {sw.key: g for g in registry.SWITCH_GROUP_TITLES for sw in registry.switches(g)}
+    family_info = {f.name: f for f in list_families(TOOL_FAMILIES)}
 
-    def switch(key: str, title: str) -> str:
-        return _switch_row(session, switches[key], group_of[key], return_to=back, card_title=title)
+    def switch(key: str) -> str:
+        return _switch_row(session, switches[key], group_of[key], return_to=back)
 
-    parts = [
-        _platform_card(_bot_client(request)),
-        _card("Bot-to-bot replies", switch("bot_replies", "Bot-to-bot replies")),
-        _card("Banter", switch("banter", "Banter") + "".join(
-            _setting_row(session, k, return_to=back)
-            for k in ("banter_chance", "banter_min_messages", "banter_cooldown_seconds")
-        )),
-        _card("Message record", "".join(
-            _setting_row(session, k, return_to=back)
-            for k in ("message_record_per_conversation", "message_record_retention_days")
-        )),
-    ]
+    conversation = (
+        switch("bot_replies") + switch("banter")
+        + "".join(_setting_row(session, k, return_to=back) for k in ("banter_chance", "banter_min_messages", "banter_cooldown_seconds"))
+        + "".join(_setting_row(session, k, return_to=back) for k in ("message_record_per_conversation", "message_record_retention_days"))
+        + "<p class=support>The message record is what platforms without history are read from.</p>"
+    )
+    parts = [_platform_card(platforms), _card("Conversation", conversation, icon="chat_bubble")]
+
+    plain: list[str] = []
+    for capability, info in registry.CAPABILITY_INFO.items():
+        cap_switches = registry.switches_requiring(capability)
+        cap_families = [family_info[n] for n in registry.families_requiring(capability) if n in family_info]
+        if cap_switches or cap_families:
+            parts.append(_capability_card(session, capability, platforms, cap_switches, cap_families, group_of))
+        else:
+            plain.append(_row(
+                info.label, e(info.enables), icon=info.icon, tags=_support_chips(platforms, capability),
+            ))
+    if plain:
+        parts.append(_card("Other capabilities", "".join(plain), icon="tune"))
     return _page(session, "Social", "".join(parts), current="/social")
 
 

@@ -19,6 +19,23 @@ class Switch(NamedTuple):
     description: str
     getter: Any
     setter: Any
+    # Platform capabilities (names in platform.capabilities.CAPABILITIES) the
+    # setting only has an effect with. Build via `make_switch` to validate them.
+    requires: frozenset[str] = frozenset()
+
+
+def make_switch(
+    key: str, label: str, description: str, getter: Any, setter: Any, requires: tuple[str, ...] | frozenset[str] = (),
+) -> Switch:
+    """A `Switch` whose `requires` names are checked against the known
+    capabilities, so a typo fails loudly (ValueError) like `@requires` does."""
+    from bananabot.platform.capabilities import CAPABILITIES
+
+    needs = frozenset(requires)
+    unknown = sorted(needs - CAPABILITIES.keys())
+    if unknown:
+        raise ValueError(f"unknown capability name(s): {', '.join(unknown)}")
+    return Switch(key, label, description, getter, setter, needs)
 
 
 # Display order and heading of each switch group (the web page renders these;
@@ -53,8 +70,8 @@ def switches(group: str) -> list[Switch]:
                    render_state.is_table_text_enabled, render_state.set_table_text_enabled),
         ],
         "traces": [
-            Switch("show_thinking", "💭 Thinking trace", "Post the model's reasoning in a thread",
-                   discussion_state.is_show_thinking_enabled, discussion_state.set_show_thinking_enabled),
+            make_switch("show_thinking", "💭 Thinking trace", "Post the model's reasoning in a thread",
+                   discussion_state.is_show_thinking_enabled, discussion_state.set_show_thinking_enabled, requires=("Threads",)),
             Switch("show_artifacts", "🧩 Artifacts", "Show generated artifacts in the trace",
                    discussion_state.is_show_artifacts_enabled, discussion_state.set_show_artifacts_enabled),
             Switch("show_tools", "🔧 Tool calls", "List the tools a reply used",
@@ -77,10 +94,10 @@ def switches(group: str) -> list[Switch]:
         "audio": [
             Switch("transcription", "🎧 Transcription", "Hear voice messages, audio and video sound",
                    audio_state.is_transcription_enabled, audio_state.set_transcription_enabled),
-            Switch("voice_replies", "🗣️ Spoken replies", "Answer a voice message out loud as well",
-                   audio_state.is_voice_replies_enabled, audio_state.set_voice_replies_enabled),
-            Switch("live_transcript", "🎙️ Live transcript", "Write /voice live exchanges into the channel chat",
-                   audio_state.is_live_transcript_enabled, audio_state.set_live_transcript_enabled),
+            make_switch("voice_replies", "🗣️ Spoken replies", "Answer a voice message out loud as well",
+                   audio_state.is_voice_replies_enabled, audio_state.set_voice_replies_enabled, requires=("Voice",)),
+            make_switch("live_transcript", "🎙️ Live transcript", "Write /voice live exchanges into the channel chat",
+                   audio_state.is_live_transcript_enabled, audio_state.set_live_transcript_enabled, requires=("VoiceChannels",)),
         ],
     }
     return groups[group]
@@ -213,7 +230,7 @@ def clear_setting(key: str) -> None:
 # What the web admin's Social page owns. The web Overview and Settings pages
 # skip these so nothing shows twice; the Discord panel still lists them where
 # it always did (the switch groups and SETTINGS_SECTIONS above are unchanged).
-SOCIAL_SWITCH_KEYS: tuple[str, ...] = ("bot_replies", "banter")
+SOCIAL_SWITCH_KEYS: tuple[str, ...] = ("bot_replies", "banter", "show_thinking", "voice_replies", "live_transcript")
 SOCIAL_SETTING_KEYS: tuple[str, ...] = (
     "banter_chance", "banter_min_messages", "banter_cooldown_seconds",
     "message_record_per_conversation", "message_record_retention_days",
@@ -227,3 +244,45 @@ def find_switch(key: str) -> Switch | None:
             if sw.key == key:
                 return sw
     return None
+
+
+class CapabilityInfo(NamedTuple):
+    label: str
+    icon: str
+    enables: str
+    fallback: str  # what happens on a platform without it; "" when nothing needs saying
+
+
+# Platform capabilities in the order the Social page shows them, with plain
+# copy taken from how the core actually uses each one.
+CAPABILITY_INFO: dict[str, CapabilityInfo] = {
+    "Editable": CapabilityInfo("Live replies", "edit", "Streamed replies and approval prompts that update in place.",
+                               "The reply is sent once and prompts stay as sent."),
+    "Threads": CapabilityInfo("Threads", "forum", "The thinking trace is posted in a thread.", ""),
+    "Voice": CapabilityInfo("Voice messages", "record_voice_over", "Spoken replies to voice messages.", "Replies are text only."),
+    "VoiceChannels": CapabilityInfo("Voice channels", "call", "Live voice conversations and the voice tools.", ""),
+    "Polls": CapabilityInfo("Polls", "ballot", "The bot can create polls.", ""),
+    "History": CapabilityInfo("History", "history", "Search and recall tools read past messages from the platform.",
+                              "Tools use the bot's own message record instead."),
+    "Directory": CapabilityInfo("Directory", "group", "Look up members, channels and roles by name.", ""),
+    "Reactions": CapabilityInfo("Reactions", "add_reaction", "Reaction controls on messages.", ""),
+    "Commands": CapabilityInfo("Slash commands", "terminal", "Commands registered with the platform.", "Text commands work instead."),
+    "Interactive": CapabilityInfo("Buttons", "touch_app", "Approval buttons users can press.", "Approvals are asked in text."),
+    "Typing": CapabilityInfo("Typing indicator", "chat", "Shows the bot is typing while it works.", ""),
+}
+
+
+def switches_requiring(capability: str) -> list[Switch]:
+    """The switches that only matter on platforms with this capability."""
+    return [sw for g in SWITCH_GROUP_TITLES for sw in switches(g) if capability in sw.requires]
+
+
+def families_requiring(capability: str) -> list[str]:
+    """Names of the tool families with at least one tool needing this
+    capability, derived from the tools' own `@requires` marks."""
+    from bananabot.tools import TOOL_FAMILIES
+
+    return [
+        name for name, tools in TOOL_FAMILIES.items()
+        if any(capability in getattr(t, "__requires__", frozenset()) for t in tools)
+    ]
