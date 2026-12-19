@@ -244,3 +244,21 @@ def test_port_warning_only_in_a_container_off_the_published_port(monkeypatch, ca
     assert "9000" in capsys.readouterr().err
     monkeypatch.setattr(web_settings, "_is_container", lambda: False)
     assert web_settings.port_warning() == ""
+
+
+def test_reset_prints_only_the_token_on_stdout(monkeypatch, capsys):
+    import logging
+    import sys
+
+    root = logging.getLogger()
+    handler = logging.StreamHandler(sys.stdout)
+    root.addHandler(handler)
+    old_level = root.level
+    root.setLevel(logging.INFO)
+    try:
+        assert cli.main(["--reset"]) == 0
+    finally:
+        root.removeHandler(handler)
+        root.setLevel(old_level)
+    out = capsys.readouterr().out
+    assert out.strip() == web_settings.get_token()

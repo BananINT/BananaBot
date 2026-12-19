@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import getpass
+import logging
 import os
 import sys
 
@@ -76,8 +77,17 @@ def _prompt_password() -> str | int:
     return first
 
 
+def _logs_to_stderr() -> None:
+    """The bot logs to stdout; here stdout is the answer (`--reset` prints
+    just the token, so `TOKEN=$(... --reset)` works), so logs go to stderr."""
+    for handler in logging.getLogger().handlers:
+        if isinstance(handler, logging.StreamHandler) and getattr(handler, "stream", None) is sys.stdout:
+            handler.setStream(sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
+    _logs_to_stderr()
 
     if _is_container() and hasattr(os, "geteuid") and os.geteuid() == 0:
         # root would leave config.json owned by root, which the bot then
