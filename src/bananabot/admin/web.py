@@ -1205,17 +1205,15 @@ async def mcp_save(request: web.Request) -> web.Response:
         admin_only=bool(_field(data, "admin_only")),
     )
     try:
-        await add_or_update_mcp_server(name, cfg)
+        error = await add_or_update_mcp_server(name, cfg)
     except Exception as exc:
         _flash(request, "error", f"Could not save the MCP server: {exc}")
         raise _redirect("/tools")
-    # Saving and connecting are one call that swallows connection errors, so
-    # the live session is the only way to know whether it came up.
-    if name in mcp_client.mcp_manager.sessions:
+    if error is None:
         count = sum(1 for server, _tool in mcp_client.mcp_manager.tool_map.values() if server == name)
         _flash(request, "ok", f"Saved {name} and connected ({count} tools).")
     else:
-        _flash(request, "error", f"Saved {name}, but could not connect. The bot log has the reason.")
+        _flash(request, "error", f"Saved {name}, but could not connect: {error[:500]}")
     raise _redirect("/tools")
 
 

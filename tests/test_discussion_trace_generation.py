@@ -15,7 +15,6 @@ import pytest
 
 from bananabot import discussion_state
 from bananabot.helpers import format_thinking_trace
-from bananabot.admin_panel import _ToggleButton
 
 
 def test_format_thinking_trace_generation_order():
@@ -47,26 +46,17 @@ def test_format_thinking_trace_generation_order():
     assert 0 <= pos_thinking < pos_artifact1 < pos_call < pos_result < pos_artifact2
 
 
-def test_admin_panel_toggle_buttons():
-    """Verify that _ToggleButton correctly reflects and toggles discussion trace settings."""
+def test_admin_switches_reflect_discussion_trace_settings():
+    """The shared admin switches (Discord panel and web page) read the trace settings."""
+    from bananabot.admin import registry
+
     discussion_state.set_show_artifacts_enabled(True)
     discussion_state.set_show_tools_enabled(False)
     discussion_state.set_show_thinking_enabled(False)
 
-    btn_artifacts = _ToggleButton("show_artifacts")
-    assert btn_artifacts.label == "Artifacts: On"
-    assert btn_artifacts.style == discord.ButtonStyle.success
-
-    btn_tools = _ToggleButton("show_tools")
-    assert btn_tools.label == "Tools: Off"
-    assert btn_tools.style == discord.ButtonStyle.secondary
-
-    btn_thinking = _ToggleButton("show_thinking")
-    assert btn_thinking.label == "Thinking trace: Off"
-    assert btn_thinking.style == discord.ButtonStyle.secondary
-
-    btn_gen_thinking = _ToggleButton("thinking")
-    assert "Thinking:" in btn_gen_thinking.label
+    assert registry.find_switch("show_artifacts").getter() is True
+    assert registry.find_switch("show_tools").getter() is False
+    assert registry.find_switch("show_thinking").getter() is False
 
 
 def test_generate_response_signature_parity():

@@ -59,6 +59,9 @@ MAX_SERVER_GUIDANCE_CHARS = 400
 class McpManager:
     def __init__(self):
         self.sessions: Dict[str, ClientSession] = {}
+        # Why the last connection attempt to a server failed, for the admin
+        # front-ends; cleared on success and on disconnect.
+        self.last_errors: Dict[str, str] = {}
         self.configs: Dict[str, McpServerConfig] = {}
         self.tool_map: Dict[str, tuple[str, Any]] = {} # tool_name -> (server_name, mcp_tool_obj)
         self._guidance: Dict[str, str] = {}  # server -> cached usage notes
@@ -73,6 +76,7 @@ class McpManager:
     async def disconnect_server(self, name: str) -> None:
         """Disconnect an MCP server and clean up its tools."""
         self.sessions.pop(name, None)
+        self.last_errors.pop(name, None)
         self.configs.pop(name, None)
         self._guidance.pop(name, None)
         self.tool_map = {
@@ -138,9 +142,11 @@ class McpManager:
 
             # Once, here, rather than on every request that offers these tools.
             await self.server_guidance(name)
+            self.last_errors.pop(name, None)
 
         except Exception as e:
             log.error(f"Failed to connect to MCP server {name}: {e}")
+            self.last_errors[name] = str(e) or type(e).__name__
 
     async def ensure_session(self, server_name: str) -> ClientSession:
         """Ensure a session is active, reconnecting if necessary."""
@@ -349,8 +355,12 @@ def wrap_mcp_tool(
 _MCP_CONFIGS_KEY = "mcp_servers"
 
 
-async def add_or_update_mcp_server(name: str, config: McpServerConfig) -> None:
-    """Save an MCP server configuration in config.json and establish connection."""
+async def add_or_update_mcp_server(name: str, config: McpServerConfig) -> str | None:
+    """Save an MCP server configuration in config.json and establish connection.
+
+    The config is kept even when the connection fails (the server may simply
+    be down right now; the bot retries on use). Returns None when connected,
+    otherwise why it could not connect, so the caller can tell the admin."""
     from bananabot.persisted_state import load_dict, save_dict
 
     all_servers = load_dict(_MCP_CONFIGS_KEY)
@@ -359,7 +369,12 @@ async def add_or_update_mcp_server(name: str, config: McpServerConfig) -> None:
 
     await mcp_manager.disconnect_server(name)
     await mcp_manager.connect_to_server(name, config)
-    log.info(f"Saved and connected MCP server: {name}")
+    if name in mcp_manager.sessions:
+        log.info(f"Saved and connected MCP server: {name}")
+        return None
+    error = mcp_manager.last_errors.get(name) or "no session was established"
+    log.warning(f"Saved MCP server {name}, but could not connect: {error}")
+    return error
 
 
 async def delete_mcp_server(name: str) -> None:

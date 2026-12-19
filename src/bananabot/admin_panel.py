@@ -1,17 +1,23 @@
 """
 admin_panel.py — Complete interactive control center for BananaBot.
 
-Built on Components V2 (discord.ui.LayoutView/Container) with a clean 6-tab layout:
-  ⚡ Providers: Named endpoint management (Select, Add, Edit, Delete), Target routing (Chat, Image, Embedding, Transcription, Speech),
-               live status probe, router route selection (no manual GPU model loading for routers), service matrix.
-  🎛️ Features: Grouped visual cards for formatting toggles (Mermaid, Math, Table, Footer), discussion traces
-               (Artifacts, Tools, Thinking trace/cycle), runtime moderation (Lockdown, Banter), guided settings modals.
-  🧰 Tools & MCP: Tool Families multi-select, in-panel MCP Server management (Add, Edit, Delete, Toggle).
-  🔊 Audio: Transcription and speech backends (status, test, jump to provider), spoken replies,
-           default and provider voices, voice-channel and live sessions, volume and limits.
-  🎭 Personas: Persona preview, global default assignment, system prompt editor.
-  📊 Diagnostics: Live bot vital signs (WebSocket ping, uptime, active in-flight count), RAG index status,
-                  Docker sandbox proxy status, emergency 🛑 Abort All In-Flight button.
+Built on Components V2 (discord.ui.LayoutView/Container) with five tabs:
+  ⚡ Providers: model targets (chat, image, music, embedding, transcription,
+               speech): provider per target, model selection, test connection,
+               voices; named provider management (add, edit, delete).
+  🎛️ Features: on/off switches by group (formatting, traces, moderation,
+               audio), thinking mode, lockdown, music library, and the runtime
+               settings modals.
+  🧰 Tools & MCP: tool families, voice tool families, outbound proxies, and MCP
+                 servers (add, edit by re-adding, delete, enable).
+  🎭 Personas: persona preview, global default and voice persona, custom
+              persona editor.
+  📊 Diagnostics: live vital signs (ping, uptime, in-flight operations), RAG
+                 index, sandbox, workers, voice sessions, Abort All, and the
+                 web admin page.
+
+The switches and settings sections come from admin/registry.py, which the web
+admin page (admin/web.py) shares, so both front-ends offer the same controls.
 
 Ephemeral and admin-gated: interaction_check refuses anyone but the admin who opened it.
 """
@@ -281,7 +287,7 @@ def _build_container(
 
         container.add_item(discord.ui.TextDisplay("### 🛡️ Moderation"))
         container.add_item(discord.ui.ActionRow(_SwitchSelect("moderation")))
-        container.add_item(discord.ui.ActionRow(_ToggleButton("lockdown")))
+        container.add_item(discord.ui.ActionRow(_LockdownButton()))
 
         container.add_item(discord.ui.TextDisplay("### 🔊 Audio"))
         container.add_item(discord.ui.ActionRow(_SwitchSelect("audio")))
@@ -535,95 +541,16 @@ class AdminPanelView(discord.ui.LayoutView):
 
 # ── Feature Toggle Buttons ────────────────────────────────────────────────────
 
-class _ToggleButton(discord.ui.Button):
-    def __init__(self, setting: str):
-        self.setting = setting
+class _LockdownButton(discord.ui.Button):
+    """Engage or lift lockdown. Every other on/off switch is a registry switch
+    in a `_SwitchSelect`, shared with the web admin page."""
+
+    def __init__(self) -> None:
         label, style = self._state()
         super().__init__(label=label, style=style)
 
-    def _state(self) -> tuple[str, discord.ButtonStyle]:
-        if self.setting == "footer":
-            from bananabot.footer_state import is_footer_enabled
-
-            on = is_footer_enabled()
-            return (
-                f"Footer: {'On' if on else 'Off'}",
-                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
-            )
-        if self.setting == "banter":
-            from bananabot.banter_state import is_banter_enabled
-
-            on = is_banter_enabled()
-            return (
-                f"Banter: {'On' if on else 'Off'}",
-                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
-            )
-        if self.setting == "mermaid":
-            from bananabot.render_state import is_mermaid_text_enabled
-
-            on = is_mermaid_text_enabled()
-            return (
-                f"Mermaid text: {'On' if on else 'Off'}",
-                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
-            )
-        if self.setting == "math":
-            from bananabot.render_state import is_math_text_enabled
-
-            on = is_math_text_enabled()
-            return (
-                f"Math text: {'On' if on else 'Off'}",
-                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
-            )
-        if self.setting == "table":
-            from bananabot.render_state import is_table_text_enabled
-
-            on = is_table_text_enabled()
-            return (
-                f"Table text: {'On' if on else 'Off'}",
-                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
-            )
-        if self.setting == "show_artifacts":
-            from bananabot.discussion_state import is_show_artifacts_enabled
-
-            on = is_show_artifacts_enabled()
-            return (
-                f"Artifacts: {'On' if on else 'Off'}",
-                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
-            )
-        if self.setting == "show_tools":
-            from bananabot.discussion_state import is_show_tools_enabled
-
-            on = is_show_tools_enabled()
-            return (
-                f"Tools: {'On' if on else 'Off'}",
-                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
-            )
-        if self.setting == "thinking":
-            from bananabot.thinking_state import get_thinking_mode
-
-            mode = get_thinking_mode()
-            if mode == "on":
-                return "Thinking: On", discord.ButtonStyle.success
-            if mode == "off":
-                return "Thinking: Off", discord.ButtonStyle.danger
-            return "Thinking: Auto", discord.ButtonStyle.secondary
-        if self.setting == "show_thinking":
-            from bananabot.discussion_state import is_show_thinking_enabled
-
-            on = is_show_thinking_enabled()
-            return (
-                f"Thinking trace: {'On' if on else 'Off'}",
-                discord.ButtonStyle.success if on else discord.ButtonStyle.secondary,
-            )
-        if self.setting in {"external_web_fallback", "external_chart_fallback"}:
-            from bananabot.external_services_state import (
-                is_external_chart_fallback_enabled,
-                is_external_web_fallback_enabled,
-            )
-            on = (is_external_web_fallback_enabled() if self.setting == "external_web_fallback"
-                  else is_external_chart_fallback_enabled())
-            label = "External web" if self.setting == "external_web_fallback" else "External chart"
-            return f"{label}: {'On' if on else 'Off'}", discord.ButtonStyle.success if on else discord.ButtonStyle.secondary
+    @staticmethod
+    def _state() -> tuple[str, discord.ButtonStyle]:
         from bananabot.lockdown_state import is_locked
 
         locked = is_locked()
@@ -634,80 +561,21 @@ class _ToggleButton(discord.ui.Button):
 
     async def callback(self, interaction: discord.Interaction) -> None:
         view: AdminPanelView = self.view  # type: ignore[assignment]
-
-        if self.setting == "footer":
-            from bananabot.footer_state import is_footer_enabled, set_footer_enabled
-
-            set_footer_enabled(not is_footer_enabled())
-            log.info(f"📝 Admin {interaction.user} toggled footer via panel.")
-        elif self.setting == "banter":
-            from bananabot.banter_state import is_banter_enabled, set_banter_enabled
-
-            set_banter_enabled(not is_banter_enabled())
-            log.info(f"🎭 Admin {interaction.user} toggled banter via panel.")
-        elif self.setting == "mermaid":
-            from bananabot.render_state import is_mermaid_text_enabled, set_mermaid_text_enabled
-
-            set_mermaid_text_enabled(not is_mermaid_text_enabled())
-            log.info(f"📊 Admin {interaction.user} toggled mermaid text via panel.")
-        elif self.setting == "math":
-            from bananabot.render_state import is_math_text_enabled, set_math_text_enabled
-
-            set_math_text_enabled(not is_math_text_enabled())
-            log.info(f"🧮 Admin {interaction.user} toggled math text via panel.")
-        elif self.setting == "table":
-            from bananabot.render_state import is_table_text_enabled, set_table_text_enabled
-
-            set_table_text_enabled(not is_table_text_enabled())
-            log.info(f"📋 Admin {interaction.user} toggled table text via panel.")
-        elif self.setting == "show_artifacts":
-            from bananabot.discussion_state import is_show_artifacts_enabled, set_show_artifacts_enabled
-
-            set_show_artifacts_enabled(not is_show_artifacts_enabled())
-            log.info(f"💭 Admin {interaction.user} toggled discussion artifacts via panel.")
-        elif self.setting == "show_tools":
-            from bananabot.discussion_state import is_show_tools_enabled, set_show_tools_enabled
-
-            set_show_tools_enabled(not is_show_tools_enabled())
-            log.info(f"🔧 Admin {interaction.user} toggled discussion tools via panel.")
-        elif self.setting == "show_thinking":
-            from bananabot.discussion_state import is_show_thinking_enabled, set_show_thinking_enabled
-
-            set_show_thinking_enabled(not is_show_thinking_enabled())
-            log.info(f"🧠 Admin {interaction.user} toggled discussion thinking trace via panel.")
-        elif self.setting == "thinking":
-            from bananabot.thinking_state import cycle_thinking_mode
-
-            new_mode = cycle_thinking_mode()
-            log.info(f"🧠 Admin {interaction.user} cycled thinking generation to '{new_mode}' via panel.")
-        elif self.setting == "external_web_fallback":
-            from bananabot.external_services_state import is_external_web_fallback_enabled, set_external_web_fallback_enabled
-            set_external_web_fallback_enabled(not is_external_web_fallback_enabled())
-        elif self.setting == "external_chart_fallback":
-            from bananabot.external_services_state import is_external_chart_fallback_enabled, set_external_chart_fallback_enabled
-            set_external_chart_fallback_enabled(not is_external_chart_fallback_enabled())
-        else:
-            await self._toggle_lockdown(interaction)
-
-        await view.refresh(interaction)
-
-    async def _toggle_lockdown(self, interaction: discord.Interaction) -> None:
         from bananabot.lockdown_state import is_locked
 
         if is_locked():
             registry.lift_lockdown()
             log.info(f"🔓 Admin {interaction.user} lifted lockdown via panel.")
-            return
-
-        await interaction.response.defer()
-        cancelled = await registry.engage_lockdown(
-            interaction.user.id, interaction.user.display_name
-        )
-
-        log.info(
-            f"🔒 Admin {interaction.user} engaged lockdown via panel, "
-            f"cancelling {cancelled} operation(s)."
-        )
+        else:
+            await interaction.response.defer()
+            cancelled = await registry.engage_lockdown(
+                interaction.user.id, interaction.user.display_name
+            )
+            log.info(
+                f"🔒 Admin {interaction.user} engaged lockdown via panel, "
+                f"cancelling {cancelled} operation(s)."
+            )
+        await view.refresh(interaction)
 
 
 # ── Settings Components ───────────────────────────────────────────────────────
@@ -1202,11 +1070,18 @@ class _McpAddModal(discord.ui.Modal):
         )
 
         try:
-            await add_or_update_mcp_server(name, server_cfg)
+            error = await add_or_update_mcp_server(name, server_cfg)
         except Exception as exc:
             await interaction.followup.send(f"⚠️ Error adding MCP server: {exc}", ephemeral=True)
             return
 
+        if error:
+            # Saved anyway (it may come up later), but say so instead of
+            # showing a refreshed panel as if it had worked.
+            await interaction.followup.send(
+                f"⚠️ Saved MCP server `{name}`, but could not connect: {error[:1500]}",
+                ephemeral=True,
+            )
         await self.panel_view.refresh(interaction)
 
 
@@ -1456,15 +1331,15 @@ class _ProviderModal(discord.ui.Modal):
         engine_str = self.engine_input.value.strip().lower()
         from bananabot.engines import _ENGINES
         if engine_str not in _ENGINES:
-            engine_str = "openai"
+            # Was silently replaced by "openai", which saved a provider that
+            # could not work; say what is accepted instead.
+            await interaction.followup.send(
+                f"⚠️ Unknown engine '{engine_str}'. Use one of: {', '.join(sorted(_ENGINES))}.",
+                ephemeral=True,
+            )
+            return
         host_str = self.host_input.value.strip()
         api_key = self.key_input.value.strip()
-
-        if self.original_id and self.original_id != clean_slug:
-            try:
-                delete_custom_provider(self.original_id)
-            except ValueError:
-                pass
 
         try:
             saved = save_custom_provider(
@@ -1478,6 +1353,14 @@ class _ProviderModal(discord.ui.Modal):
         except Exception as exc:
             await interaction.followup.send(f"⚠️ Error saving provider: {exc}", ephemeral=True)
             return
+
+        # A renamed provider: drop the old id only once the new one is saved,
+        # so a failed save never loses the provider being edited.
+        if self.original_id and self.original_id != clean_slug:
+            try:
+                delete_custom_provider(self.original_id)
+            except ValueError:
+                pass
 
         # Every target already on this provider (or its old id) picks up the
         # edit; the target on show is then pointed at it, as it was made to be.

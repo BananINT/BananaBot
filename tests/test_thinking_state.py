@@ -68,42 +68,28 @@ def test_resolve_enable_thinking_global_fallback():
         set_thinking_mode(orig)
 
 
-def test_admin_panel_thinking_toggle_button():
-    import discord
-    from bananabot.admin_panel import _ToggleButton
+def test_admin_thinking_mode_through_the_registry():
+    from bananabot.admin import registry
 
     orig = get_thinking_mode()
     try:
-        set_thinking_mode("auto")
-        btn = _ToggleButton("thinking")
-        assert btn.label == "Thinking: Auto"
-        assert btn.style == discord.ButtonStyle.secondary
-
-        set_thinking_mode("on")
-        btn_on = _ToggleButton("thinking")
-        assert btn_on.label == "Thinking: On"
-        assert btn_on.style == discord.ButtonStyle.success
-
-        set_thinking_mode("off")
-        btn_off = _ToggleButton("thinking")
-        assert btn_off.label == "Thinking: Off"
-        assert btn_off.style == discord.ButtonStyle.danger
+        for mode in ("auto", "on", "off"):
+            registry.set_thinking_mode(mode)
+            assert get_thinking_mode() == mode
     finally:
         set_thinking_mode(orig)
 
 
-def test_admin_panel_show_thinking_trace_button():
-    from bananabot.admin_panel import _ToggleButton
+def test_admin_switch_show_thinking_trace():
+    from bananabot.admin import registry
     from bananabot.discussion_state import is_show_thinking_enabled, set_show_thinking_enabled
 
     orig = is_show_thinking_enabled()
+    switch = registry.find_switch("show_thinking")
     try:
-        set_show_thinking_enabled(True)
-        btn = _ToggleButton("show_thinking")
-        assert btn.label == "Thinking trace: On"
-
-        set_show_thinking_enabled(False)
-        btn = _ToggleButton("show_thinking")
-        assert btn.label == "Thinking trace: Off"
+        switch.setter(True)
+        assert switch.getter() is True
+        switch.setter(False)
+        assert switch.getter() is False
     finally:
         set_show_thinking_enabled(orig)

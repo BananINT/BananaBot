@@ -766,12 +766,15 @@ def mcp(monkeypatch):
     monkeypatch.setattr(mgr, "configs", {})
     monkeypatch.setattr(mgr, "sessions", {})
     monkeypatch.setattr(mgr, "tool_map", {})
+    monkeypatch.setattr(mgr, "last_errors", {})
     state = SimpleNamespace(ok=True)
 
     async def connect(name, cfg):
         mgr.configs[name] = cfg
         if state.ok:
             mgr.sessions[name] = object()
+        else:
+            mgr.last_errors[name] = "Connection refused"
 
     monkeypatch.setattr(mgr, "connect_to_server", connect)
     return SimpleNamespace(mgr=mgr, state=state)
@@ -807,7 +810,7 @@ async def test_mcp_add_url_server_and_connect_failure(client, mcp):
     assert stored["url"].startswith("https://user:pw@mcp.example/api") and stored["command"] is None
     assert stored["headers"] == {"Authorization": "Bearer tok123"} and stored["env"] == {}
     page = await _flash_text(client)
-    assert "Saved remote, but could not connect" in page and "not connected" in page
+    assert "Saved remote, but could not connect: Connection refused" in page and "not connected" in page
     for secret in ("tok123", "SECRETQ", "user:pw", "pw@"):
         assert secret not in page
     assert "https://mcp.example/api?…" in page

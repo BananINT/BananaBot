@@ -340,18 +340,16 @@ async def test_table_text_disabled_omits_code_block():
         set_table_text_enabled(True)
 
 
-def test_admin_panel_table_toggle():
-    from bananabot.admin_panel import _ToggleButton
-    from bananabot.render_state import set_table_text_enabled
+def test_admin_switch_table_text():
+    from bananabot.admin import registry
 
-    btn = _ToggleButton("table")
-    assert btn.label == "Table text: On"
-    set_table_text_enabled(False)
+    table = registry.find_switch("table")
+    assert table.getter()
+    table.setter(False)
     try:
-        btn_off = _ToggleButton("table")
-        assert btn_off.label == "Table text: Off"
+        assert not table.getter()
     finally:
-        set_table_text_enabled(True)
+        table.setter(True)
 
 
 # ── History Recovery & Artifact Stripping ─────────────────────────────────────

@@ -434,28 +434,18 @@ def test_mermaid_dark_mode_directive():
     assert "'darkMode': true" in _DARK_DIRECTIVE
 
 
-def test_admin_panel_mermaid_and_math_text_toggles():
-    from bananabot.admin_panel import _ToggleButton
-    from bananabot.render_state import (
-        set_math_text_enabled,
-        set_mermaid_text_enabled,
-    )
+def test_admin_switches_mermaid_and_math_text():
+    from bananabot.admin import registry
 
-    btn_m = _ToggleButton("mermaid")
-    btn_l = _ToggleButton("math")
-    assert btn_m.label == "Mermaid text: On"
-    assert btn_l.label == "Math text: On"
-
-    set_mermaid_text_enabled(False)
-    set_math_text_enabled(False)
+    mermaid, math = registry.find_switch("mermaid"), registry.find_switch("math")
+    assert mermaid.getter() and math.getter()
+    mermaid.setter(False)
+    math.setter(False)
     try:
-        btn_m_off = _ToggleButton("mermaid")
-        btn_l_off = _ToggleButton("math")
-        assert btn_m_off.label == "Mermaid text: Off"
-        assert btn_l_off.label == "Math text: Off"
+        assert not mermaid.getter() and not math.getter()
     finally:
-        set_mermaid_text_enabled(True)
-        set_math_text_enabled(True)
+        mermaid.setter(True)
+        math.setter(True)
 
 
 @pytest.mark.asyncio

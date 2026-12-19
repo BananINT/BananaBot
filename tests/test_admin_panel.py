@@ -419,7 +419,7 @@ async def test_mcp_add_modal_submission() -> None:
     interaction = MagicMock()
     interaction.response.defer = AsyncMock()
 
-    with patch("bananabot.mcp_client.add_or_update_mcp_server", new_callable=AsyncMock) as mock_add:
+    with patch("bananabot.mcp_client.add_or_update_mcp_server", new_callable=AsyncMock, return_value=None) as mock_add:
         await modal.on_submit(interaction)
 
         mock_add.assert_called_once()
@@ -431,6 +431,32 @@ async def test_mcp_add_modal_submission() -> None:
         assert cfg.headers == {}
         assert cfg.admin_only is True
         view.refresh.assert_called_once_with(interaction)
+
+
+@pytest.mark.asyncio
+async def test_mcp_add_modal_reports_a_failed_connection() -> None:
+    """Saved but not connected: the admin is told why instead of a silent refresh."""
+    view = AdminPanelView(admin_id=1, initial_tab="tools")
+    view.refresh = AsyncMock()
+
+    modal = _McpAddModal(view)
+    modal.name_input._value = "broken"
+    modal.cmd_or_url_input._value = "npx"
+    modal.args_input._value = "-y nothing"
+    modal.env_input._value = ""
+    modal.admin_only_input._value = "no"
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+    interaction.followup.send = AsyncMock()
+
+    with patch("bananabot.mcp_client.add_or_update_mcp_server", new_callable=AsyncMock,
+               return_value="Connection refused"):
+        await modal.on_submit(interaction)
+
+    sent = interaction.followup.send.call_args[0][0]
+    assert "Saved MCP server `broken`, but could not connect: Connection refused" in sent
+    view.refresh.assert_called_once_with(interaction)
 
 
 @pytest.mark.asyncio
@@ -449,7 +475,7 @@ async def test_mcp_add_modal_submission_with_sse_headers() -> None:
     interaction = MagicMock()
     interaction.response.defer = AsyncMock()
 
-    with patch("bananabot.mcp_client.add_or_update_mcp_server", new_callable=AsyncMock) as mock_add:
+    with patch("bananabot.mcp_client.add_or_update_mcp_server", new_callable=AsyncMock, return_value=None) as mock_add:
         await modal.on_submit(interaction)
 
         mock_add.assert_called_once()
@@ -579,3 +605,49 @@ def test_music_target_and_every_settings_modal_fit_discord() -> None:
     buttons = [b for b in features.walk_children() if isinstance(b, _SettingsButton)]
     assert any("music_timeout_seconds" in b.keys for b in buttons)
     assert all(len(b.keys) <= 5 for b in buttons)
+
+
+@pytest.mark.asyncio
+async def test_provider_rename_keeps_the_old_provider_when_the_save_fails() -> None:
+    """The old id is deleted only after the new one is saved."""
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    view.refresh = AsyncMock()
+    modal = _ProviderModal(view, provider=None)
+    modal.original_id = "old-one"
+    modal.slug_input._value = "new-one"
+    modal.name_input._value = "Renamed"
+    modal.engine_input._value = "openai"
+    modal.host_input._value = "http://localhost:1"
+    modal.key_input._value = ""
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+    interaction.followup.send = AsyncMock()
+
+    with patch("bananabot.provider_manager.save_custom_provider", side_effect=ValueError("disk full")), \
+         patch("bananabot.provider_manager.delete_custom_provider") as mock_delete:
+        await modal.on_submit(interaction)
+
+    mock_delete.assert_not_called()
+    assert "disk full" in interaction.followup.send.call_args[0][0]
+
+
+@pytest.mark.asyncio
+async def test_provider_modal_refuses_an_unknown_engine() -> None:
+    view = AdminPanelView(admin_id=1, initial_tab="providers")
+    modal = _ProviderModal(view, provider=None)
+    modal.slug_input._value = "custom"
+    modal.name_input._value = "Custom"
+    modal.engine_input._value = "not-an-engine"
+    modal.host_input._value = "http://localhost:1"
+    modal.key_input._value = ""
+
+    interaction = MagicMock()
+    interaction.response.defer = AsyncMock()
+    interaction.followup.send = AsyncMock()
+
+    with patch("bananabot.provider_manager.save_custom_provider") as mock_save:
+        await modal.on_submit(interaction)
+
+    mock_save.assert_not_called()
+    assert "Unknown engine 'not-an-engine'" in interaction.followup.send.call_args[0][0]
