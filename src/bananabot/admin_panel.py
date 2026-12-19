@@ -1948,9 +1948,11 @@ class _WebAdminView(discord.ui.View):
 
         state = "🟢 on" if web_settings.is_enabled() else "⚪ off"
         port = web_settings.port()
+        warning = web_settings.port_warning()
         return (
             f"### 🌐 Web admin — {state}\n"
-            f"Open `http://<this machine's address>:{port}` from a device on your network "
+            + (f"⚠️ **{warning}**\n" if warning else "")
+            + f"Open `http://<this machine's address>:{port}` from a device on your network "
             f"(`http://127.0.0.1:{port}` on the machine itself), then sign in with this token:\n"
             f"||`{web_settings.get_token()}`||\n"
             "-# From a terminal: `docker compose exec -u bananabot bananabot python -m bananabot.admin`.\n"

@@ -1268,6 +1268,8 @@ class WebAdminServer:
                 return
             self._runner, self._bound = runner, wanted
             log.info(f"Web admin listening on {host}:{port}.")
+            if warning := web_settings.port_warning():
+                log.warning(warning)
 
     async def stop(self) -> None:
         async with self._lock:

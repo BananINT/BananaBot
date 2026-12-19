@@ -100,6 +100,23 @@ def port() -> int:
     return int(config.web_admin_port)
 
 
+# The port compose.yaml publishes ("8090:8090"). Only a container listening on
+# this port is reachable without editing compose.yaml too.
+COMPOSE_PORT = 8090
+
+
+def port_warning() -> str:
+    """A warning when, in a container, the page listens on a port compose.yaml
+    does not publish: the page would be unreachable until both match."""
+    if _is_container() and port() != COMPOSE_PORT:
+        return (
+            f"The web admin listens on port {port()}, but compose.yaml publishes {COMPOSE_PORT}: "
+            f"the page is unreachable until you change the ports mapping in compose.yaml to "
+            f'"{port()}:{port()}" (and recreate the container), or set the port back to {COMPOSE_PORT}.'
+        )
+    return ""
+
+
 def bind_host() -> str:
     """Where to listen: every interface inside the container (Docker's port
     mapping is what decides who can reach it), loopback only when running

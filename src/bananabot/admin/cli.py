@@ -52,6 +52,19 @@ def _print_status() -> None:
         print(f"URL:       http://localhost:{port}")
     print(f"Token:     {web_settings.get_token()}")
     print(f"Password:  {'set' if web_settings.has_password() else 'not set'}")
+    if warning := web_settings.port_warning():
+        print(f"warning: {warning}", file=sys.stderr)
+
+
+def _saved(check) -> bool:
+    """Re-read config.json and check the change really landed: a failed save
+    is only logged by persisted_state, and the CLI must not report success
+    (or print a token that does not work) when nothing was written."""
+    web_settings.reset_cache()
+    return bool(check())
+
+
+_NOT_SAVED = "the change could not be saved to config.json (see the warning above)."
 
 
 def _prompt_password() -> str | int:
@@ -75,22 +88,28 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     if args.reset:
-        print(web_settings.regenerate_token())
+        token = web_settings.regenerate_token()
+        if not _saved(lambda: web_settings.get_token() == token):
+            return _error(_NOT_SAVED)
+        print(token)
     elif args.set_password:
         password = _prompt_password()
         if isinstance(password, int):
             return password
         web_settings.set_password(password)
+        if not _saved(lambda: web_settings.verify_password(password)):
+            return _error(_NOT_SAVED)
         print("Password set. Every browser was signed out.")
     elif args.clear_password:
         web_settings.clear_password()
+        if not _saved(lambda: not web_settings.has_password()):
+            return _error(_NOT_SAVED)
         print("Password cleared.")
-    elif args.enable:
-        web_settings.set_enabled(True)
-        print("Web admin enabled.")
-    elif args.disable:
-        web_settings.set_enabled(False)
-        print("Web admin disabled.")
+    elif args.enable or args.disable:
+        web_settings.set_enabled(bool(args.enable))
+        if not _saved(lambda: web_settings.is_enabled() == bool(args.enable)):
+            return _error(_NOT_SAVED)
+        print(f"Web admin {'enabled' if args.enable else 'disabled'}.")
     else:
         _print_status()
     return 0

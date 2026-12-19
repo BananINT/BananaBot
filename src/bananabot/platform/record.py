@@ -18,17 +18,20 @@ stored — `text` is already the resolved `clean_content` — and neither are
 attachment bytes, only enough to download them again (their url).
 
 The file lives beside the config (`messages.db`), i.e. in the persistent
-volume in the container. The path is resolved on every call so a test that
-points CONFIG_PATH somewhere else gets its own database.
+volume in the container. One connection is kept open and shared (under a
+lock) by the worker threads; it is reopened when the path changes, so a test
+that points CONFIG_PATH somewhere else gets its own database.
 
 Nothing here may break a reply: the async API logs and swallows failures.
 """
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import sqlite3
+import threading
 import time
 from datetime import datetime, timezone
 from typing import Iterable
@@ -61,10 +64,14 @@ def db_path() -> str:
     return os.path.join(os.path.dirname(persisted_state._config_path()), "messages.db")
 
 
-def _connect() -> sqlite3.Connection:
-    path = db_path()
+_conn: sqlite3.Connection | None = None
+_conn_path: str | None = None
+_conn_lock = threading.Lock()
+
+
+def _open(path: str) -> sqlite3.Connection:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    conn = sqlite3.connect(path, timeout=10)
+    conn = sqlite3.connect(path, timeout=10, check_same_thread=False)
     conn.row_factory = sqlite3.Row
     try:
         conn.execute("PRAGMA journal_mode=WAL")
@@ -72,6 +79,36 @@ def _connect() -> sqlite3.Connection:
         pass
     _migrate(conn)
     return conn
+
+
+@contextlib.contextmanager
+def _db():
+    """The shared connection, held exclusively for the block. Opened (and
+    migrated) once per path instead of once per message."""
+    global _conn, _conn_path
+    path = db_path()
+    with _conn_lock:
+        if _conn is None or _conn_path != path:
+            _close_locked()
+            _conn = _open(path)
+            _conn_path = path
+        yield _conn
+
+
+def close() -> None:
+    """Close the shared connection (shutdown, tests)."""
+    with _conn_lock:
+        _close_locked()
+
+
+def _close_locked() -> None:
+    global _conn, _conn_path
+    if _conn is not None:
+        try:
+            _conn.close()
+        except sqlite3.Error:
+            pass
+    _conn, _conn_path = None, None
 
 
 def _migrate(conn: sqlite3.Connection) -> None:
@@ -207,63 +244,54 @@ ON CONFLICT (conversation_id, message_id) DO UPDATE SET
 
 def _record_sync(messages: list[Message], per_conversation: int, retention_days: int) -> None:
     global _last_age_sweep
-    conn = _connect()
-    try:
-        with conn:
-            for m in messages:
-                conn.execute(
-                    _UPSERT,
-                    (
-                        split_id(m.conversation.id)[0],
-                        m.conversation.id,
-                        m.id,
-                        m.conversation.kind,
-                        m.conversation.parent_id,
-                        m.conversation.name,
-                        m.author.id,
-                        m.author.name,
-                        int(m.author.is_bot),
-                        m.text,
-                        m.extras,
-                        m.reply_to,
-                        _attachments_json(m.attachments),
-                        _ts(m.created_at) or time.time(),
-                        _ts(m.edited_at),
-                    ),
+    with _db() as conn, conn:
+        for m in messages:
+            conn.execute(
+                _UPSERT,
+                (
+                    split_id(m.conversation.id)[0],
+                    m.conversation.id,
+                    m.id,
+                    m.conversation.kind,
+                    m.conversation.parent_id,
+                    m.conversation.name,
+                    m.author.id,
+                    m.author.name,
+                    int(m.author.is_bot),
+                    m.text,
+                    m.extras,
+                    m.reply_to,
+                    _attachments_json(m.attachments),
+                    _ts(m.created_at) or time.time(),
+                    _ts(m.edited_at),
+                ),
+            )
+        for cid in {m.conversation.id for m in messages}:
+            conn.execute(
+                """
+                DELETE FROM messages WHERE conversation_id = ? AND rowid NOT IN (
+                    SELECT rowid FROM messages WHERE conversation_id = ?
+                    ORDER BY created_at DESC, rowid DESC LIMIT ?
                 )
-            for cid in {m.conversation.id for m in messages}:
-                conn.execute(
-                    """
-                    DELETE FROM messages WHERE conversation_id = ? AND rowid NOT IN (
-                        SELECT rowid FROM messages WHERE conversation_id = ?
-                        ORDER BY created_at DESC, rowid DESC LIMIT ?
-                    )
-                    """,
-                    (cid, cid, per_conversation),
-                )
-            now = time.time()
-            if now - _last_age_sweep >= _AGE_SWEEP_SECONDS:
-                _last_age_sweep = now
-                conn.execute(
-                    "DELETE FROM messages WHERE created_at < ?",
-                    (now - retention_days * 86400,),
-                )
-    finally:
-        conn.close()
+                """,
+                (cid, cid, per_conversation),
+            )
+        now = time.time()
+        if now - _last_age_sweep >= _AGE_SWEEP_SECONDS:
+            _last_age_sweep = now
+            conn.execute(
+                "DELETE FROM messages WHERE created_at < ?",
+                (now - retention_days * 86400,),
+            )
 
 
 def _update_sync(sql: str, params: tuple) -> None:
-    conn = _connect()
-    try:
-        with conn:
-            conn.execute(sql, params)
-    finally:
-        conn.close()
+    with _db() as conn, conn:
+        conn.execute(sql, params)
 
 
 def _recent_sync(conversation_id: str, limit: int, before: datetime | None) -> list[Message]:
-    conn = _connect()
-    try:
+    with _db() as conn:
         sql = "SELECT * FROM messages WHERE conversation_id = ? AND deleted = 0"
         params: list = [conversation_id]
         if before is not None:
@@ -272,24 +300,43 @@ def _recent_sync(conversation_id: str, limit: int, before: datetime | None) -> l
         sql += " ORDER BY created_at DESC, rowid DESC LIMIT ?"
         params.append(limit)
         rows = conn.execute(sql, params).fetchall()
-    finally:
-        conn.close()
     return [_row_to_message(r) for r in reversed(rows)]
 
 
 def _get_sync(conversation_id: str, message_id: str) -> Message | None:
-    conn = _connect()
-    try:
+    with _db() as conn:
         row = conn.execute(
             "SELECT * FROM messages WHERE conversation_id = ? AND message_id = ? AND deleted = 0",
             (conversation_id, message_id),
         ).fetchone()
-    finally:
-        conn.close()
     return _row_to_message(row) if row else None
 
 
 # ── Async API ─────────────────────────────────────────────────────────────────
+
+def _sweep_sync(retention_days: int) -> int:
+    if not os.path.exists(db_path()):
+        return 0  # never create the file just to sweep it
+    with _db() as conn, conn:
+        cur = conn.execute(
+            "DELETE FROM messages WHERE created_at < ?",
+            (time.time() - retention_days * 86400,),
+        )
+        return cur.rowcount
+
+
+async def sweep() -> int:
+    """Delete messages past the retention, whether or not recording is on.
+
+    The age sweep in `_record_sync` only runs while messages keep arriving,
+    so with recording turned off (0) what was stored would stay forever. The
+    gateway cog calls this on load and then periodically."""
+    try:
+        return await asyncio.to_thread(_sweep_sync, config.message_record_retention_days)
+    except Exception as exc:
+        log.warning(f"Message record: retention sweep failed: {exc}")
+        return 0
+
 
 def enabled() -> bool:
     return config.message_record_per_conversation > 0

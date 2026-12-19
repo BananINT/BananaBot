@@ -180,7 +180,7 @@ def test_writes_go_through_os_replace(isolated, monkeypatch):
     assert len(calls) == 2
     assert all(dst == str(isolated) for _, dst in calls)
     assert json.loads(isolated.read_text())["k2"] == "v2"
-    assert [p.name for p in isolated.parent.iterdir()] == ["config.json"]
+    assert sorted(p.name for p in isolated.parent.iterdir()) == ["config.json", "config.json.lock"]  # no temp left
 
 
 def test_failed_write_keeps_old_file_and_leaves_no_temp(isolated, monkeypatch):
@@ -188,4 +188,59 @@ def test_failed_write_keeps_old_file_and_leaves_no_temp(isolated, monkeypatch):
     monkeypatch.setattr(persisted_state.os, "replace", lambda a, b: (_ for _ in ()).throw(OSError("boom")))
     persisted_state.save_str("k", "new")  # failure-soft
     assert json.loads(isolated.read_text())["k"] == "old"
-    assert [p.name for p in isolated.parent.iterdir()] == ["config.json"]
+    assert sorted(p.name for p in isolated.parent.iterdir()) == ["config.json", "config.json.lock"]  # no temp left
+
+
+def _fail_writes(monkeypatch):
+    def boom(path, data):
+        raise OSError("read-only file system")
+
+    monkeypatch.setattr(persisted_state, "_write_atomic", boom)
+
+
+def test_reset_reports_a_failed_save_instead_of_a_dead_token(monkeypatch, capsys):
+    _fail_writes(monkeypatch)
+    assert cli.main(["--reset"]) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""  # no token printed that would not sign in
+    assert "could not be saved" in captured.err
+    web_settings.reset_cache()
+    assert web_settings.get_token() == TOKEN
+
+
+def test_password_and_switches_report_a_failed_save(monkeypatch, capsys):
+    _fail_writes(monkeypatch)
+    _passwords(monkeypatch, PASSWORD, PASSWORD)
+    assert cli.main(["--set-password"]) == 1
+    assert cli.main(["--disable"]) == 1
+    assert "Password set" not in capsys.readouterr().out
+
+
+def test_concurrent_saves_keep_every_key(isolated):
+    import threading
+
+    def writer(prefix):
+        for i in range(25):
+            persisted_state.save_str(f"{prefix}{i}", "x")
+
+    threads = [threading.Thread(target=writer, args=(p,)) for p in ("a", "b", "c")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    data = json.loads(isolated.read_text())
+    assert all(f"{p}{i}" in data for p in "abc" for i in range(25))
+
+
+def test_port_warning_only_in_a_container_off_the_published_port(monkeypatch, capsys):
+    from bananabot.config import config
+
+    monkeypatch.setattr(web_settings, "_is_container", lambda: True)
+    monkeypatch.setattr(config, "web_admin_port", web_settings.COMPOSE_PORT)
+    assert web_settings.port_warning() == ""
+    monkeypatch.setattr(config, "web_admin_port", 9000)
+    assert "compose.yaml" in web_settings.port_warning()
+    assert cli.main([]) == 0
+    assert "9000" in capsys.readouterr().err
+    monkeypatch.setattr(web_settings, "_is_container", lambda: False)
+    assert web_settings.port_warning() == ""

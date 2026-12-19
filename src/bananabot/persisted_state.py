@@ -18,10 +18,16 @@ whole file is read, patched at one key, and written back each time.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import tempfile
-from typing import Callable
+from typing import Callable, Iterator
+
+try:  # POSIX only; elsewhere the write stays atomic, just not serialized.
+    import fcntl
+except ImportError:  # pragma: no cover
+    fcntl = None
 
 from bananabot.log import get_logger
 
@@ -97,13 +103,31 @@ def _write_atomic(path: str, data: dict) -> None:
         raise
 
 
+@contextlib.contextmanager
+def _write_lock(path: str) -> Iterator[None]:
+    """Serialize read-patch-write across processes (the bot and the admin
+    CLI), so two saves at the same moment cannot drop each other's key.
+    The lock is a sidecar file: config.json itself is replaced on every
+    write, so a lock on it would not outlive the first save."""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    if fcntl is None:
+        yield
+        return
+    with open(path + ".lock", "a") as lock_file:
+        fcntl.flock(lock_file, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lock_file, fcntl.LOCK_UN)
+
+
 def _save_key(key: str, value) -> None:
     path = _config_path()
     try:
-        data = _load_all()
-        data[key] = value
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        _write_atomic(path, data)
+        with _write_lock(path):
+            data = _load_all()
+            data[key] = value
+            _write_atomic(path, data)
     except Exception as exc:
         log.warning(f"Could not persist '{key}' to {path}: {exc}")
 
@@ -152,12 +176,12 @@ def replace_keys(updates: dict, removed: tuple[str, ...] = ()) -> None:
     migration that must not leave the file half old and half new."""
     path = _config_path()
     try:
-        data = _load_all()
-        data.update(updates)
-        for key in removed:
-            data.pop(key, None)
-        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-        _write_atomic(path, data)
+        with _write_lock(path):
+            data = _load_all()
+            data.update(updates)
+            for key in removed:
+                data.pop(key, None)
+            _write_atomic(path, data)
     except Exception as exc:
         log.warning(f"Could not persist {sorted(updates)} to {path}: {exc}")
 

@@ -248,3 +248,6 @@ data/workspaces/
 # /admin panel's numeric settings) — data/config.json, generated on first
 # write, not source
 data/*.json
+data/config.json.lock
+data/.config-*.tmp
+data/messages.db*

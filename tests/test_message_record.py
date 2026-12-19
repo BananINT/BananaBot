@@ -28,6 +28,7 @@ def _db(tmp_path, monkeypatch):
     context._anchors.clear()
     yield
     context._anchors.clear()
+    record.close()
 
 
 def make(n: int, *, conv="discord:1", text=None, at=None, author="discord:7", name="Alice",
@@ -296,3 +297,31 @@ async def test_cog_records_messages_edits_and_deletions():
     await cog.on_raw_message_delete(SimpleNamespace(channel_id=41, message_id=1))
     await cog.on_raw_bulk_message_delete(SimpleNamespace(channel_id=41, message_ids={2}))
     assert await record.recent("discord:41", 10) == []
+
+
+async def test_sweep_purges_old_messages_with_recording_off(monkeypatch):
+    now = datetime.now(timezone.utc)
+    await record.record_many([make(1, at=now - timedelta(days=3)), make(2, at=now)])
+    # Recording goes off, then the retention is shortened: no new message will
+    # ever trigger the in-write sweep again.
+    monkeypatch.setattr(config, "message_record_per_conversation", 0)
+    monkeypatch.setattr(config, "message_record_retention_days", 1)
+    assert await record.sweep() == 1
+    monkeypatch.setattr(config, "message_record_per_conversation", 200)
+    assert [m.id for m in await record.recent("discord:1", 10)] == ["discord:2"]
+
+
+async def test_sweep_does_not_create_the_database(tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "message_record_per_conversation", 0)
+    assert await record.sweep() == 0
+    assert not os.path.exists(tmp_path / "messages.db")
+
+
+async def test_one_connection_is_reused(monkeypatch):
+    opened = []
+    real = record._open
+    monkeypatch.setattr(record, "_open", lambda path: (opened.append(path), real(path))[1])
+    for n in range(5):
+        await record.record(make(n))
+    await record.recent("discord:1", 10)
+    assert len(opened) == 1
