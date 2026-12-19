@@ -400,6 +400,171 @@ async def test_builtin_provider_cannot_be_overwritten(client):
     assert "built-in" in await (await client.get("/providers")).text()
 
 
+# ── Models page (targets, providers, voices) ──────────────────────────────────
+
+async def test_nav_order_and_providers_redirects_to_models(client):
+    await _login(client)
+    page = await (await client.get("/models")).text()
+    nav = re.search(r"<nav.*?</nav>", page, re.S).group(0)
+    labels = re.findall(r"<span class=label>([^<]*)</span>", nav)
+    assert labels == ["Overview", "Social", "Models", "Tools &amp; MCP", "Personas", "Settings"]
+    resp = await client.get("/providers", allow_redirects=False)
+    assert resp.status == 303 and resp.headers["Location"] == "/models#providers"
+    assert "<title>Models" in page and 'id=providers' in page
+    edit = await (await client.get("/providers/edit")).text()
+    assert 'href="/models" aria-current=page' in edit and 'name=default_model' in edit
+
+
+async def test_provider_assign_calls_targets_and_validates(client, fresh_targets, monkeypatch):
+    calls = []
+
+    async def fake_assign(kind, provider_id, *, bot=None):
+        calls.append((kind, provider_id, bot))
+        return (True, "Assigned!")
+
+    monkeypatch.setattr(fresh_targets, "assign_provider", fake_assign)
+    csrf = await _login(client)
+    resp = await _post(client, "/models/provider", csrf, kind="image", provider="inherit")
+    assert resp.status == 303 and resp.headers["Location"] == "/models"
+    assert calls == [("image", "inherit", calls[0][2])] and calls[0][2] is not None
+    assert "Assigned!" in await (await client.get("/models")).text()
+
+    await _post(client, "/models/provider", csrf, kind="nope", provider="inherit")
+    await _post(client, "/models/provider", csrf, kind="image", provider="no-such-provider")
+    await _post(client, "/models/provider", csrf, kind="chat", provider="inherit")  # chat can't inherit
+    await _post(client, "/models/provider", csrf, kind="chat", provider="piper")  # piper is speech only
+    assert len(calls) == 1
+    resp = await client.post("/models/provider", data={"kind": "image", "provider": "inherit"}, headers=_origin(client))
+    assert resp.status == 403 and len(calls) == 1
+
+
+async def test_speech_provider_sets_backend(client, fresh_targets, monkeypatch):
+    from bananabot import audio_state
+
+    calls, backends = [], []
+
+    async def fake_assign(kind, provider_id, *, bot=None):
+        calls.append((kind, provider_id))
+        return (True, "ok")
+
+    monkeypatch.setattr(fresh_targets, "assign_provider", fake_assign)
+    monkeypatch.setattr(audio_state, "set_speech_backend", backends.append)
+    csrf = await _login(client)
+    await _post(client, "/models/provider", csrf, kind="speech", provider="piper")
+    assert backends == ["piper"] and calls == []
+    await _post(client, "/models/provider", csrf, kind="speech", provider="inherit")
+    assert backends == ["piper", "provider"] and calls == [("speech", "inherit")]
+
+
+def _fake_groups(monkeypatch, current="openai/gpt-4o"):
+    from bananabot.model_cache import model_cache
+
+    models = ["openai/gpt-4o", "openai/gpt-4o-mini", "anthropic/claude-x", "local-combo"]
+    monkeypatch.setattr(model_cache, "get_cached_available_sync", lambda kind="chat", client=None: models)
+    monkeypatch.setattr(model_cache, "get_model_groups", lambda kind="chat", client=None: {
+        "⭐ Active Model": [current], "openai": ["openai/gpt-4o", "openai/gpt-4o-mini"],
+        "anthropic": ["anthropic/claude-x"], "combos / custom": ["local-combo"],
+    })
+
+
+async def test_model_picker_renders_optgroups_and_marks_current(client, fresh_targets, monkeypatch):
+    _fake_groups(monkeypatch)
+    monkeypatch.setattr(type(fresh_targets["chat"]), "active", property(lambda self: "openai/gpt-4o"))
+    await _login(client)
+    page = await (await client.get("/models")).text()
+    chat = re.search(r'<select id="model-chat" name=model>.*?</select>', page, re.S).group(0)
+    assert '<optgroup label="Loaded">' in chat and '<optgroup label="openai">' in chat
+    assert chat.count(" selected>") == 1 and '<option value="openai/gpt-4o" selected>' in chat
+    assert "data-model-filter" in page and "<datalist" not in page
+    assert 'name=custom_model' in page and "<details class=typed>" in page
+
+
+async def test_empty_catalog_shows_text_input_and_typed_name_wins(client, fresh_targets, monkeypatch):
+    from bananabot.model_cache import model_cache
+
+    monkeypatch.setattr(model_cache, "get_cached_available_sync", lambda kind="chat", client=None: [])
+    csrf = await _login(client)
+    page = await (await client.get("/models")).text()
+    assert 'id="model-chat"' not in page and "The catalog is empty" in page
+
+    seen = []
+
+    async def fake_select(kind, model, *, client=None):
+        seen.append((kind, model))
+        return (True, f"now {model}")
+
+    monkeypatch.setattr(fresh_targets, "select_model", fake_select)
+    await _post(client, "/models/select", csrf, kind="chat", model="from/list", custom_model=" typed-name ")
+    await _post(client, "/models/select", csrf, kind="chat", model="from/list", custom_model="")
+    await _post(client, "/models/select", csrf, kind="chat", model="", custom_model="")
+    assert seen == [("chat", "typed-name"), ("chat", "from/list")]
+
+
+async def test_test_connection_flashes_result(client, fresh_targets, monkeypatch):
+    from bananabot import model_targets
+
+    async def fake_test(kind, bot=None):
+        return (kind != "music", f"{kind} says hi <b>")
+
+    monkeypatch.setattr(model_targets, "test_target", fake_test)
+    csrf = await _login(client)
+    await _post(client, "/models/test", csrf, kind="chat")
+    page = await (await client.get("/models")).text()
+    assert 'class="banner ok" role=status>chat says hi &lt;b&gt;' in page
+    await _post(client, "/models/test", csrf, kind="music")
+    assert 'class="banner err" role=alert>music says hi' in await (await client.get("/models")).text()
+    await _post(client, "/models/test", csrf, kind="bogus")
+    assert "Unknown model target" in await (await client.get("/models")).text()
+
+
+async def test_provider_save_keeps_old_provider_when_save_fails(client, fresh_targets, monkeypatch):
+    from bananabot import provider_manager
+    from bananabot.provider_manager import get_provider, save_custom_provider
+
+    save_custom_provider(id="keep_me", name="Keep", engine="openai", host="http://10.0.0.5:1", default_model="m1")
+    csrf = await _login(client)
+
+    def boom(**kwargs):
+        raise ValueError("disk on fire")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(provider_manager, "save_custom_provider", boom)
+        resp = await _post(client, "/providers/save", csrf, id="keep_me", name="New", engine="openai", host="h:1")
+        assert resp.headers["Location"] == "/models"
+        assert "disk on fire" in await (await client.get("/models")).text()
+        assert get_provider("keep_me").name == "Keep"
+    # default_model: absent keeps, present replaces, blank clears.
+    await _post(client, "/providers/save", csrf, id="keep_me", name="Keep", engine="openai", host="h:1")
+    assert get_provider("keep_me").default_model == "m1"
+    await _post(client, "/providers/save", csrf, id="keep_me", name="Keep", engine="openai", host="h:1", default_model="m2")
+    assert get_provider("keep_me").default_model == "m2"
+    await _post(client, "/providers/save", csrf, id="keep_me", name="Keep", engine="openai", host="h:1", default_model="")
+    assert get_provider("keep_me").default_model is None
+    assert (await _post(client, "/providers/delete", csrf, id="keep_me")).headers["Location"] == "/models"
+
+
+async def test_speech_voice_routes(client, fresh_targets):
+    from bananabot import audio_state
+
+    csrf = await _login(client)
+    audio_state.set_speech_backend("piper")
+    page = await (await client.get("/models")).text()
+    assert 'id=default-voice name=voice' in page and 'id=provider-voice' not in page
+    await _post(client, "/models/voice", csrf, voice="ryan")
+    assert audio_state.get_default_voice() == "ryan"
+    await _post(client, "/models/voice", csrf, voice="not-a-voice")
+    assert audio_state.get_default_voice() == "ryan"
+    assert "Unknown voice" in await (await client.get("/models")).text()
+    audio_state.set_speech_backend("provider")
+    page = await (await client.get("/models")).text()
+    assert 'id=provider-voice' in page and 'id=default-voice' not in page
+    await _post(client, "/models/provider_voice", csrf, voice=" nova ")
+    assert audio_state.get_provider_voice() == "nova"
+    await _post(client, "/models/provider_voice", csrf, voice="")
+    assert audio_state.get_provider_voice() == audio_state.DEFAULT_PROVIDER_VOICE
+    audio_state.set_speech_backend("piper")
+
+
 # ── Registry parity with the Discord panel ────────────────────────────────────
 
 EXPECTED_SWITCHES = {

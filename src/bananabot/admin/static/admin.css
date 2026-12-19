@@ -291,7 +291,7 @@ label:has(> input[type=checkbox]) { display: inline-flex; align-items: center; g
 .search label { display: block; font: 500 .875rem/1.25rem var(--font); color: var(--md-sys-color-on-surface-variant); margin-block-end: .25rem; }
 .search input { width: 100%; }
 /* Rendered in place for everyone; it only works with scripting, so hide it without. */
-@media (scripting: none) { [data-filter-box] { display: none; } }
+@media (scripting: none) { [data-filter-box], [data-model-filter] { display: none; } }
 
 /* ── Select: native, branded where the browser allows it ─────────────────── */
 select { width: 12rem; max-width: 100%; cursor: pointer; }
@@ -367,3 +367,12 @@ main > form { margin: 0 0 1rem; }
   .app-bar .brand { font-size: 1.125rem; white-space: nowrap; }
   .nav { top: 0; }
 }
+
+/* Models page: provider and model side by side on wide screens, stacked on narrow ones. */
+.model-grid { display: grid; grid-template-columns: 1fr; gap: 1rem 1.5rem; align-items: start; margin-bottom: .5rem; }
+@media (min-width: 52rem) { .model-grid { grid-template-columns: 1fr 1.6fr; } }
+.model-grid .field, .model-form .field { max-width: none; width: 100%; }
+.model-form { display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; }
+details.typed { margin: 0 0 1rem; }
+details.typed > summary { cursor: pointer; min-height: 1.5rem; font: 500 .875rem/1.5rem var(--font); color: var(--md-sys-color-primary); }
+details.typed .field { margin-top: .5rem; }

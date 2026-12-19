@@ -65,6 +65,23 @@ function setUpFilter() {
   });
 }
 
+/** The model filter is rendered in place (CSS hides it without scripting); it hides non-matching options and empty groups. */
+function setUpModelFilters() {
+  for (const box of $$('[data-model-filter]')) {
+    const input = box.querySelector('input');
+    const select = input && document.getElementById(input.dataset.for);
+    if (!(select instanceof HTMLSelectElement)) continue;
+    input.addEventListener('input', () => {
+      const terms = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+      for (const option of $$('option', select)) {
+        option.hidden = option.value !== '' && !terms.every((t) => option.value.toLowerCase().includes(t));
+      }
+      for (const group of $$('optgroup', select)) group.hidden = !group.querySelector('option:not([hidden])');
+    });
+  }
+}
+
 setUpConfirmDialogs();
 setUpCounters();
+setUpModelFilters();
 setUpFilter();
