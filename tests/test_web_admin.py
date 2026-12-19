@@ -105,7 +105,7 @@ async def test_login_sets_strict_httponly_cookie_and_never_echoes_token(client):
     assert cookie["httponly"] and cookie["samesite"] == "Strict" and cookie["path"] == "/"
     assert TOKEN not in resp.headers.get("Location", "")
     assert TOKEN not in await resp.text()
-    for path in ("/", "/settings", "/tools", "/personas", "/models", "/providers", "/login"):
+    for path in ("/", "/social", "/settings", "/tools", "/personas", "/models", "/providers", "/login"):
         body = await (await client.get(path)).text()
         assert TOKEN not in body, path
 
@@ -173,23 +173,14 @@ async def test_get_does_not_change_state(client):
     assert before == after and not registry.is_locked()
 
 
-def _importmap_hash(page: str) -> str:
-    import base64
-    import hashlib
-
-    body = re.search(r"<script type=importmap>(.*?)</script>", page, re.S).group(1)
-    return "sha256-" + base64.b64encode(hashlib.sha256(body.encode()).digest()).decode()
-
-
 async def test_security_headers_on_every_response(client):
-    login_page = await (await client.get("/login")).text()
     pages = [await client.get("/login"), await client.get("/", allow_redirects=False)]
     await _login(client)
     pages.append(await client.get("/settings"))
     pages.append(await client.get("/nope"))
     pages.append(await client.get("/static/admin.js"))
     expected_csp = (
-        f"default-src 'none'; script-src 'self' https://esm.run https://cdn.jsdelivr.net '{_importmap_hash(login_page)}'; "
+        "default-src 'none'; script-src 'self'; "
         "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
         "img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
     )
@@ -200,8 +191,6 @@ async def test_security_headers_on_every_response(client):
         assert h["Referrer-Policy"] == "same-origin"
         assert h["X-Content-Type-Options"] == "nosniff"
         assert h["Cache-Control"] == "no-store"
-    assert _importmap_hash(login_page) == web.IMPORTMAP_HASH
-    assert "@material/web@2.5.0/" in web.IMPORTMAP
 
 
 async def test_static_assets_are_public_with_security_headers(client):
@@ -239,7 +228,7 @@ async def _all_pages(client):
 
     save_custom_persona("pg1", "Pg", "d", "prompt", "🎭")
     save_custom_provider(id="pg_box", name="PgBox", engine="openai", host="http://10.0.0.5:1234", api_key="")
-    paths = ["/", "/settings", "/tools", "/personas", "/personas/edit", "/personas/edit?id=pg1",
+    paths = ["/", "/social", "/settings", "/tools", "/personas", "/personas/edit", "/personas/edit?id=pg1",
              "/models", "/providers", "/providers/edit", "/providers/edit?id=pg_box"]
     return {path: await (await client.get(path)).text() for path in paths}
 
@@ -256,13 +245,13 @@ async def test_every_post_form_carries_csrf(client, fresh_targets):
     assert seen > 20
 
 
-async def test_pages_have_no_inline_script_other_than_the_importmap(client, fresh_targets):
+async def test_pages_have_no_inline_script(client, fresh_targets):
     login_page = await (await client.get("/login")).text()
     await _login(client)
     pages = {**await _all_pages(client), "/login": login_page}
     for path, page in pages.items():
         tags = re.findall(r"<script[^>]*>", page)
-        assert tags == ["<script type=importmap>", '<script type=module src="/static/admin.js">'], path
+        assert tags == ['<script type=module src="/static/admin.js">'], path
         assert not re.search(r"\son\w+\s*=", page), path  # no inline event handlers
         assert 'rel=stylesheet href="/static/admin.css"' in page
 
@@ -489,3 +478,114 @@ async def test_server_follows_enable_flag_and_port(monkeypatch):
                 await http.get(f"http://127.0.0.1:{port}/login")
     finally:
         await server.stop()
+
+
+# ── Social page, icons, return_to ─────────────────────────────────────────────
+
+async def test_social_requires_login(client):
+    resp = await client.get("/social", allow_redirects=False)
+    assert resp.status == 303 and resp.headers["Location"] == "/login"
+
+
+async def test_social_page_without_client_shows_static_discord_limits(client):
+    await _login(client)
+    page = await (await client.get("/social")).text()
+    assert "Not connected" in page and "Connected as" not in page
+    assert "2,000" in page and "25 MB" in page and "markdown: discord" in page
+    assert '<li>Editable</li>' in page  # capabilities of the class, no client needed
+    assert 'href="/social" aria-current=page' in page and page.count("aria-current=page") == 1
+    for key in registry.SOCIAL_SWITCH_KEYS + registry.SOCIAL_SETTING_KEYS:
+        assert (f'id="sw-{key}"' in page) or (f'id="setting-{key}"' in page), key
+    assert len(re.findall(r'name="?return_to"? value="/social"', page)) == len(registry.SOCIAL_SWITCH_KEYS + registry.SOCIAL_SETTING_KEYS)
+
+
+async def test_social_page_with_ready_client_escapes_the_bot_name():
+    stub = SimpleNamespace(client=SimpleNamespace(user=SimpleNamespace(id=1, display_name="<b>Bot</b>", name="x"), is_ready=lambda: True))
+    async with TestClient(TestServer(web.create_app(stub))) as c:
+        await _login(c)
+        page = await (await c.get("/social")).text()
+    assert "Connected as &lt;b&gt;Bot&lt;/b&gt;" in page and "<b>Bot</b>" not in page
+
+
+async def test_switch_return_to_is_allowlisted(client):
+    csrf = await _login(client)
+    resp = await _post(client, "/switch", csrf, key="banter", value="off", return_to="/social")
+    assert resp.status == 303 and resp.headers["Location"] == "/social"
+    for bad in ("https://evil.example", "//evil.example", "/social/../x", "/personas", ""):
+        resp = await _post(client, "/switch", csrf, key="banter", value="off", return_to=bad)
+        assert resp.headers["Location"] == "/", bad
+    resp = await _post(client, "/settings", csrf, key="banter_chance", action="clear", return_to="/social")
+    assert resp.headers["Location"] == "/social"
+    resp = await _post(client, "/settings", csrf, key="banter_chance", action="clear", return_to="//evil.example")
+    assert resp.headers["Location"] == "/settings"
+
+
+async def test_social_keys_appear_only_on_the_social_page(client):
+    await _login(client)
+    overview = await (await client.get("/")).text()
+    settings = await (await client.get("/settings")).text()
+    for key in registry.SOCIAL_SWITCH_KEYS:
+        assert f'id="sw-{key}"' not in overview
+    for key in registry.SOCIAL_SETTING_KEYS:
+        assert f'id="setting-{key}"' not in settings
+    assert 'id="setting-max_tool_calls"' in settings
+    assert "Message record" not in settings  # its section is now empty and skipped
+
+
+async def test_no_icon_font_no_online_chip_no_emoji_chrome(client, fresh_targets):
+    await _login(client)
+    pages = await _all_pages(client)
+    for path, page in pages.items():
+        assert "Material+Symbols" not in page and "material-symbols" not in page, path
+        assert "Online" not in page, path
+        assert "<svg class=icon" in page
+    overview = pages["/"]
+    assert "📝" not in overview and "🍌" not in overview and "Footer" in overview
+    assert "Lockdown" not in re.search(r"<header.*?</header>", overview, re.S).group(0)
+    try:
+        registry.set_thinking_mode(registry.thinking_mode())
+        csrf = await _login(client)
+        await _post(client, "/lockdown", csrf, value="on")
+        header = re.search(r"<header.*?</header>", await (await client.get("/")).text(), re.S).group(0)
+        assert 'class="chip error"' in header and "Lockdown" in header
+    finally:
+        registry.lift_lockdown()
+
+
+async def test_no_duplicated_headings_or_emoji_avatars(client, fresh_targets):
+    await _login(client)
+    pages = await _all_pages(client)
+    assert "<h2>Personas</h2>" not in pages["/personas"] and "<h2>Providers</h2>" not in pages["/providers"]
+    assert "<h2>Lockdown</h2>" not in pages["/"] and "<h2>Thinking</h2>" not in pages["/"]
+    assert "<h2>Controls</h2>" in pages["/"]
+    for path in ("/personas/edit", "/personas/edit?id=pg1", "/providers/edit", "/providers/edit?id=pg_box"):
+        assert "<h2>" not in pages[path], path
+    assert pages["/personas"].count(">Pg<") == 1  # name once; the emoji is not repeated
+    assert "💬" not in pages["/models"] and "<h2 class=with-icon>" in pages["/models"]
+
+
+async def test_native_controls_and_reserved_space(client, fresh_targets):
+    await _login(client)
+    pages = await _all_pages(client)
+    for path, page in pages.items():
+        assert "data-md" not in page and "md-outlined" not in page, path
+    assert "<search class=search data-filter-box>" in pages["/settings"]
+    assert re.search(r"<search[^>]* hidden", pages["/settings"]) is None
+    edit = pages["/personas/edit?id=pg1"]
+    assert re.search(r'<div class=counter id=counter-system_prompt data-counter-for=f-system_prompt[^>]*>Up to 20,000', edit)
+    assert "aria-describedby=counter-system_prompt" in edit
+
+
+def test_icon_helper_never_crashes_and_every_used_icon_exists():
+    assert "<svg class=icon" in web._icon("definitely-not-an-icon")
+    from bananabot.admin.icons import ICON
+
+    used = {i for _, _, i in web._NAV} | set(web._SWITCH_ICONS.values()) | set(web._KIND_ICONS.values())
+    used |= {"lock", "add", "cloud", "theater_comedy", "forum", "smart_toy", "psychology", "build", "dns", "toggle_on"}
+    assert used <= set(ICON)
+
+
+def test_plain_label_strips_leading_symbols():
+    assert web._plain("📝 Footer") == "Footer"
+    assert web._plain("🗣️ Spoken replies") == "Spoken replies"
+    assert web._plain("Footer") == "Footer"

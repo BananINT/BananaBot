@@ -79,13 +79,14 @@
 /*
  * BananaBot web admin: Material 3 look for native controls. Everything here
  * styles plain HTML, so the page looks right with no JavaScript and with the
- * Material Web components unreachable. admin.js only swaps in <md-*> elements
- * on top when they load; they pick up the same --md-sys-color-* tokens.
+ * network. admin.js only adds small behaviours (confirm dialogs, counters,
+ * filter) and never swaps controls, so nothing moves when it loads.
  */
 :root {
-  --md-ref-typeface-brand: Roboto;
-  --md-ref-typeface-plain: Roboto;
-  --font: Roboto, system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* Roboto loads with display=swap; font-size-adjust keeps the fallback's x-height
+     equal to Roboto's so the swap does not move the layout. */
+  --font: Roboto, system-ui, "Segoe UI", Arial, sans-serif;
+  font-size-adjust: from-font;
   --rail-width: 5.5rem;
   --bar-height: 4rem;
   accent-color: var(--md-sys-color-primary);
@@ -125,13 +126,17 @@ p { margin: 0 0 1rem; }
 
 :focus-visible { outline: 2px solid var(--md-sys-color-primary); outline-offset: 2px; }
 
-/* Icons: Material Symbols are ligatures, so until the font is known to be
-   loaded (admin.js adds .icons-ready) their text would show. Hide them. */
-.icon { display: none; }
-.icons-ready .icon {
-  display: inline-block; font-size: 1.5rem; line-height: 1; width: 1.5rem; height: 1.5rem;
-  overflow: hidden; flex: none; user-select: none; color: var(--md-sys-color-on-surface-variant);
+/* Icons: inline SVG (icons.py), fixed 24px so they never shift the layout and
+   follow currentColor. on-surface-variant is >= 3:1 on every surface, both schemes. */
+.icon {
+  display: inline-block; flex: none; width: 1.5rem; height: 1.5rem; fill: currentColor;
+  color: var(--md-sys-color-on-surface-variant); user-select: none;
 }
+.btn .icon, .chip .icon { width: 1.125rem; height: 1.125rem; color: inherit; }
+.brand { display: inline-flex; align-items: center; gap: .5rem; }
+.brand .icon { color: var(--md-sys-color-primary); }
+.avatar { display: grid; place-items: center; flex: none; width: 2.5rem; height: 2.5rem; border-radius: 50%; background: var(--md-sys-color-secondary-container); }
+.avatar .icon { color: var(--md-sys-color-on-secondary-container); }
 
 /* ── Top app bar ─────────────────────────────────────────────────────────── */
 .app-bar {
@@ -151,6 +156,12 @@ p { margin: 0 0 1rem; }
 }
 .chip.tonal { border-color: transparent; background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); }
 .chip.error { border-color: transparent; background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
+/* Read-only facts (platform capabilities): flat labels, nothing that looks clickable. */
+.caps { display: flex; flex-wrap: wrap; gap: .375rem; margin: .5rem 0 0; padding: 0; list-style: none; }
+.caps li {
+  padding: .125rem .5rem; border-radius: .25rem; font: 500 .75rem/1rem var(--font); letter-spacing: .03125rem;
+  background: var(--md-sys-color-surface-container-highest); color: var(--md-sys-color-on-surface-variant);
+}
 .chip.dot::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: currentColor; }
 
 /* ── Navigation: rail on wide screens, tab bar on narrow ──────────────────── */
@@ -166,12 +177,10 @@ p { margin: 0 0 1rem; }
 }
 .nav a:hover { color: var(--md-sys-color-on-surface); }
 .nav .pill { display: grid; place-items: center; width: 3.5rem; height: 2rem; border-radius: 1rem; }
-.icons-ready .nav a:hover .pill { background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent); }
+.nav a:hover .pill { background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent); }
 .nav a[aria-current=page] { color: var(--md-sys-color-on-surface); }
 .nav a[aria-current=page] .pill { background: var(--md-sys-color-secondary-container); }
-.icons-ready .nav a[aria-current=page] .icon { color: var(--md-sys-color-on-secondary-container); }
-/* Without icons the rail shows plain labels; keep the current one visible. */
-html:not(.icons-ready) .nav a[aria-current=page] .label { background: var(--md-sys-color-secondary-container); color: var(--md-sys-color-on-secondary-container); border-radius: .5rem; padding: 0 .375rem; }
+.nav a[aria-current=page] .icon { color: var(--md-sys-color-on-secondary-container); }
 
 main { padding: 1.5rem 1rem 3rem; max-width: 60rem; width: 100%; }
 
@@ -184,8 +193,7 @@ main { padding: 1.5rem 1rem 3rem; max-width: 60rem; width: 100%; }
   .nav a { flex: 1 0 auto; flex-direction: row; justify-content: center; gap: .5rem; min-height: 3rem; padding: .5rem 1rem; border-radius: 0; font-size: .875rem; border-block-end: 3px solid transparent; }
   .nav a[aria-current=page] { border-block-end-color: var(--md-sys-color-primary); color: var(--md-sys-color-primary); }
   .nav .pill, .nav a[aria-current=page] .pill { width: auto; height: auto; background: none; }
-  html:not(.icons-ready) .nav a[aria-current=page] .label { background: none; padding: 0; color: inherit; }
-  .icons-ready .nav a[aria-current=page] .icon { color: var(--md-sys-color-primary); }
+  .nav a[aria-current=page] .icon { color: var(--md-sys-color-primary); }
 }
 
 /* ── Cards, rows ─────────────────────────────────────────────────────────── */
@@ -202,11 +210,12 @@ main { padding: 1.5rem 1rem 3rem; max-width: 60rem; width: 100%; }
   display: flex; align-items: center; flex-wrap: wrap; gap: .5rem 1rem; padding: .75rem 0; min-height: 3.5rem;
   border-block-start: 1px solid var(--md-sys-color-outline-variant);
 }
-.card > h2 + .row, .card > .intro + .row { border-block-start: 0; }
+.card > h2 + .row, .card > .intro + .row, .card > .row:first-child { border-block-start: 0; }
+.card > h2.with-icon { display: flex; align-items: center; gap: .75rem; }
+.tags.block { margin: .5rem 0 .25rem; }
 .card.danger .row { border-color: color-mix(in srgb, currentColor 25%, transparent); }
 .row .grow { flex: 1 1 14rem; min-width: 0; }
 .row .label { display: block; font: 500 1rem/1.5rem var(--font); }
-.row .emoji { flex: none; width: 1.75rem; text-align: center; font-size: 1.375rem; }
 .row .control { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin-inline-start: auto; }
 .row .control form { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
 .support, .hint { font: 400 .875rem/1.25rem var(--font); letter-spacing: .015625rem; color: var(--md-sys-color-on-surface-variant); }
@@ -238,9 +247,6 @@ main { padding: 1.5rem 1rem 3rem; max-width: 60rem; width: 100%; }
 button:disabled { opacity: .38; cursor: default; box-shadow: none; }
 @media (pointer: coarse) { .btn, button { min-height: 3rem; } }
 
-md-filled-button, md-filled-tonal-button, md-outlined-button, md-text-button { --md-filled-button-container-shape: 1.25rem; }
-md-filled-button.danger { --md-filled-button-container-color: var(--md-sys-color-error); --md-filled-button-label-text-color: var(--md-sys-color-on-error); --md-filled-button-hover-label-text-color: var(--md-sys-color-on-error); --md-filled-button-focus-label-text-color: var(--md-sys-color-on-error); --md-filled-button-pressed-label-text-color: var(--md-sys-color-on-error); }
-md-text-button.danger, md-outlined-button.danger { --md-text-button-label-text-color: var(--md-sys-color-error); --md-text-button-hover-label-text-color: var(--md-sys-color-error); --md-text-button-focus-label-text-color: var(--md-sys-color-error); --md-text-button-pressed-label-text-color: var(--md-sys-color-error); --md-outlined-button-label-text-color: var(--md-sys-color-error); --md-outlined-button-outline-color: var(--md-sys-color-error); }
 
 /* ── Switch: a native toggle button drawn as an M3 switch ────────────────── */
 .toggle {
@@ -256,7 +262,6 @@ md-text-button.danger, md-outlined-button.danger { --md-text-button-label-text-c
 .toggle[aria-checked=true] { background: var(--md-sys-color-primary); border-color: var(--md-sys-color-primary); }
 .toggle[aria-checked=true] .thumb { inset-inline-start: 1.5rem; width: 1.5rem; height: 1.5rem; background: var(--md-sys-color-on-primary); }
 .toggle:hover { box-shadow: none; }
-md-switch { flex: none; }
 
 /* ── Text fields ─────────────────────────────────────────────────────────── */
 .field { display: flex; flex-direction: column; align-items: flex-start; gap: .25rem; margin: 0 0 1.25rem; max-width: 40rem; }
@@ -264,7 +269,7 @@ md-switch { flex: none; }
 .field > .hint { margin: 0; }
 input, select, textarea { font: inherit; font-size: max(1rem, 1em); }
 input:not([type=checkbox], [type=hidden], [type=radio]), select, textarea {
-  min-height: 3.5rem; padding: .75rem 1rem; color: var(--md-sys-color-on-surface); background: transparent;
+  height: 3.5rem; padding: 0 1rem; color: var(--md-sys-color-on-surface); background: transparent;
   border: 1px solid var(--md-sys-color-outline); border-radius: .25rem; max-width: 100%;
 }
 input:not([type=checkbox], [type=hidden], [type=radio]):hover, select:hover, textarea:hover { border-color: var(--md-sys-color-on-surface); }
@@ -275,20 +280,50 @@ input:not([type=checkbox], [type=hidden], [type=radio]):focus, textarea:focus {
 input:user-invalid, textarea:user-invalid { border-color: var(--md-sys-color-error); outline-color: var(--md-sys-color-error); }
 input::placeholder, textarea::placeholder { color: var(--md-sys-color-on-surface-variant); opacity: 1; }
 .field input:not([type=checkbox]), .field select, .field textarea { width: 100%; }
-select { padding-inline-end: .5rem; }
-textarea { width: 100%; min-height: 14rem; resize: vertical; line-height: 1.5; }
+textarea { width: 100%; height: auto; min-height: 14rem; padding: .75rem 1rem; resize: vertical; line-height: 1.5; }
 input[type=checkbox] { width: 1.25rem; height: 1.25rem; margin: 0; flex: none; }
 label:has(> input[type=checkbox]) { display: inline-flex; align-items: center; gap: .5rem; min-height: 2.5rem; }
 .num { width: 10rem; }
 .wide { width: 22rem; max-width: 100%; }
-.counter { align-self: flex-end; font: 400 .75rem/1rem var(--font); color: var(--md-sys-color-on-surface-variant); }
-md-outlined-text-field, md-outlined-select { min-width: 12rem; max-width: 100%; }
-.field md-outlined-text-field, .field md-outlined-select { width: 100%; }
-md-outlined-text-field.num { width: 10rem; min-width: 0; }
-md-outlined-text-field.wide { width: 22rem; }
+/* Server-rendered with its text, so the line is there before admin.js runs. */
+.counter { align-self: flex-end; min-height: 1rem; font: 400 .75rem/1rem var(--font); color: var(--md-sys-color-on-surface-variant); }
 .search { display: block; margin: 0 0 1rem; max-width: 24rem; }
 .search label { display: block; font: 500 .875rem/1.25rem var(--font); color: var(--md-sys-color-on-surface-variant); margin-block-end: .25rem; }
 .search input { width: 100%; }
+/* Rendered in place for everyone; it only works with scripting, so hide it without. */
+@media (scripting: none) { [data-filter-box] { display: none; } }
+
+/* ── Select: native, branded where the browser allows it ─────────────────── */
+select { width: 12rem; max-width: 100%; cursor: pointer; }
+.field select { width: 100%; }
+select option { color: var(--md-sys-color-on-surface); background: var(--md-sys-color-surface-container); }
+@supports (appearance: base-select) {
+  select, ::picker(select) { appearance: base-select; }
+  select { display: inline-flex; align-items: center; justify-content: space-between; gap: .5rem; }
+  select::picker-icon { color: var(--md-sys-color-on-surface-variant); transition: rotate .15s; }
+  select:open::picker-icon { rotate: 180deg; }
+  ::picker(select) {
+    margin-block: .25rem; padding: .5rem 0; border: 0; border-radius: .75rem; overflow-y: auto;
+    background: var(--md-sys-color-surface-container); color: var(--md-sys-color-on-surface);
+    box-shadow: 0 2px 6px 2px color-mix(in srgb, var(--md-sys-color-shadow) 15%, transparent),
+                0 1px 2px color-mix(in srgb, var(--md-sys-color-shadow) 30%, transparent);
+  }
+  select option { display: flex; align-items: center; gap: .75rem; min-height: 3rem; padding: .5rem 1rem; border-radius: 0; cursor: pointer; }
+  select option:hover, select option:focus-visible { background: color-mix(in srgb, var(--md-sys-color-on-surface) 8%, transparent); outline: 0; }
+  select option:checked { background: color-mix(in srgb, var(--md-sys-color-primary) 12%, transparent); }
+  select option::checkmark { color: var(--md-sys-color-primary); }
+}
+@supports not (appearance: base-select) {
+  select {
+    appearance: none; padding-inline-end: 2.75rem; background-repeat: no-repeat;
+    background-position: right 1rem center; background-size: 1.25rem;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960'%3E%3Cpath fill='%234A4739' d='M480-360 280-560h400L480-360Z'/%3E%3C/svg%3E");
+  }
+  select:dir(rtl) { background-position: left 1rem center; }
+  @media (prefers-color-scheme: dark) {
+    select { background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 -960 960 960'%3E%3Cpath fill='%23CCC6B5' d='M480-360 280-560h400L480-360Z'/%3E%3C/svg%3E"); }
+  }
+}
 
 /* ── Banners ─────────────────────────────────────────────────────────────── */
 .banners:empty { display: none; }
@@ -322,7 +357,6 @@ dialog form { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5
   .toggle[aria-checked=true] { background: Highlight; }
   .toggle[aria-checked=true] .thumb { background: HighlightText; }
 }
-html:not(.icons-ready) .nav .pill { display: none; }
 main > form { margin: 0 0 1rem; }
 .inline-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .75rem; }
 .inline-form .field { margin: 0; flex: 1 1 18rem; }

@@ -206,3 +206,24 @@ def set_setting(key: str, raw: str) -> str:
 
 def clear_setting(key: str) -> None:
     runtime_settings.clear_setting(key)
+
+
+# ── Social settings ───────────────────────────────────────────────────────────
+
+# What the web admin's Social page owns. The web Overview and Settings pages
+# skip these so nothing shows twice; the Discord panel still lists them where
+# it always did (the switch groups and SETTINGS_SECTIONS above are unchanged).
+SOCIAL_SWITCH_KEYS: tuple[str, ...] = ("bot_replies", "banter")
+SOCIAL_SETTING_KEYS: tuple[str, ...] = (
+    "banter_chance", "banter_min_messages", "banter_cooldown_seconds",
+    "message_record_per_conversation", "message_record_retention_days",
+)
+
+
+def find_switch(key: str) -> Switch | None:
+    """The switch with this key, from any group, or None."""
+    for group in SWITCH_GROUP_TITLES:
+        for sw in switches(group):
+            if sw.key == key:
+                return sw
+    return None
