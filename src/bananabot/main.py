@@ -66,6 +66,9 @@ class BananaBot(commands.Bot):
         # (connection pooling). Which engine this is stays entirely inside
         # `engine` — this file never branches on it.
         self.client = await engine.create_client()
+        from bananabot.platform import registry
+        from bananabot.platform.discord.adapter import discord_adapter_for
+        registry.register(discord_adapter_for(self))
         from bananabot.llm_client import set_llm_client
         set_llm_client(self.client)
         log.info(f"Initialized inference client: {engine.describe()}")
@@ -77,6 +80,11 @@ class BananaBot(commands.Bot):
         for cog in COGS:
             await self.load_extension(cog)
             log.info(f"Loaded cog: {cog.split('.')[-1]}")
+
+        # The reminder clock: platform-neutral, it delivers to whichever
+        # registered platforms are connected (Discord only once it is ready).
+        from bananabot.reminder_scheduler import scheduler
+        scheduler.start()
 
     async def on_ready(self) -> None:
         from bananabot.engines import engine
@@ -119,6 +127,10 @@ class BananaBot(commands.Bot):
     async def close(self) -> None:
         from bananabot.generation import active_ops
         log.info("Shutting down... Cancelling active streams.")
+        from bananabot.platform import registry
+        registry.unregister("discord")
+        from bananabot.reminder_scheduler import scheduler
+        await scheduler.stop()
         for channel_id, op in list(active_ops.items()):
             if op.stream:
                 try:

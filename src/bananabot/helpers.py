@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Iterable
 
 from bananabot.footer_state import is_footer_enabled
 from bananabot.log import get_logger
+from bananabot.platform.model import ensure_id, native_int
 
 if TYPE_CHECKING:
     from bananabot.generation import ActiveOp
@@ -840,6 +841,13 @@ async def send_cancellation_dms(
     if not op.aborted_by_id:
         return
 
+    def _native(user_id: int | str) -> int:
+        # Ids are native ints for Discord requests and may be namespaced
+        # strings ("discord:1") when they came through a neutral sink.
+        return user_id if isinstance(user_id, int) else native_int(user_id)
+
+    same_person = ensure_id(op.requester_id) == ensure_id(op.aborted_by_id)
+
     channel_name = getattr(channel, "name", None)
     guild = getattr(channel, "guild", None)
 
@@ -850,8 +858,8 @@ async def send_cancellation_dms(
 
     # DM requester
     try:
-        requester = await bot.fetch_user(op.requester_id)
-        if op.requester_id == op.aborted_by_id:
+        requester = await bot.fetch_user(_native(op.requester_id))
+        if same_person:
             await requester.send(
                 f"🗑️ **Forget This Garbage!** Your active operation {location} has been cancelled."
             )
@@ -864,9 +872,9 @@ async def send_cancellation_dms(
         pass
 
     # DM aborter (if different)
-    if op.aborted_by_id != op.requester_id:
+    if not same_person:
         try:
-            aborter = await bot.fetch_user(op.aborted_by_id)
+            aborter = await bot.fetch_user(_native(op.aborted_by_id))
             await aborter.send(
                 f"🗑️ **Forget This Garbage!** You cancelled the active operation "
                 f"requested by **{op.requester_name}** {location}."

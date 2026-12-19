@@ -72,6 +72,17 @@ class DiscordAdapter:
     def self_user(self) -> User:
         return to_user(self.client.user)
 
+    def mention(self, user_id: str, name: str = "") -> str:
+        """How to ping a user in a message: `<@id>`."""
+        return f"<@{native_int(user_id)}>"
+
+    @property
+    def connected(self) -> bool:
+        """Logged in and ready (attribute reads only, no network)."""
+        from bananabot.platform.running import discord_ready
+
+        return discord_ready(self.client)
+
     async def start(self) -> None:
         """No-op: main.py still runs the client."""
 

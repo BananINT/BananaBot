@@ -60,6 +60,38 @@ def _discord_status(client: Any) -> PlatformStatus:
     )
 
 
+def _adapter_status(adapter: Any) -> PlatformStatus:
+    from bananabot.platform import registry
+    from bananabot.platform.capabilities import capabilities_of
+
+    connected = registry.is_connected(adapter)
+    status = "Not connected"
+    if connected:
+        try:
+            status = f"Connected as {adapter.self_user.name}"
+        except Exception:
+            status = "Connected"
+    try:
+        capabilities = capabilities_of(adapter)
+    except Exception:
+        capabilities = frozenset()
+    name = adapter.name
+    return PlatformStatus(
+        name=name, label=name.capitalize(), connected=connected, status=status,
+        limits=adapter.limits, capabilities=capabilities,
+    )
+
+
 def running_platforms(bot: Any) -> list[PlatformStatus]:
-    """Every platform this process runs, connected or not."""
-    return [_discord_status(getattr(bot, "client", None))]
+    """Every platform this process runs, connected or not.
+
+    Built from the platform registry. With nothing registered (the bot is
+    still starting, or offline) Discord is shown as not connected, so the page
+    looks the same as it always has."""
+    from bananabot.platform import registry
+
+    registered = registry.adapters()
+    if not registered:
+        # The Discord client is the bot itself (`bot.client` is the LLM client).
+        return [_discord_status(bot)]
+    return [_adapter_status(a) for a in registered]

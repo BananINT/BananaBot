@@ -487,7 +487,10 @@ async def run_managed_request(
 
             with (
                 attribution(requester_name, bot_name),
-                reminder_origin(channel_id, requester_id, requester_name),
+                reminder_origin(
+                    channel_id, requester_id, requester_name,
+                    getattr(sink.conversation, "kind", None),
+                ),
                 sink.bind_request(anchor_message_id=anchor_msg_id),
             ):
                 result = await generate_response(
@@ -762,9 +765,9 @@ def warn_if_blind(model_id: str) -> None:
 class ActiveOp:
     stream: Any = None  # engine-specific cancel handle (e.g. AsyncPredictionStream)
     task: "asyncio.Task | None" = None
-    requester_id: int = 0
+    requester_id: int | str = 0  # native Discord int, or a namespaced id
     requester_name: str = ""
-    aborted_by_id: int | None = None
+    aborted_by_id: int | str | None = None
     aborted_by_name: str = ""
     start_time: float = field(default_factory=time.time)
     pause_status: str | None = None

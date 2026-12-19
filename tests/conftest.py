@@ -18,6 +18,19 @@ os.environ.setdefault(
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _isolated_platform_registry():
+    """Every test starts with no platform registered and leaves the registry as
+    it found it, so one test's fake adapter never answers another's lookup."""
+    from bananabot.platform import registry
+
+    saved = dict(registry._ADAPTERS)
+    registry._ADAPTERS.clear()
+    yield
+    registry._ADAPTERS.clear()
+    registry._ADAPTERS.update(saved)
+
+
 @pytest.fixture
 def fresh_targets(monkeypatch):
     """model_targets with every binding at its default, and no network:

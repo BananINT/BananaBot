@@ -44,15 +44,23 @@ class AuthorizableAction:
     category: str  # e.g. "sandbox_network", "command", "file"
     target: str  # e.g. "example.com", "rm -rf ..."
     description: str
-    requester_id: int
+    requester_id: int | str
     requester_name: str
-    channel_id: int
+    channel_id: int | str
     details: dict[str, Any] = field(default_factory=dict)
     # Namespaced ids for non-Discord requests. Discord callers keep filling the
     # native ints above (the prompt mentions `<@requester_id>`) and may leave
     # these empty; they only key the text-reply flow and cancellation.
     conversation_id: str = ""
     requester_key: str = ""
+
+    def is_requester(self, user: int | str) -> bool:
+        """Whether `user` (a native Discord int or a namespaced id) is who the
+        request was raised for."""
+        if not user:
+            return False
+        mine = {ensure_id(v) for v in (self.requester_id, self.requester_key) if v}
+        return ensure_id(user) in mine
 
     @property
     def conversation_key(self) -> str:
@@ -374,7 +382,7 @@ class AuthorizationManager:
             return
         action = pending.action
         who = pending.channel.mention(
-            user, action.requester_name if str(user) == str(action.requester_key or action.requester_id) else ""
+            user, action.requester_name if action.is_requester(user) else ""
         )
         if approved:
             await pending.channel.resolve(
@@ -405,7 +413,7 @@ class AuthorizationManager:
             return False
 
         # Permissions check: only AI request initiator OR bot admin
-        if user_id != pending.action.requester_id and not is_admin(user_id):
+        if not pending.action.is_requester(user_id) and not is_admin(user_id):
             if pending.message:
                 try:
                     user = bot.get_user(user_id) or discord.Object(user_id)
@@ -452,7 +460,7 @@ class AuthorizationManager:
         )
         if pending is None:
             return False
-        if author_id != pending.action.requester_key and not is_admin(author_id):
+        if not pending.action.is_requester(author_id) and not is_admin(author_id):
             return False
 
         await self._settle(pending, approved, author_id)

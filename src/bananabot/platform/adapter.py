@@ -51,6 +51,18 @@ class PlatformAdapter(Protocol):
     @property
     def self_user(self) -> User: ...
 
+    # Optional, not part of the Protocol's required surface:
+    #
+    #   connected: bool (property) — whether the platform can serve right now.
+    #       Without it the registry treats `self_user` resolving as connected.
+    #   mention(user_id: str, name: str) -> str — how a message pings a user
+    #       (Discord: `<@id>`). Without it a reminder says `@name`.
+    #   conversation_sink(conversation_id: str, requester_id: str)
+    #       -> ReplySink | None — a sink for a request nobody sent (a due
+    #       reminder), so it gets a model-written answer like any other
+    #       request. Without it (or returning None) such a message is sent
+    #       as plain text through `send`.
+
     async def start(self) -> None: ...
 
     async def stop(self) -> None: ...

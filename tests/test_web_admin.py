@@ -733,7 +733,8 @@ def test_families_requiring_is_derived_from_tool_marks():
 
 
 async def test_social_page_with_ready_client_escapes_the_bot_name():
-    stub = SimpleNamespace(client=SimpleNamespace(user=SimpleNamespace(id=1, display_name="<b>Bot</b>", name="x"), is_ready=lambda: True))
+    # The bot is the Discord client (its `.client` is the LLM client).
+    stub = SimpleNamespace(user=SimpleNamespace(id=1, display_name="<b>Bot</b>", name="x"), is_ready=lambda: True)
     async with TestClient(TestServer(web.create_app(stub))) as c:
         await _login(c)
         page = await (await c.get("/social")).text()

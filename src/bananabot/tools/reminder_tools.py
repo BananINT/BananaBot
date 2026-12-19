@@ -40,23 +40,26 @@ for the source on a stored entry.
 from __future__ import annotations
 
 import time
+from datetime import datetime, timezone
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Iterator, NamedTuple
 
 from bananabot import reminders
 from bananabot.log import get_logger
+from bananabot.platform.model import ensure_id
 
 log = get_logger(__name__)
 
 
 class Origin(NamedTuple):
-    channel_id: int
-    user_id: int
+    channel_id: str  # namespaced ("discord:123"); "" when unbound
+    user_id: str
     user_name: str
+    conversation_kind: str | None = None
 
 
-_NO_ORIGIN = Origin(0, 0, "")
+_NO_ORIGIN = Origin("", "", "")
 
 # The channel and person this generation is for. A ContextVar rather than a
 # module global: generations for different channels run concurrently on the
@@ -65,9 +68,23 @@ _ORIGIN: ContextVar[Origin] = ContextVar("bananabot_reminder_origin", default=_N
 
 
 @contextmanager
-def origin(channel_id: int, user_id: int, user_name: str) -> Iterator[None]:
-    """Bind where a generation is happening and who it is for."""
-    token = _ORIGIN.set(Origin(channel_id, user_id, user_name or ""))
+def origin(
+    channel_id: int | str,
+    user_id: int | str,
+    user_name: str,
+    conversation_kind: str | None = None,
+) -> Iterator[None]:
+    """Bind where a generation is happening and who it is for. Ids may be
+    native Discord ints or namespaced strings; they are stored namespaced, and
+    a falsy one (0, "") stays unbound."""
+    token = _ORIGIN.set(
+        Origin(
+            ensure_id(channel_id) if channel_id else "",
+            ensure_id(user_id) if user_id else "",
+            user_name or "",
+            conversation_kind or None,
+        )
+    )
     try:
         yield
     finally:
@@ -85,6 +102,17 @@ def _describe_delay(seconds: float) -> str:
     return f"{hours / 24:.1f}".rstrip("0").rstrip(".") + " days"
 
 
+def _when(due_at: float) -> str:
+    """A due time the requester's platform can show: Discord renders its own
+    timestamp markup (the "discord" markdown dialect) in the reader's timezone; anywhere else, UTC text."""
+    from bananabot.platform.request import current_request
+
+    adapter = current_request().adapter
+    if adapter is not None and adapter.limits.markdown == "discord":
+        return f"<t:{int(due_at)}:f>"
+    return datetime.fromtimestamp(due_at, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+
+
 def set_reminder(note: str, in_minutes: float, repeat_every_minutes: float = 0) -> str:
     """
     Schedule a reminder for a future time in this channel, once or on a repeating cycle.
@@ -96,7 +124,7 @@ def set_reminder(note: str, in_minutes: float, repeat_every_minutes: float = 0) 
         in_minutes: Delay in minutes from right now until the reminder fires. Call get_current_time to calculate the difference for a specific clock time or date.
         repeat_every_minutes: Interval in minutes between recurring repeats, or 0 for a one-off reminder (e.g. 1440 for daily, 10080 for weekly).
     """
-    channel_id, user_id, user_name = _ORIGIN.get()
+    channel_id, user_id, user_name, conversation_kind = _ORIGIN.get()
     if not channel_id or not user_id:
         # Every path that generates binds an origin; one that didn't would
         # otherwise write a reminder addressed to user 0 in channel 0, which
@@ -147,6 +175,7 @@ def set_reminder(note: str, in_minutes: float, repeat_every_minutes: float = 0) 
             note=note,
             due_at=time.time() + delay,
             repeat_minutes=(cycle / 60) if cycle else None,
+            conversation_kind=conversation_kind,
         )
     except Exception as exc:
         log.warning(f"Could not store a reminder: {exc}")
@@ -170,7 +199,7 @@ def list_reminders() -> str:
 
     Use for "what reminders do I have?", and before cancel_reminder to find the right id.
     """
-    _, user_id, _ = _ORIGIN.get()
+    _, user_id, _, _ = _ORIGIN.get()
     if not user_id:
         return "Error: reminders can't be listed from here."
     try:
@@ -183,7 +212,7 @@ def list_reminders() -> str:
     now = time.time()
     lines = []
     for r in waiting[:25]:
-        line = f"#{r.id} in {_describe_delay(max(0.0, r.due_at - now))} (<t:{int(r.due_at)}:f>): {r.note[:150]}"
+        line = f"#{r.id} in {_describe_delay(max(0.0, r.due_at - now))} ({_when(r.due_at)}): {r.note[:150]}"
         if r.repeats:
             line += f" — repeats every {_describe_delay(r.repeat_minutes * 60)}"
         lines.append(line)
@@ -198,7 +227,7 @@ def cancel_reminder(reminder_id: int) -> str:
     Args:
         reminder_id: The reminder's number, from list_reminders or the confirmation when it was set.
     """
-    _, user_id, _ = _ORIGIN.get()
+    _, user_id, _, _ = _ORIGIN.get()
     if not user_id:
         return "Error: reminders can't be cancelled from here."
     try:
