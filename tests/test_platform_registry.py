@@ -34,11 +34,11 @@ def test_registering_a_name_again_replaces():
 
 def test_running_platforms_reflects_registered_adapters():
     registry.register(Fake("matrix"))
-    [p] = running_platforms(SimpleNamespace(client=None))
+    [p] = running_platforms()
     assert (p.name, p.connected, p.status) == ("matrix", True, "Connected as matrix-bot")
     assert p.limits.max_message_len == 500
 
 
 def test_running_platforms_falls_back_to_discord_offline_when_empty():
-    [p] = running_platforms(SimpleNamespace(client=None))
+    [p] = running_platforms()
     assert (p.name, p.connected, p.status) == ("discord", False, "Not connected")

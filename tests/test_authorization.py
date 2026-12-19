@@ -12,6 +12,7 @@ import os
 os.environ.setdefault("DISCORD_TOKEN", "mock_token")
 os.environ.setdefault("ADMIN_USER_ID", "99999")
 
+from bananabot.platform.discord.adapter import discord_adapter_for
 from bananabot.authorization import (
     AuthorizableAction,
     AuthorizationManager,
@@ -90,7 +91,7 @@ async def test_authorization_manager_initiator_approval() -> None:
         assert handled is True
 
     react_task = asyncio.create_task(_react_soon())
-    approved = await manager.authorize_action(bot=mock_bot, action=action, timeout=5.0)
+    approved = await manager.authorize_action(adapter=discord_adapter_for(mock_bot), action=action, timeout=5.0)
     await react_task
 
     assert approved is True
@@ -138,7 +139,7 @@ async def test_authorization_manager_admin_approval() -> None:
         assert handled is True
 
     react_task = asyncio.create_task(_react_soon())
-    approved = await manager.authorize_action(bot=mock_bot, action=action, timeout=5.0)
+    approved = await manager.authorize_action(adapter=discord_adapter_for(mock_bot), action=action, timeout=5.0)
     await react_task
 
     assert approved is True
@@ -189,7 +190,7 @@ async def test_authorization_manager_bystander_rejected() -> None:
         assert deny_handled is True
 
     react_task = asyncio.create_task(_react_sequence())
-    approved = await manager.authorize_action(bot=mock_bot, action=action, timeout=5.0)
+    approved = await manager.authorize_action(adapter=discord_adapter_for(mock_bot), action=action, timeout=5.0)
     await react_task
 
     assert approved is False
@@ -217,7 +218,7 @@ async def test_authorization_manager_timeout() -> None:
         channel_id=777,
     )
 
-    approved = await manager.authorize_action(bot=mock_bot, action=action, timeout=0.05)
+    approved = await manager.authorize_action(adapter=discord_adapter_for(mock_bot), action=action, timeout=0.05)
     assert approved is False
     assert manager.is_allowed("sandbox_network", "slow-approval.com") is False
     mock_message.edit.assert_awaited()
@@ -251,7 +252,7 @@ async def test_authorization_manager_cancellation_and_pending_ids() -> None:
         assert 50505 not in manager.get_pending_message_ids()
 
     cancel_task = asyncio.create_task(_cancel_soon())
-    approved = await manager.authorize_action(bot=mock_bot, action=action, timeout=5.0)
+    approved = await manager.authorize_action(adapter=discord_adapter_for(mock_bot), action=action, timeout=5.0)
     await cancel_task
 
     assert approved is False
@@ -282,7 +283,7 @@ async def test_authorization_manager_timeout_deletes_even_when_clear_reactions_f
         channel_id=777,
     )
 
-    approved = await manager.authorize_action(bot=mock_bot, action=action, timeout=0.05)
+    approved = await manager.authorize_action(adapter=discord_adapter_for(mock_bot), action=action, timeout=0.05)
     assert approved is False
     mock_message.edit.assert_awaited()
     # delete must have been called despite clear_reactions throwing
@@ -323,7 +324,7 @@ async def test_authorization_manager_approval_deletes_even_when_clear_reactions_
         assert handled is True
 
     react_task = asyncio.create_task(_react_soon())
-    approved = await manager.authorize_action(bot=mock_bot, action=action, timeout=5.0)
+    approved = await manager.authorize_action(adapter=discord_adapter_for(mock_bot), action=action, timeout=5.0)
     await react_task
 
     assert approved is True

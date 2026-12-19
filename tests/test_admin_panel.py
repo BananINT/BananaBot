@@ -179,7 +179,7 @@ async def test_target_test_button_callback() -> None:
         mock_test.return_value = (True, "Connection OK")
         await btn.callback(interaction)
 
-        mock_test.assert_called_once_with("chat", interaction.client)
+        mock_test.assert_called_once_with("chat")
         interaction.followup.send.assert_called_once_with("Connection OK", ephemeral=True)
 
 
@@ -320,7 +320,7 @@ async def test_provider_select_callback() -> None:
         assign.return_value = (True, "ok")
         await select.callback(interaction)
 
-    assign.assert_awaited_once_with("image", "openai", bot=interaction.client)
+    assign.assert_awaited_once_with("image", "openai")
     view.refresh.assert_called_once_with(interaction)
 
 
@@ -379,8 +379,8 @@ async def test_provider_modal_submission() -> None:
             api_key="secret123",
             icon="⚡",
         )
-        saved.assert_awaited_once_with("my_gpu_box", previous_id=None, bot=interaction.client)
-        assign.assert_awaited_once_with("chat", "my_gpu_box", bot=interaction.client)
+        saved.assert_awaited_once_with("my_gpu_box", previous_id=None)
+        assign.assert_awaited_once_with("chat", "my_gpu_box")
         view.refresh.assert_called_once_with(interaction)
 
 
@@ -399,7 +399,7 @@ async def test_provider_delete_button_callback() -> None:
         await btn.callback(interaction)
 
         mock_del.assert_called_once_with("custom_pod")
-        rebind.assert_awaited_once_with("custom_pod", bot=interaction.client)
+        rebind.assert_awaited_once_with("custom_pod")
         view.refresh.assert_called_once_with(interaction)
 
 

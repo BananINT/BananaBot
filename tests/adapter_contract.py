@@ -109,6 +109,36 @@ async def check_claimed_capabilities_have_their_methods(env: ContractEnv) -> Non
                 assert inspect.iscoroutinefunction(impl), f"{name}.{attr} must be async"
 
 
+async def check_commands_registration(env: ContractEnv) -> None:
+    """An adapter declaring `Commands` answers `register_commands` with the
+    set of command names it serves natively, all of them real specs."""
+    from bananabot.commands import builtin  # noqa: F401 — registers the neutral commands
+    from bananabot.commands.spec import registered
+    from bananabot.platform.capabilities import Commands
+
+    a = env.adapter
+    if not isinstance(a, Commands):
+        return
+    specs = registered()
+    served = await a.register_commands(specs)
+    assert isinstance(served, (set, frozenset)), f"register_commands returned {type(served).__name__}"
+    assert all(isinstance(n, str) for n in served)
+    assert served <= {s.name for s in specs}, "serving a command that was not offered"
+
+
+async def check_declared_native_commands_cover_every_spec(env: ContractEnv) -> None:
+    """An adapter that declares `native_commands` has decided about every
+    neutral command: adding one to the registry fails here until it does."""
+    from bananabot.commands import builtin  # noqa: F401
+    from bananabot.commands.spec import registered
+
+    declared = getattr(env.adapter, "native_commands", None)
+    if declared is None:
+        return
+    missing = {s.name for s in registered()} - set(declared)
+    assert not missing, f"{env.adapter.name} must serve (or not) {sorted(missing)}: add to native_commands"
+
+
 async def check_stop_ends_start(env: ContractEnv) -> None:
     a = env.adapter
     task = asyncio.ensure_future(a.start())
@@ -137,6 +167,8 @@ CHECKS: dict[str, Callable[[ContractEnv], Awaitable[None]]] = {
         check_reply_sink,
         check_history,
         check_claimed_capabilities_have_their_methods,
+        check_commands_registration,
+        check_declared_native_commands_cover_every_spec,
         check_stop_ends_start,
         check_optional_properties,
     )

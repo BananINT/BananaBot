@@ -82,7 +82,7 @@ def _adapter_status(adapter: Any) -> PlatformStatus:
     )
 
 
-def running_platforms(bot: Any) -> list[PlatformStatus]:
+def running_platforms() -> list[PlatformStatus]:
     """Every platform this process runs, connected or not.
 
     Built from the platform registry. With nothing registered (the bot is
@@ -92,6 +92,5 @@ def running_platforms(bot: Any) -> list[PlatformStatus]:
 
     registered = registry.adapters()
     if not registered:
-        # The Discord client is the bot itself (`bot.client` is the LLM client).
-        return [_discord_status(bot)]
+        return [_discord_status(None)]
     return [_adapter_status(a) for a in registered]

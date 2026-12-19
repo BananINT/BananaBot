@@ -7,7 +7,7 @@ from typing import Any
 from aiohttp import web
 
 from bananabot.admin import registry
-from bananabot.admin.web.auth import APP_BOT, REQ_SESSION, Session, _flash
+from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session, _flash
 from bananabot.admin.web.layout import (
     _button, _card, _chip, _confirm_dialog, _field, _page, _post_form, _redirect, _return_to, _row, _safe_url,
     _setting_row, _text_input, e,
@@ -45,16 +45,16 @@ async def _worker_states() -> dict[str, bool | None]:
     return states
 
 
-async def _diagnostics_card(session: Session, bot: Any) -> str:
+async def _diagnostics_card(session: Session, host: Any) -> str:
     import math
     import time
 
     from bananabot import generation, services
     from bananabot.config import config
 
-    started = getattr(bot, "start_time", None)
+    started = getattr(host, "start_time", None)
     uptime = _uptime(time.time() - started) if isinstance(started, (int, float)) else "unknown"
-    latency = getattr(bot, "latency", None)
+    latency = host.latency()
     ping = f"{latency * 1000:.0f} ms" if isinstance(latency, (int, float)) and math.isfinite(latency) else "not connected"
     ops = len(generation.active_ops)
     try:
@@ -70,9 +70,7 @@ async def _diagnostics_card(session: Session, bot: Any) -> str:
     except Exception:
         rag = "unavailable"
     try:
-        from bananabot.voice_player import sessions as voice_sessions
-
-        voice = voice_sessions(bot)
+        voice = host.voice_sessions()
     except Exception:
         voice = []
     voice_lines = "; ".join(
@@ -136,10 +134,8 @@ async def abort_post(request: web.Request) -> web.Response:
 
 
 async def leave_voice_post(request: web.Request) -> web.Response:
-    from bananabot.voice_player import leave_all
-
     try:
-        left = await leave_all(request.app[APP_BOT])
+        left = await request.app[APP_HOST].leave_all_voice()
     except Exception as exc:
         _flash(request, "error", f"Could not leave voice: {exc}")
     else:
@@ -173,7 +169,7 @@ async def settings_page(request: web.Request) -> web.Response:
     # Rendered in place for everyone; admin.css hides it without scripting and
     # admin.js makes it filter, so nothing moves when the script loads.
     parts = [
-        await _diagnostics_card(session, request.app[APP_BOT]),
+        await _diagnostics_card(session, request.app[APP_HOST]),
         _workers_card(session),
         '<search class=search data-filter-box><label for=settings-filter>Filter settings</label>'
         '<input type=search id=settings-filter autocomplete=off autocapitalize=none spellcheck=false enterkeyhint=search></search>',

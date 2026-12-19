@@ -2,10 +2,14 @@
 bootstrap.py — own the process's one asyncio loop and run the enabled platforms on it.
 
 `run` is everything that is not specific to a chat platform, in order: create
-the inference client and connect MCP, start the reminder clock, then register
-and start every adapter concurrently. When a signal arrives, or any adapter's
-`start` returns or fails, it winds everything down in reverse: the clock,
-the adapters, the inference client, the attachment session, MCP.
+the inference client and connect MCP, start the process-wide services (the
+model catalog warm-up, the web admin page, the reminder clock), then register
+and start every adapter concurrently; once registered, a
+`Commands` adapter is told the neutral commands (`register_commands`) and
+answers with the names it serves natively. When a signal arrives, or any
+adapter's `start` returns or fails, it winds everything down in reverse: the
+web admin, the clock, the adapters, the inference client, the attachment
+session, MCP, the message record.
 
 Platforms are named in `ENABLED_ADAPTERS` and built by `ADAPTER_FACTORIES`;
 a new platform adds one line there (a callable returning its
@@ -34,9 +38,14 @@ ENABLED_ADAPTERS: tuple[str, ...] = ("discord",)
 SHUTDOWN_BUDGET_SECONDS = 8.0
 SHUTDOWN_FLOOR_SECONDS = 0.1
 
+# An adapter's stop, and the wait for its `start` to return, get at most this
+# long, so MCP and the message record still have time left in the budget.
+ADAPTER_STOP_SECONDS = 4.0
+
 # How often old messages are deleted from the message record even when nothing
 # new is recorded.
 RECORD_SWEEP_SECONDS = 3600.0
+
 
 
 class _Deadline:
@@ -117,6 +126,44 @@ async def _sweep_record() -> None:
         await asyncio.sleep(RECORD_SWEEP_SECONDS)
 
 
+async def _announce_commands(adapter: PlatformAdapter) -> None:
+    """Hand a registered `Commands` adapter the neutral commands and record
+    which ones it serves natively (the rest stay `!name` text commands). On
+    failure nothing is recorded, so the core keeps failing closed."""
+    from bananabot.commands import builtin  # noqa: F401 — registers the neutral commands
+    from bananabot.commands.spec import registered
+    from bananabot.platform.capabilities import Commands
+
+    if not isinstance(adapter, Commands):
+        return
+    try:
+        served = await adapter.register_commands(registered())
+        registry.set_native_commands(adapter.name, set(served))
+    except Exception as exc:
+        log.error(f"Platform {adapter.name}: registering commands failed: {exc}")
+
+
+async def _start_services(client=None) -> list[asyncio.Task]:
+    """The process-wide background work that needs the inference client but no
+    platform: the vision-capability report and the model catalog warm-up. They
+    use the client current when they run, not the one startup created."""
+    from bananabot.engines import engine
+    from bananabot.llm_client import llm_client
+    from bananabot.model_cache import model_cache
+
+    async def capabilities() -> None:
+        await engine.refresh_model_capabilities(llm_client())
+
+    async def prewarm() -> None:
+        await model_cache.prewarm(llm_client())
+
+    loop = asyncio.get_running_loop()
+    return [
+        loop.create_task(capabilities(), name="model-capabilities"),
+        loop.create_task(prewarm(), name="model-prewarm"),
+    ]
+
+
 async def run(adapters: Sequence[PlatformAdapter]) -> None:
     """Run `adapters` until a signal, or until any of them stops."""
     from bananabot.engines import engine
@@ -131,6 +178,9 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
     waiter: asyncio.Future | None = None
     failure: BaseException | None = None
     sweeper: asyncio.Task | None = None
+    services: list[asyncio.Task] = []
+    announcers: list[asyncio.Task] = []
+    web_admin = None
     try:
         try:
             loop.add_signal_handler(signal.SIGTERM, stop_requested.set)
@@ -144,6 +194,16 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
         set_llm_client(client)
         log.info(f"Initialized inference client: {engine.describe()}")
         await init_mcp()
+        services = await _start_services()
+
+        from bananabot.admin.web.host import AdminHost
+        from bananabot.admin.web.service import WebAdminService
+
+        web_admin = WebAdminService(AdminHost())
+        try:
+            await web_admin.start()
+        except Exception as exc:  # the page is optional; the bot runs without it
+            log.error(f"Web admin failed to start: {exc}")
 
         # The reminder clock is platform-neutral: it delivers to whichever
         # registered platforms are connected.
@@ -154,6 +214,7 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
             registry.register(adapter)
         for adapter in adapters:
             runners[asyncio.ensure_future(adapter.start())] = adapter
+            announcers.append(asyncio.ensure_future(_announce_commands(adapter)))
         if runners:
             done, _ = await asyncio.wait(
                 [*runners, waiter], return_when=asyncio.FIRST_COMPLETED
@@ -176,17 +237,29 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
         if sweeper is not None:
             sweeper.cancel()
             await asyncio.gather(sweeper, return_exceptions=True)
+        for task in (*announcers, *services):
+            task.cancel()
+        await asyncio.gather(*announcers, *services, return_exceptions=True)
+        if web_admin is not None:
+            await _quietly("web admin", web_admin.stop(), timeout=deadline.left())
         await _quietly("reminder clock", scheduler.stop(), timeout=deadline.left())
         await _quietly("active streams", _cancel_streams(), timeout=deadline.left())
         # Edits of a streamed reply are written to the record after a delay;
         # write them now, and once more below for anything late.
         await _quietly("pending record writes", drain_recordings(), timeout=deadline.left())
+        # One allowance for stopping every adapter and waiting for its start
+        # to return, so MCP and the record keep time in the budget.
+        adapter_end = asyncio.get_running_loop().time() + min(deadline.left(), ADAPTER_STOP_SECONDS)
+
+        def adapter_left() -> float:
+            return max(SHUTDOWN_FLOOR_SECONDS, adapter_end - asyncio.get_running_loop().time())
+
         for adapter in adapters:
-            await _abandon_after(f"stopping {adapter.name}", adapter.stop(), deadline.left())
+            await _abandon_after(f"stopping {adapter.name}", adapter.stop(), adapter_left())
             registry.unregister(adapter.name)
         if runners:
             # `stop` should make each `start` return; cancel what does not.
-            _, hung = await asyncio.wait(runners, timeout=deadline.left())
+            _, hung = await asyncio.wait(runners, timeout=adapter_left())
             for task in hung:
                 log.warning(f"Platform {runners[task].name} did not stop; cancelling it.")
                 task.cancel()
@@ -209,7 +282,8 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
         from bananabot.mcp_client import mcp_manager
 
         await _quietly("attachment session", close_session(), timeout=deadline.left())
-        await _quietly("MCP", mcp_manager.shutdown(), timeout=deadline.left())
+        left = deadline.left()
+        await _quietly("MCP", mcp_manager.shutdown(timeout=left), timeout=left + 0.5)
         # The message record is shared by every platform, so it is closed here
         # and not by any one platform's cog: last, after the final writes, and
         # for good (later writes are dropped, not reopened).

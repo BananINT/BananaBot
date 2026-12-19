@@ -533,6 +533,12 @@ class InferenceEngine(abc.ABC):
             log.warning(f"Could not discover model vision capabilities: {exc}")
             report = {}
 
+        # A chat-engine switch during the discovery makes this report the old
+        # engine's; it must not replace what the new engine's refresh sets.
+        if get_active_engine() is not self:
+            log.debug("Model capability report dropped: the chat engine changed meanwhile.")
+            return
+
         set_model_vision(report)
 
         sees = sorted(m for m, v in report.items() if v)

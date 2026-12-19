@@ -69,6 +69,7 @@ def _discord_env() -> ContractEnv:
 
     client = SimpleNamespace(
         user=me, is_ready=lambda: True, get_channel=channels.get, start=start, close=close,
+        is_closed=closed.is_set,
     )
     adapter = DiscordAdapter(client)  # type: ignore[arg-type]
 
@@ -117,7 +118,9 @@ async def test_discord_login_failure_is_an_adapter_start_error():
     async def close():
         closed.append(True)
 
-    adapter = DiscordAdapter(SimpleNamespace(start=start, close=close))  # type: ignore[arg-type]
+    adapter = DiscordAdapter(  # type: ignore[arg-type]
+        SimpleNamespace(start=start, close=close, is_closed=lambda: False)
+    )
     with pytest.raises(AdapterStartError, match="rejected the bot token"):
         await adapter.start()
     assert closed  # the half-started client is closed
@@ -134,5 +137,49 @@ async def test_discord_start_passes_the_configured_token():
 
     async def close(): ...
 
-    await DiscordAdapter(SimpleNamespace(start=start, close=close)).start()  # type: ignore[arg-type]
+    await DiscordAdapter(SimpleNamespace(start=start, close=close, is_closed=lambda: False)).start()  # type: ignore[arg-type]
     assert seen == [config.discord_token]
+
+
+async def test_discord_start_does_not_cancel_the_shared_closing_task():
+    """discord.py's `Client.close` awaits one task shared by every caller; a
+    cancel of `start` while it closes must leave that task running."""
+    from bananabot.platform.discord.adapter import DiscordAdapter
+
+    release = asyncio.Event()
+    finished = asyncio.Event()
+
+    async def shared_closing():
+        await release.wait()
+        finished.set()
+
+    closing = asyncio.ensure_future(shared_closing())
+
+    async def start(token):
+        raise RuntimeError("gateway died")
+
+    async def close():
+        await closing  # what Client.close does with its shared task
+
+    adapter = DiscordAdapter(SimpleNamespace(start=start, close=close, is_closed=lambda: False))  # type: ignore[arg-type]
+    runner = asyncio.ensure_future(adapter.start())
+    await asyncio.sleep(0.01)
+    runner.cancel()
+    await asyncio.gather(runner, return_exceptions=True)
+    assert not closing.cancelled()
+    release.set()
+    await asyncio.wait_for(finished.wait(), 1)
+
+
+async def test_discord_start_skips_close_for_a_closed_client():
+    from bananabot.platform.discord.adapter import DiscordAdapter
+
+    closes: list[bool] = []
+
+    async def start(token): ...
+
+    async def close():
+        closes.append(True)
+
+    await DiscordAdapter(SimpleNamespace(start=start, close=close, is_closed=lambda: True)).start()  # type: ignore[arg-type]
+    assert closes == []

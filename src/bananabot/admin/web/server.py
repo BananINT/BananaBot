@@ -17,8 +17,8 @@ log = get_logger(__name__)
 class WebAdminServer:
     """Owns the listening socket and keeps it matching the persisted settings."""
 
-    def __init__(self, bot: Any) -> None:
-        self.bot = bot
+    def __init__(self, host: Any = None) -> None:
+        self.host = host
         self._runner: web.AppRunner | None = None
         self._bound: tuple[str, int] | None = None
         self._sessions = SessionStore()
@@ -42,7 +42,7 @@ class WebAdminServer:
             if wanted is None:
                 return
             host, port = wanted
-            runner = web.AppRunner(create_app(self.bot, sessions=self._sessions), access_log=None)
+            runner = web.AppRunner(create_app(self.host, sessions=self._sessions), access_log=None)
             try:
                 await runner.setup()
                 await web.TCPSite(runner, host, port).start()

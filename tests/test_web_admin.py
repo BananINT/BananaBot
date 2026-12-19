@@ -31,7 +31,7 @@ def isolated(tmp_path, monkeypatch):
 
 @pytest.fixture
 async def client():
-    app = web.create_app(SimpleNamespace(client=None))
+    app = web.create_app()
     async with TestClient(TestServer(app)) as c:
         yield c
 
@@ -418,15 +418,15 @@ async def test_nav_order_and_providers_redirects_to_models(client):
 async def test_provider_assign_calls_targets_and_validates(client, fresh_targets, monkeypatch):
     calls = []
 
-    async def fake_assign(kind, provider_id, *, bot=None):
-        calls.append((kind, provider_id, bot))
+    async def fake_assign(kind, provider_id):
+        calls.append((kind, provider_id))
         return (True, "Assigned!")
 
     monkeypatch.setattr(fresh_targets, "assign_provider", fake_assign)
     csrf = await _login(client)
     resp = await _post(client, "/models/provider", csrf, kind="image", provider="inherit")
     assert resp.status == 303 and resp.headers["Location"] == "/models"
-    assert calls == [("image", "inherit", calls[0][2])] and calls[0][2] is not None
+    assert calls == [("image", "inherit")]
     assert "Assigned!" in await (await client.get("/models")).text()
 
     await _post(client, "/models/provider", csrf, kind="nope", provider="inherit")
@@ -443,7 +443,7 @@ async def test_speech_provider_sets_backend(client, fresh_targets, monkeypatch):
 
     calls, backends = [], []
 
-    async def fake_assign(kind, provider_id, *, bot=None):
+    async def fake_assign(kind, provider_id):
         calls.append((kind, provider_id))
         return (True, "ok")
 
@@ -503,7 +503,7 @@ async def test_empty_catalog_shows_text_input_and_typed_name_wins(client, fresh_
 async def test_test_connection_flashes_result(client, fresh_targets, monkeypatch):
     from bananabot import model_targets
 
-    async def fake_test(kind, bot=None):
+    async def fake_test(kind):
         return (kind != "music", f"{kind} says hi <b>")
 
     monkeypatch.setattr(model_targets, "test_target", fake_test)
@@ -626,7 +626,7 @@ async def test_server_follows_enable_flag_and_port(monkeypatch):
     state = {"on": True}
     monkeypatch.setattr(web_settings, "is_enabled", lambda: state["on"])
 
-    server = web.WebAdminServer(SimpleNamespace(client=None))
+    server = web.WebAdminServer()
     await server.reconcile()
     try:
         assert server.running
@@ -695,9 +695,9 @@ async def test_unsupported_capability_shows_not_on_chip_fallback_and_still_posts
 
     from bananabot.platform import running
 
-    real = running.running_platforms(SimpleNamespace(client=None))[0]
+    real = running.running_platforms()[0]
     bare = replace(real, capabilities=frozenset(real.capabilities - {"Voice", "Threads"}))
-    monkeypatch.setattr("bananabot.platform.running.running_platforms", lambda bot: [bare])
+    monkeypatch.setattr("bananabot.platform.running.running_platforms", lambda: [bare])
     csrf = await _login(client)
     page = await (await client.get("/social")).text()
     assert "Not on Discord" in page
@@ -733,11 +733,17 @@ def test_families_requiring_is_derived_from_tool_marks():
 
 
 async def test_social_page_with_ready_client_escapes_the_bot_name():
-    # The bot is the Discord client (its `.client` is the LLM client).
+    from bananabot.platform import registry as platforms
+    from bananabot.platform.discord.adapter import DiscordAdapter
+
     stub = SimpleNamespace(user=SimpleNamespace(id=1, display_name="<b>Bot</b>", name="x"), is_ready=lambda: True)
-    async with TestClient(TestServer(web.create_app(stub))) as c:
-        await _login(c)
-        page = await (await c.get("/social")).text()
+    platforms.register(DiscordAdapter(stub))
+    try:
+        async with TestClient(TestServer(web.create_app())) as c:
+            await _login(c)
+            page = await (await c.get("/social")).text()
+    finally:
+        platforms.unregister("discord")
     assert "Connected as &lt;b&gt;Bot&lt;/b&gt;" in page and "<b>Bot</b>" not in page
 
 
@@ -1049,12 +1055,38 @@ def workers(monkeypatch):
     monkeypatch.setattr(services, "is_reachable", reachable)
 
 
+class FakeHost:
+    """A host with no chat platform behind it: the admin app must not need one."""
+
+    def __init__(self, start_time=None, latency=None, left=0):
+        self.start_time, self._latency, self._left = start_time, latency, left
+        self.left_voice = 0
+
+    def llm_client(self):
+        return None
+
+    def platforms(self):
+        from bananabot.platform.running import running_platforms
+
+        return running_platforms()
+
+    def latency(self):
+        return self._latency
+
+    def voice_sessions(self):
+        return []
+
+    async def leave_all_voice(self):
+        self.left_voice += 1
+        return self._left
+
+
 async def test_diagnostics_with_fake_bot(workers, monkeypatch):
     from bananabot import generation
 
     monkeypatch.setattr(generation, "active_ops", {"c1": object(), "c2": object()})
-    bot = SimpleNamespace(client=None, start_time=__import__("time").time() - 3700, latency=0.0421, voice_clients=[])
-    async with TestClient(TestServer(web.create_app(bot))) as c:
+    host = FakeHost(start_time=__import__("time").time() - 3700, latency=0.0421)
+    async with TestClient(TestServer(web.create_app(host))) as c:
         await _login(c)
         page = await (await c.get("/settings")).text()
     assert "Diagnostics" in page and "1h 1m" in page and "42 ms" in page and "2 in flight" in page
@@ -1065,8 +1097,8 @@ async def test_diagnostics_with_fake_bot(workers, monkeypatch):
 
 
 async def test_diagnostics_with_unready_bot(workers):
-    bot = SimpleNamespace(client=None, user=None, latency=float("nan"))
-    async with TestClient(TestServer(web.create_app(bot))) as c:
+    host = FakeHost(start_time=None, latency=float("nan"))
+    async with TestClient(TestServer(web.create_app(host))) as c:
         await _login(c)
         resp = await c.get("/settings")
         page = await resp.text()
@@ -1085,7 +1117,7 @@ async def test_diagnostics_is_capped_when_a_worker_hangs(monkeypatch):
 
     monkeypatch.setattr(services, "is_reachable", hang)
     monkeypatch.setattr(settings_module, "REACHABILITY_BUDGET_SECONDS", 0.2)
-    async with TestClient(TestServer(web.create_app(SimpleNamespace(client=None)))) as c:
+    async with TestClient(TestServer(web.create_app())) as c:
         await _login(c)
         start = time.monotonic()
         page = await (await c.get("/settings")).text()
@@ -1109,22 +1141,22 @@ async def test_abort_all_cancels_each_operation(client, monkeypatch):
     assert calls == ["a", "b"] and "Cancelled 2 operation(s)" in await _flash_text(client, "/settings")
 
 
-async def test_leave_all_voice_calls_leave_all(monkeypatch):
-    from bananabot import voice_player
-
-    seen = []
-
-    async def fake_leave_all(bot):
-        seen.append(bot)
-        return 3
-
-    monkeypatch.setattr(voice_player, "leave_all", fake_leave_all)
-    bot = SimpleNamespace(client=None)
-    async with TestClient(TestServer(web.create_app(bot))) as c:
+async def test_leave_all_voice_goes_through_the_host():
+    host = FakeHost(left=3)
+    async with TestClient(TestServer(web.create_app(host))) as c:
         csrf = await _login(c)
         await _post(c, "/settings/leave_voice", csrf)
         page = await (await c.get("/settings")).text()
-    assert seen == [bot] and "Left 3 voice channel(s)" in page
+    assert host.left_voice == 1 and "Left 3 voice channel(s)" in page
+
+
+async def test_admin_app_works_with_no_platform_and_no_discord(monkeypatch):
+    """A fake host with nothing registered: every page renders."""
+    async with TestClient(TestServer(web.create_app(FakeHost()))) as c:
+        await _login(c)
+        for path in ("/", "/social", "/settings", "/models", "/tools", "/personas"):
+            resp = await c.get(path)
+            assert resp.status == 200, path
 
 
 async def test_worker_urls_set_and_clear(client, workers):

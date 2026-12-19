@@ -6,7 +6,7 @@ from typing import Any
 from aiohttp import web
 
 from bananabot.admin import registry
-from bananabot.admin.web.auth import APP_BOT, REQ_SESSION, Session
+from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session
 from bananabot.admin.web.layout import (
     _card, _chip, _link_button, _page, _row, _setting_row, _switch_row, e,
 )
@@ -61,13 +61,12 @@ def _capability_card(
 
 
 async def social_page(request: web.Request) -> web.Response:
-    from bananabot.platform.running import running_platforms
     from bananabot.tools import TOOL_FAMILIES
     from bananabot.tools.families import list_families
 
     session: Session = request[REQ_SESSION]
     back = "/social"
-    platforms = running_platforms(request.app[APP_BOT])
+    platforms = request.app[APP_HOST].platforms()
     switches = {sw.key: sw for g in registry.SWITCH_GROUP_TITLES for sw in registry.switches(g)}
     group_of = {sw.key: g for g in registry.SWITCH_GROUP_TITLES for sw in registry.switches(g)}
     family_info = {f.name: f for f in list_families(TOOL_FAMILIES)}

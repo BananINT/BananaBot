@@ -14,14 +14,32 @@ from __future__ import annotations
 from bananabot.platform.adapter import PlatformAdapter
 
 _ADAPTERS: dict[str, PlatformAdapter] = {}
+# Platform name -> the neutral command names it serves natively (what its
+# `register_commands` returned); absent until it has been announced.
+_NATIVE_COMMANDS: dict[str, frozenset[str]] = {}
 
 
 def register(adapter: PlatformAdapter) -> None:
     _ADAPTERS[adapter.name] = adapter
+    declared = getattr(adapter, "native_commands", None)
+    if declared is not None:  # a static declaration is in force at once
+        set_native_commands(adapter.name, declared)
 
 
 def unregister(name: str) -> None:
     _ADAPTERS.pop(name, None)
+    _NATIVE_COMMANDS.pop(name, None)
+
+
+def set_native_commands(name: str, commands: "set[str] | frozenset[str]") -> None:
+    _NATIVE_COMMANDS[name] = frozenset(c.lower() for c in commands)
+
+
+def native_commands(adapter: PlatformAdapter) -> frozenset[str] | None:
+    """Command names the adapter's platform serves natively: what it declared
+    (`native_commands`) or its `register_commands` returned. None until one of
+    those happened; the core then assumes the platform serves them all."""
+    return _NATIVE_COMMANDS.get(adapter.name)
 
 
 def adapter_for(name_or_id: str) -> PlatformAdapter | None:

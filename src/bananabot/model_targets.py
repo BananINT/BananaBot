@@ -370,7 +370,7 @@ class ModelTargets:
 
     # ── Changing ──────────────────────────────────────────────────────────
 
-    async def assign_provider(self, kind: str, provider_id: str, *, bot: Any = None) -> Result:
+    async def assign_provider(self, kind: str, provider_id: str) -> Result:
         """Point `kind` at a provider, `inherit` or `default`.
 
         The model becomes the provider's default (chat) or the target's own
@@ -391,13 +391,13 @@ class ModelTargets:
                 return Result(False, f"{provider.display_label} can't serve {target.spec.title}.")
             if kind == "chat":
                 default_model = provider.default_model
-        return await self._rebind(kind, Binding(provider_id, default_model), bot=bot, verb=f"Set {target.spec.title}")
+        return await self._rebind(kind, Binding(provider_id, default_model), verb=f"Set {target.spec.title}")
 
-    async def reset(self, kind: str, *, bot: Any = None) -> Result:
+    async def reset(self, kind: str) -> Result:
         """Back to the code default: the boot endpoint and default model."""
-        return await self._rebind(kind, Binding(), bot=bot, verb=f"Reset {self[kind].spec.title}")
+        return await self._rebind(kind, Binding(), verb=f"Reset {self[kind].spec.title}")
 
-    async def on_provider_saved(self, provider_id: str, *, previous_id: Optional[str] = None, bot: Any = None) -> None:
+    async def on_provider_saved(self, provider_id: str, *, previous_id: Optional[str] = None) -> None:
         """A provider was created or edited (renamed from `previous_id`):
         targets bound to it follow the rename and pick up its new address."""
         previous = dict(self._bindings)
@@ -406,33 +406,33 @@ class ModelTargets:
             for kind, binding in previous.items():
                 if binding.provider == previous_id:
                     self._bindings[kind] = replace(binding, provider=provider_id)
-        await self._commit(previous, chat_before, bot)
+        await self._commit(previous, chat_before)
 
-    async def on_provider_deleted(self, provider_id: str, *, bot: Any = None) -> None:
+    async def on_provider_deleted(self, provider_id: str) -> None:
         """Targets bound to a deleted provider go back to their default."""
         previous = dict(self._bindings)
         chat_before = replace(config.chat, model=None)
         for kind, binding in previous.items():
             if binding.provider == provider_id:
                 self._set(kind, Binding())
-        await self._commit(previous, chat_before, bot)
+        await self._commit(previous, chat_before)
 
-    async def _rebind(self, kind: str, binding: Binding, *, bot: Any, verb: str) -> Result:
+    async def _rebind(self, kind: str, binding: Binding, *, verb: str) -> Result:
         previous = dict(self._bindings)
         chat_before = replace(config.chat, model=None)
         self._set(kind, binding)
-        error = await self._commit(previous, chat_before, bot, focus=kind)
+        error = await self._commit(previous, chat_before, focus=kind)
         if error:
             return Result(False, error)
 
         info = self[kind].info()
         log.info(f"🔀 {verb}: {info.describe} (model: {info.model or 'none'})")
         where = "**Inherit from Chat**" if info.inherited else f"**{info.provider.display_label}**"
-        note = await _reachability_note(kind, bot)
+        note = await _reachability_note(kind)
         return Result(True, f"{verb} → {where} (`{info.endpoint.base_url}`).{note}")
 
     async def _commit(
-        self, previous: dict[str, Binding], chat_before: Endpoint, bot: Any, focus: Optional[str] = None
+        self, previous: dict[str, Binding], chat_before: Endpoint, focus: Optional[str] = None
     ) -> Optional[str]:
         """Apply the bindings as they now stand: mirrors, chat engine, file,
         catalogs. Rolls back to `previous` and returns why if chat's new
@@ -440,14 +440,14 @@ class ModelTargets:
         changed = self._apply()
         if replace(config.chat, model=None) != chat_before:
             try:
-                await _swap_chat_engine(bot)
+                await _swap_chat_engine()
             except Exception as exc:
                 self._bindings = previous
                 self._apply()
                 log.error(f"Could not switch chat to {config.chat.engine}: {exc}")
                 return f"Could not create a client for `{config.chat.engine}`: {exc}"
         self._save()
-        await self._refresh_catalogs(changed or ([focus] if focus else []), bot)
+        await self._refresh_catalogs(changed or ([focus] if focus else []))
         return None
 
     async def select_model(self, kind: str, model: str, *, client: Any = None) -> Result:
@@ -534,10 +534,11 @@ class ModelTargets:
         self._apply(reset_clients=False)
         return model
 
-    async def _refresh_catalogs(self, kinds: list[str], bot: Any) -> None:
+    async def _refresh_catalogs(self, kinds: list[str]) -> None:
+        from bananabot.llm_client import llm_client
         from bananabot.model_cache import model_cache
 
-        client = getattr(bot, "client", None)
+        client = llm_client()
         try:
             await asyncio.wait_for(
                 asyncio.gather(*(model_cache.refresh(k, client=client) for k in kinds), return_exceptions=True),
@@ -547,48 +548,62 @@ class ModelTargets:
             log.debug(f"Model catalogs for {kinds} still loading after {REFRESH_TIMEOUT_SECONDS}s.")
 
 
-async def _swap_chat_engine(bot: Any) -> None:
+# How long a chat switch waits for the cancelled operations to let go of the old client.
+SWAP_UNWIND_SECONDS = 2.0
+
+_background: set[asyncio.Task] = set()
+
+
+async def _swap_chat_engine() -> None:
     """Build the engine and client for the new chat endpoint and put them in
-    place of the old ones. Raises before touching anything if the new client
-    can't be built."""
+    place of the old ones (the process-wide `llm_client`). Raises before
+    touching anything if the new client can't be built."""
     from bananabot.engines import engine, get_engine, set_active_engine
+    from bananabot.llm_client import llm_client, set_llm_client
 
     new_engine = get_engine(config.chat.engine)
     new_client = await new_engine.create_client()
 
     from bananabot.generation import active_ops
 
+    cancelled: list[asyncio.Task] = []
     for op in list(active_ops.values()):
         try:
             if op.stream:
                 await op.stream.cancel()
             elif op.task:
                 op.task.cancel()
+            if op.task and op.task is not asyncio.current_task() and not op.task.done():
+                cancelled.append(op.task)
         except Exception as exc:
             log.debug(f"Error cancelling an operation during the chat switch: {exc}")
+    if cancelled:
+        # Let them unwind (they may still be using the old client) before it
+        # is closed, but never for long.
+        await asyncio.wait(cancelled, timeout=SWAP_UNWIND_SECONDS)
 
-    if bot is not None and getattr(bot, "client", None) is not None:
+    old_client = llm_client()
+    if old_client is not None:
         try:
-            await engine.close_client(bot.client)
+            await engine.close_client(old_client)
         except Exception as exc:
             log.warning(f"Error closing old inference client: {exc}")
-        bot.client = new_client
-        from bananabot.llm_client import set_llm_client
-
-        set_llm_client(new_client)
+    set_llm_client(new_client)
 
     set_active_engine(new_engine)
-    if bot is not None and getattr(bot, "loop", None):
-        bot.loop.create_task(new_engine.refresh_model_capabilities(new_client))
+    task = asyncio.get_running_loop().create_task(new_engine.refresh_model_capabilities(new_client))
+    _background.add(task)  # the loop only keeps a weak reference
+    task.add_done_callback(_background.discard)
 
 
-async def _reachability_note(kind: str, bot: Any) -> str:
+async def _reachability_note(kind: str) -> str:
     if kind != "chat":
         return ""
     from bananabot.engines import engine
+    from bananabot.llm_client import llm_client
 
     try:
-        reachable = await engine.is_reachable(getattr(bot, "client", None))
+        reachable = await engine.is_reachable(llm_client())
     except Exception:
         reachable = False
     return "\n🟢 Connected & verified." if reachable else "\n⚠️ Switched, but the endpoint is unreachable."
@@ -662,10 +677,12 @@ def _provider_for_endpoint(kind: str, saved: dict) -> str:
 
 # ── Probes ────────────────────────────────────────────────────────────────────
 
-async def test_target(kind: str, bot: Any = None) -> tuple[bool, str]:
+async def test_target(kind: str) -> tuple[bool, str]:
     """Reachability and a real request against the target's endpoint."""
+    from bananabot.llm_client import llm_client
+
     kind = kind.lower()
-    client = getattr(bot, "client", None)
+    client = llm_client()
 
     if kind == "chat":
         return await _probe_chat(client)

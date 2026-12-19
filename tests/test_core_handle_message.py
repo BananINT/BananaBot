@@ -43,7 +43,10 @@ class FakeAdapter:
 
 
 class CommandedAdapter(FakeAdapter):
-    async def register_commands(self, commands) -> None: ...
+    """Serves `ftg` natively and says so; `help` stays a text command."""
+
+    async def register_commands(self, specs) -> set[str]:
+        return {"ftg"} & {s.name for s in specs}
 
 
 def msg(text="hi", *, conv=DM, author="fake:2", bot=False) -> Message:
@@ -137,13 +140,45 @@ async def test_unknown_bang_text_is_ordinary_chat():
     answer.assert_awaited_once()
 
 
-async def test_text_commands_are_inactive_when_the_platform_has_commands(monkeypatch):
+async def test_text_commands_are_inactive_only_for_names_the_platform_serves(monkeypatch):
+    from bananabot.commands.spec import registered
+    from bananabot.platform import registry
+
     cancel = AsyncMock(return_value=True)
     monkeypatch.setattr("bananabot.generation.cancel_active_op", cancel)
     adapter = CommandedAdapter()
+    registry.register(adapter)
+    registry.set_native_commands(adapter.name, await adapter.register_commands(registered()))
+
     await _run(adapter, msg("!ftg", conv=GROUP))
     cancel.assert_not_awaited()
     assert adapter.sent == []
+
+    # `help` was not claimed, so it still works as text on this platform.
+    await _run(adapter, msg("!help", conv=GROUP))
+    assert "!ftg" in adapter.sent[0] and "!help" in adapter.sent[0]
+
+
+async def test_commands_adapter_that_has_not_announced_fails_closed():
+    """Until the platform says what it serves, no text command runs on it."""
+    adapter = CommandedAdapter()
+    await _run(adapter, msg("!help", conv=GROUP))
+    assert adapter.sent == []
+
+
+async def test_discord_serves_every_neutral_command_through_its_cogs(monkeypatch):
+    from bananabot.commands.spec import registered
+    from bananabot.platform import registry
+
+    cancel = AsyncMock(return_value=True)
+    monkeypatch.setattr("bananabot.generation.cancel_active_op", cancel)
+    adapter = DiscordAdapter(SimpleNamespace(user=_me))
+    served = await adapter.register_commands(registered())
+    assert served == {s.name for s in registered()} and {"ftg", "help"} <= served
+    registry.register(adapter)  # its static `native_commands` is in force at once
+    assert registry.native_commands(adapter) == frozenset({"help", "ftg"})
+    await core.handle_message(adapter, msg("!ftg", conv=Conversation("discord:5", "group"), author="discord:7"), AsyncMock())
+    cancel.assert_not_awaited()
 
 
 # ── DiscordAdapter.is_addressed keeps the old rules ──────────────────────────

@@ -93,7 +93,11 @@ class DiscordAdapter:
         except discord.LoginFailure as exc:
             raise AdapterStartError("Discord rejected the bot token.") from exc
         finally:
-            await self.client.close()
+            # `Client.close` awaits one closing task shared by every caller, so
+            # a cancel landing here must not reach it (shield), and a client
+            # that is already closed needs nothing.
+            if not self.client.is_closed():
+                await asyncio.shield(self.client.close())
 
     async def stop(self) -> None:
         await self.client.close()
@@ -219,6 +223,15 @@ class DiscordAdapter:
     async def add_reaction(self, ref: MessageRef, emoji: str) -> None:
         await (await self._message(ref)).add_reaction(emoji)
 
+    # ── Approvals ─────────────────────────────────────────────────────────────
+
+    async def approval_channel(self, conversation: Conversation):
+        """Approval prompts here are a message answered with ✅ / ❌ reactions
+        (the cog feeds them to `AuthorizationManager.handle_reaction`)."""
+        from bananabot.platform.discord.approvals import DiscordReactionApprovals
+
+        return DiscordReactionApprovals(await self._channel(conversation.id))
+
     # ── Polls ─────────────────────────────────────────────────────────────────
 
     async def create_poll(
@@ -293,14 +306,18 @@ class DiscordAdapter:
 
     # ── Commands ──────────────────────────────────────────────────────────────
 
-    async def register_commands(self, commands: list[Any]) -> None:
-        """Adds app commands to the client's tree and syncs it."""
-        tree = getattr(self.client, "tree", None)
-        if tree is None:
-            raise RuntimeError("this Discord client has no command tree")
-        for command in commands:
-            tree.add_command(command)
-        await tree.sync()
+    # Neutral commands Discord serves natively, by name. A new neutral command
+    # must be added here (with its slash command in a cog) or the contract
+    # test fails: that is the point.
+    native_commands = frozenset({"help", "ftg"})
+
+    async def register_commands(self, specs: list[Any]) -> set[str]:
+        """Discord already serves every neutral command through its cogs, so
+        nothing is added to the tree: `help` is `/help` (cogs/help.py) and
+        `ftg` is `/ftg` (cogs/ftg.py). Every spec name is reported as served,
+        so a `!name` typed into Discord chat stays ignored, as it always was;
+        a new neutral command gets its slash command in a cog, not here."""
+        return set(self.native_commands)
 
     # ── Voice ─────────────────────────────────────────────────────────────────
 
@@ -356,6 +373,23 @@ class DiscordAdapter:
         if guild is None:
             return "voice channels only exist in servers."
         return await voice_player.leave(guild)
+
+    # Optional extras for the web admin (see `VoiceChannels`).
+
+    def voice_sessions(self) -> list:
+        from bananabot import voice_player
+
+        return voice_player.sessions(self.client)
+
+    async def leave_all_voice(self) -> int:
+        from bananabot import voice_player
+
+        return await voice_player.leave_all(self.client)
+
+    @property
+    def latency(self) -> float | None:
+        """Gateway latency in seconds (nan before the first heartbeat)."""
+        return getattr(self.client, "latency", None)
 
     # ── Per-conversation limits ───────────────────────────────────────────────
 

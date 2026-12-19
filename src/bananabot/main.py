@@ -35,7 +35,6 @@ COGS = [
     "bananabot.cogs.voice",
     "bananabot.cogs.dossier",
     "bananabot.cogs.record",
-    "bananabot.cogs.web_admin",
 ]
 
 
@@ -57,14 +56,16 @@ class BananaBot(commands.Bot):
         self._synced = False
         import time
         self.start_time = time.time()
-        self.client: Any = None
+
+    @property
+    def client(self) -> Any:
+        """The process-wide inference client (`llm_client()`), started and
+        replaced by bootstrap / the engine switch; never set on the bot."""
+        from bananabot.llm_client import llm_client
+
+        return llm_client()
 
     async def setup_hook(self) -> None:
-        # The inference client and MCP are the process's, started by
-        # `bootstrap.run` before any platform; the bot only keeps a handle.
-        from bananabot.llm_client import llm_client
-        self.client = llm_client()
-
         for cog in COGS:
             await self.load_extension(cog)
             log.info(f"Loaded cog: {cog.split('.')[-1]}")
@@ -74,11 +75,6 @@ class BananaBot(commands.Bot):
         log.info(f"BananaBot online as {self.user}")
         log.info(f"  🤖 Model : {model_targets.targets['chat'].active or '(none loaded — admin: /admin load)'}")
         log.info(f"  Engine  : {engine.describe()}")
-
-        # Start capabilities refresh loop in background
-        self.loop.create_task(engine.refresh_model_capabilities(self.client))
-        from bananabot.model_cache import model_cache
-        self.loop.create_task(model_cache.prewarm(self.client))
 
         if not self._synced:
             # Clear stale guild-level commands

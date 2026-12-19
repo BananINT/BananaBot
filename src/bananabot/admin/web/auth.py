@@ -35,7 +35,7 @@ THROTTLE_PER_CLIENT = 5
 THROTTLE_GLOBAL = 50
 
 # Typed keys for aiohttp's application and request storage.
-APP_BOT = web.AppKey("bot", object)
+APP_HOST = web.AppKey("host", object)
 APP_SESSIONS = web.AppKey("sessions", object)
 APP_THROTTLE = web.AppKey("throttle", object)
 REQ_SESSION = web.RequestKey("session", object)

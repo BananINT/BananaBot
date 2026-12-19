@@ -1,16 +1,15 @@
-"""WebAdminCog follows config.json without restarting the server needlessly."""
+"""WebAdminService follows config.json without restarting the server needlessly."""
 from __future__ import annotations
 
 import json
 import os
 import socket
-from types import SimpleNamespace
-
 import pytest
 
 from bananabot import persisted_state
 from bananabot.admin import web_settings
-from bananabot.cogs.web_admin import WebAdminCog
+from bananabot.admin.web.host import AdminHost
+from bananabot.admin.web.service import WebAdminService
 
 
 @pytest.fixture(autouse=True)
@@ -33,11 +32,11 @@ def free_port(monkeypatch):
 
 @pytest.fixture
 def cog():
-    return WebAdminCog(SimpleNamespace(client=None))
+    return WebAdminService(AdminHost())
 
 
 async def _poll(cog):
-    await cog._watch_config.coro(cog)
+    await cog.poll()
 
 
 async def test_poll_follows_config_without_needless_restart(cog, free_port, isolated):

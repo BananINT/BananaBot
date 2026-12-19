@@ -11,6 +11,8 @@ No network: catalog refreshes and reachability notes are stubbed by the
 """
 from __future__ import annotations
 
+import asyncio
+
 import json
 from unittest.mock import AsyncMock, patch
 
@@ -181,18 +183,41 @@ async def test_failed_chat_client_rolls_back(fresh_targets) -> None:
 # ── Engines and backends per target ───────────────────────────────────────────
 
 async def test_switch_chat_to_omniroute_swaps_engine_and_client(fresh_targets) -> None:
-    class Bot:
-        client = object()
-        loop = None
+    from bananabot.llm_client import llm_client, set_llm_client
 
-    bot = Bot()
-    old_client = bot.client
-    ok, _ = await fresh_targets.assign_provider("chat", "omniroute", bot=bot)
+    # Start from another engine, so the assignment is a real switch whatever
+    # an earlier test left behind.
+    set_active_engine(get_engine("openai"))
+    old_client = object()
+    set_llm_client(old_client)
+    close = AsyncMock()
+    with patch.object(engine, "close_client", close):
+        ok, _ = await fresh_targets.assign_provider("chat", "omniroute")
     assert ok
+    close.assert_awaited_once_with(old_client)
     assert isinstance(engine, OmniRouteEngine)
-    assert bot.client is not old_client
+    assert llm_client() is not old_client and llm_client() is not None
     assert isinstance(fresh_targets["chat"].backend, ChatBackend)
     assert fresh_targets["chat"].backend.is_router
+
+
+async def test_chat_engine_swap_needs_no_discord_bot(fresh_targets) -> None:
+    """`_swap_chat_engine` works on the process-wide client alone: the new one
+    replaces the old, which is closed, and the capability refresh is scheduled
+    on the running loop."""
+    from bananabot.llm_client import llm_client, set_llm_client
+
+    old_client = object()
+    set_llm_client(old_client)
+    close = AsyncMock()
+    with patch.object(engine, "close_client", close):
+        await model_targets._swap_chat_engine()
+    close.assert_awaited_once_with(old_client)
+    assert llm_client() is not old_client and llm_client() is not None
+    assert model_targets._background  # the refresh was scheduled
+    for task in list(model_targets._background):
+        task.cancel()
+    await asyncio.gather(*model_targets._background, return_exceptions=True)
 
 
 def test_backends_for_audio_and_embeddings(fresh_targets) -> None:
@@ -364,3 +389,52 @@ async def test_image_probe_uses_the_image_backend(fresh_targets) -> None:
     await fresh_targets.assign_provider("image", INHERIT)
     ok, msg = await model_targets.test_target("image")
     assert not ok and "can't generate images" in msg
+
+
+async def test_swap_waits_for_cancelled_operations_before_closing_the_old_client(fresh_targets) -> None:
+    from types import SimpleNamespace
+
+    from bananabot import generation
+    from bananabot.llm_client import set_llm_client
+
+    order: list[str] = []
+
+    async def operation():
+        try:
+            await asyncio.sleep(60)
+        finally:
+            await asyncio.sleep(0.05)
+            order.append("unwound")
+
+    task = asyncio.ensure_future(operation())
+    await asyncio.sleep(0)
+    set_llm_client(object())
+    close = AsyncMock(side_effect=lambda c: order.append("closed"))
+    with patch.dict(generation.active_ops, {"k": SimpleNamespace(stream=None, task=task)}, clear=True), \
+         patch.object(engine, "close_client", close):
+        await model_targets._swap_chat_engine()
+    assert order == ["unwound", "closed"]
+    for t in list(model_targets._background):
+        t.cancel()
+    await asyncio.gather(*model_targets._background, return_exceptions=True)
+
+
+async def test_a_stale_capability_report_does_not_replace_the_new_engines(fresh_targets) -> None:
+    from bananabot import model_state
+
+    old, new = get_engine("openai"), get_engine("omniroute")
+    gate = asyncio.Event()
+
+    async def slow_discovery(client):
+        await gate.wait()
+        return {"old-model": True}
+
+    old.discover_model_vision = slow_discovery  # type: ignore[method-assign]
+    set_active_engine(old)
+    refresh = asyncio.ensure_future(old.refresh_model_capabilities(object()))
+    await asyncio.sleep(0)
+    model_state.set_model_vision({"new-model": True})
+    set_active_engine(new)  # the chat engine was switched meanwhile
+    gate.set()
+    await refresh
+    assert model_state._reported_vision == {"new-model": True}

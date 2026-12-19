@@ -15,6 +15,7 @@ os.environ.setdefault("ADMIN_USER_ID", "99999")
 
 from bananabot.authorization import AuthorizableAction, AuthorizationManager
 from bananabot.platform.adapter import Content
+from bananabot.platform.discord.adapter import discord_adapter_for
 from bananabot.platform.model import Conversation, MessageRef
 
 CONV = "matrix:!room"
@@ -138,7 +139,7 @@ async def test_native_int_cancel_still_matches_discord_action() -> None:
         category="sandbox_network", target="example.com", description="d",
         requester_id=1, requester_name="A", channel_id=888,
     )
-    task = asyncio.create_task(manager.authorize_action(bot=bot, action=action, timeout=5))
+    task = asyncio.create_task(manager.authorize_action(adapter=discord_adapter_for(bot), action=action, timeout=5))
     for _ in range(50):
         await asyncio.sleep(0)
         if 4242 in manager.get_pending_message_ids():
@@ -159,7 +160,7 @@ async def test_discord_path_still_uses_reactions() -> None:
         category="sandbox_network", target="example.com", description="d",
         requester_id=1, requester_name="A", channel_id=5,
     )
-    task = asyncio.create_task(manager.authorize_action(bot=bot, action=action, timeout=5))
+    task = asyncio.create_task(manager.authorize_action(adapter=discord_adapter_for(bot), action=action, timeout=5))
     for _ in range(50):
         await asyncio.sleep(0)
         if manager.has_pending_request(777):
@@ -168,3 +169,45 @@ async def test_discord_path_still_uses_reactions() -> None:
     assert "React with" in channel.send.await_args.args[0]
     await manager.handle_reaction(bot, channel, 777, 1, "✅")
     assert await task is True
+
+
+class ReactingAdapter(FakeAdapter):
+    """Has Reactions but is not Discord: its approvals are still text replies."""
+
+    async def add_reaction(self, ref, emoji) -> None: ...
+
+
+@pytest.mark.asyncio
+async def test_non_discord_adapter_with_reactions_gets_its_text_answer(monkeypatch) -> None:
+    from datetime import datetime, timezone
+
+    from bananabot import core
+    from bananabot.authorization import authorization_manager
+    from bananabot.platform.capabilities import Reactions
+    from bananabot.platform.model import Message, User
+
+    adapter = ReactingAdapter()
+    assert isinstance(adapter, Reactions)
+    adapter.self_user = User("matrix:bot", "bot", True)
+    adapter.is_addressed = lambda m: True
+    monkeypatch.setattr(core, "check_rate_limit", AsyncMock(return_value=(True, 0)))
+    task = await _start(authorization_manager, adapter)
+    assert authorization_manager.get_pending_message_ids()
+    answer = AsyncMock()
+    reply = Message(
+        id="matrix:r", conversation=Conversation(CONV, "group"), author=User("matrix:alice", "Alice"),
+        text="yes", created_at=datetime.now(timezone.utc),
+    )
+    assert await core.handle_message(adapter, reply, answer) is False  # consumed as the answer
+    assert await task is True
+    answer.assert_not_awaited()
+    assert "`yes`" in adapter.sent[0].text
+
+
+def test_discord_mention_without_a_speaker_is_not_an_empty_ping() -> None:
+    from bananabot.platform.discord.approvals import DiscordReactionApprovals
+
+    approvals = DiscordReactionApprovals(MagicMock())
+    assert approvals.mention("", "") == "the requester" and "<@>" not in approvals.mention(0, "")
+    assert approvals.mention("discord:0", "Bo") == "Bo"
+    assert approvals.mention("discord:12") == "<@12>"

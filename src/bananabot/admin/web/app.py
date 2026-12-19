@@ -6,8 +6,9 @@ from typing import Any
 from aiohttp import web
 
 from bananabot.admin.web import auth, models, overview, personas, settings, social, static, tools
+from bananabot.admin.web.host import AdminHost
 from bananabot.admin.web.auth import (
-    APP_BOT, APP_SESSIONS, APP_THROTTLE, MAX_BODY_BYTES, LoginThrottle, SessionStore, _apply_headers,
+    APP_HOST, APP_SESSIONS, APP_THROTTLE, MAX_BODY_BYTES, LoginThrottle, SessionStore, _apply_headers,
     _security_middleware,
 )
 
@@ -16,13 +17,13 @@ _PAGES = (static, auth, overview, social, settings, tools, personas, models)
 
 
 def create_app(
-    bot: Any,
+    host: Any = None,
     *,
     sessions: SessionStore | None = None,
     throttle: LoginThrottle | None = None,
 ) -> web.Application:
     app = web.Application(middlewares=[_security_middleware], client_max_size=MAX_BODY_BYTES)
-    app[APP_BOT] = bot
+    app[APP_HOST] = host if host is not None else AdminHost()
     app[APP_SESSIONS] = sessions or SessionStore()
     app[APP_THROTTLE] = throttle or LoginThrottle()
     app.on_response_prepare.append(_apply_headers)

@@ -68,6 +68,14 @@ class PlatformAdapter(Protocol):
     #       reminder), so it gets a model-written answer like any other
     #       request. Without it (or returning None) such a message is sent
     #       as plain text through `send`.
+    #   approval_channel(conversation) -> ApprovalChannel (sync or async) —
+    #       how a security approval is shown and answered here
+    #       (`platform/approvals.py`; Discord: a message with ✅/❌ reactions,
+    #       answered through `AuthorizationManager.handle_reaction`).
+    #       Without it the prompt is a text message answered with a `yes`/`no`
+    #       reply, which the core feeds to the manager for any adapter.
+    #   latency (float | None property), voice_sessions() / leave_all_voice()
+    #       — shown by the web admin when present (see `VoiceChannels`).
 
     async def start(self) -> None:
         """Connect and serve; returns when the platform's client has stopped

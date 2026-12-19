@@ -11,10 +11,13 @@ needs, not a mirror of any one platform's API.
 from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager
-from typing import Any, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from bananabot.platform.adapter import Content, PlatformAdapter
 from bananabot.platform.model import Conversation, Message, MessageRef, User
+
+if TYPE_CHECKING:
+    from bananabot.commands.spec import CommandSpec
 
 
 @runtime_checkable
@@ -115,9 +118,22 @@ class Directory(Protocol):
 
 @runtime_checkable
 class Commands(Protocol):
-    """Register slash-style commands with the platform."""
+    """The platform has a command surface of its own (slash commands).
 
-    async def register_commands(self, commands: list[Any]) -> None: ...
+    `bootstrap.run` calls `register_commands` once per such adapter, after the
+    adapter is connected, with every neutral `CommandSpec`
+    (`bananabot.commands.spec.registered()`). The adapter exposes what it can
+    natively and returns the *names* it now serves itself; the core then
+    leaves exactly those alone and still runs every other spec as a `!name`
+    text command. Returning an empty set keeps all text commands. Called
+    right after the adapter is registered, so a platform that needs a
+    connection first waits inside it. Until it has answered (or if it
+    raises) the core fails closed: no `!name` text command is run for that
+    platform. An adapter may instead declare a static `native_commands`
+    set, in force from registration.
+    """
+
+    async def register_commands(self, specs: "list[CommandSpec]") -> set[str]: ...
 
 
 @runtime_checkable
@@ -136,6 +152,10 @@ class VoiceChannels(Protocol):
     Distinct from `Voice` (a spoken *message* in the text channel): this is a
     live call. Each method returns a short status line for the model, since
     that is all the tools built on it do with the outcome.
+
+    Optional extras on the adapter (not part of this Protocol), used by the
+    web admin: `voice_sessions() -> list` (objects with `guild`, `channel`,
+    `now_playing`) and `async leave_all_voice() -> int`.
     """
 
     async def join_voice(self, conversation: Conversation, user: User) -> str | None:

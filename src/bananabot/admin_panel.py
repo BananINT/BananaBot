@@ -1188,7 +1188,7 @@ class _ProviderSelect(discord.ui.Select):
             if selected == "piper":
                 await view.refresh(interaction)
                 return
-        await _report(interaction, await targets.assign_provider(self.target, selected, bot=interaction.client))
+        await _report(interaction, await targets.assign_provider(self.target, selected))
         view.selected_model_group = None
         await view.refresh(interaction)
 
@@ -1241,7 +1241,7 @@ class _ProviderDeleteButton(discord.ui.Button):
         except Exception as exc:
             await _safe_followup_send(interaction, f"⚠️ Error deleting provider: {exc}", ephemeral=True)
             return
-        await targets.on_provider_deleted(self.provider_id, bot=interaction.client)
+        await targets.on_provider_deleted(self.provider_id)
         await view.refresh(interaction)
 
 
@@ -1364,10 +1364,10 @@ class _ProviderModal(discord.ui.Modal):
 
         # Every target already on this provider (or its old id) picks up the
         # edit; the target on show is then pointed at it, as it was made to be.
-        await targets.on_provider_saved(saved.id, previous_id=self.original_id, bot=interaction.client)
+        await targets.on_provider_saved(saved.id, previous_id=self.original_id)
         await _report(
             interaction,
-            await targets.assign_provider(self.panel_view.selected_target, saved.id, bot=interaction.client),
+            await targets.assign_provider(self.panel_view.selected_target, saved.id),
         )
         await self.panel_view.refresh(interaction)
 
@@ -1383,7 +1383,7 @@ class _TargetTestButton(discord.ui.Button):
         from bananabot.model_targets import test_target
 
         await interaction.response.defer(ephemeral=True)
-        ok, msg = await test_target(self.target, interaction.client)
+        ok, msg = await test_target(self.target)
         await interaction.followup.send(msg, ephemeral=True)
 
 

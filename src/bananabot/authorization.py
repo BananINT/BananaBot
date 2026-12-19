@@ -7,8 +7,8 @@ authorization in Discord via reaction emojis (✅ / ❌), and resume once
 authorized by either the bot admin or the AI request initiator.
 
 *What* to ask lives here; *how* to ask is an `ApprovalChannel`
-(`platform/approvals.py`): Discord reactions where the platform has them,
-a `yes`/`no` text reply otherwise.
+(`platform/approvals.py`): the adapter's own `approval_channel` (Discord
+reactions), else a `yes`/`no` text reply.
 
 The authorization scope is request-scoped by default: authorizations granted
 during an AI response remain active only until that response completes.
@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import asyncio
 import fnmatch
+import inspect
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
@@ -28,7 +29,6 @@ import discord
 from bananabot.log import get_logger
 from bananabot.permissions import is_admin
 from bananabot.platform.approvals import ApprovalChannel, TextReplyApprovals
-from bananabot.platform.capabilities import Reactions
 from bananabot.platform.discord.approvals import (  # noqa: F401  (re-exported)
     APPROVE_EMOJI,
     DENY_EMOJI,
@@ -211,6 +211,18 @@ class SandboxNetworkPolicy(AuthorizationPolicy):
             self.request_authorized_hosts.clear()
 
 
+async def _approval_channel(adapter: Any, conversation: Conversation) -> ApprovalChannel:
+    """The adapter's own approval channel (`approval_channel`, sync or async),
+    else the text-reply fallback that works on any adapter."""
+    make = getattr(adapter, "approval_channel", None)
+    if callable(make):
+        channel = make(conversation)
+        if inspect.isawaitable(channel):
+            channel = await channel
+        return channel
+    return TextReplyApprovals(adapter, conversation)
+
+
 class AuthorizationManager:
     """Central singleton managing expandable authorization requests."""
 
@@ -272,7 +284,6 @@ class AuthorizationManager:
 
     async def authorize_action(
         self,
-        bot: discord.Client | None = None,
         action: AuthorizableAction | None = None,
         timeout: float = 60.0,
         *,
@@ -281,9 +292,10 @@ class AuthorizationManager:
     ) -> bool:
         """Request real-time authorization from a human.
 
-        Discord callers pass `bot` and get the reaction prompt, exactly as
-        before. Any other adapter (or one without `Reactions`) gets the
-        text-reply fallback, posted through `adapter.send`.
+        The adapter chooses how the prompt is shown: its optional
+        `approval_channel(conversation)` (Discord: a message answered with
+        reactions), else `TextReplyApprovals`, a `yes`/`no` reply posted
+        through `adapter.send`.
         """
         assert action is not None, "authorize_action requires an action"
         # 1. Check if policy permits automatically
@@ -291,32 +303,16 @@ class AuthorizationManager:
         if policy and policy.is_automatically_allowed(action.target, action.details):
             return True
 
-        # Reactions are only implemented for Discord, so that is the one
-        # adapter the reaction prompt can be chosen for.
-        use_discord = bot is not None and (
-            adapter is None or (adapter.name == "discord" and isinstance(adapter, Reactions))
-        )
-        approvals: ApprovalChannel
-        if use_discord:
-            assert bot is not None
-            channel = bot.get_channel(action.channel_id)
-            if channel is None:
-                try:
-                    channel = await bot.fetch_channel(action.channel_id)
-                except Exception as exc:
-                    log.warning(f"Could not fetch channel {action.channel_id} for authorization: {exc}")
-                    return False
-            approvals = DiscordReactionApprovals(channel)
-            # AuthorizableAction.channel_id stays a native int for Discord;
-            # active_op_for namespaces it.
-            op_key: int | str = action.channel_id
-        elif adapter is not None:
-            conversation = conversation or Conversation(id=action.conversation_key, kind="group")
-            approvals = TextReplyApprovals(adapter, conversation)
-            op_key = conversation.id
-        else:
-            log.warning("No bot or platform adapter available to authorize '%s'.", action.target)
+        if adapter is None:
+            log.warning("No platform adapter available to authorize '%s'.", action.target)
             return False
+        conversation = conversation or Conversation(id=action.conversation_key, kind="group")
+        try:
+            approvals = await _approval_channel(adapter, conversation)
+        except Exception as exc:
+            log.warning(f"Could not set up authorization in {conversation.id}: {exc}")
+            return False
+        op_key: int | str = conversation.id
 
         from bananabot.generation import active_op_for
 
@@ -327,7 +323,7 @@ class AuthorizationManager:
 
         requester_name = action.requester_name
         requester = approvals.mention(
-            action.requester_id if use_discord else (action.requester_key or action.requester_id),
+            action.requester_key or action.requester_id,
             requester_name,
         )
         prompt_text = (

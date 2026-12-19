@@ -25,10 +25,14 @@ def _isolated_platform_registry():
     from bananabot.platform import registry
 
     saved = dict(registry._ADAPTERS)
+    saved_commands = dict(registry._NATIVE_COMMANDS)
     registry._ADAPTERS.clear()
+    registry._NATIVE_COMMANDS.clear()
     yield
     registry._ADAPTERS.clear()
     registry._ADAPTERS.update(saved)
+    registry._NATIVE_COMMANDS.clear()
+    registry._NATIVE_COMMANDS.update(saved_commands)
 
 
 @pytest.fixture(autouse=True)
@@ -52,7 +56,9 @@ def fresh_targets(monkeypatch):
     from bananabot import model_targets
     from bananabot.config import config
     from bananabot.engines import get_engine, set_active_engine
+    from bananabot.llm_client import llm_client, set_llm_client
 
+    saved_client = llm_client()
     targets = model_targets.targets
     saved = dict(targets._bindings)
     targets._bindings = {}
@@ -61,16 +67,17 @@ def fresh_targets(monkeypatch):
     monkeypatch.setattr(targets, "_refresh_catalogs", _no_refresh)
     monkeypatch.setattr(model_targets, "_reachability_note", _no_note)
     yield targets
+    set_llm_client(saved_client)
     targets._bindings = saved
     targets._apply(reset_clients=False)
     set_active_engine(get_engine(config.chat.engine))
 
 
-async def _no_refresh(kinds, bot):
+async def _no_refresh(kinds):
     return None
 
 
-async def _no_note(kind, bot):
+async def _no_note(kind):
     return ""
 
 

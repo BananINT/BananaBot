@@ -40,6 +40,10 @@ class DiscordReactionApprovals(ApprovalChannel):
         )
 
     def mention(self, user: int | str, name: str = "") -> str:
+        if isinstance(user, str) and ":" in user:
+            user = user.partition(":")[2]  # a namespaced id: "discord:123"
+        if not user or str(user) == "0":  # nobody to ping (a voice session with no speaker)
+            return name or "the requester"
         return f"<@{user}>"
 
     async def post(self, prompt_text: str) -> discord.Message:

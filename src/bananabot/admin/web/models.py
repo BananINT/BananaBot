@@ -5,15 +5,15 @@ from typing import Any
 
 from aiohttp import web
 
-from bananabot.admin.web.auth import APP_BOT, REQ_SESSION, Session, _flash
+from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session, _flash
 from bananabot.admin.web.layout import (
     _KIND_ICONS, _button, _card, _chip, _confirm_dialog, _field, _link_button, _page, _plain, _post_form, _redirect,
     _row, _text_input, e,
 )
 
 
-def _bot_client(request: web.Request) -> Any:
-    return getattr(request.app[APP_BOT], "client", None)
+def _client(request: web.Request) -> Any:
+    return request.app[APP_HOST].llm_client()
 
 
 def _selected_provider(kind: str) -> str:
@@ -203,7 +203,7 @@ async def models_page(request: web.Request) -> web.Response:
     from bananabot.model_targets import TARGET_KINDS
 
     session: Session = request[REQ_SESSION]
-    client = _bot_client(request)
+    client = _client(request)
     parts = ['<p class=support>The catalog fills in the background; reload after Refresh.</p>']
     for kind in TARGET_KINDS:
         try:
@@ -239,7 +239,7 @@ async def models_provider(request: web.Request) -> web.Response:
             if provider_id == "piper":
                 _flash(request, "ok", "Speech now uses Piper (local voices).")
             else:
-                ok, message = await targets.assign_provider(kind, provider_id, bot=request.app[APP_BOT])
+                ok, message = await targets.assign_provider(kind, provider_id)
                 _flash(request, "ok" if ok else "error", message)
         except Exception as exc:
             _flash(request, "error", f"Could not change the provider: {exc}")
@@ -259,7 +259,7 @@ async def models_select(request: web.Request) -> web.Response:
     if not model:
         _flash(request, "error", "Choose or type a model name first.")
     else:
-        ok, message = await targets.select_model(kind, model, client=_bot_client(request))
+        ok, message = await targets.select_model(kind, model, client=_client(request))
         _flash(request, "ok" if ok else "error", message)
     raise _redirect("/models")
 
@@ -272,7 +272,7 @@ async def models_clear(request: web.Request) -> web.Response:
     if kind is None:
         _flash(request, "error", "Unknown model target.")
     else:
-        ok, message = await targets.clear_model(kind, client=_bot_client(request))
+        ok, message = await targets.clear_model(kind, client=_client(request))
         _flash(request, "ok" if ok else "error", message)
     raise _redirect("/models")
 
@@ -286,7 +286,7 @@ async def models_refresh(request: web.Request) -> web.Response:
         _flash(request, "error", "Unknown model target.")
     else:
         try:
-            found = await model_cache.get_available_models(kind, _bot_client(request), force_refresh=True)
+            found = await model_cache.get_available_models(kind, _client(request), force_refresh=True)
             _flash(request, "ok", f"{len(found)} model(s) found for {kind}.")
         except Exception as exc:
             _flash(request, "error", f"Could not refresh the catalog: {exc}")
@@ -302,7 +302,7 @@ async def models_test(request: web.Request) -> web.Response:
         _flash(request, "error", "Unknown model target.")
     else:
         try:
-            ok, message = await model_targets.test_target(kind, request.app[APP_BOT])
+            ok, message = await model_targets.test_target(kind)
             _flash(request, "ok" if ok else "error", message)
         except Exception as exc:
             _flash(request, "error", f"Test failed: {exc}")
@@ -438,7 +438,7 @@ async def provider_save(request: web.Request) -> web.Response:
         raise _redirect("/models")
     try:
         # Targets already on this provider pick up the edit, as in the Discord panel.
-        await targets.on_provider_saved(saved.id, bot=request.app[APP_BOT])
+        await targets.on_provider_saved(saved.id)
     except Exception as exc:
         _flash(request, "error", f"Saved provider {saved.name}, but applying it failed: {exc}")
     else:
@@ -454,7 +454,7 @@ async def provider_delete(request: web.Request) -> web.Response:
     pid = _field(data, "id")
     try:
         delete_custom_provider(pid)
-        await targets.on_provider_deleted(pid, bot=request.app[APP_BOT])
+        await targets.on_provider_deleted(pid)
         _flash(request, "ok", "Provider deleted.")
     except Exception as exc:
         _flash(request, "error", str(exc))

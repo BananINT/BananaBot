@@ -37,7 +37,7 @@ from __future__ import annotations
 # rebinding the name on this package changes nothing in the pages.
 from bananabot.admin.web.app import create_app
 from bananabot.admin.web.auth import (
-    APP_BOT, APP_SESSIONS, APP_THROTTLE, COOKIE_NAME, MAX_BODY_BYTES, REQ_SESSION, REQ_SID, SECURITY_HEADERS,
+    APP_HOST, APP_SESSIONS, APP_THROTTLE, COOKIE_NAME, MAX_BODY_BYTES, REQ_SESSION, REQ_SID, SECURITY_HEADERS,
     SESSION_IDLE_SECONDS, THROTTLE_GLOBAL, THROTTLE_PER_CLIENT, THROTTLE_WINDOW_SECONDS, LoginThrottle, Session,
     SessionStore,
 )
@@ -45,7 +45,7 @@ from bananabot.admin.web.layout import _KIND_ICONS, _NAV, _SWITCH_ICONS, _icon, 
 from bananabot.admin.web.server import WebAdminServer
 
 __all__ = [
-    "APP_BOT", "APP_SESSIONS", "APP_THROTTLE", "COOKIE_NAME", "LoginThrottle", "MAX_BODY_BYTES", "REQ_SESSION",
+    "APP_HOST", "APP_SESSIONS", "APP_THROTTLE", "COOKIE_NAME", "LoginThrottle", "MAX_BODY_BYTES", "REQ_SESSION",
     "REQ_SID", "SECURITY_HEADERS", "SESSION_IDLE_SECONDS", "Session", "SessionStore", "THROTTLE_GLOBAL",
     "THROTTLE_PER_CLIENT", "THROTTLE_WINDOW_SECONDS", "WebAdminServer", "_KIND_ICONS", "_NAV", "_SWITCH_ICONS",
     "_icon", "_plain", "create_app", "e",

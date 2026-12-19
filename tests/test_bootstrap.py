@@ -10,6 +10,8 @@ from bananabot.platform import registry
 from bananabot.platform.adapter import AdapterStartError
 from fakes import NoHistoryAdapter
 
+_real_start_services = bootstrap._start_services
+
 
 class RunningAdapter(NoHistoryAdapter):
     """`start` serves until `stop` is called, like a real platform client."""
@@ -54,7 +56,7 @@ def life(monkeypatch):
     async def init_mcp():
         log.append("init_mcp")
 
-    async def mcp_shutdown():
+    async def mcp_shutdown(timeout=None):
         log.append("mcp_shutdown")
 
     async def close_session():
@@ -63,6 +65,23 @@ def life(monkeypatch):
     async def scheduler_stop():
         log.append("scheduler_stop")
 
+    async def start_services(client_=None):
+        log.append("services_start")
+        started = asyncio.ensure_future(asyncio.sleep(3600))  # stands for the background tasks
+        log.services = started  # type: ignore[attr-defined]
+        return [started]
+
+    async def web_start(self):
+        log.append("web_start")
+
+    async def web_stop(self):
+        log.append("web_stop")
+
+    from bananabot.admin.web.service import WebAdminService
+
+    monkeypatch.setattr(bootstrap, "_start_services", start_services)
+    monkeypatch.setattr(WebAdminService, "start", web_start)
+    monkeypatch.setattr(WebAdminService, "stop", web_stop)
     monkeypatch.setattr(engine, "create_client", create_client)
     monkeypatch.setattr(engine, "close_client", close_client)
     monkeypatch.setattr(mcp_client, "init_mcp", init_mcp)
@@ -86,13 +105,18 @@ async def test_run_starts_everything_and_stops_it_in_order(life):
             break
     assert llm_client.llm_client() is client
     assert registry.adapter_for("fake") is adapter
-    assert log[:4] == ["create_client", "init_mcp", "scheduler_start", "start"]
+    assert log[:6] == [
+        "create_client", "init_mcp", "services_start", "web_start", "scheduler_start", "start",
+    ]
+    services = log.services  # type: ignore[attr-defined]
+    assert not services.done()
 
     task.cancel()  # what Ctrl-C does to the main task
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert log[4:] == [
-        "scheduler_stop", "stop", "start returned", "close_client", "close_session", "mcp_shutdown",
+    assert services.cancelled()  # the background services end with the process
+    assert log[6:] == [
+        "web_stop", "scheduler_stop", "stop", "start returned", "close_client", "close_session", "mcp_shutdown",
     ]
     assert llm_client.llm_client() is None
     assert registry.adapter_for("fake") is None
@@ -193,7 +217,7 @@ async def test_a_hung_mcp_shutdown_does_not_hang_shutdown(life, monkeypatch):
     log, _ = life
     monkeypatch.setattr(bootstrap, "SHUTDOWN_BUDGET_SECONDS", 0.3)
 
-    async def stuck():
+    async def stuck(timeout=None):
         await asyncio.sleep(60)
 
     monkeypatch.setattr(mcp_client.mcp_manager, "shutdown", stuck)
@@ -261,7 +285,7 @@ async def test_hung_steps_share_one_shutdown_budget(life, monkeypatch):
     log, _ = life
     monkeypatch.setattr(bootstrap, "SHUTDOWN_BUDGET_SECONDS", 0.5)
 
-    async def stuck():
+    async def stuck(timeout=None):
         await asyncio.sleep(60)
 
     class Stuck(RunningAdapter):
@@ -307,7 +331,7 @@ async def test_mcp_shutdown_runs_in_the_task_that_entered_its_cancel_scopes(life
 
         stack.push_async_callback(cancel_group)
 
-    async def shutdown():
+    async def shutdown(timeout=None):
         await stack.aclose()
         log.append("mcp_shutdown")
 
@@ -331,3 +355,98 @@ async def test_the_record_stays_closed_after_shutdown():
         assert record._conn is None
     finally:
         record.reopen()
+
+
+# ── process-wide services, commands, and the adapter stop cap ─────────────────
+
+async def test_services_start_with_the_client_and_stop_without_discord(life, monkeypatch):
+    """The capability report and catalog warm-up are bootstrap's: started with
+    the process's client, cancelled at shutdown, and no Discord bot involved."""
+    from bananabot.engines import engine
+    from bananabot.model_cache import model_cache
+
+    log, client = life
+    seen: dict = {}
+    gate = asyncio.Event()
+
+    async def refresh(c):
+        seen["refresh"] = c
+        await gate.wait()  # still running when shutdown arrives
+
+    async def prewarm(c):
+        seen["prewarm"] = c
+
+    monkeypatch.setattr(engine, "refresh_model_capabilities", refresh)
+    monkeypatch.setattr(model_cache, "prewarm", prewarm)
+    monkeypatch.setattr(bootstrap, "_start_services", _real_start_services)  # the fixture stubs it
+    adapter = RunningAdapter(log)
+    task = asyncio.ensure_future(bootstrap.run([adapter]))
+    for _ in range(50):
+        await asyncio.sleep(0)
+        if "prewarm" in seen:
+            break
+    assert seen == {"refresh": client, "prewarm": client}  # read from llm_client() when they ran
+    adapter.done.set()
+    await asyncio.wait_for(task, 5)
+    leftovers = [t for t in asyncio.all_tasks() if t.get_name() in ("model-capabilities", "model-prewarm")]
+    assert all(t.done() for t in leftovers)
+
+
+async def test_a_commands_adapter_is_told_the_commands_at_registration(life):
+    from bananabot.commands.spec import registered
+
+    log, _ = life
+
+    class Commanded(RunningAdapter):
+        async def register_commands(self, specs):
+            self.log.append("register_commands")
+            self.offered = [s.name for s in specs]
+            return {"ftg"}
+
+    adapter = Commanded(log)
+    task = asyncio.ensure_future(bootstrap.run([adapter]))
+    for _ in range(50):
+        await asyncio.sleep(0.02)
+        if "register_commands" in log:
+            break
+    assert log.count("register_commands") == 1
+    assert set(adapter.offered) == {s.name for s in registered()}
+    assert registry.native_commands(adapter) == frozenset({"ftg"})
+    adapter.done.set()
+    await asyncio.wait_for(task, 5)
+    assert registry.native_commands(adapter) is None  # forgotten with the adapter
+
+
+async def test_a_commands_adapter_whose_registration_fails_stays_failed_closed(life):
+    log, _ = life
+
+    class Broken(RunningAdapter):
+        async def register_commands(self, specs):
+            raise RuntimeError("no")
+
+    adapter = Broken(log)
+    task = asyncio.ensure_future(bootstrap.run([adapter]))
+    await asyncio.sleep(0.2)
+    assert registry.native_commands(adapter) is None
+    adapter.done.set()
+    await asyncio.wait_for(task, 5)
+
+
+async def test_adapter_stop_is_capped_so_mcp_and_the_record_keep_their_time(life, monkeypatch):
+    log, _ = life
+    monkeypatch.setattr(bootstrap, "ADAPTER_STOP_SECONDS", 0.2)
+
+    class Stuck(RunningAdapter):
+        async def stop(self):
+            await asyncio.sleep(60)
+
+    stuck = Stuck(log)
+    stuck.done.set()
+    loop = asyncio.get_running_loop()
+    start = loop.time()
+    await asyncio.wait_for(bootstrap.run([stuck]), 5)
+    assert loop.time() - start < 2.0  # not the whole 8 s budget
+    assert "close_client" in log and "mcp_shutdown" in log
+    for t in asyncio.all_tasks():
+        if t is not asyncio.current_task() and "Stuck.stop" in repr(t):
+            t.cancel()

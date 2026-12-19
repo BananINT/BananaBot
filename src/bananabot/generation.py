@@ -196,7 +196,7 @@ async def run_managed_request(
         if bot is None:
             raise TypeError("run_managed_request needs `bot` for a Discord target")
         sink = DiscordReplySink.from_target(bot, target, requester_id, requester_name)
-    client = bot.client if bot is not None else llm_client()
+    client = llm_client()
     channel_id = sink.channel_key
     if requester_id is None:
         requester_id = sink.requester_key

@@ -56,7 +56,31 @@ class McpServerConfig:
 MAX_SERVER_GUIDANCE_CHARS = 400
 
 
+# No caller waits on an MCP server for longer than this for discovery or for a
+# connection to close; a server that stalls is abandoned, not waited for.
+MCP_OP_TIMEOUT_SECONDS = 15.0
+
+
+@dataclass
+class _Holder:
+    """One server's connection: the task whose scopes its contexts live in."""
+
+    task: asyncio.Task
+    stop: asyncio.Event
+
+
 class McpManager:
+    """Connections to MCP servers.
+
+    MCP's transports and sessions are anyio task groups, whose cancel scopes
+    must be exited by the very task that entered them. Connects happen from
+    whichever task needs one (startup, an admin edit, a tool call finding its
+    session gone), so each server gets a *holder* task that enters its
+    contexts, keeps them open, and exits them when told to (or at shutdown).
+    Lifecycle operations on one server are serialised by a per-server lock;
+    servers never wait on one another.
+    """
+
     def __init__(self):
         self.sessions: Dict[str, ClientSession] = {}
         # Why the last connection attempt to a server failed, for the admin
@@ -65,13 +89,21 @@ class McpManager:
         self.configs: Dict[str, McpServerConfig] = {}
         self.tool_map: Dict[str, tuple[str, Any]] = {} # tool_name -> (server_name, mcp_tool_obj)
         self._guidance: Dict[str, str] = {}  # server -> cached usage notes
-        self.exit_stack = AsyncExitStack()
+        self._holders: Dict[str, _Holder] = {}
+        self._locks: Dict[str, asyncio.Lock] = {}
+
+    def _lock(self, name: str) -> asyncio.Lock:
+        return self._locks.setdefault(name, asyncio.Lock())
+
+    # ── public API ────────────────────────────────────────────────────────
 
     async def connect_to_server(self, name: str, config: McpServerConfig):
         """Connect to an MCP server and discover its tools."""
-        # Store config for possible reconnections
-        self.configs[name] = config
-        await self._establish_connection(name)
+        async with self._lock(name):
+            # Store config for possible reconnections
+            self.configs[name] = config
+            await self._release(name)
+            await self._establish_connection(name)
 
     async def disconnect_server(self, name: str) -> None:
         """Disconnect an MCP server and clean up its tools."""
@@ -84,14 +116,22 @@ class McpManager:
             for t_name, (s_name, tool_obj) in self.tool_map.items()
             if s_name != name
         }
+        async with self._lock(name):
+            await self._release(name)
         log.info(f"Disconnected MCP server: {name}")
 
-    async def _establish_connection(self, name: str):
-        config = self.configs.get(name)
-        if not config:
-            return
+    async def _release(self, name: str) -> None:
+        """Close a server's contexts: tell its holder task to exit them and wait
+        (bounded; a holder that will not exit is cancelled)."""
+        holder = self._holders.pop(name, None)
+        if holder is not None:
+            holder.stop.set()
+            await _finish(holder.task, MCP_OP_TIMEOUT_SECONDS, name)
 
-        log.info(f"Establishing connection to MCP server: {name}")
+    async def _hold(self, name: str, config: McpServerConfig, ready: asyncio.Future, stop: asyncio.Event) -> None:
+        """Holder task: enter the server's contexts, report the session, keep
+        them open until `stop`, then exit them (here, in this task)."""
+        stack = AsyncExitStack()
         try:
             if config.url and config.url.rstrip("/").endswith("/sse"):
                 # Legacy transport, still served by older servers at an `/sse` path.
@@ -102,7 +142,7 @@ class McpManager:
                 from mcp.client.streamable_http import streamable_http_client
                 from mcp.shared._httpx_utils import create_mcp_http_client
                 log.info(f"Using streamable HTTP transport for {name} at {config.url}")
-                http_client = await self.exit_stack.enter_async_context(
+                http_client = await stack.enter_async_context(
                     create_mcp_http_client(headers=config.headers)
                 )
                 transport_ctx = streamable_http_client(config.url, http_client=http_client)
@@ -117,24 +157,65 @@ class McpManager:
                 transport_ctx = stdio_client(server_params)
             else:
                 log.error(f"MCP server {name} has neither command nor url configured")
+                ready.set_result(None)
                 return
 
             log.debug(f"Entering transport context for {name}...")
             # Streamable HTTP also yields a session-id getter, which we don't need.
-            read, write, *_ = await self.exit_stack.enter_async_context(transport_ctx)
+            read, write, *_ = await stack.enter_async_context(transport_ctx)
             session = ClientSession(read, write)
-            
+
             log.info(f"Entering MCP session context for {name}...")
-            await self.exit_stack.enter_async_context(session)
-            
+            await stack.enter_async_context(session)
+
             log.info(f"Initializing MCP session for {name}...")
             await asyncio.wait_for(session.initialize(), timeout=15.0)
             log.info(f"MCP session for {name} initialized successfully.")
-            
+            ready.set_result(session)
+            await stop.wait()
+        except asyncio.CancelledError:
+            # A transport that dies (a refused connection) cancels its own
+            # scope, which can surface here as a cancel nobody asked for. Only
+            # a cancel aimed at this task (shutdown) is passed on.
+            if not ready.done():
+                ready.set_exception(ConnectionError(f"{name}: transport closed while connecting"))
+            if asyncio.current_task().cancelling():
+                raise
+        except (Exception, BaseExceptionGroup) as exc:
+            if not ready.done():
+                ready.set_exception(exc if isinstance(exc, Exception) else ConnectionError(f"{name}: {exc}"))
+            else:
+                log.debug(f"MCP server {name} failed while connected: {exc}")
+        finally:
+            try:
+                await stack.aclose()
+            except BaseException as exc:  # includes anyio's exception groups
+                if isinstance(exc, asyncio.CancelledError) and asyncio.current_task().cancelling():
+                    raise
+                log.debug(f"Error closing MCP server {name}: {exc}")
+
+    async def _establish_connection(self, name: str):
+        """Connect `name`; the caller holds the server's lock."""
+        config = self.configs.get(name)
+        if not config:
+            return
+
+        log.info(f"Establishing connection to MCP server: {name}")
+        loop = asyncio.get_running_loop()
+        ready: asyncio.Future = loop.create_future()
+        stop = asyncio.Event()
+        task = loop.create_task(self._hold(name, config, ready, stop), name=f"mcp-{name}")
+        self._holders[name] = _Holder(task, stop)
+        try:
+            session = await ready
+            if session is None:  # nothing to connect to (already logged)
+                await self._release(name)
+                return
             self.sessions[name] = session
-            
+
             # Discover tools
-            tools_result = await session.list_tools()
+            async with asyncio.timeout(MCP_OP_TIMEOUT_SECONDS):
+                tools_result = await session.list_tools()
             for tool in tools_result.tools:
                 unique_name = f"{name}_{tool.name}" if tool.name in self.tool_map else tool.name
                 self.tool_map[unique_name] = (name, tool)
@@ -144,15 +225,24 @@ class McpManager:
             await self.server_guidance(name)
             self.last_errors.pop(name, None)
 
+        except asyncio.CancelledError:
+            self.sessions.pop(name, None)
+            await self._release(name)
+            raise
         except Exception as e:
             log.error(f"Failed to connect to MCP server {name}: {e}")
             self.last_errors[name] = str(e) or type(e).__name__
+            self.sessions.pop(name, None)
+            await self._release(name)
 
     async def ensure_session(self, server_name: str) -> ClientSession:
         """Ensure a session is active, reconnecting if necessary."""
         session = self.sessions.get(server_name)
         if not session:
-            await self._establish_connection(server_name)
+            async with self._lock(server_name):
+                if server_name not in self.sessions:  # another caller got there first
+                    await self._release(server_name)
+                    await self._establish_connection(server_name)
             session = self.sessions.get(server_name)
             if not session:
                 raise RuntimeError(f"Could not establish session for {server_name}")
@@ -191,15 +281,31 @@ class McpManager:
         
         return prefix + "\n".join(text_parts)
 
-    async def shutdown(self):
-        """Shutdown all MCP sessions."""
+    async def shutdown(self, timeout: float | None = None):
+        """Shutdown all MCP sessions: every holder is told to exit its own
+        scopes, waited for at most `timeout` (default `MCP_OP_TIMEOUT_SECONDS`),
+        and cancelled if still running. Queues behind nothing."""
         log.info("Shutting down all MCP sessions...")
-        await self.exit_stack.aclose()
+        holders = list(self._holders.items())
+        self._holders.clear()
+        for _, holder in holders:
+            holder.stop.set()
+        limit = MCP_OP_TIMEOUT_SECONDS if timeout is None else timeout
+        if holders:
+            await asyncio.wait([h.task for _, h in holders], timeout=limit)
+            for name, holder in holders:
+                if not holder.task.done():
+                    log.warning(f"MCP server {name} did not close in time; cancelling it.")
+                    holder.task.cancel()
+            await asyncio.wait([h.task for _, h in holders], timeout=1.0)
+        self._clear()
+        log.info("All MCP sessions closed.")
+
+    def _clear(self) -> None:
         self.sessions.clear()
         self.tool_map.clear()
         self.configs.clear()
         self._guidance.clear()
-        log.info("All MCP sessions closed.")
 
     async def server_guidance(self, name: str) -> str:
         """One server's prompts, as a short note for its tool descriptions.
@@ -218,24 +324,36 @@ class McpManager:
         parts: list[str] = []
         try:
             session = await self.ensure_session(name)
-            prompts_result = await session.list_prompts()
-            for prompt in prompts_result.prompts:
-                log.debug(f"Fetching MCP prompt '{prompt.name}' from {name}")
-                content = await session.get_prompt(prompt.name)
-                for msg in content.messages:
-                    text = None
-                    if hasattr(msg.content, "text"):
-                        text = msg.content.text
-                    elif isinstance(msg.content, dict) and "text" in msg.content:
-                        text = msg.content["text"]
-                    if text:
-                        parts.append(text.strip())
+            async with asyncio.timeout(MCP_OP_TIMEOUT_SECONDS):
+                prompts_result = await session.list_prompts()
+                for prompt in prompts_result.prompts:
+                    log.debug(f"Fetching MCP prompt '{prompt.name}' from {name}")
+                    content = await session.get_prompt(prompt.name)
+                    for msg in content.messages:
+                        text = None
+                        if hasattr(msg.content, "text"):
+                            text = msg.content.text
+                        elif isinstance(msg.content, dict) and "text" in msg.content:
+                            text = msg.content["text"]
+                        if text:
+                            parts.append(text.strip())
         except Exception as e:
             log.warning(f"Failed to fetch prompts from {name}: {e}")
 
         guidance = " ".join(" ".join(parts).split())[:MAX_SERVER_GUIDANCE_CHARS]
         self._guidance[name] = guidance
         return guidance
+
+async def _finish(task: asyncio.Task, timeout: float, what: str) -> None:
+    """Wait for `task` at most `timeout`, then cancel it (and give it a moment)."""
+    await asyncio.wait({task}, timeout=timeout)
+    if not task.done():
+        log.warning(f"MCP server {what} did not close in time; cancelling it.")
+        task.cancel()
+        await asyncio.wait({task}, timeout=1.0)
+    if task.done() and not task.cancelled():
+        task.exception()  # mark retrieved
+
 
 # Global singleton
 mcp_manager = McpManager()
@@ -401,6 +519,13 @@ async def init_mcp():
             config = McpServerConfig.from_dict(srv_data)
             try:
                 await mcp_manager.connect_to_server(name, config)
+            except asyncio.CancelledError:
+                # A refused transport can surface as a cancel nobody asked for;
+                # one server must not abort startup. A real cancel still passes.
+                task = asyncio.current_task()
+                if task is not None and task.cancelling():
+                    raise
+                log.error(f"Error connecting to MCP server {name}: cancelled")
             except Exception as e:
                 log.error(f"Error connecting to MCP server {name}: {e}")
 

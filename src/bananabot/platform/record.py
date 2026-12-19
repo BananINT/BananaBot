@@ -74,6 +74,12 @@ class RecordClosed(RuntimeError):
     """The record was shut down; the async API drops the write or read."""
 
 
+def _failed(what: str, exc: Exception) -> None:
+    """Log a failed record operation. A write that arrives after shutdown is
+    expected (a late edit during teardown), so that is only debug noise."""
+    (log.debug if isinstance(exc, RecordClosed) else log.warning)(f"{what}: {exc}")
+
+
 def _open(path: str) -> sqlite3.Connection:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     conn = sqlite3.connect(path, timeout=10, check_same_thread=False)
@@ -353,11 +359,11 @@ async def sweep() -> int:
 
     The age sweep in `_record_sync` only runs while messages keep arriving,
     so with recording turned off (0) what was stored would stay forever. The
-    gateway cog calls this on load and then periodically."""
+    `bootstrap.run` calls this at startup and then periodically."""
     try:
         return await asyncio.to_thread(_sweep_sync, config.message_record_retention_days)
     except Exception as exc:
-        log.warning(f"Message record: retention sweep failed: {exc}")
+        _failed("Message record: retention sweep failed", exc)
         return 0
 
 
@@ -382,7 +388,7 @@ async def record_many(messages: Iterable[Message]) -> None:
             config.message_record_retention_days,
         )
     except Exception as exc:
-        log.warning(f"Message record: could not store {len(messages)} message(s): {exc}")
+        _failed(f"Message record: could not store {len(messages)} message(s)", exc)
 
 
 async def mark_edited(
@@ -399,7 +405,7 @@ async def mark_edited(
             (text, extras, time.time(), conversation_id, message_id),
         )
     except Exception as exc:
-        log.warning(f"Message record: could not mark {message_id} edited: {exc}")
+        _failed(f"Message record: could not mark {message_id} edited", exc)
 
 
 async def mark_deleted(conversation_id: str, message_id: str) -> None:
@@ -418,7 +424,7 @@ async def mark_bulk_deleted(conversation_id: str, message_ids: Iterable[str]) ->
             (conversation_id, *ids),
         )
     except Exception as exc:
-        log.warning(f"Message record: could not mark messages deleted: {exc}")
+        _failed("Message record: could not mark messages deleted", exc)
 
 
 async def recent(
@@ -430,7 +436,7 @@ async def recent(
     try:
         return await asyncio.to_thread(_recent_sync, conversation_id, limit, before)
     except Exception as exc:
-        log.warning(f"Message record: could not read {conversation_id}: {exc}")
+        _failed(f"Message record: could not read {conversation_id}", exc)
         return []
 
 
@@ -438,5 +444,5 @@ async def get(conversation_id: str, message_id: str) -> Message | None:
     try:
         return await asyncio.to_thread(_get_sync, conversation_id, message_id)
     except Exception as exc:
-        log.warning(f"Message record: could not read {message_id}: {exc}")
+        _failed(f"Message record: could not read {message_id}", exc)
         return None

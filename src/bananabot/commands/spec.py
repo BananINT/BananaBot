@@ -1,10 +1,11 @@
 """
 spec.py — neutral command definitions, a registry, and the text parser.
 
-The parser is only consulted for adapters *without* the `Commands`
-capability (see `core.handle_message`): a platform with its own command
-surface (Discord's slash commands) must not start reacting to `!name` typed
-into chat on top of it.
+A platform with the `Commands` capability reports, from `register_commands`,
+which of these it serves natively (Discord's slash commands); the core skips
+exactly those names when typed as `!name` (see `core.handle_message`) so the
+platform does not start reacting to them in chat on top. Every other command
+is a text command.
 """
 from __future__ import annotations
 
@@ -94,15 +95,24 @@ def _convert(param: ParamSpec, raw: str) -> Any:
     return value
 
 
+def command_name(text: str) -> str | None:
+    """The lowercased name in `!name args`, or None when the text is not
+    written as a command (whether or not that name is known)."""
+    text = text.strip()
+    if not text.startswith(PREFIX):
+        return None
+    return text[len(PREFIX):].partition(" ")[0].lower()
+
+
 def parse(text: str) -> tuple[CommandSpec, dict[str, Any]] | None:
     """`!name a b c` -> (spec, args), or None when the text is not a known
     command (so ordinary chat that happens to start with `!` is untouched).
     Raises `CommandError` when the command is known but its arguments are
     wrong. The last `str` parameter takes the remainder of the line."""
-    text = text.strip()
-    if not text.startswith(PREFIX):
+    name = command_name(text)
+    if name is None:
         return None
-    name, _, rest = text[len(PREFIX):].partition(" ")
+    rest = text.strip()[len(PREFIX) + len(name):].partition(" ")[2]
     spec = get(name)
     if spec is None:
         return None
