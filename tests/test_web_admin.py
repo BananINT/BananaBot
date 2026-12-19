@@ -754,3 +754,309 @@ def test_plain_label_strips_leading_symbols():
     assert web._plain("📝 Footer") == "Footer"
     assert web._plain("🗣️ Spoken replies") == "Spoken replies"
     assert web._plain("Footer") == "Footer"
+
+
+# ── Tools & MCP, diagnostics ──────────────────────────────────────────────────
+
+@pytest.fixture
+def mcp(monkeypatch):
+    from bananabot import mcp_client
+
+    mgr = mcp_client.mcp_manager
+    monkeypatch.setattr(mgr, "configs", {})
+    monkeypatch.setattr(mgr, "sessions", {})
+    monkeypatch.setattr(mgr, "tool_map", {})
+    state = SimpleNamespace(ok=True)
+
+    async def connect(name, cfg):
+        mgr.configs[name] = cfg
+        if state.ok:
+            mgr.sessions[name] = object()
+
+    monkeypatch.setattr(mgr, "connect_to_server", connect)
+    return SimpleNamespace(mgr=mgr, state=state)
+
+
+def _stored(name):
+    return persisted_state.load_dict("mcp_servers")[name]
+
+
+async def _flash_text(client, path="/tools"):
+    return await (await client.get(path)).text()
+
+
+async def test_mcp_add_command_server(client, mcp):
+    csrf = await _login(client)
+    resp = await _post(client, "/tools/mcp/save", csrf, name="sqlite", transport="command", command="npx",
+                       args="-y\n@mcp/server sqlite\n", env="TOKEN=abc123\nOTHER=x", admin_only="1")
+    assert resp.status == 303 and resp.headers["Location"] == "/tools"
+    assert _stored("sqlite") == {"command": "npx", "args": ["-y", "@mcp/server sqlite"],
+                                 "env": {"TOKEN": "abc123", "OTHER": "x"}, "url": None, "headers": {}, "adminOnly": True}
+    page = await _flash_text(client)
+    assert "Saved sqlite and connected" in page and "admin-only" in page and "stdio" in page
+    assert "npx -y @mcp/server sqlite" in page
+    assert "abc123" not in page
+
+
+async def test_mcp_add_url_server_and_connect_failure(client, mcp):
+    csrf = await _login(client)
+    mcp.state.ok = False
+    await _post(client, "/tools/mcp/save", csrf, name="remote", transport="url",
+                url="https://user:pw@mcp.example/api?key=SECRETQ", headers="Authorization: Bearer tok123")
+    stored = _stored("remote")
+    assert stored["url"].startswith("https://user:pw@mcp.example/api") and stored["command"] is None
+    assert stored["headers"] == {"Authorization": "Bearer tok123"} and stored["env"] == {}
+    page = await _flash_text(client)
+    assert "Saved remote, but could not connect" in page and "not connected" in page
+    for secret in ("tok123", "SECRETQ", "user:pw", "pw@"):
+        assert secret not in page
+    assert "https://mcp.example/api?…" in page
+
+
+async def test_mcp_edit_keeps_secrets_when_blank_and_never_renders_them(client, mcp):
+    csrf = await _login(client)
+    await _post(client, "/tools/mcp/save", csrf, name="srv", transport="url",
+                url="https://m.example/mcp?k=QSECRET", headers="X-Api-Key: HDRSECRET")
+    edit = await (await client.get("/tools/mcp/edit?name=srv")).text()
+    assert "X-Api-Key" in edit and "HDRSECRET" not in edit and "QSECRET" not in edit
+    assert "name=editing value=1" in edit and "<code>srv</code>" in edit
+    # Blank secrets and the unchanged display URL keep the stored values.
+    await _post(client, "/tools/mcp/save", csrf, name="srv", editing="1", transport="url",
+                url="https://m.example/mcp?…", headers="")
+    stored = _stored("srv")
+    assert stored["headers"] == {"X-Api-Key": "HDRSECRET"} and stored["url"] == "https://m.example/mcp?k=QSECRET"
+    # New keys merge in; "remove all" clears.
+    await _post(client, "/tools/mcp/save", csrf, name="srv", editing="1", transport="url",
+                url="https://m.example/mcp", headers="Other=1")
+    assert _stored("srv")["headers"] == {"X-Api-Key": "HDRSECRET", "Other": "1"}
+    await _post(client, "/tools/mcp/save", csrf, name="srv", editing="1", transport="url",
+                url="https://m.example/mcp", clear_headers="1")
+    assert _stored("srv")["headers"] == {}
+
+
+async def test_mcp_new_server_cannot_overwrite_existing(client, mcp):
+    csrf = await _login(client)
+    await _post(client, "/tools/mcp/save", csrf, name="srv", transport="command", command="a", env="K=v")
+    await _post(client, "/tools/mcp/save", csrf, name="srv", transport="command", command="b")
+    assert _stored("srv")["command"] == "a"
+    assert "already exists" in await _flash_text(client)
+
+
+@pytest.mark.parametrize("fields", [
+    {"name": "bad name!", "transport": "command", "command": "x"},
+    {"name": "ok", "transport": "command", "command": ""},
+    {"name": "ok", "transport": "command", "command": "http://x.example"},
+    {"name": "ok", "transport": "url", "url": "ftp://x.example"},
+    {"name": "ok", "transport": "command", "command": "x", "env": "no separator SECRETLINE"},
+    {"name": "ok", "transport": "command", "command": "x", "env": "1BAD=v"},
+])
+async def test_mcp_validation_errors_save_nothing(client, mcp, fields):
+    csrf = await _login(client)
+    resp = await _post(client, "/tools/mcp/save", csrf, **fields)
+    assert resp.status == 303
+    assert persisted_state.load_dict("mcp_servers") == {}
+    page = await _flash_text(client)
+    assert 'class="banner err"' in page and "SECRETLINE" not in page
+
+
+async def test_mcp_delete_and_unknown(client, mcp):
+    csrf = await _login(client)
+    await _post(client, "/tools/mcp/save", csrf, name="gone", transport="command", command="x")
+    page = await _flash_text(client)
+    assert 'data-confirm="confirm-mcp-delete"' in page and '<dialog id="confirm-mcp-delete"' in page
+    await _post(client, "/tools/mcp/delete", csrf, name="nope")
+    assert "Unknown MCP server" in await _flash_text(client)
+    await _post(client, "/tools/mcp/delete", csrf, name="gone")
+    assert "gone" not in persisted_state.load_dict("mcp_servers") and "gone" not in mcp.mgr.configs
+    assert "Deleted gone" in await _flash_text(client)
+
+
+async def test_mcp_routes_require_csrf(client, mcp):
+    await _login(client)
+    for path, fields in [("/tools/mcp/save", {"name": "x", "transport": "command", "command": "c"}),
+                         ("/tools/mcp/delete", {"name": "x"}), ("/tools/voice", {}), ("/tools/proxies", {"proxies": ""}),
+                         ("/tools/music", {"choice": "local"}), ("/settings/abort", {}),
+                         ("/settings/leave_voice", {}), ("/settings/workers", {})]:
+        resp = await client.post(path, data=fields, headers=_origin(client), allow_redirects=False)
+        assert resp.status == 403, path
+    assert persisted_state.load_dict("mcp_servers") == {}
+
+
+async def test_mcp_edit_unknown_server_redirects(client, mcp):
+    await _login(client)
+    resp = await client.get("/tools/mcp/edit?name=zzz", allow_redirects=False)
+    assert resp.status == 303 and resp.headers["Location"] == "/tools"
+    assert 'name=name' in await (await client.get("/tools/mcp/edit")).text()
+
+
+async def test_voice_families_save(client, mcp):
+    from bananabot.tools import TOOL_FAMILIES
+    from bananabot.tools.families import voice_families
+
+    csrf = await _login(client)
+    names = list(TOOL_FAMILIES)[:2]
+    resp = await client.post("/tools/voice", data={"csrf": csrf, "family": [*names, "bogus"]},
+                             headers=_origin(client), allow_redirects=False)
+    assert resp.status == 303
+    assert voice_families() == set(names)
+    page = await _flash_text(client)
+    assert len(re.findall(r"<input type=checkbox name=family[^>]* checked>", page)) == 2
+    await _post(client, "/tools/voice", csrf)
+    assert voice_families() == set()
+
+
+async def test_proxies_save_error_and_masking(client, mcp):
+    from bananabot.outbound_proxy import proxies
+
+    csrf = await _login(client)
+    await _post(client, "/tools/proxies", csrf, proxies="not a proxy")
+    page = await _flash_text(client)
+    assert "Not a proxy URL" in page and proxies() == []
+    await _post(client, "/tools/proxies", csrf, proxies="http://bob:hunter2@proxy.example:8080\nsocks5://10.0.0.2:1080")
+    assert proxies() == ["http://bob:hunter2@proxy.example:8080", "socks5://10.0.0.2:1080"]
+    page = await _flash_text(client)
+    assert "hunter2" not in page and "http://bob:***@proxy.example:8080" in page
+    # Re-saving the masked text keeps the real password; an unknown masked line is refused.
+    await _post(client, "/tools/proxies", csrf, proxies="http://bob:***@proxy.example:8080")
+    assert proxies() == ["http://bob:hunter2@proxy.example:8080"]
+    await _post(client, "/tools/proxies", csrf, proxies="http://eve:***@other.example:8080")
+    assert proxies() == ["http://bob:hunter2@proxy.example:8080"]
+    assert "masked password" in await _flash_text(client)
+    await _post(client, "/tools/proxies", csrf, proxies="")
+    assert proxies() == []
+
+
+async def test_music_library_choices(client, mcp):
+    from bananabot.config import DEFAULT_MUSIC_MANIFEST_URL
+    from bananabot.tools.music_tools import LOCAL, get_music_library
+
+    csrf = await _login(client)
+    await _post(client, "/tools/music", csrf, choice="local")
+    assert get_music_library() == LOCAL
+    assert '<option value="local" selected>' in await _flash_text(client)
+    await _post(client, "/tools/music", csrf, choice="custom", music_url="https://x.example/m.json")
+    assert get_music_library() == "https://x.example/m.json"
+    page = await _flash_text(client)
+    assert '<option value="custom" selected>' in page and 'value="https://x.example/m.json"' in page
+    await _post(client, "/tools/music", csrf, choice="custom", music_url="ftp://bad")
+    assert get_music_library() == "https://x.example/m.json" and "http(s) URL" in await _flash_text(client)
+    await _post(client, "/tools/music", csrf, choice="custom", music_url="")
+    assert "Enter the manifest URL" in await _flash_text(client)
+    await _post(client, "/tools/music", csrf, choice="default")
+    assert get_music_library() == DEFAULT_MUSIC_MANIFEST_URL
+
+
+@pytest.fixture
+def workers(monkeypatch):
+    from bananabot import services
+
+    async def reachable(key):
+        return key != "ocr"
+
+    monkeypatch.setattr(services, "is_reachable", reachable)
+
+
+async def test_diagnostics_with_fake_bot(workers, monkeypatch):
+    from bananabot import generation
+
+    monkeypatch.setattr(generation, "active_ops", {"c1": object(), "c2": object()})
+    bot = SimpleNamespace(client=None, start_time=__import__("time").time() - 3700, latency=0.0421, voice_clients=[])
+    async with TestClient(TestServer(web.create_app(bot))) as c:
+        await _login(c)
+        page = await (await c.get("/settings")).text()
+    assert "Diagnostics" in page and "1h 1m" in page and "42 ms" in page and "2 in flight" in page
+    assert "OCR worker" in page and "http://ocr:8000" in page
+    assert page.count(">unreachable<") == 1 and page.count(">reachable<") == 2
+    assert 'data-confirm="confirm-abort"' in page and "Leave all voice channels" in page
+    assert 'name=worker_ocr value="http://ocr:8000"' in page
+
+
+async def test_diagnostics_with_unready_bot(workers):
+    bot = SimpleNamespace(client=None, user=None, latency=float("nan"))
+    async with TestClient(TestServer(web.create_app(bot))) as c:
+        await _login(c)
+        resp = await c.get("/settings")
+        page = await resp.text()
+    assert resp.status == 200 and "not connected" in page and "unknown" in page
+
+
+async def test_diagnostics_is_capped_when_a_worker_hangs(monkeypatch):
+    import asyncio
+    import time
+
+    from bananabot import services
+
+    async def hang(key):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(services, "is_reachable", hang)
+    monkeypatch.setattr(web, "REACHABILITY_BUDGET_SECONDS", 0.2)
+    async with TestClient(TestServer(web.create_app(SimpleNamespace(client=None)))) as c:
+        await _login(c)
+        start = time.monotonic()
+        page = await (await c.get("/settings")).text()
+    assert time.monotonic() - start < 3 and page.count(">no answer<") == len(services.SERVICES)
+
+
+async def test_abort_all_cancels_each_operation(client, monkeypatch):
+    from bananabot import generation
+
+    calls = []
+
+    async def fake_cancel(key, by_id, by_name):
+        calls.append(key)
+        return True
+
+    monkeypatch.setattr(generation, "active_ops", {"a": object(), "b": object()})
+    monkeypatch.setattr(generation, "cancel_active_op", fake_cancel)
+    csrf = await _login(client)
+    resp = await _post(client, "/settings/abort", csrf)
+    assert resp.status == 303 and resp.headers["Location"] == "/settings"
+    assert calls == ["a", "b"] and "Cancelled 2 operation(s)" in await _flash_text(client, "/settings")
+
+
+async def test_leave_all_voice_calls_leave_all(monkeypatch):
+    from bananabot import voice_player
+
+    seen = []
+
+    async def fake_leave_all(bot):
+        seen.append(bot)
+        return 3
+
+    monkeypatch.setattr(voice_player, "leave_all", fake_leave_all)
+    bot = SimpleNamespace(client=None)
+    async with TestClient(TestServer(web.create_app(bot))) as c:
+        csrf = await _login(c)
+        await _post(c, "/settings/leave_voice", csrf)
+        page = await (await c.get("/settings")).text()
+    assert seen == [bot] and "Left 3 voice channel(s)" in page
+
+
+async def test_worker_urls_set_and_clear(client, workers):
+    from bananabot import services
+
+    csrf = await _login(client)
+    await _post(client, "/settings/workers", csrf, worker_ocr="http://10.0.0.9:9000/", worker_browser="ws://b:1/",
+                worker_piper=services.SERVICES["piper"].default)
+    assert services.get_service_url("ocr") == "http://10.0.0.9:9000"
+    assert services.get_service_url("browser") == "ws://b:1/" and services.is_default("piper")
+    assert "Worker addresses saved" in await _flash_text(client, "/settings")
+    await _post(client, "/settings/workers", csrf, worker_ocr="", worker_browser="http://wrong", worker_piper="")
+    assert services.is_default("ocr")  # blank restored the default
+    assert services.get_service_url("browser") == "ws://b:1/"  # the bad one was refused
+    assert "must be a ws://" in await _flash_text(client, "/settings")
+
+
+async def test_new_pages_and_icons_are_covered(client, mcp):
+    from bananabot.admin.icons import ICON
+
+    await _login(client)
+    await _post(client, "/tools/mcp/save", await _csrf_of(client), name="p", transport="command", command="x")
+    page = await (await client.get("/tools/mcp/edit?name=p")).text()
+    assert "<script>" not in page and not re.search(r"\son\w+\s*=", page)
+    assert {"edit", "delete", "monitoring", "dangerous", "volume_off"} <= set(ICON)
+
+
+async def _csrf_of(client):
+    return re.search(r'name=csrf value="([^"]+)"', await (await client.get("/")).text()).group(1)

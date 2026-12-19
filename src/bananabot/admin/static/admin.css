@@ -279,7 +279,7 @@ input:not([type=checkbox], [type=hidden], [type=radio]):focus, textarea:focus {
 }
 input:user-invalid, textarea:user-invalid { border-color: var(--md-sys-color-error); outline-color: var(--md-sys-color-error); }
 input::placeholder, textarea::placeholder { color: var(--md-sys-color-on-surface-variant); opacity: 1; }
-.field input:not([type=checkbox]), .field select, .field textarea { width: 100%; }
+.field input:not([type=checkbox], [type=radio]), .field select, .field textarea { width: 100%; }
 textarea { width: 100%; height: auto; min-height: 14rem; padding: .75rem 1rem; resize: vertical; line-height: 1.5; }
 input[type=checkbox] { width: 1.25rem; height: 1.25rem; margin: 0; flex: none; }
 label:has(> input[type=checkbox]) { display: inline-flex; align-items: center; gap: .5rem; min-height: 2.5rem; }
@@ -376,3 +376,13 @@ main > form { margin: 0 0 1rem; }
 details.typed { margin: 0 0 1rem; }
 details.typed > summary { cursor: pointer; min-height: 1.5rem; font: 500 .875rem/1.5rem var(--font); color: var(--md-sys-color-primary); }
 details.typed .field { margin-top: .5rem; }
+
+/* ── Tools & MCP ──────────────────────────────────────────────────────────── */
+.checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); gap: 0 1rem; margin: 0 0 .5rem; }
+.field textarea.short, textarea.short { min-height: 7rem; }
+fieldset.field { border: 0; padding: 0; margin-inline: 0; min-width: 0; flex-direction: row; flex-wrap: wrap; align-items: center; }
+fieldset.field legend { flex-basis: 100%; }
+fieldset.field legend { padding: 0; font: 500 .875rem/1.25rem var(--font); color: var(--md-sys-color-on-surface-variant); }
+label:has(> input[type=radio]) { display: inline-flex; align-items: center; gap: .5rem; min-height: 2.5rem; margin-inline-end: 1rem; }
+input[type=radio] { width: 1.25rem; height: 1.25rem; margin: 0; flex: none; }
+.row code { overflow-wrap: anywhere; }
