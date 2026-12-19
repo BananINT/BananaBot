@@ -474,6 +474,7 @@ def _structure_document(
       5. Guarantees closed markdown code fences so model prompts aren't corrupted.
       6. Adds pagination indicator when truncated.
     """
+    original_text = clean_text
     total_len = len(clean_text)
     if offset > 0:
         if offset >= total_len:
@@ -511,6 +512,28 @@ def _structure_document(
         candidates = [s for s in scored if s[2] > 0]
         candidates.sort(key=lambda s: s[2], reverse=True)
 
+        if not candidates:
+            # Said outright, and followed by the page itself, unfocused, from
+            # the same offset. A focus is the model's guess at the page's words
+            # ("paroles thème résumé" on a lyrics page has none of them);
+            # answering a missed guess with an empty read left it nothing to
+            # work from, which it took for a page that failed to load.
+            note = (
+                f"[No section or line contains '{focus}' in characters "
+                f"{offset:,} to {total_len:,}; showing the page from there "
+                "without the focus instead.]"
+            )
+            # The note comes on top of the page: keep the total within budget.
+            unfocused = _structure_document(
+                clean_text=original_text,
+                meta_header=meta_header,
+                max_chars=max(100, max_chars - len(note) - 2),
+                offset=offset,
+            )
+            if meta_header and unfocused.startswith(meta_header):
+                return meta_header + "\n\n" + note + unfocused[len(meta_header):]
+            return note + "\n\n" + unfocused
+
         selected: list[str] = []
         chars_used = len(meta_header) + len(toc_block) + 100
 
@@ -541,14 +564,6 @@ def _structure_document(
         if intro and intro not in candidates and chars_used + len(intro[1]) < max_chars:
             intro_text = truncate(intro[1], 1000)
             selected.insert(0, f"### {intro[0]}\n{intro_text}")
-
-        if not candidates:
-            # Said outright: a header with nothing under it reads as a page
-            # that failed to load, and a model will guess rather than trust it.
-            selected.append(
-                f"[No section or line contains '{focus}' in characters "
-                f"{offset:,} to {total_len:,}.]"
-            )
 
         content_body = "\n\n---\n\n".join(selected)
         parts = [meta_header] if meta_header else []
@@ -611,7 +626,8 @@ async def fetch_webpage(
         focus: Optional topic or keywords to extract the most relevant sections for
             (e.g., "benchmarks", "installation", or a specific function/feature). On a
             long flat list (logs, dumps, CSV) it returns only the lines containing it,
-            with a count, and says so when nothing matches.
+            with a count. A focus that matches nothing is said so and the page is
+            returned without it, so a focus in words the page doesn't use costs nothing.
         force_js_fallback: Set True to force rendering in a headless browser (Playwright or
             Jina Reader). Use this when a previous read came back empty or suspiciously thin.
         max_chars: Maximum character budget for the returned content. Defaults to 5000.

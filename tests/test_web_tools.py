@@ -445,6 +445,33 @@ def test_structure_document_focus_says_when_nothing_matches():
         clean_text=flat, meta_header="", focus="2026.fr", max_chars=5000
     )
     assert "No section or line contains '2026.fr'" in structured
+    # ...and the page is still read, from the start, rather than dropped.
+    assert "site-0x.fr" in structured
+    assert "Showing characters 0 to" in structured
+
+
+def test_structure_document_missed_focus_still_returns_the_page():
+    """A focus in words the page doesn't use (a French request on a page whose
+    headings are English) used to return a table of contents and nothing else."""
+    page = "## Song Lyrics\nVerse one line\nVerse two line\n\n## About\nWritten in 2026.\n\n## Comments\nNice."
+    structured = _structure_document(
+        clean_text=page, meta_header="Title: A song", focus="paroles thème résumé", max_chars=5000
+    )
+    assert structured.startswith("Title: A song\n\n[No section or line contains 'paroles thème résumé'")
+    assert "Verse two line" in structured and "Written in 2026." in structured
+
+
+def test_structure_document_missed_focus_stays_within_budget():
+    """The note comes out of the page's budget instead of being added on top of it."""
+    page = "plain words without any heading " * 2000  # cut by characters, not sections
+    for budget in (2000, 5000):
+        structured = _structure_document(
+            clean_text=page, meta_header="Title: Long", focus="nowhere-to-be-found", max_chars=budget
+        )
+        plain = _structure_document(clean_text=page, meta_header="Title: Long", max_chars=budget)
+        assert "No section or line contains 'nowhere-to-be-found'" in structured
+        # No longer than an ordinary read of the same page at the same budget.
+        assert len(structured) <= len(plain)
 
 
 def test_normalize_url_github_repo_root_reads_readme():
