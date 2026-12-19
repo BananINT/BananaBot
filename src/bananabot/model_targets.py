@@ -573,6 +573,9 @@ async def _swap_chat_engine(bot: Any) -> None:
         except Exception as exc:
             log.warning(f"Error closing old inference client: {exc}")
         bot.client = new_client
+        from bananabot.llm_client import set_llm_client
+
+        set_llm_client(new_client)
 
     set_active_engine(new_engine)
     if bot is not None and getattr(bot, "loop", None):

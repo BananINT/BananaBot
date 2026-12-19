@@ -10,9 +10,12 @@ that implements only this file is a complete, if plain, chat bot.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
 
 from bananabot.platform.model import Conversation, Message, MessageRef, User
+
+if TYPE_CHECKING:
+    from bananabot.platform.reply import ReplySink
 
 
 @dataclass(frozen=True)
@@ -63,6 +66,11 @@ class PlatformAdapter(Protocol):
         content: Content,
         reply_to: MessageRef | None = None,
     ) -> MessageRef: ...
+
+    def reply_sink(self, message: Message) -> "ReplySink":
+        """Where the answer to `message` goes: the object the generation
+        machinery sends, edits and reports errors through."""
+        ...
 
 
 PlatformName = Literal["discord"]

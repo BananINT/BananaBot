@@ -80,6 +80,13 @@ class ReplySink(ABC):
     thread_here: bool = True
     requester: User | None = None
     conversation: Conversation
+    # The bot's name on this platform (what the guild renamed it to, say), for
+    # the opening notice and the transcript; empty = use the default.
+    bot_name: str = ""
+    # Whether the platform already shows its own "working on it" indicator for
+    # this request (a Discord interaction's "thinking" bubble), so none is
+    # started. False: a typing loop is run.
+    shows_progress: bool = False
 
     # ── What the platform can do ──────────────────────────────────────────
 

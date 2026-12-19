@@ -218,6 +218,15 @@ class DiscordReplySink(ReplySink):
             send_next=send_next,
         )
 
+    @property
+    def bot_name(self) -> str:  # type: ignore[override]
+        user = getattr(self.bot, "user", None)
+        return user.display_name if user else ""
+
+    @property
+    def shows_progress(self) -> bool:  # type: ignore[override]
+        return self._is_interaction
+
     # ── Keys ──────────────────────────────────────────────────────────────
 
     @property

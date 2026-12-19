@@ -105,6 +105,13 @@ class DiscordAdapter:
         resolved = getattr(reference, "resolved", None) if reference else None
         return is_voice and getattr(getattr(resolved, "author", None), "id", None) == me.id
 
+    def reply_sink(self, message: Message):
+        """The sink for answering a Discord message: the same one the cog has
+        always built from the `discord.Message` itself."""
+        from bananabot.platform.discord.reply import DiscordReplySink
+
+        return DiscordReplySink.from_target(self.client, message.raw)
+
     # ── native lookups ────────────────────────────────────────────────────────
 
     async def _channel(self, conversation_id: str) -> Any:
@@ -162,6 +169,13 @@ class DiscordAdapter:
             to_message(m, bot_id=bot_id)
             async for m in channel.history(limit=limit, before=before_obj)
         ]
+
+    async def fetch_message(self, ref: MessageRef) -> Message | None:
+        try:
+            message = await self._message(ref)
+        except (discord.NotFound, discord.HTTPException):
+            return None
+        return to_message(message, bot_id=self.client.user.id)
 
     # ── Typing ────────────────────────────────────────────────────────────────
 

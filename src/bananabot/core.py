@@ -12,9 +12,9 @@ still builds context and calls the model:
     5. is it addressed to us at all (the adapter decides what that means)
     6. rate limit (silent for bots, a notice for people)
 
-`answer` is supplied by the caller rather than imported here: the Discord cog
-still owns its context/tool plumbing (and the tests patch it there), so the
-core stays free of both discord.py and that plumbing.
+`answer` is optional: left out, the shared `bananabot.answer.answer_message`
+runs with the sink the adapter makes for the message (imported on use, so the
+gates stay importable without the generation machinery).
 """
 from __future__ import annotations
 
@@ -40,12 +40,15 @@ Notify = Callable[[str], Awaitable[object]]
 async def handle_message(
     adapter: PlatformAdapter,
     message: Message,
-    answer: Answer,
+    answer: Answer | None = None,
     *,
     rate_check: RateCheck | None = None,
     notify: Notify | None = None,
 ) -> bool:
     """Run the shared gates; return True when `answer` was invoked.
+
+    `answer` defaults to `answer.answer_message` replying through the
+    adapter's own sink, which is all a platform needs to provide.
 
     `rate_check` and `notify` let a platform keep its own mechanics where they
     differ in detail (Discord's cog looks the limiter up through its own module
@@ -94,7 +97,12 @@ async def handle_message(
             )
         return False
 
-    await answer(message)
+    if answer is None:
+        from bananabot.answer import answer_message
+
+        await answer_message(adapter, message, adapter.reply_sink(message))
+    else:
+        await answer(message)
     return True
 
 

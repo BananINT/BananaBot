@@ -28,11 +28,19 @@ class Editable(Protocol):
 
 @runtime_checkable
 class History(Protocol):
-    """Read past messages from the platform (backfill, search)."""
+    """Read past messages from the platform (backfill, search, the context
+    window)."""
 
     async def fetch_history(
         self, conversation: Conversation, limit: int, before: str | None = None
-    ) -> list[Message]: ...
+    ) -> list[Message]:
+        """The newest `limit` messages (before `before`, when given), newest
+        first."""
+        ...
+
+    async def fetch_message(self, ref: MessageRef) -> Message | None:
+        """One message by reference; None when it is gone or unreadable."""
+        ...
 
 
 @runtime_checkable

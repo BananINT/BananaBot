@@ -3,29 +3,28 @@ cogs/ask.py — /ask slash command, @mention handler, and DM handler.
 """
 from __future__ import annotations
 
-import re
 from typing import TYPE_CHECKING, Any  # noqa: F401
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
+from bananabot.answer import (  # noqa: F401  (re-exported: cogs and tests import them from here)
+    TOOL_GUIDANCE,
+    _CAPABILITY_HINTS,
+    build_tool_guidance,
+    system_block,
+    with_tool_guidance,
+)
 from bananabot.attachments import attachment_blobs
-from bananabot.audio_state import is_voice_replies_enabled
 from bananabot.config import config
 from bananabot.context import (
     MAX_AMBIENT_MESSAGES,
     build_conversation,
-    message_body,
     neutralise_tags,
     solo_window,
-    tag,
-    transcript_guide,
 )
-from bananabot.helpers import (
-    lms_error_msg,
-    send_private_error,
-)
+from bananabot.helpers import lms_error_msg
 from bananabot.generation import run_managed_request
 from bananabot.mcp_client import (
     McpSelectionError,
@@ -39,7 +38,7 @@ from bananabot.tools.knowledge_tools import auto_recall_note
 from bananabot.command_params import SHARED_DESCRIBES
 from bananabot.core import handle_message
 from bananabot.platform.discord.convert import to_message
-from bananabot.rate_limiter import check_rate_limit
+from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
 from bananabot.persona_manager import (
     DEFAULT_PERSONA,
@@ -48,20 +47,6 @@ from bananabot.persona_manager import (
 )
 
 log = get_logger(__name__)
-
-# Tool policy is TOOL_GUIDANCE, appended as <TOOLS> on requests that offer tools
-# (see with_tool_guidance) — it costs nothing on requests with none, and it is
-# the last thing the model reads on the ones that have them. Individual tool
-# capabilities and schemas ride on each tool's native declaration; nothing
-# about individual tools goes here.
-#
-# CODE exists because the squeeze is invisible from in here. A long block is
-# replaced in the sent message by a 💻 summary and a file attachment
-# (live_view.py), and a model that reads its own past reply used to find the
-# summary where its code had been — so it wrote the summary next time. Both
-# halves are repaired now: the summary line is stripped on re-read, and the
-# snippet is read back as a code block (context._fill_blobs), which is why the line
-# can promise the code comes back either way.
 
 # Exported for backwards-compatibility with existing references in cogs
 PERSONA = DEFAULT_PERSONA.system_prompt
@@ -78,129 +63,6 @@ async def persona_autocomplete(
             label = f"{p.icon} {p.name}: {p.description}"[:100]
             choices.append(app_commands.Choice(name=label, value=p.id))
     return choices[:25]
-
-
-def system_block(
-    persona: str, bot_name: str, markdown: str = DiscordAdapter.limits.markdown
-) -> str:
-    """The persona and the harness guide, as one `<SYSTEM>` block.
-
-    Wrapped here rather than where it's used, because generation.py appends
-    `<ENV>` to whatever it is handed: `<SYSTEM>` has to be closed before that,
-    and before `<TOOLS>`, or the whole prompt reads as one open tag.
-
-    The guide goes last, unconditionally, which puts the description of the
-    format immediately before the thing it describes — and means a custom
-    `/ask system_prompt:` replaces the character without taking the format
-    description with it.
-    """
-    return tag(
-        "SYSTEM",
-        f"{persona}\n\n{transcript_guide(bot_name, markdown)}",
-    )
-
-
-TOOL_GUIDANCE = (
-    "Call a tool only when the reply needs something you don't have. Banter, jokes "
-    "and casual chat get a direct reply with no tool calls. If the message is about "
-    "an attachment whose content was omitted, fetch that attachment by its id first "
-    "rather than guessing what it shows. The window is usually enough; look further "
-    "back in the channel only when the message depends on something you can't see. "
-    "Use as many calls as the task needs: \"find X\" often means listing or searching "
-    "first, then acting on what came back. "
-    "For bulk data (long lists, files, many pages), filter and count with code "
-    "instead of reading it by eye, say which rule you applied, and before trusting "
-    "an empty result check that the rule catches an example you know should match. "
-    "If a tool fails, times out, or returns an error, do not repeat the identical call. "
-    "Adjust arguments, attempt an alternative approach, or explain what is missing. "
-    "Formulate your final response only after all required tool calls have completed, "
-    "and always finish with a reply to the last <M>."
-)
-
-# One line per capability, added only when a tool that provides it is offered,
-# so the prompt never points at something disabled. Keyed by the tool names
-# that provide it; worded by capability rather than by tool name, since the
-# schemas already carry the names and an admin can rename nothing here.
-_CAPABILITY_HINTS: list[tuple[frozenset[str], str]] = [
-    (
-        frozenset({"recall", "remember"}),
-        "Memory: when a message involves a person, this server, an earlier decision, "
-        "a running joke or someone's preferences, check your saved memory before "
-        "answering. When someone shares a lasting fact or preference, or asks you to "
-        "remember something, save it.",
-    ),
-    (
-        frozenset({"search_discord", "find_channel", "find_member"}),
-        "Discord: questions about who said what, what's in a channel, pins, links, "
-        "members or roles are answered by looking them up in the server, never by "
-        "saying you can't see it. Chain lookups: resolve the channel, member or role "
-        "first, pass its id or tag to the next lookup, and page further back when the "
-        "answer isn't in what you read. Files and images in messages a lookup found "
-        "can be opened by their id, wherever they were posted.",
-    ),
-    (
-        frozenset({"catch_up"}),
-        "Summaries: \"what did I miss\", \"tldr\", a recap of a channel, a debate or a "
-        "day, or notes written from a discussion: read the whole stretch in one call "
-        "with the catch-up lookup rather than summarising only your window.",
-    ),
-    (
-        frozenset({"list_reminders", "cancel_reminder"}),
-        "Reminders: you can list and cancel the requester's own reminders, not only set them.",
-    ),
-    (
-        frozenset({"watch_video"}),
-        "Video links (YouTube, Instagram, TikTok, X, Reddit…): watch the video itself "
-        "with the video tool; a web page fetch only sees the page around it.",
-    ),
-    (
-        frozenset({"web_search"}),
-        "News, prices, versions, recent events or anything you're unsure of: search the "
-        "web rather than answer from memory.",
-    ),
-    (
-        frozenset({"sandbox_run_bash"}),
-        "Code execution runs as an unprivileged user with no sudo or apt; pip and npm "
-        "install into your home and work. If one package won't install, switch library "
-        "or approach rather than giving up or retrying the same command.",
-    ),
-]
-
-
-def build_tool_guidance(active_families: Any = None, tools: list | None = None) -> str:
-    """Build the <TOOLS> guidance text for active tools.
-
-    Returns the tool guidance string if tools are present, or empty string if not.
-    """
-    if active_families is not None and not active_families:
-        return ""
-    names = {getattr(t, "__name__", "") for t in (tools or [])}
-    hints = [hint for providers, hint in _CAPABILITY_HINTS if names & providers]
-    return "\n\n".join([TOOL_GUIDANCE, *hints])
-
-
-def with_tool_guidance(prompt: str, tools: list) -> str:
-    """Append the tool guidance as `<TOOLS>` when tools are present.
-
-    Tool capabilities and schemas are provided natively by each tool's
-    function declaration; the prompt adds the general policy and one line per
-    capability that is actually on offer.
-    """
-    if not tools:
-        return prompt
-    return f"{prompt}\n\n{tag('TOOLS', build_tool_guidance(tools=tools))}"
-
-
-def _strip_own_mention(text: str, bot_user: discord.ClientUser) -> str:
-    """Take our own @mention out of a message addressed to us.
-
-    Both spellings, because the text may or may not have been through
-    `clean_content` by the time it gets here: the raw `<@id>` form and the
-    `@DisplayName` one it resolves to. Everyone *else's* mentions stay — who
-    a message is addressed to is part of what it says.
-    """
-    text = re.sub(rf"<@!?{bot_user.id}>", "", text)
-    return re.sub(rf"@{re.escape(bot_user.display_name)}(?!\w)", "", text).strip()
 
 
 # ── Cog ───────────────────────────────────────────────────────────────────────
@@ -407,102 +269,16 @@ class AskCog(commands.Cog):
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message) -> None:
         # The gates every platform shares (own messages, other bots, "is this
-        # for us", rate limit) live in core.handle_message; `_answer` is the
-        # Discord-side context building. The rate limiter and the notice are
-        # looked up here, at call time, so this module stays the one place
-        # they are wired for Discord.
+        # for us", rate limit) and the answer itself (answer.answer_message,
+        # replying through the adapter's sink) live in core. The rate limiter
+        # and the notice are looked up here, at call time, so this module
+        # stays the one place they are wired for Discord.
         await handle_message(
             discord_adapter_for(self.bot),
             to_message(message, bot_id=self.bot.user.id),
-            lambda _neutral: self._answer(message),
             rate_check=lambda user_id: check_rate_limit(user_id),
             notify=lambda text: message.reply(text),
         )
-
-    async def _answer(self, message: discord.Message) -> None:
-        # More robust mention detection
-        is_mentioned = (
-            self.bot.user in message.mentions
-            or f"<@{self.bot.user.id}>" in message.content
-            or f"<@!{self.bot.user.id}>" in message.content
-        )
-
-        # A voice message can't hold an @mention, so a voice reply is spoken
-        # back (see `speak_reply`); addressing itself was decided by the
-        # adapter's `is_addressed`.
-        is_voice = any(a.is_voice_message() for a in message.attachments)
-
-        # The body the model would see for this message as scroll-back —
-        # other people's mentions resolved to @name, anything tag-shaped
-        # neutralised — so the question reads the same whether it is being
-        # answered now or read back next turn. Ours comes off on top of that:
-        # it addressed the bot, it is not part of the question.
-        prompt = message_body(message, self.bot.user.id, self.bot.user.display_name)
-        if is_mentioned:
-            prompt = _strip_own_mention(prompt, self.bot.user)
-            log.debug("Ping detected from %s", message.author.display_name)
-
-        has_attachments = bool(message.attachments)
-
-        empty_ping = not prompt and not has_attachments
-
-        log.info(f"Mention/DM from {message.author.display_name}: {prompt or '(image only)'}")
-
-        try:
-            # A ping with nothing in it is the one place the harness writes
-            # a body: there is no text to render and no blob to speak for it.
-            # An upload with no text needs no such note — the blob under it
-            # already says what happened.
-            text = prompt
-            if empty_ping:
-                text = (
-                    f"({message.author.display_name} pinged you without saying "
-                    "anything — say hello)"
-                )
-
-            blobs = await attachment_blobs(message.attachments)
-            memory = "" if empty_ping else await auto_recall_note(prompt)
-
-            # `trigger` keeps this message from appearing twice — the cleaned
-            # form here, and again as the last entry of the channel history —
-            # and is where the current `<M>` gets its ordinal's reply
-            # reference when the ping is itself a reply.
-            user_messages = await build_conversation(
-                message.channel,
-                bot_id=self.bot.user.id,
-                bot_name=self.bot.user.display_name,
-                text=text,
-                blobs=blobs,
-                speaker=message.author.display_name,
-                trigger=message,
-                note=memory,
-            )
-
-            active_tools = get_all_tools(adapter=discord_adapter_for(self.bot))
-            channel_id = getattr(message.channel, "id", None)
-            resolved_persona = resolve_persona(channel_id=channel_id)
-            active_sys_prompt = with_tool_guidance(
-                system_block(resolved_persona.system_prompt, self.bot.user.display_name), active_tools
-            )
-
-            await run_managed_request(
-                bot=self.bot,
-                target=message,
-                system_prompt=active_sys_prompt,
-                messages=user_messages,
-                extra_info="",
-                persona=resolved_persona,
-                tools=active_tools,
-                show_tools=None,
-                enable_thinking=None,
-                show_thinking=None,
-                show_artifacts=None,
-                speak_reply=is_voice and is_voice_replies_enabled(),
-            )
-
-        except Exception as err:
-            log.error(f"Error in mention/DM: {err}")
-            await send_private_error(self.bot, message.author.id, lms_error_msg(err), fallback=message)
 
 
 async def setup(bot: commands.Bot) -> None:

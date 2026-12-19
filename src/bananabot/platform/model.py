@@ -131,4 +131,8 @@ class Message:
     # left out (see platform.discord.extras).
     extras: str = ""
     edited_at: datetime | None = None
+    # The message `reply_to` points at, when the platform delivered it along
+    # with this one (Discord resolves it from cache) — saves a fetch. One level
+    # only: the parent's own `reply_parent` is left empty.
+    reply_parent: Message | None = field(default=None, compare=False, repr=False)
     raw: Any = field(default=None, compare=False, repr=False)

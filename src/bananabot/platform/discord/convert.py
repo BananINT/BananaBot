@@ -11,6 +11,8 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Any
 
+import discord
+
 from bananabot.platform.discord import PLATFORM
 from bananabot.platform.model import (
     Attachment,
@@ -97,7 +99,9 @@ def to_attachment(attachment: Any) -> Attachment:
     return neutral
 
 
-def to_message(message: Any, *, bot_id: int | str | None = None) -> Message:
+def to_message(
+    message: Any, *, bot_id: int | str | None = None, _with_parent: bool = True
+) -> Message:
     """`bot_id` (native or namespaced) says which author is us, which decides
     whether embeds are rendered into `extras`: ours carry footers that must
     not re-enter as context."""
@@ -110,6 +114,12 @@ def to_message(message: Any, *, bot_id: int | str | None = None) -> Message:
     reference = getattr(message, "reference", None)
     reply_id = getattr(reference, "message_id", None) if reference else None
     created = getattr(message, "created_at", None) or datetime.now(timezone.utc)
+    resolved = getattr(reference, "resolved", None) if reference else None
+    parent = (
+        to_message(resolved, bot_id=bot_id, _with_parent=False)
+        if _with_parent and isinstance(resolved, discord.Message)
+        else None
+    )
     return Message(
         id=make_id(PLATFORM, getattr(message, "id", 0)),
         conversation=to_conversation(message.channel),
@@ -121,5 +131,6 @@ def to_message(message: Any, *, bot_id: int | str | None = None) -> Message:
         attachments=tuple(to_attachment(a) for a in getattr(message, "attachments", None) or ()),
         extras=message_extras(message, own=own),
         edited_at=edited if isinstance(edited, datetime) else None,
+        reply_parent=parent,
         raw=message,
     )

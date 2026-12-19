@@ -66,6 +66,8 @@ class BananaBot(commands.Bot):
         # (connection pooling). Which engine this is stays entirely inside
         # `engine` — this file never branches on it.
         self.client = await engine.create_client()
+        from bananabot.llm_client import set_llm_client
+        set_llm_client(self.client)
         log.info(f"Initialized inference client: {engine.describe()}")
 
         # Initialize MCP Client
@@ -127,6 +129,8 @@ class BananaBot(commands.Bot):
         if self.client is not None:
             await engine.close_client(self.client)
             log.info("Closed inference client.")
+            from bananabot.llm_client import set_llm_client
+            set_llm_client(None)
 
         # The attachment downloader's shared session, closed here rather than
         # left to garbage collection so aiohttp doesn't warn about an

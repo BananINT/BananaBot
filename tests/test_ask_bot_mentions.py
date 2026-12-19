@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from bananabot import bot_chat_state
+from bananabot import answer
 from bananabot.cogs import ask
 
 BOT_ID = 1000
@@ -35,17 +36,17 @@ def _message(*, author_id: int, is_bot: bool, mentions_us: bool = True) -> Simpl
 def answered(monkeypatch):
     """Stub everything past the gate; the returned mock records each answer."""
     run = AsyncMock()
-    monkeypatch.setattr(ask, "run_managed_request", run)
+    monkeypatch.setattr(answer, "run_managed_request", run)
     monkeypatch.setattr(ask, "check_rate_limit", AsyncMock(return_value=(True, 0)))
-    monkeypatch.setattr(ask, "message_body", lambda m, *_: m.content)
-    monkeypatch.setattr(ask, "attachment_blobs", AsyncMock(return_value=[]))
-    monkeypatch.setattr(ask, "auto_recall_note", AsyncMock(return_value=""))
-    monkeypatch.setattr(ask, "build_conversation", AsyncMock(return_value=[]))
-    monkeypatch.setattr(ask, "get_all_tools", lambda **_: [])
+    monkeypatch.setattr(answer, "message_body", lambda m, *_: m.text)
+    monkeypatch.setattr(answer, "attachment_blobs", AsyncMock(return_value=[]))
+    monkeypatch.setattr(answer, "auto_recall_note", AsyncMock(return_value=""))
+    monkeypatch.setattr(answer, "build_conversation", AsyncMock(return_value=[]))
+    monkeypatch.setattr(answer, "get_all_tools", lambda **_: [])
     monkeypatch.setattr(
-        ask, "resolve_persona", lambda **_: SimpleNamespace(system_prompt="", id="default")
+        answer, "resolve_persona", lambda **_: SimpleNamespace(system_prompt="", id="default")
     )
-    monkeypatch.setattr(ask, "system_block", lambda prompt, _name: prompt)
+    monkeypatch.setattr(answer, "system_block", lambda prompt, *_: prompt)
     saved = bot_chat_state.is_bot_replies_enabled()
     yield run
     bot_chat_state.set_bot_replies_enabled(saved)

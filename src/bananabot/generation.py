@@ -25,6 +25,7 @@ import discord
 
 from bananabot.config import config
 from bananabot.context import ChatMessage, fit_messages_to_context
+from bananabot.llm_client import llm_client
 from bananabot.log import get_logger
 from bananabot.platform.discord.reply import ChannelTarget, DiscordReplySink  # noqa: F401  (ChannelTarget is re-exported: cogs import it from here)
 from bananabot.platform.model import ensure_id
@@ -122,7 +123,10 @@ async def _spoken_reply(reply: str) -> bytes | None:
 
 async def run_managed_request(
     *,
-    bot: discord.Client,
+    # The Discord client, for the callers that have one. Optional: without it
+    # the inference client is `llm_client()` and the bot's name comes from the
+    # sink, so a platform-neutral caller needs no Discord object at all.
+    bot: discord.Client | None = None,
     # Where the reply goes: a Discord trigger (wrapped in a DiscordReplySink
     # here), or a ReplySink built by another platform.
     target: discord.Interaction | discord.Message | ChannelTarget | ReplySink,
@@ -186,14 +190,21 @@ async def run_managed_request(
     )
     from bananabot.tools.reminder_tools import origin as reminder_origin
 
-    sink = target if isinstance(target, ReplySink) else DiscordReplySink.from_target(
-        bot, target, requester_id, requester_name
-    )
+    if isinstance(target, ReplySink):
+        sink = target
+    else:
+        if bot is None:
+            raise TypeError("run_managed_request needs `bot` for a Discord target")
+        sink = DiscordReplySink.from_target(bot, target, requester_id, requester_name)
+    client = bot.client if bot is not None else llm_client()
     channel_id = sink.channel_key
     if requester_id is None:
         requester_id = sink.requester_key
         requester_name = sink.requester.name if sink.requester is not None else ""
-    bot_name = bot.user.display_name if bot.user else DEFAULT_ATTRIBUTION
+    if bot is not None:
+        bot_name = bot.user.display_name if bot.user else DEFAULT_ATTRIBUTION
+    else:
+        bot_name = sink.bot_name or DEFAULT_ATTRIBUTION
 
     from bananabot.discussion_state import (
         is_show_artifacts_enabled,
@@ -240,7 +251,7 @@ async def run_managed_request(
     # Checked here, before any of the streaming machinery is set up, so that
     # "nothing is loaded" is one ephemeral line rather than a failed
     # generation the channel watches happen.
-    if not await resolve_model(bot.client):
+    if not await resolve_model(client):
         no_model_msg = (
             "⚠️ No model is loaded. Ask an admin to configure or load a model via `/admin panel` or `/admin load`."
         )
@@ -270,7 +281,7 @@ async def run_managed_request(
     # typing loop; for messages (pings/reactions) we start typing immediately
     # since there is no other feedback.
     typing_task: Optional[asyncio.Task] = None
-    if not isinstance(target, discord.Interaction):
+    if not sink.shows_progress:
         typing_task = asyncio.create_task(sink.typing_loop())
 
     sent_message: discord.Message | None = None
@@ -480,7 +491,7 @@ async def run_managed_request(
                 sink.bind_request(anchor_message_id=anchor_msg_id),
             ):
                 result = await generate_response(
-                    client=bot.client,
+                    client=client,
                     system_prompt=active_sys_prompt,
                     messages=messages,
                     username=requester_name,

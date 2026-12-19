@@ -128,7 +128,8 @@ from bananabot.log import get_logger
 from bananabot.platform import record
 from bananabot.platform.discord.convert import to_message
 from bananabot.platform.discord.extras import message_extras  # noqa: F401  (re-exported)
-from bananabot.platform.model import Attachment, Message, ensure_id
+from bananabot.platform.capabilities import History
+from bananabot.platform.model import Attachment, Conversation, Message, MessageRef, ensure_id
 
 log = get_logger(__name__)
 
@@ -975,7 +976,12 @@ def _write_through(messages: list[Message]) -> None:
 
 
 async def recent_messages(
-    channel, limit: int, *, bot_id: int | str | None = None
+    channel,
+    limit: int,
+    *,
+    bot_id: int | str | None = None,
+    adapter=None,
+    conversation: Conversation | None = None,
 ) -> list[Message]:
     """The newest `limit` messages of a conversation, oldest first, as neutral
     `Message`s.
@@ -985,7 +991,23 @@ async def recent_messages(
     returned is written through to the record. A channel without one is served
     from the record, and so is one whose history fetch just failed, which used
     to mean an empty window.
+
+    Given `adapter` and `conversation` instead, the same rules hold with the
+    adapter's `History` capability standing in for the channel's history API
+    (`channel` is then unused).
     """
+    if adapter is not None and conversation is not None:
+        if isinstance(adapter, History):
+            try:
+                fetched = await adapter.fetch_history(conversation, limit)
+            except Exception as exc:
+                log.error(f"Failed to fetch conversation history: {exc}")
+            else:
+                # `History` returns newest first; the window is oldest first.
+                messages = list(reversed(fetched))
+                _write_through(messages)
+                return messages
+        return await record.recent(conversation.id, limit)
     history = getattr(channel, "history", None)
     if callable(history):
         try:
@@ -1003,8 +1025,10 @@ async def recent_messages(
 
 
 async def _recent_messages(
-    channel: discord.abc.Messageable,
+    channel: discord.abc.Messageable | None,
     *,
+    adapter=None,
+    conversation: Conversation | None = None,
     take: int,
     exclude: set[int | str],
     bot_id: int | str,
@@ -1030,7 +1054,13 @@ async def _recent_messages(
     # request — past 100 discord.py paginates, and a second round trip costs
     # more than re-anchoring a little early does.
     wanted = take * ANCHOR_GROWTH if anchored else take
-    history = await recent_messages(channel, min(wanted + 10, 100), bot_id=bot_id)
+    history = await recent_messages(
+        channel,
+        min(wanted + 10, 100),
+        bot_id=bot_id,
+        adapter=adapter,
+        conversation=conversation,
+    )
 
     try:
         from bananabot.authorization import authorization_manager
@@ -1056,21 +1086,26 @@ async def _recent_messages(
         and (message_body(m, bot_id, bot_name) or m.attachments)
     ]
 
-    channel_id = getattr(channel, "id", 0) if anchored else 0
+    if conversation is not None:
+        channel_id = conversation.id if anchored else 0
+    else:
+        channel_id = getattr(channel, "id", 0) if anchored else 0
     if not channel_id:
         return kept[-take:]
     return _anchor_window(kept, take=take, key=(ensure_id(channel_id), take))
 
 
 async def build_conversation(
-    channel: discord.abc.Messageable,
+    channel: discord.abc.Messageable | None = None,
     *,
-    bot_id: int,
+    bot_id: int | str,
     bot_name: str,
     text: str,
     blobs: list[Blob] | None = None,
     speaker: str,
-    trigger: discord.Message | None = None,
+    trigger: discord.Message | Message | None = None,
+    adapter=None,
+    conversation: Conversation | None = None,
     ambient: int | None = None,
     note: str = "",
 ) -> list[ChatMessage]:
@@ -1091,6 +1126,11 @@ async def build_conversation(
 
     One turn, not one per message: see this module's docstring for what the
     per-message roles were teaching the model to write.
+
+    The conversation is named either as a Discord `channel` (read through its
+    own history API) or, platform-neutrally, as an `adapter` plus the neutral
+    `conversation` — then `trigger` is a neutral `Message` and everything is
+    read through the adapter's `History` capability, or the record without it.
     """
     from bananabot.config import config
 
@@ -1102,6 +1142,8 @@ async def build_conversation(
         exclude: set[int | str] = {trigger.id} if trigger else set()
         recent = await _recent_messages(
             channel,
+            adapter=adapter,
+            conversation=conversation,
             take=take,
             exclude=exclude,
             bot_id=bot_id,
@@ -1128,14 +1170,23 @@ async def build_conversation(
     )
     if trigger is not None and current.parent_id:
         current.quoted = await _quoted_parent(
-            trigger, in_window={m.id for m in recent}, bot_id=bot_id, bot_name=bot_name
+            trigger,
+            in_window={m.id for m in recent},
+            bot_id=bot_id,
+            bot_name=bot_name,
+            adapter=adapter,
         )
 
     return [_as_turn(Window(history=history, current=current, note=note))]
 
 
 async def _quoted_parent(
-    trigger: discord.Message, *, in_window: set[str], bot_id: int | str, bot_name: str
+    trigger: discord.Message | Message,
+    *,
+    in_window: set[str],
+    bot_id: int | str,
+    bot_name: str,
+    adapter=None,
 ) -> Entry | None:
     """The message `trigger` replies to, for a <REPLIED_TO> block — or None.
 
@@ -1157,7 +1208,20 @@ async def _quoted_parent(
     parent_native = getattr(getattr(trigger, "reference", None), "message_id", None)
     resolved = getattr(getattr(trigger, "reference", None), "resolved", None)
     parent: Message | None = None
-    if isinstance(resolved, discord.Message):
+    if isinstance(trigger, Message):
+        # Neutral: the parent the platform delivered with the message, else
+        # one fetch through the adapter, else whatever the record remembers.
+        parent = trigger.reply_parent
+        if parent is None and isinstance(adapter, History):
+            try:
+                parent = await adapter.fetch_message(
+                    MessageRef(parent_id, trigger.conversation.id)
+                )
+            except Exception as exc:
+                log.debug(f"Couldn't fetch replied-to message {parent_id}: {exc}")
+        if parent is None:
+            parent = await record.get(trigger.conversation.id, parent_id)
+    elif isinstance(resolved, discord.Message):
         parent = to_message(resolved, bot_id=bot_id)
     else:
         try:
