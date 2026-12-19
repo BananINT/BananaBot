@@ -1,0 +1,31 @@
+"""app.py — assembles the aiohttp application from every page's routes."""
+from __future__ import annotations
+
+from typing import Any
+
+from aiohttp import web
+
+from bananabot.admin.web import auth, models, overview, personas, settings, social, static, tools
+from bananabot.admin.web.auth import (
+    APP_BOT, APP_SESSIONS, APP_THROTTLE, MAX_BODY_BYTES, LoginThrottle, SessionStore, _apply_headers,
+    _security_middleware,
+)
+
+# One list per module; a new page (or a platform's section) adds its module here.
+_PAGES = (static, auth, overview, social, settings, tools, personas, models)
+
+
+def create_app(
+    bot: Any,
+    *,
+    sessions: SessionStore | None = None,
+    throttle: LoginThrottle | None = None,
+) -> web.Application:
+    app = web.Application(middlewares=[_security_middleware], client_max_size=MAX_BODY_BYTES)
+    app[APP_BOT] = bot
+    app[APP_SESSIONS] = sessions or SessionStore()
+    app[APP_THROTTLE] = throttle or LoginThrottle()
+    app.on_response_prepare.append(_apply_headers)
+    app.add_routes([route for page in _PAGES for route in page.ROUTES])
+    return app
+

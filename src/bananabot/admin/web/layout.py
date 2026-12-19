@@ -1,0 +1,282 @@
+"""layout.py — the page shell and the HTML helpers every page shares.
+
+Everything dynamic is escaped through e(); pages build markup from these
+helpers (rows, cards, chips, buttons, switch rows, confirm dialogs).
+"""
+from __future__ import annotations
+
+import html
+import re
+from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
+
+from aiohttp import web
+
+from bananabot import runtime_settings
+from bananabot.admin import registry
+from bananabot.admin.icons import DEFAULT_ICON, ICON, VIEW_BOX
+
+if TYPE_CHECKING:
+    from bananabot.admin.web.auth import Session
+
+_FONT_LINKS = (
+    "<link rel=preconnect href=https://fonts.googleapis.com>"
+    "<link rel=preconnect href=https://fonts.gstatic.com crossorigin>"
+    "<link rel=stylesheet href=\"https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&amp;display=swap\">"
+)
+
+# (path, label, Material Symbols icon)
+_NAV = (
+    ("/", "Overview", "dashboard"),
+    ("/social", "Social", "forum"),
+    ("/models", "Models", "psychology"),
+    ("/tools", "Tools & MCP", "build"),
+    ("/personas", "Personas", "theater_comedy"),
+    ("/settings", "Settings", "tune"),
+)
+
+_SWITCH_ICONS = {
+    "footer": "dock_to_bottom", "mermaid": "account_tree", "math": "function", "table": "table_chart",
+    "show_thinking": "psychology_alt", "show_artifacts": "inventory_2", "show_tools": "construction",
+    "banter": "chat_bubble", "bot_replies": "smart_toy", "auto_memory": "memory",
+    "external_web_fallback": "travel_explore", "external_chart_fallback": "bar_chart",
+    "transcription": "mic", "voice_replies": "record_voice_over", "live_transcript": "closed_caption",
+}
+
+
+def e(value: Any) -> str:
+    """Escape for HTML text and attribute values. Everything dynamic goes
+    through this: persona prompts, MCP and model names are admin-controlled
+    but may come from third parties (a model's own name, an MCP server)."""
+    return html.escape("" if value is None else str(value), quote=True)
+
+
+def _document(title: str, body: str) -> str:
+    # The page is fully usable from this markup alone. admin.css only styles it;
+    # admin.js (the one external script) upgrades it when Material Web loads.
+    return (
+        "<!doctype html><html lang=en><head><meta charset=utf-8>"
+        '<meta name=viewport content="width=device-width,initial-scale=1">'
+        '<meta name=color-scheme content="light dark">'
+        f"<title>{e(title)} · BananaBot admin</title>"
+        f"{_FONT_LINKS}"
+        '<link rel=stylesheet href="/static/admin.css">'
+        '<script type=module src="/static/admin.js"></script>'
+        f"</head><body>{body}</body></html>"
+    )
+
+
+def _html(markup: str, status: int = 200) -> web.Response:
+    return web.Response(text=markup, status=status, content_type="text/html", charset="utf-8")
+
+
+def _csrf(session: Session) -> str:
+    return f'<input type=hidden name=csrf value="{e(session.csrf)}">'
+
+
+def _post_form(session: Session, action: str, inner: str, *, cls: str = "", confirm: str = "") -> str:
+    attrs = (f" class={cls}" if cls else "") + (f' data-confirm="{e(confirm)}"' if confirm else "")
+    return f'<form method=post action="{e(action)}"{attrs}>{_csrf(session)}{inner}</form>'
+
+
+_KIND_ICONS = {
+    "chat": "chat", "image": "image", "embedding": "database",
+    "transcription": "hearing", "speech": "record_voice_over", "music": "music_note",
+}
+
+# Pages a form may send the admin back to after a POST. Fixed list, compared
+# exactly: nothing from the request is ever used as a redirect target.
+_RETURN_PATHS = frozenset({"/", "/settings", "/social"})
+
+
+def _icon(name: str) -> str:
+    """An inline Material Symbol; an unknown name draws the default icon."""
+    path = ICON.get(name) or ICON[DEFAULT_ICON]
+    return f'<svg class=icon viewBox="{VIEW_BOX}" aria-hidden=true focusable=false><path d="{e(path)}"/></svg>'
+
+
+def _plain(label: str) -> str:
+    """A registry label without its leading emoji/symbols ("📝 Footer" -> "Footer").
+    The Discord panel keeps the emoji; the web page draws icons instead."""
+    return re.sub(r"^[\W_]+", "", label).strip() or label
+
+
+def _return_to(data: Any, default: str) -> str:
+    target = _field(data, "return_to")
+    return target if target in _RETURN_PATHS else default
+
+
+def _return_field(path: str) -> str:
+    return f'<input type=hidden name=return_to value="{e(path)}">' if path else ""
+
+
+def _button(
+    text: str, kind: str = "tonal", *, name: str = "", value: str = "", cls: str = "", extra: str = "", icon: str = "",
+) -> str:
+    """A native submit button. `kind` (filled/tonal/outlined/text) picks the look in admin.css."""
+    attrs = f' name={name} value={value}' if name else ""
+    return f'<button class="btn {kind}{f" {cls}" if cls else ""}"{attrs}{extra}>{_icon(icon) if icon else ""}{e(text)}</button>'
+
+
+def _link_button(text: str, href: str, kind: str = "text", *, icon: str = "") -> str:
+    return f'<a class="btn {kind}" href="{e(href)}">{_icon(icon) if icon else ""}{e(text)}</a>'
+
+
+def _chip(text: str, cls: str = "", *, icon: str = "") -> str:
+    return f'<span class="chip{f" {cls}" if cls else ""}">{_icon(icon) if icon else ""}{e(text)}</span>'
+
+
+def _row(
+    label: str, support: str = "", control: str = "", *, icon: str = "", avatar: bool = False,
+    label_for: str = "", tags: str = "", filter_text: str = "",
+) -> str:
+    """One list row: leading icon, label with supporting text, control(s).
+    `avatar` puts the icon in a round tonal badge (list entries). `support`,
+    `control` and `tags` are markup the caller has already escaped."""
+    lead = (f'<span class=avatar>{_icon(icon)}</span>' if avatar else _icon(icon)) if icon else ""
+    tag = "label" if label_for else "span"
+    target = f' for="{e(label_for)}"' if label_for else ""
+    data = f' data-filter="{e(filter_text.lower())}"' if filter_text else ""
+    return (
+        f'<div class=row{data}>{lead}<div class=grow><{tag} class=label{target}>{e(label)}</{tag}>{tags}'
+        f'{f"<p class=support>{support}</p>" if support else ""}</div>'
+        f'{f"<div class=control>{control}</div>" if control else ""}</div>'
+    )
+
+
+def _card(title: str, inner: str, *, cls: str = "", attrs: str = "", icon: str = "") -> str:
+    """A card; an empty `title` draws no heading (a page's only card must not
+    repeat the page title, nor a one-row card its row's label)."""
+    heading = f'<h2{" class=with-icon" if icon else ""}>{_icon(icon) if icon else ""}{e(title)}</h2>' if title else ""
+    return f'<section class="card{f" {cls}" if cls else ""}"{attrs}>{heading}{inner}</section>'
+
+
+def _field(data: Any, name: str) -> str:
+    """A form value as a string ('' if absent or an uploaded file)."""
+    value = data.get(name, "")
+    return value if isinstance(value, str) else ""
+
+
+def _text_input(
+    name: str, label: str, value: str = "", *, hint: str = "", type: str = "text", extra: str = "",
+) -> str:
+    """A labelled outlined field: <label for> above a native input. `label`,
+    `value` and `hint` are escaped here; `extra` is code-controlled attributes."""
+    hint_id = f"f-{name}-hint"
+    hint_html = f'<p class=hint id="{hint_id}">{e(hint)}</p>' if hint else ""
+    described = f' aria-describedby="{hint_id}"' if hint else ""
+    return (
+        f'<div class=field><label for="f-{name}">{e(label)}</label>'
+        f'<input type={type} id="f-{name}" name={name} value="{e(value)}"{described} {extra}>'
+        f"{hint_html}</div>"
+    )
+
+
+def _confirm_dialog(dialog_id: str, title: str, body: str, confirm_label: str) -> str:
+    """A closed native modal dialog; admin.js opens it for forms whose
+    data-confirm names it. Without JS the guarded form simply posts directly."""
+    return (
+        f'<dialog id="{e(dialog_id)}" aria-labelledby="{e(dialog_id)}-title">'
+        f'<h1 id="{e(dialog_id)}-title">{e(title)}</h1><p>{e(body)}</p>'
+        '<form method=dialog>'
+        '<button class="btn text" value=cancel autofocus>Cancel</button>'
+        f'<button class="btn filled danger" value=confirm>{e(confirm_label)}</button>'
+        "</form></dialog>"
+    )
+
+
+def _page(session: Session, title: str, content: str, *, current: str = "/") -> web.Response:
+    nav = "".join(
+        f'<a href="{href}"{" aria-current=page" if href == current else ""}>'
+        f'<span class=pill>{_icon(icon)}</span><span class=label>{e(label)}</span></a>'
+        for href, label, icon in _NAV
+    )
+    flashes = "".join(
+        f'<div class="banner err" role=alert>{e(text)}</div>' if kind == "error"
+        else f'<div class="banner ok" role=status>{e(text)}</div>'
+        for kind, text in session.flashes
+    )
+    session.flashes.clear()
+    status = _chip("Lockdown", "error", icon="lock") if registry.is_locked() else ""
+    logout = _post_form(session, "/logout", _button("Sign out", "text"))
+    return _html(_document(
+        title,
+        '<a class=skip href="#main">Skip to content</a>'
+        f'<header class=app-bar><span class=brand>{_icon("smart_toy")}BananaBot</span>{status}<span class=spacer></span>{logout}</header>'
+        f'<div class=shell><nav class=nav aria-label="Sections">{nav}</nav>'
+        f'<main id=main><h1>{e(title)}</h1><div class=banners>{flashes}</div>{content}</main></div>',
+    ))
+
+
+def _redirect(location: str) -> web.HTTPSeeOther:
+    return web.HTTPSeeOther(location=location)
+
+
+
+def _toggle_form(
+    session: Session, action: str, hidden: dict[str, str], on: bool, cid: str, *, confirm: str = ""
+) -> str:
+    """A switch as a native form: a role=switch button that posts the *next*
+    state in the hidden `value`. Native, drawn by admin.css."""
+    fields = "".join(f'<input type=hidden name="{e(k)}" value="{e(v)}">' for k, v in hidden.items())
+    nxt = "off" if on else "on"
+    button = (
+        f'<button type=submit class=toggle id="{e(cid)}" role=switch aria-checked={"true" if on else "false"}>'
+        f'<span class=thumb></span><span class=sr-only>Turn {nxt}</span></button>'
+    )
+    return _post_form(session, action, f"{fields}<input type=hidden name=value value={nxt}>{button}", confirm=confirm)
+
+
+def _switch_row(session: Session, sw: registry.Switch, group: str, *, return_to: str = "", card_title: str = "") -> str:
+    on = bool(sw.getter())
+    cid = f"sw-{sw.key}"
+    label = _plain(sw.label)
+    if label.casefold() == card_title.casefold():
+        label = "Enabled"  # the card is already titled with the switch's name
+    hidden = {"key": sw.key, "group": group}
+    if return_to:
+        hidden["return_to"] = return_to
+    return _row(
+        label, e(sw.description), _toggle_form(session, "/switch", hidden, on, cid),
+        icon=_SWITCH_ICONS.get(sw.key, "toggle_on"), label_for=cid,
+    )
+
+
+def _show(value: Any) -> str:
+    return "unset" if value is None else str(value)
+
+
+def _setting_row(session: Session, key: str, *, return_to: str = "", filter_text: str = "") -> str:
+    """One runtime setting with its Set / Clear form."""
+    v = registry.describe_setting(key)
+    numeric = runtime_settings.SETTINGS[key].kind
+    mode = "numeric" if numeric is int else "decimal" if numeric is float else "text"
+    cid = f"setting-{key}"
+    return _row(
+        v.label,
+        f'now <code>{e(_show(v.current))}</code> · default <code>{e(_show(v.default))}</code>'
+        f' · range {e(v.minimum)} to {e(v.maximum)}',
+        _post_form(
+            session, "/settings",
+            f'<input type=hidden name=key value="{e(key)}">{_return_field(return_to)}'
+            f'<input type=text id="{e(cid)}" name=value value="{e("" if v.current is None else v.current)}" '
+            f'class=num inputmode={mode} autocomplete=off autocapitalize=none spellcheck=false>'
+            + _button("Set", "filled", name="action", value="set")
+            + _button("Clear", "text", name="action", value="clear"),
+        ),
+        label_for=cid, filter_text=filter_text,
+    )
+
+
+def _safe_url(url: str) -> str:
+    """A URL for display: no credentials, no query string (either may be a token)."""
+    try:
+        parts = urlsplit(url)
+        host = parts.hostname or ""
+        if ":" in host:
+            host = f"[{host}]"
+        netloc = host + (f":{parts.port}" if parts.port else "")
+    except ValueError:
+        return "(unreadable URL)"
+    shown = f"{parts.scheme}://{netloc}{parts.path}" if netloc else "(unreadable URL)"
+    return shown + ("?…" if parts.query or parts.fragment else "")

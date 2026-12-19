@@ -37,7 +37,7 @@ from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Any, Iterator
+from typing import Any, Awaitable, Callable, Iterator
 
 from bananabot.log import get_logger
 from bananabot.platform.adapter import Content, Limits
@@ -212,6 +212,41 @@ class ReplySink(ABC):
 EDIT_WRITE_SECONDS = 1.0
 
 
+class _Flush:
+    """One debounced write of an edited message into the record."""
+
+    __slots__ = ("write", "task", "writing")
+
+    def __init__(self, write: Callable[[], Awaitable[None]]) -> None:
+        self.write = write
+        self.task: asyncio.Task | None = None
+        self.writing = False  # past the sleep: a write is already under way
+
+
+# Every debounced write still waiting, across all sinks, so shutdown can find
+# them (`drain_recordings`).
+_flushes: set[_Flush] = set()
+
+
+async def drain_recordings() -> None:
+    """Write every pending debounced edit now, ending the waits. Called at
+    shutdown so the last text of a streamed reply is not lost to the delay;
+    a write already under way is let finish. Never raises."""
+    pending = list(_flushes)
+    for flush in pending:
+        if not flush.writing and flush.task is not None:
+            flush.task.cancel()
+    for flush in pending:
+        if not flush.writing:
+            try:
+                await flush.write()
+            except Exception as exc:
+                log.debug(f"Could not write a pending edit: {exc}")
+    tasks = [f.task for f in pending if f.task is not None]
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+
 async def record_sent(
     adapter: object, conversation: "Conversation", ref: MessageRef, text: str
 ) -> None:
@@ -259,14 +294,18 @@ def recording(sink: ReplySink, adapter: object) -> ReplySink:
         return sink
 
     pending: dict[str, tuple[SentMessage, str]] = {}
-    flushers: dict[str, asyncio.Task] = {}
+    flushers: dict[str, _Flush] = {}
 
-    async def flush(key: str) -> None:
-        await asyncio.sleep(EDIT_WRITE_SECONDS)
+    async def write(key: str) -> None:
         flushers.pop(key, None)
         entry = pending.pop(key, None)
         if entry is not None:
             await record_sent(adapter, sink.conversation, entry[0].ref, entry[1])
+
+    async def flush(key: str, handle: _Flush) -> None:
+        await asyncio.sleep(EDIT_WRITE_SECONDS)
+        handle.writing = True
+        await write(key)
 
     def wrap(name: str, content_index: int, *, coalesce: bool) -> None:
         original = getattr(sink, name)
@@ -278,9 +317,12 @@ def recording(sink: ReplySink, adapter: object) -> ReplySink:
                 if coalesce:
                     pending[sent.ref.id] = (sent, content.text)
                     if sent.ref.id not in flushers:
-                        flushers[sent.ref.id] = asyncio.get_running_loop().create_task(
-                            flush(sent.ref.id)
-                        )
+                        key = sent.ref.id
+                        handle = _Flush(lambda key=key: write(key))
+                        handle.task = asyncio.get_running_loop().create_task(flush(key, handle))
+                        flushers[key] = handle
+                        _flushes.add(handle)
+                        handle.task.add_done_callback(lambda _t, h=handle: _flushes.discard(h))
                 else:
                     pending.pop(sent.ref.id, None)
                     await record_sent(adapter, sink.conversation, sent.ref, content.text)

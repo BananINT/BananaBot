@@ -1,5 +1,5 @@
 """
-Tests for the web admin page (admin/web.py) and the neutral registry the
+Tests for the web admin page (admin/web/) and the neutral registry the
 Discord panel shares with it. The page is LAN-exposed over plain HTTP, so most
 of these exercise the security surface: login throttling, sessions, CSRF.
 """
@@ -1078,12 +1078,13 @@ async def test_diagnostics_is_capped_when_a_worker_hangs(monkeypatch):
     import time
 
     from bananabot import services
+    from bananabot.admin.web import settings as settings_module
 
     async def hang(key):
         await asyncio.sleep(30)
 
     monkeypatch.setattr(services, "is_reachable", hang)
-    monkeypatch.setattr(web, "REACHABILITY_BUDGET_SECONDS", 0.2)
+    monkeypatch.setattr(settings_module, "REACHABILITY_BUDGET_SECONDS", 0.2)
     async with TestClient(TestServer(web.create_app(SimpleNamespace(client=None)))) as c:
         await _login(c)
         start = time.monotonic()

@@ -67,6 +67,11 @@ def db_path() -> str:
 _conn: sqlite3.Connection | None = None
 _conn_path: str | None = None
 _conn_lock = threading.Lock()
+_shut_down = False
+
+
+class RecordClosed(RuntimeError):
+    """The record was shut down; the async API drops the write or read."""
 
 
 def _open(path: str) -> sqlite3.Connection:
@@ -88,6 +93,8 @@ def _db():
     global _conn, _conn_path
     path = db_path()
     with _conn_lock:
+        if _shut_down:
+            raise RecordClosed("the message record is shut down")
         if _conn is None or _conn_path != path:
             _close_locked()
             _conn = _open(path)
@@ -99,6 +106,22 @@ def close() -> None:
     """Close the shared connection (shutdown, tests)."""
     with _conn_lock:
         _close_locked()
+
+
+def shutdown() -> None:
+    """Close the shared connection for good: later reads and writes are
+    dropped instead of silently reopening it. `reopen` undoes it (tests)."""
+    global _shut_down
+    with _conn_lock:
+        _shut_down = True
+        _close_locked()
+
+
+def reopen() -> None:
+    """Allow the record to be opened again after `shutdown`."""
+    global _shut_down
+    with _conn_lock:
+        _shut_down = False
 
 
 def _close_locked() -> None:

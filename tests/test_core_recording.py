@@ -87,3 +87,29 @@ async def test_the_rate_limit_notice_is_recorded_too(monkeypatch):
     adapter = NoHistoryAdapter()
     await core.handle_message(adapter, msg(1, "hi", conversation=DM))
     assert any(m.author.id == BOT.id for m in await record.recent(DM.id, 10))
+
+
+async def test_drain_recordings_writes_pending_edits_at_once(monkeypatch):
+    from bananabot.platform import reply
+
+    monkeypatch.setattr(reply, "EDIT_WRITE_SECONDS", 60.0)  # would never fire in the test
+
+    class EditableSink(NoHistoryAdapter().sink.__class__):
+        async def edit(self, sent, content):
+            return SentMessage(sent.ref, content)
+
+    adapter = NoHistoryAdapter()
+    sink = recording(EditableSink(), adapter)
+    first = await sink.send_first(Content("draft"))
+    await sink.edit(first, Content("the final text"))
+    texts = {m.id: m.text for m in await record.recent(CONV.id, 50)}
+    assert texts[first.ref.id] == "draft"  # the edit is still waiting
+    assert reply._flushes
+
+    await asyncio.wait_for(reply.drain_recordings(), 2)
+
+    texts = {m.id: m.text for m in await record.recent(CONV.id, 50)}
+    assert texts[first.ref.id] == "the final text"
+    await asyncio.sleep(0)
+    assert not reply._flushes
+    await reply.drain_recordings()  # nothing pending: a no-op

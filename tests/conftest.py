@@ -38,8 +38,10 @@ def _isolated_message_record(tmp_path, monkeypatch):
     from bananabot.platform import record
 
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
+    record.reopen()
     record.close()
     yield
+    record.reopen()
     record.close()
 
 

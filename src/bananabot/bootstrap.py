@@ -28,9 +28,25 @@ log = get_logger(__name__)
 
 ENABLED_ADAPTERS: tuple[str, ...] = ("discord",)
 
-# How long an adapter gets to return from `start` after `stop`. The whole
-# cleanup has to fit in Docker's default 10 s stop timeout before SIGKILL.
-SHUTDOWN_GRACE_SECONDS = 5.0
+# The whole cleanup has to fit in Docker's default 10 s stop timeout before
+# SIGKILL, so every shutdown step shares one deadline this long (`_Deadline`);
+# a step that comes late still gets a small floor to make a try.
+SHUTDOWN_BUDGET_SECONDS = 8.0
+SHUTDOWN_FLOOR_SECONDS = 0.1
+
+# How often old messages are deleted from the message record even when nothing
+# new is recorded.
+RECORD_SWEEP_SECONDS = 3600.0
+
+
+class _Deadline:
+    """The time left of the shutdown budget."""
+
+    def __init__(self) -> None:
+        self._end = asyncio.get_running_loop().time() + SHUTDOWN_BUDGET_SECONDS
+
+    def left(self) -> float:
+        return max(SHUTDOWN_FLOOR_SECONDS, self._end - asyncio.get_running_loop().time())
 
 
 def _discord() -> PlatformAdapter:
@@ -55,13 +71,50 @@ def build_adapters(names: Sequence[str]) -> list[PlatformAdapter]:
     return [ADAPTER_FACTORIES[name]() for name in names]
 
 
-async def _quietly(what: str, awaitable) -> None:
+async def _quietly(what: str, awaitable, *, timeout: float | None = None) -> None:
+    """Await one shutdown step, logging instead of raising. With `timeout` a
+    step that hangs is cancelled so the rest of the shutdown still runs. It
+    runs in *this* task (`asyncio.timeout`, not `wait_for`, which on 3.11 would
+    run it in a new one): MCP's anyio cancel scopes must be exited by the task
+    that entered them."""
     try:
-        await awaitable
+        async with asyncio.timeout(timeout):
+            await awaitable
     except asyncio.CancelledError:
         raise
+    except TimeoutError:
+        log.error(f"Shutdown: {what} did not finish in {timeout:g} s; abandoned.")
     except Exception as exc:
         log.error(f"Shutdown: {what} failed: {exc}")
+
+
+async def _abandon_after(what: str, awaitable, timeout: float) -> None:
+    """Await one shutdown step for at most `timeout`, but never cancel it: some
+    steps (discord.py's `Client.close` awaits a shared closing task) are left
+    broken by a cancel. A step that is still running is left to finish on its
+    own."""
+    task = asyncio.ensure_future(awaitable)
+    await asyncio.wait({task}, timeout=timeout)
+    if not task.done():
+        log.error(f"Shutdown: {what} did not finish in {timeout:g} s; leaving it running.")
+        task.add_done_callback(lambda t: t.cancelled() or t.exception())  # mark retrieved
+    elif not task.cancelled() and task.exception() is not None:
+        log.error(f"Shutdown: {what} failed: {task.exception()}")
+
+
+async def _sweep_record() -> None:
+    """Delete messages past retention, now and then. Runs with recording off
+    too: turning it off must not keep what was stored past its retention."""
+    from bananabot.platform import record
+
+    while True:
+        try:
+            removed = await record.sweep()
+            if removed:
+                log.info(f"Message record: removed {removed} message(s) past retention.")
+        except Exception as exc:
+            log.debug(f"Message record sweep failed: {exc}")
+        await asyncio.sleep(RECORD_SWEEP_SECONDS)
 
 
 async def run(adapters: Sequence[PlatformAdapter]) -> None:
@@ -74,19 +127,20 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
     stop_requested = asyncio.Event()
     loop = asyncio.get_running_loop()
     installed: list[signal.Signals] = []
-    try:
-        loop.add_signal_handler(signal.SIGTERM, stop_requested.set)
-        installed.append(signal.SIGTERM)
-    except (NotImplementedError, RuntimeError, ValueError):
-        pass  # not the main thread / no signal support: Ctrl-C still works
-
     runners: dict[asyncio.Task, PlatformAdapter] = {}
-    waiter = asyncio.ensure_future(stop_requested.wait())
+    waiter: asyncio.Future | None = None
     failure: BaseException | None = None
-    # One long-lived client for the active inference engine (connection
-    # pooling). Which engine it is stays inside `engine`.
-    client = await engine.create_client()
+    sweeper: asyncio.Task | None = None
     try:
+        try:
+            loop.add_signal_handler(signal.SIGTERM, stop_requested.set)
+            installed.append(signal.SIGTERM)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass  # not the main thread / no signal support: Ctrl-C still works
+        waiter = asyncio.ensure_future(stop_requested.wait())
+        # One long-lived client for the active inference engine (connection
+        # pooling). Which engine it is stays inside `engine`.
+        client = await engine.create_client()
         set_llm_client(client)
         log.info(f"Initialized inference client: {engine.describe()}")
         await init_mcp()
@@ -94,6 +148,7 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
         # The reminder clock is platform-neutral: it delivers to whichever
         # registered platforms are connected.
         scheduler.start()
+        sweeper = asyncio.ensure_future(_sweep_record())
 
         for adapter in adapters:
             registry.register(adapter)
@@ -109,18 +164,29 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
                 elif task in runners:
                     log.info(f"Platform {runners[task].name} stopped.")
     finally:
-        waiter.cancel()
+        if waiter is not None:
+            waiter.cancel()
         for sig in installed:
             loop.remove_signal_handler(sig)
         log.info("Shutting down… Cancelling active streams.")
-        await _quietly("reminder clock", scheduler.stop())
-        await _quietly("active streams", _cancel_streams())
+        from bananabot.platform import record
+        from bananabot.platform.reply import drain_recordings
+
+        deadline = _Deadline()
+        if sweeper is not None:
+            sweeper.cancel()
+            await asyncio.gather(sweeper, return_exceptions=True)
+        await _quietly("reminder clock", scheduler.stop(), timeout=deadline.left())
+        await _quietly("active streams", _cancel_streams(), timeout=deadline.left())
+        # Edits of a streamed reply are written to the record after a delay;
+        # write them now, and once more below for anything late.
+        await _quietly("pending record writes", drain_recordings(), timeout=deadline.left())
         for adapter in adapters:
-            await _quietly(f"stopping {adapter.name}", adapter.stop())
+            await _abandon_after(f"stopping {adapter.name}", adapter.stop(), deadline.left())
             registry.unregister(adapter.name)
         if runners:
             # `stop` should make each `start` return; cancel what does not.
-            _, hung = await asyncio.wait(runners, timeout=SHUTDOWN_GRACE_SECONDS)
+            _, hung = await asyncio.wait(runners, timeout=deadline.left())
             for task in hung:
                 log.warning(f"Platform {runners[task].name} did not stop; cancelling it.")
                 task.cancel()
@@ -131,7 +197,9 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
         # the old one itself).
         current = llm_client()
         if current is not None:
-            await _quietly("inference client", engine.close_client(current))
+            await _quietly(
+                "inference client", engine.close_client(current), timeout=deadline.left()
+            )
             log.info("Closed inference client.")
         set_llm_client(None)
         # The attachment downloader's shared session, closed here rather than
@@ -140,8 +208,13 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
         from bananabot.attachments import close_session
         from bananabot.mcp_client import mcp_manager
 
-        await _quietly("attachment session", close_session())
-        await _quietly("MCP", mcp_manager.shutdown())
+        await _quietly("attachment session", close_session(), timeout=deadline.left())
+        await _quietly("MCP", mcp_manager.shutdown(), timeout=deadline.left())
+        # The message record is shared by every platform, so it is closed here
+        # and not by any one platform's cog: last, after the final writes, and
+        # for good (later writes are dropped, not reopened).
+        await _quietly("pending record writes", drain_recordings(), timeout=deadline.left())
+        await _quietly("message record", asyncio.to_thread(record.shutdown), timeout=deadline.left())
     if failure is not None:
         raise failure
 

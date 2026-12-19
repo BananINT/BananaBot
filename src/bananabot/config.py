@@ -357,7 +357,7 @@ class Config:
     live_silence_ms: int
 
     # ── Web admin ─────────────────────────────────────────────────────────
-    # TCP port of the web admin page (admin/web.py). Code default only; the
+    # TCP port of the web admin page (admin/web/). Code default only; the
     # enable flag and login token live in persisted state.
     web_admin_port: int
 

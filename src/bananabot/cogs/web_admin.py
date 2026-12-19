@@ -1,7 +1,7 @@
 """
 cogs/web_admin.py — runs the web admin page alongside the bot.
 
-The page itself is admin/web.py. This cog only owns its lifetime: it starts
+The page itself is admin/web/. This cog only owns its lifetime: it starts
 the server when the bot loads (if enabled) and follows the enable switch and
 port as the admin changes them, so no restart is needed.
 """

@@ -17,7 +17,7 @@ Built on Components V2 (discord.ui.LayoutView/Container) with five tabs:
                  web admin page.
 
 The switches and settings sections come from admin/registry.py, which the web
-admin page (admin/web.py) shares, so both front-ends offer the same controls.
+admin page (admin/web/) shares, so both front-ends offer the same controls.
 
 Ephemeral and admin-gated: interaction_check refuses anyone but the admin who opened it.
 """

@@ -9,10 +9,8 @@ gateway or slow anything down: the record is a convenience, never a dependency.
 """
 from __future__ import annotations
 
-import asyncio
-
 import discord
-from discord.ext import commands, tasks
+from discord.ext import commands
 
 from bananabot.log import get_logger
 from bananabot.platform import record
@@ -24,28 +22,12 @@ log = get_logger(__name__)
 PLATFORM = "discord"
 
 
-# How often old messages are deleted even when nothing new is recorded.
-SWEEP_HOURS = 1
-
-
 class RecordCog(commands.Cog):
+    """Feeds the record from the gateway. The record's lifetime (retention
+    sweep, closing) belongs to bootstrap.run, shared by every platform."""
+
     def __init__(self, bot: commands.Bot) -> None:
         self.bot = bot
-
-    async def cog_load(self) -> None:
-        self._sweep.start()
-
-    async def cog_unload(self) -> None:
-        self._sweep.cancel()
-        await asyncio.to_thread(record.close)
-
-    @tasks.loop(hours=SWEEP_HOURS)
-    async def _sweep(self) -> None:
-        # Runs with recording off too: turning it off must not keep what was
-        # already stored past its retention.
-        removed = await record.sweep()
-        if removed:
-            log.info(f"Message record: removed {removed} message(s) past retention.")
 
     def _bot_id(self) -> int | None:
         user = getattr(self.bot, "user", None)

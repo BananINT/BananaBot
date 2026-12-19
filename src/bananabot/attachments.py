@@ -86,7 +86,7 @@ def _downloads_session() -> aiohttp.ClientSession:
 
 
 async def close_session() -> None:
-    """Release the shared session. Called from BananaBot.close()."""
+    """Release the shared session. Called from bootstrap.run at shutdown."""
     global _session
     if _session is not None and not _session.closed:
         await _session.close()
