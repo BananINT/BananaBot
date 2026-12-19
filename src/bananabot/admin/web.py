@@ -485,12 +485,15 @@ async def login_post(request: web.Request) -> web.Response:
         return _login_page("Too many failed attempts. Try again later.", status=429, retry_after=wait)
 
     data = await request.post()
-    submitted = _field(data, "token").strip()
+    raw = _field(data, "token")
+    # The token never has whitespace, so a pasted one may be stripped; the
+    # password is checked exactly as typed, the way set_password stored it.
+    submitted = raw.strip()
     expected = web_settings.get_token()
     ok = hmac.compare_digest(submitted.encode(), expected.encode())
-    if not ok and submitted and web_settings.has_password():
+    if not ok and raw and web_settings.has_password():
         # scrypt is slow on purpose; keep it off the shared event loop.
-        ok = await asyncio.to_thread(web_settings.verify_password, submitted)
+        ok = await asyncio.to_thread(web_settings.verify_password, raw)
     if not ok:
         throttle.record_failure(client)
         # The submitted value is deliberately not logged: it may be a typo of

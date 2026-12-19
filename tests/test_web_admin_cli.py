@@ -114,6 +114,16 @@ async def test_password_login_works_and_signs_out_old_sessions(client, monkeypat
     assert (await _signin(client, TOKEN)).status == 303
 
 
+async def test_password_with_edge_spaces_signs_in_exactly_as_typed(client, monkeypatch):
+    spaced = "  " + PASSWORD + " "
+    _passwords(monkeypatch, spaced, spaced)
+    assert cli.main(["--set-password"]) == 0
+    assert (await _signin(client, PASSWORD)).status == 401
+    assert (await _signin(client, spaced)).status == 303
+    # A pasted token with stray whitespace still works.
+    assert (await _signin(client, " " + TOKEN + "\n")).status == 303
+
+
 async def test_wrong_password_counts_toward_the_throttle(client, monkeypatch):
     _passwords(monkeypatch, PASSWORD, PASSWORD)
     cli.main(["--set-password"])
