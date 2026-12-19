@@ -78,10 +78,11 @@ def test_none_adapter_means_no_filtering() -> None:
 def test_bare_adapter_drops_exactly_the_decorated_tools() -> None:
     kept = supported_tools([*ALL_TOOLS, mcp_like], BareAdapter())
     dropped = {t.__name__ for t in ALL_TOOLS} - {t.__name__ for t in kept}
-    assert dropped == set(DECORATED) & {t.__name__ for t in ALL_TOOLS}
+    gated = {t.__name__ for t in ALL_TOOLS if hasattr(t, "__platforms__")}
+    assert dropped == (set(DECORATED) & {t.__name__ for t in ALL_TOOLS}) | gated
     assert mcp_like in kept
     # Everything kept stays in its original relative order.
-    assert kept == [t for t in [*ALL_TOOLS, mcp_like] if t.__name__ not in DECORATED]
+    assert kept == [t for t in [*ALL_TOOLS, mcp_like] if t.__name__ not in dropped]
 
 
 def test_decorations_match_expectations() -> None:
@@ -99,6 +100,7 @@ def test_decorations_match_expectations() -> None:
 def test_get_all_tools_with_bare_adapter_omits_them() -> None:
     names = {t.__name__ for t in get_all_tools(include_mcp=False, adapter=BareAdapter())}
     assert not names & set(DECORATED)
+    assert not {n for n in names if n in {"recall_attachment", "ocr_image"}}
 
 
 def test_guidance_never_mentions_dropped_tools() -> None:

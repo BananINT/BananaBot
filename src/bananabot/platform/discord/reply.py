@@ -79,8 +79,22 @@ def _discord_files(content: Content) -> list[discord.File] | None:
     return [discord.File(io.BytesIO(f.data), filename=f.filename) for f in content.files]
 
 
+_CAPABILITIES: frozenset[str] | None = None
+
+
+def _discord_capabilities() -> frozenset[str]:
+    """What the Discord adapter implements, computed once. Protocol checks
+    only look at the class, so no client is needed."""
+    global _CAPABILITIES
+    if _CAPABILITIES is None:
+        from bananabot.platform.capabilities import capabilities_of
+        from bananabot.platform.discord.adapter import DiscordAdapter
+
+        _CAPABILITIES = capabilities_of(DiscordAdapter(None))  # type: ignore[arg-type]
+    return _CAPABILITIES
+
+
 class DiscordReplySink(ReplySink):
-    can_edit = True
 
     def __init__(
         self,
@@ -101,6 +115,7 @@ class DiscordReplySink(ReplySink):
         from bananabot.platform.discord.adapter import DiscordAdapter
 
         self.limits = DiscordAdapter.limits
+        self.capabilities = _discord_capabilities()
         self.bot = bot
         self.target = target
         self.channel = channel
@@ -109,7 +124,8 @@ class DiscordReplySink(ReplySink):
         self._requester_id = requester_id
         self._first = send_first
         self._next = send_next
-        self.can_thread = can_thread
+        # Threads hang off a guild message; a DM has nowhere to put one.
+        self.thread_here = can_thread
         self.conversation: Conversation = to_conversation(channel)
         self.requester = (
             User(make_id(PLATFORM, requester_id), requester_name or "") if requester_id else None

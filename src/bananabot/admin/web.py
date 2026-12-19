@@ -885,7 +885,9 @@ def _capability_card(
     ]
     for fam in families:
         count = f"{fam.tool_count} tool{'s' if fam.tool_count != 1 else ''}"
-        inner.append(_row(fam.name, f"{'On' if fam.enabled else 'Off'} · {count}", icon="build"))
+        only = registry.family_platforms(fam.name)
+        scope = f" · {' / '.join(sorted(n.capitalize() for n in only))} only" if only else ""
+        inner.append(_row(fam.name, f"{'On' if fam.enabled else 'Off'} · {count}{scope}", icon="build"))
     if families:
         inner.append(f'<div class=actions>{_link_button("Manage in Tools & MCP", "/tools", "text", icon="build")}</div>')
     return _card(info.label, "".join(inner), icon=info.icon)

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import re
 import weakref
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any, AsyncIterator
@@ -39,6 +40,23 @@ _MAX_UPLOAD_BYTES = 25 * 1024 * 1024
 
 def _files(content: Content) -> list[discord.File]:
     return [discord.File(io.BytesIO(f.data), filename=f.filename) for f in content.files]
+
+
+# A leading unicode or custom emoji on a poll answer ("🍕 Pizza", "<:banana:123> Banana").
+_EMOJI_PREFIX_RE = re.compile(
+    r"^([\U00010000-\U0010ffff\u2600-\u27bf\u2300-\u23ff\u2b50\u2b55\u200d\ufe0f]+|<a?:[a-zA-Z0-9_]+:[0-9]+>)\s*(.*)$"
+)
+
+
+def _parse_answer_emoji(answer_text: str) -> tuple[str, str | None]:
+    """Split a leading emoji off an answer: (cleaned_text, emoji or None)."""
+    text = answer_text.strip()
+    match = _EMOJI_PREFIX_RE.match(text)
+    if match:
+        emoji_candidate, rest = match.group(1).strip(), match.group(2).strip()
+        if rest:
+            return rest, emoji_candidate
+    return text, None
 
 
 class DiscordAdapter:
@@ -184,9 +202,24 @@ class DiscordAdapter:
             question=question, duration=timedelta(hours=duration_hours), multiple=multiple
         )
         for answer in answers:
-            poll.add_answer(text=answer)
+            text, emoji = _parse_answer_emoji(answer)
+            if len(text) > 55:
+                text = text[:52] + "..."
+            if not text:
+                text, emoji = answer[:55], None
+            try:
+                if emoji:
+                    poll.add_answer(text=text, emoji=emoji)
+                else:
+                    poll.add_answer(text=text)
+            except Exception:
+                # Fallback to plain text if the emoji doesn't parse.
+                poll.add_answer(text=answer[:55])
         channel = await self._channel(conversation.id)
-        return self._ref(await channel.send(poll=poll))
+        try:
+            return self._ref(await channel.send(poll=poll))
+        except discord.Forbidden as err:
+            raise PermissionError("not allowed to send polls here") from err
 
     # ── Directory ─────────────────────────────────────────────────────────────
 
@@ -264,6 +297,8 @@ class DiscordAdapter:
     async def join_voice(self, conversation: Conversation, user: User) -> str | None:
         from bananabot import voice_player
 
+        if getattr(await self._channel(conversation.id), "guild", None) is None:
+            return "voice channels only exist in servers, not here."
         member = await self._member(conversation, user)
         if member is None:
             return "could not find the requester in this server."

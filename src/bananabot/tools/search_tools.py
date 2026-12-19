@@ -36,7 +36,7 @@ from typing import Any, Callable, Literal
 
 import discord
 
-from bananabot.platform.capabilities import requires
+from bananabot.platform.capabilities import only_on, requires
 from bananabot.context import named_blob, tag, truncate
 from bananabot.log import get_logger
 
@@ -228,6 +228,7 @@ async def _read(channel: Any, *, limit: int, before: Any, after: Any) -> list[An
 
 # ── search_discord ───────────────────────────────────────────────────────────
 
+@only_on("discord")
 @requires("History")
 async def search_discord(
     query: str = "",
@@ -400,6 +401,7 @@ search_messages = search_discord
 
 # ── read_message ─────────────────────────────────────────────────────────────
 
+@only_on("discord")
 @requires("History")
 async def read_message(link: str) -> str:
     """Read one Discord message in full from its link or id, with what it replied to.
@@ -539,6 +541,7 @@ def _worth_logging(message: Any) -> bool:
     return bool(history_body(message).strip() or message.attachments)
 
 
+@only_on("discord")
 @requires("History")
 async def catch_up(channel: str = "", since: str = "", count: int = 0) -> str:
     """Read a long stretch of a channel in one call, to summarise or recap it.
@@ -689,6 +692,7 @@ def _describe_member(member: discord.abc.User) -> str:
     return f"{nick} (@{member.name}, id {member.id}, ping tag: <@{member.id}>)"
 
 
+@only_on("discord")
 @requires("Directory")
 async def find_member(query: str = "") -> str:
     """
@@ -767,6 +771,7 @@ def _format_channel(c: Any) -> str:
     return f"#{getattr(c, 'name', '')}{type_label} (<#{getattr(c, 'id', '')}>){under}{about}"
 
 
+@only_on("discord")
 @requires("Directory")
 async def find_channel(query: str = "") -> str:
     """
@@ -809,6 +814,7 @@ async def find_channel(query: str = "") -> str:
     return tag("CHANNELS", "\n".join(results))
 
 
+@only_on("discord")
 @requires("Directory")
 async def find_role(query: str = "") -> str:
     """

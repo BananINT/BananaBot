@@ -26,8 +26,7 @@ from bananabot.platform.reply import ReplySink, SentMessage
 class PlainSink(ReplySink):
     """No edits, no threads: a platform that can only post new messages."""
 
-    can_edit = False
-    can_thread = False
+    capabilities = frozenset()
 
     def __init__(self, max_len: int = 2000) -> None:
         self.limits = Limits(max_len, 1_000_000)

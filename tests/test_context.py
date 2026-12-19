@@ -927,6 +927,20 @@ def test_the_guide_describes_the_format_the_renderer_produces():
     assert "Discord markdown" in guide
 
 
+def test_guide_output_follows_the_markdown_dialect():
+    discord_guide = transcript_guide(BOT_NAME, "discord")
+    assert discord_guide == transcript_guide(BOT_NAME)
+    assert "<t:unix:style>" in discord_guide and "<#channel>" in discord_guide
+
+    generic = transcript_guide(BOT_NAME, "markdown")
+    assert "Markdown" in generic and "<t:" not in generic and "Discord" not in generic
+
+    plain = transcript_guide(BOT_NAME, "plain")
+    assert "Discord" not in plain and "<t:" not in plain and "<#" not in plain
+    assert "Do not use any markdown" in plain
+    assert transcript_guide(BOT_NAME, "klingon") == plain
+
+
 @pytest.mark.parametrize(
     "artifact",
     [

@@ -18,7 +18,7 @@ from typing import NamedTuple
 
 import discord
 
-from bananabot.platform.capabilities import requires
+from bananabot.platform.capabilities import only_on, requires
 from bananabot.log import get_logger
 from bananabot.tools.attachment_lookup import Found, find_attachment, is_image, poster
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
@@ -112,6 +112,7 @@ def _text_result(kind: str, found: Found, text: str, offset: int, max_chars: int
     return tag(kind, body, name=att.filename, id=str(att.id), by=poster(found.message))
 
 
+@only_on("discord")
 async def recall_attachment(
     attachment_id: str, offset: int = 0, max_chars: int = 8000
 ) -> str:
@@ -240,6 +241,7 @@ async def recall_attachment(
     return _text_result("FILE", found, text, offset_val, max_chars_val)
 
 
+@only_on("discord")
 async def ocr_image(attachment_id: str) -> str:
     """
     Transcribe the text in an image attached in this channel, verbatim, using OCR.
@@ -285,6 +287,7 @@ async def ocr_image(attachment_id: str) -> str:
     )
 
 
+@only_on("discord")
 @requires("History")
 async def recall_history(limit: int = 20) -> str:
     """Recall earlier messages from this channel before your current conversation window.

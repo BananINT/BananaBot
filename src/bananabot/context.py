@@ -472,7 +472,27 @@ def neutralise_tags(text: str) -> str:
     return _TAG_SHAPED.sub("‹", text)
 
 
-def transcript_guide(bot_name: str) -> str:
+_OUTPUT_GUIDE = {
+    "discord": (
+        "OUTPUT: Reply directly with your message text in Discord markdown without conversational opening pings. "
+        "When referring to members or roles in your text, use their author name from the message history (e.g. @Alice) or @role, which are automatically resolved to real Discord tags. "
+        "Use <#channel> or #channel for channels, and <t:unix:style> for timestamps."
+    ),
+    "markdown": (
+        "OUTPUT: Reply directly with your message text in standard Markdown (CommonMark) without "
+        "conversational opening pings. When referring to people, use their display name from the "
+        "message history. Write dates and times out in plain words."
+    ),
+    "plain": (
+        "OUTPUT: Reply directly with your message text as plain text, without conversational opening "
+        "pings. Do not use any markdown formatting: no asterisks, backticks, headings, bullet "
+        "syntax or links in markup form. When referring to people, use their display name from the "
+        "message history. Write dates and times out in plain words."
+    ),
+}
+
+
+def transcript_guide(bot_name: str, markdown: str = "discord") -> str:
     """The part of the system prompt that describes the harness rather than
     the character.
 
@@ -487,9 +507,14 @@ def transcript_guide(bot_name: str) -> str:
     live in `.env`, a long way from `context.py`, and drifted into describing
     a format that no longer existed — which is what put NEW_PROMPT.md in the
     repository root.
+
+    `markdown` is the platform's `Limits.markdown` dialect; it picks the
+    OUTPUT paragraph, and an unknown one is treated as "plain".
     """
+    dialect = markdown if markdown in _OUTPUT_GUIDE else "plain"
+    where = "Discord channel" if dialect == "discord" else "conversation"
     return (
-        "HISTORY: <HISTORY> is this Discord channel, oldest first. Each "
+        f"HISTORY: <HISTORY> is this {where}, oldest first. Each "
         "message is <M number author>text</M>. <M number ->n author> answers "
         "message n, and ->? answers an earlier message outside the window. "
         "<REPLIED_TO> holds, in full, the message the last <M> replies to (->0 when "
@@ -506,9 +531,7 @@ def transcript_guide(bot_name: str) -> str:
         "asked: write the code, give the complete answer, and follow any requested length, "
         "language or format, whatever the persona. Reply in the language of the last <M> "
         "unless asked otherwise.\n\n"
-        "OUTPUT: Reply directly with your message text in Discord markdown without conversational opening pings. "
-        "When referring to members or roles in your text, use their author name from the message history (e.g. @Alice) or @role, which are automatically resolved to real Discord tags. "
-        "Use <#channel> or #channel for channels, and <t:unix:style> for timestamps."
+        + _OUTPUT_GUIDE[dialect]
     )
 
 

@@ -1,51 +1,29 @@
 """
-tools/poll_tools.py — native Discord Poll creation.
+tools/poll_tools.py — native poll creation.
 
-Allows the AI assistant to create interactive native Discord polls (discord.Poll)
-with questions, answer choices, durations, and multi-select options.
+Allows the AI assistant to create an interactive native poll in the current
+conversation, through the platform adapter's `Polls` capability.
 """
 from __future__ import annotations
 
-import datetime
-import re
-from typing import Optional
-
-import discord
-
-from bananabot.platform.capabilities import requires
+from bananabot.platform.capabilities import Polls, requires
 from bananabot.log import get_logger
-from bananabot.platform.discord.request import current_discord as current
+from bananabot.platform.request import current_request
 
 log = get_logger(__name__)
 
-# Discord takes any whole number of hours up to 32 days; the 1/4/8/24/72/168
-# presets are only what its client offers in the poll composer.
+# Most platforms take any whole number of hours up to 32 days; the
+# 1/4/8/24/72/168 presets are only what Discord's poll composer offers.
 _MAX_DURATION_HOURS = 32 * 24
-
-# Regex to detect a leading unicode or discord custom emoji (e.g. "🍕 Pizza" or "<:banana:123> Banana")
-_EMOJI_PREFIX_RE = re.compile(
-    r"^([\U00010000-\U0010ffff\u2600-\u27bf\u2300-\u23ff\u2b50\u2b55\u200d\ufe0f]+|<a?:[a-zA-Z0-9_]+:[0-9]+>)\s*(.*)$"
-)
 
 
 def _snap_duration(hours: int) -> int:
-    """Requested hours as a whole number Discord accepts (1 to 768)."""
+    """Requested hours as a whole number platforms accept (1 to 768)."""
     try:
         h = round(float(hours))
     except (TypeError, ValueError):
         return 24
     return max(1, min(_MAX_DURATION_HOURS, h))
-
-
-def _parse_answer_emoji(answer_text: str) -> tuple[str, Optional[str]]:
-    """Extract leading emoji if present, returning (cleaned_text, emoji_str)."""
-    text = answer_text.strip()
-    match = _EMOJI_PREFIX_RE.match(text)
-    if match:
-        emoji_candidate, rest = match.group(1).strip(), match.group(2).strip()
-        if rest:
-            return rest, emoji_candidate
-    return text, None
 
 
 @requires("Polls")
@@ -55,7 +33,7 @@ async def create_poll(
     duration_hours: int = 24,
     allow_multiselect: bool = False,
 ) -> str:
-    """Create a native Discord poll in the current channel.
+    """Create a native poll in the current conversation.
 
     Args:
         question: The poll question or topic (1-300 characters).
@@ -63,9 +41,12 @@ async def create_poll(
         duration_hours: How long the poll stays open, in whole hours, 1 to 768 (32 days). Defaults to 24.
         allow_multiselect: Whether users can vote for multiple options (default False).
     """
-    ctx = current()
-    if ctx.channel is None:
-        return "Error: No active Discord channel to create a poll in."
+    ctx = current_request()
+    adapter = ctx.adapter
+    if adapter is None or ctx.conversation is None:
+        return "Error: No active conversation to create a poll in."
+    if not isinstance(adapter, Polls):
+        return "Error: This platform does not support polls."
 
     clean_question = (question or "").strip()
     if not clean_question:
@@ -83,47 +64,22 @@ async def create_poll(
         clean_answers = clean_answers[:10]
 
     effective_hours = _snap_duration(duration_hours)
-    duration = datetime.timedelta(hours=effective_hours)
 
     try:
-        poll = discord.Poll(
-            question=clean_question,
-            duration=duration,
+        ref = await adapter.create_poll(
+            ctx.conversation,
+            clean_question,
+            clean_answers,
+            duration_hours=effective_hours,
             multiple=allow_multiselect,
         )
-
-        for ans in clean_answers:
-            text, emoji = _parse_answer_emoji(ans)
-            if len(text) > 55:
-                text = text[:52] + "..."
-            if not text:
-                text = ans[:55]
-                emoji = None
-
-            try:
-                if emoji:
-                    poll.add_answer(text=text, emoji=emoji)
-                else:
-                    poll.add_answer(text=text)
-            except Exception:
-                # Fallback to plain text if emoji fails parsing
-                poll.add_answer(text=ans[:55])
-
+    except PermissionError:
+        return "Error: BananaBot does not have permission to send polls in this conversation."
     except Exception as exc:
-        log.warning(f"Failed constructing discord.Poll: {exc}")
-        return f"Error creating poll structure: {exc}"
-
-    try:
-        msg = await ctx.channel.send(poll=poll)
-        log.info(
-            f"📊 Created native poll '{clean_question}' in channel {getattr(ctx.channel, 'id', 'unknown')} (msg {msg.id})"
-        )
-        return (
-            f"Poll created successfully: '{clean_question}' with {len(clean_answers)} options "
-            f"(duration: {effective_hours}h, multiselect: {allow_multiselect})."
-        )
-    except discord.Forbidden:
-        return "Error: BananaBot does not have permission to send polls in this channel."
-    except Exception as exc:
-        log.warning(f"Failed sending poll to Discord: {exc}")
-        return f"Error posting poll to Discord: {exc}"
+        log.warning(f"Failed creating poll: {exc}")
+        return f"Error creating poll: {exc}"
+    log.info(f"📊 Created native poll '{clean_question}' in {ctx.conversation.id} ({ref})")
+    return (
+        f"Poll created successfully: '{clean_question}' with {len(clean_answers)} options "
+        f"(duration: {effective_hours}h, multiselect: {allow_multiselect})."
+    )

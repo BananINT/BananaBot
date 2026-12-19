@@ -286,3 +286,14 @@ def families_requiring(capability: str) -> list[str]:
         name for name, tools in TOOL_FAMILIES.items()
         if any(capability in getattr(t, "__requires__", frozenset()) for t in tools)
     ]
+
+
+def family_platforms(name: str) -> frozenset[str]:
+    """Platforms a tool family is limited to, from its tools' `@only_on`
+    marks (union). Empty means it is offered on any platform."""
+    from bananabot.tools import TOOL_FAMILIES
+
+    found: set[str] = set()
+    for tool in TOOL_FAMILIES.get(name, ()):
+        found |= getattr(tool, "__platforms__", frozenset())
+    return frozenset(found)

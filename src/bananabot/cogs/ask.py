@@ -34,7 +34,7 @@ from bananabot.mcp_client import (
 )
 from bananabot.permissions import is_admin
 from bananabot.tools import get_all_tools
-from bananabot.platform.discord.adapter import discord_adapter_for
+from bananabot.platform.discord.adapter import DiscordAdapter, discord_adapter_for
 from bananabot.tools.knowledge_tools import auto_recall_note
 from bananabot.command_params import SHARED_DESCRIBES
 from bananabot.core import handle_message
@@ -80,7 +80,9 @@ async def persona_autocomplete(
     return choices[:25]
 
 
-def system_block(persona: str, bot_name: str) -> str:
+def system_block(
+    persona: str, bot_name: str, markdown: str = DiscordAdapter.limits.markdown
+) -> str:
     """The persona and the harness guide, as one `<SYSTEM>` block.
 
     Wrapped here rather than where it's used, because generation.py appends
@@ -94,7 +96,7 @@ def system_block(persona: str, bot_name: str) -> str:
     """
     return tag(
         "SYSTEM",
-        f"{persona}\n\n{transcript_guide(bot_name)}",
+        f"{persona}\n\n{transcript_guide(bot_name, markdown)}",
     )
 
 

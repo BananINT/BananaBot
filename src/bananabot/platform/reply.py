@@ -15,11 +15,17 @@ What the core may rely on from every sink, and what it must ask first:
 
   - `send_first` / `send_next` always work: the first message of the reply and
     each one after it.
-  - `can_edit` — can a sent message be changed? When False the live view runs
-    *buffered*: nothing goes out while the model streams, and each finished
-    page is sent exactly once at the end (see `LiveView`).
-  - `can_thread` — can a side thread hang off the reply's first message? When
-    False the trace is not posted (`post_trace`'s default drops it).
+  - `capabilities` — the same capability names the adapter reports
+    (`platform.capabilities.capabilities_of`); the one vocabulary for what the
+    platform can do. `can_edit` and `can_thread` are read off it:
+  - `can_edit` — "Editable" in `capabilities`: can a sent message be changed?
+    When False the live view runs *buffered*: nothing goes out while the model
+    streams, and each finished page is sent exactly once at the end (see
+    `LiveView`).
+  - `can_thread` — "Threads" in `capabilities` *and* this conversation having
+    somewhere to put one (a Discord DM does not): can a side thread hang off
+    the reply's first message? When False the trace is not posted
+    (`post_trace`'s default drops it).
 
 Everything else has a safe default, so a sink that implements only the three
 abstract methods is a complete — if plain — reply path.
@@ -66,10 +72,24 @@ class ReplySink(ABC):
     """Where one request's reply goes. See the module docstring."""
 
     limits: Limits
-    can_edit: bool = True
-    can_thread: bool = False
+    # Capability names (see `platform.capabilities.CAPABILITIES`). A sink that
+    # sets none is the plain case: no edits, no threads.
+    capabilities: frozenset[str] = frozenset()
+    # Whether this particular conversation can hold a thread, on a platform
+    # that has them at all. Only meaningful together with "Threads".
+    thread_here: bool = True
     requester: User | None = None
     conversation: Conversation
+
+    # ── What the platform can do ──────────────────────────────────────────
+
+    @property
+    def can_edit(self) -> bool:
+        return "Editable" in self.capabilities
+
+    @property
+    def can_thread(self) -> bool:
+        return "Threads" in self.capabilities and self.thread_here
 
     # ── Sizes ─────────────────────────────────────────────────────────────
 

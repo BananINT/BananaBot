@@ -179,8 +179,28 @@ def requires(*capability_names: str):
     return mark
 
 
+def only_on(*platform_names: str):
+    """Mark a tool as working on the named platforms only.
+
+    For tools that still reach for one platform's own objects (a Discord
+    guild, say) rather than going through the adapter: the capability gate
+    alone would offer them to any platform that happens to implement
+    `History`. Sets `fn.__platforms__` and returns `fn` unwrapped, like
+    `requires`.
+    """
+    if not platform_names:
+        raise ValueError("only_on needs at least one platform name")
+
+    def mark(fn):
+        fn.__platforms__ = frozenset(platform_names)
+        return fn
+
+    return mark
+
+
 def supported_tools(tools, adapter: PlatformAdapter | object | None):
-    """`tools` minus those needing a capability `adapter` lacks, order kept.
+    """`tools` minus those needing a capability or platform `adapter` lacks,
+    order kept.
 
     A tool without `__requires__` (every MCP tool, and most built-ins) is
     always kept. `adapter=None` means "don't filter" — callers that have no
@@ -189,4 +209,12 @@ def supported_tools(tools, adapter: PlatformAdapter | object | None):
     if adapter is None:
         return list(tools)
     have = capabilities_of(adapter)
-    return [t for t in tools if getattr(t, "__requires__", frozenset()) <= have]
+    name = getattr(adapter, "name", None)
+
+    def offered(tool) -> bool:
+        platforms = getattr(tool, "__platforms__", None)
+        if platforms and name not in platforms:
+            return False
+        return getattr(tool, "__requires__", frozenset()) <= have
+
+    return [t for t in tools if offered(t)]

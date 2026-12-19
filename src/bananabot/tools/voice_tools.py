@@ -7,13 +7,13 @@ talked into playing into a channel the person asking isn't in. Same queue as
 """
 from __future__ import annotations
 
-import discord
+from typing import Any
 
-from bananabot import voice_player
-from bananabot.platform.capabilities import requires
+from bananabot.platform.capabilities import VoiceChannels, requires
 from bananabot.config import config
 from bananabot.log import get_logger
-from bananabot.platform.discord.request import current_discord as current
+from bananabot.platform.model import Conversation
+from bananabot.platform.request import current_request
 from bananabot.tools.music_tools import download_track, resolve_track
 from bananabot.tools.speech_tools import (
     MAX_SPEECH_CHARS,
@@ -26,19 +26,19 @@ from bananabot.tools.speech_tools import (
 log = get_logger(__name__)
 
 
-async def _requester_voice_client() -> discord.VoiceClient | str:
-    ctx = current()
-    guild = ctx.guild
-    if guild is None:
-        return "Error: voice channels only exist in servers, not here."
-    member = guild.get_member(ctx.requester_id)
-    if member is None:
-        try:
-            member = await guild.fetch_member(ctx.requester_id)
-        except discord.HTTPException:
-            return "Error: could not find the requester in this server."
-    vc = await voice_player.connect(member)
-    return f"Error: {vc}" if isinstance(vc, str) else vc
+async def _join_requester() -> tuple[Any, Conversation] | str:
+    """Join the requester's voice channel: (adapter, conversation), or an
+    error string for the model."""
+    ctx = current_request()
+    adapter = ctx.adapter
+    if adapter is None or ctx.conversation is None or ctx.requester is None:
+        return "Error: no active conversation to join a voice channel from."
+    if not isinstance(adapter, VoiceChannels):
+        return "Error: this platform has no voice channels."
+    reason = await adapter.join_voice(ctx.conversation, ctx.requester)
+    if reason is not None:
+        return f"Error: {reason}"
+    return adapter, ctx.conversation
 
 
 @requires("VoiceChannels")
@@ -52,16 +52,17 @@ async def speak_in_voice(text: str, voice: VoiceName | None = None) -> str:
     if resolve_voice(voice) is None:
         return f"Error: unknown voice '{voice}'. Available voices: {', '.join(VOICES)}"
 
-    vc = await _requester_voice_client()
-    if isinstance(vc, str):
-        return vc
+    joined = await _join_requester()
+    if isinstance(joined, str):
+        return joined
+    adapter, conversation = joined
     try:
         wav = await synthesize_speech(cleaned, voice)
     except Exception as exc:
         log.error(f"Voice speech synthesis failed: {exc}", exc_info=True)
         return f"Error: speech synthesis failed: {exc}"
     preview = cleaned if len(cleaned) <= 60 else cleaned[:57] + "..."
-    return f"[{await voice_player.enqueue(vc, f'speech: {preview!r}', wav)}]"
+    return f"[{await adapter.play_audio(conversation, f'speech: {preview!r}', wav)}]"
 
 
 speak_in_voice.__doc__ = f"""
@@ -91,13 +92,14 @@ async def play_music_in_voice(title: str) -> str:
     track = await resolve_track(title)
     if isinstance(track, str):
         return track
-    vc = await _requester_voice_client()
-    if isinstance(vc, str):
-        return vc
+    joined = await _join_requester()
+    if isinstance(joined, str):
+        return joined
+    adapter, conversation = joined
     data = await download_track(track, config.max_attachment_bytes, "the attachment limit")
     if isinstance(data, str):
         return data
-    return f"[{await voice_player.enqueue(vc, f'**{track.title}**', data)}]"
+    return f"[{await adapter.play_audio(conversation, f'**{track.title}**', data)}]"
 
 
 play_music_in_voice.__tool_timeout__ = 120.0
@@ -109,10 +111,13 @@ async def stop_voice() -> str:
     Stop whatever is playing in this server's voice channel, clear the
     queue, and leave. Use when asked to stop, shut up, or leave vc.
     """
-    guild = current().guild
-    if guild is None:
-        return "Error: voice channels only exist in servers, not here."
-    return f"[{await voice_player.leave(guild)}]"
+    ctx = current_request()
+    adapter = ctx.adapter
+    if adapter is None or ctx.conversation is None:
+        return "Error: no active conversation to leave a voice channel from."
+    if not isinstance(adapter, VoiceChannels):
+        return "Error: this platform has no voice channels."
+    return f"[{await adapter.leave_voice(ctx.conversation)}]"
 
 
 VOICE_TOOLS = [speak_in_voice, play_music_in_voice, stop_voice]
