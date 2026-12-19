@@ -31,6 +31,18 @@ def _isolated_platform_registry():
     registry._ADAPTERS.update(saved)
 
 
+@pytest.fixture(autouse=True)
+def _isolated_message_record(tmp_path, monkeypatch):
+    """The message record lives beside the config; give every test its own, so
+    anything the core records for a platform without history stays in the test."""
+    from bananabot.platform import record
+
+    monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
+    record.close()
+    yield
+    record.close()
+
+
 @pytest.fixture
 def fresh_targets(monkeypatch):
     """model_targets with every binding at its default, and no network:

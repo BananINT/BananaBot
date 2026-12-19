@@ -18,6 +18,12 @@ if TYPE_CHECKING:
     from bananabot.platform.reply import ReplySink
 
 
+class AdapterStartError(Exception):
+    """`PlatformAdapter.start` raises this when the platform cannot start for a
+    reason the operator has to fix (a bad token, say). The message is shown
+    as is and the process exits with an error, without a traceback."""
+
+
 @dataclass(frozen=True)
 class Limits:
     """What the platform will accept, so delivery can split and fall back
@@ -63,9 +69,16 @@ class PlatformAdapter(Protocol):
     #       request. Without it (or returning None) such a message is sent
     #       as plain text through `send`.
 
-    async def start(self) -> None: ...
+    async def start(self) -> None:
+        """Connect and serve; returns when the platform's client has stopped
+        (for whatever reason). Run as a task by `bootstrap.run`, which
+        registers the adapter first and calls `stop` on shutdown."""
+        ...
 
-    async def stop(self) -> None: ...
+    async def stop(self) -> None:
+        """Disconnect. Must make a running `start` return, and be safe to
+        call when `start` already ended."""
+        ...
 
     def is_addressed(self, message: Message) -> bool:
         """Whether this message is talking to the bot (a DM, a mention, a

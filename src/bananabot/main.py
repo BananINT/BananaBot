@@ -6,13 +6,11 @@ and clears stale guild-level commands on startup.
 """
 from __future__ import annotations
 
-import sys
 from typing import Any
 
 import discord
 from discord.ext import commands
 
-from bananabot.config import config
 from bananabot import runtime_settings  # noqa: F401 — overlays persisted overrides onto `config`
 from bananabot import model_targets  # noqa: F401 — applies persisted provider/model bindings onto `config`
 from bananabot.log import get_logger
@@ -62,29 +60,14 @@ class BananaBot(commands.Bot):
         self.client: Any = None
 
     async def setup_hook(self) -> None:
-        # Create the single long-lived client for the active inference engine
-        # (connection pooling). Which engine this is stays entirely inside
-        # `engine` — this file never branches on it.
-        self.client = await engine.create_client()
-        from bananabot.platform import registry
-        from bananabot.platform.discord.adapter import discord_adapter_for
-        registry.register(discord_adapter_for(self))
-        from bananabot.llm_client import set_llm_client
-        set_llm_client(self.client)
-        log.info(f"Initialized inference client: {engine.describe()}")
-
-        # Initialize MCP Client
-        from bananabot.mcp_client import init_mcp
-        await init_mcp()
+        # The inference client and MCP are the process's, started by
+        # `bootstrap.run` before any platform; the bot only keeps a handle.
+        from bananabot.llm_client import llm_client
+        self.client = llm_client()
 
         for cog in COGS:
             await self.load_extension(cog)
             log.info(f"Loaded cog: {cog.split('.')[-1]}")
-
-        # The reminder clock: platform-neutral, it delivers to whichever
-        # registered platforms are connected (Discord only once it is ready).
-        from bananabot.reminder_scheduler import scheduler
-        scheduler.start()
 
     async def on_ready(self) -> None:
         from bananabot.engines import engine
@@ -124,49 +107,20 @@ class BananaBot(commands.Bot):
         except Exception as exc:
             log.warning(f"Could not sync to {guild.name}: {exc}")
 
-    async def close(self) -> None:
-        from bananabot.generation import active_ops
-        log.info("Shutting down... Cancelling active streams.")
-        from bananabot.platform import registry
-        registry.unregister("discord")
-        from bananabot.reminder_scheduler import scheduler
-        await scheduler.stop()
-        for channel_id, op in list(active_ops.items()):
-            if op.stream:
-                try:
-                    await op.stream.cancel()
-                except Exception:
-                    pass
-        
-        if self.client is not None:
-            await engine.close_client(self.client)
-            log.info("Closed inference client.")
-            from bananabot.llm_client import set_llm_client
-            set_llm_client(None)
 
-        # The attachment downloader's shared session, closed here rather than
-        # left to garbage collection so aiohttp doesn't warn about an
-        # unclosed connector on every shutdown.
-        from bananabot.attachments import close_session
-        await close_session()
+def create_discord_adapter():
+    """The Discord platform adapter around a fresh `BananaBot` (bootstrap's
+    factory for "discord"). Starting it runs the bot on bootstrap's loop."""
+    from bananabot.platform.discord.adapter import discord_adapter_for
 
-        # Shutdown MCP Client
-        from bananabot.mcp_client import mcp_manager
-        await mcp_manager.shutdown()
-
-        await super().close()
+    return discord_adapter_for(BananaBot())
 
 
 def run_discord() -> None:
-    """Run the Discord client until it stops (blocks)."""
-    bot = BananaBot()
-    try:
-        bot.run(config.discord_token, log_handler=None)
-    except discord.LoginFailure:
-        log.error("Invalid DISCORD_TOKEN. Check your .env file.")
-        sys.exit(1)
-    except KeyboardInterrupt:
-        pass
+    """Run the Discord platform alone until it stops (blocks)."""
+    from bananabot.bootstrap import run_adapters
+
+    run_adapters(("discord",))
 
 
 def main() -> None:

@@ -1,0 +1,89 @@
+"""core.handle_message writes what a platform without History needs remembered."""
+from __future__ import annotations
+
+import asyncio
+from unittest.mock import AsyncMock
+
+import pytest
+
+from bananabot import core
+from bananabot.config import config
+from bananabot.platform import record
+from bananabot.platform.adapter import Content
+from bananabot.platform.reply import SentMessage, recording
+from fakes import ALICE, BOT, CONV, DM, FakeAdapter, NoHistoryAdapter, msg
+
+
+@pytest.fixture(autouse=True)
+def _env(monkeypatch):
+    monkeypatch.setattr(config, "message_record_per_conversation", 200)
+    monkeypatch.setattr(config, "message_record_retention_days", 30)
+    monkeypatch.setattr(record, "_last_age_sweep", 0.0)
+    monkeypatch.setattr(core, "check_rate_limit", AsyncMock(return_value=(True, 0)))
+
+
+async def _ids() -> list[str]:
+    return [m.id for m in await record.recent(CONV.id, 50)]
+
+
+async def test_every_message_is_recorded_even_when_not_addressed():
+    adapter = NoHistoryAdapter()
+    chatter = msg(1, "just talking")
+    assert await core.handle_message(adapter, chatter, answer=AsyncMock()) is False
+    other_bot = msg(2, "beep", author=type(ALICE)("fake:other", "Other", True))
+    await core.handle_message(adapter, other_bot, answer=AsyncMock())
+    await core.handle_message(adapter, msg(3, "hi", author=BOT), answer=AsyncMock())
+    assert await _ids() == ["fake:1", "fake:2", "fake:3"]
+
+
+async def test_a_platform_with_history_is_not_recorded_by_the_core():
+    await core.handle_message(FakeAdapter(), msg(1, "hello"), answer=AsyncMock())
+    assert await _ids() == []
+
+
+async def test_recording_off_records_nothing(monkeypatch):
+    monkeypatch.setattr(config, "message_record_per_conversation", 0)
+    await core.handle_message(NoHistoryAdapter(), msg(1, "hello"), answer=AsyncMock())
+    assert await _ids() == []
+
+
+async def test_our_replies_are_recorded_with_their_final_text(monkeypatch):
+    monkeypatch.setattr("bananabot.platform.reply.EDIT_WRITE_SECONDS", 0.05)
+    class EditableSink(NoHistoryAdapter().sink.__class__):
+        async def edit(self, sent, content):
+            return SentMessage(sent.ref, content)
+
+    adapter = NoHistoryAdapter()
+    sink = recording(EditableSink(), adapter)
+    assert recording(sink, adapter) is sink  # idempotent
+    first = await sink.send_first(Content("draft"))
+    await sink.send_next(Content("page two"))
+    writes: list[str] = []
+    real = record.record
+
+    async def spy(message):
+        writes.append(message.text)
+        await real(message)
+
+    monkeypatch.setattr(record, "record", spy)
+    for text in ("d1", "d2", "d3", "final"):
+        await sink.edit(first, Content(text))
+    await asyncio.sleep(0.2)
+    assert writes.count("final") == 1 and "d1" not in writes  # coalesced
+    texts = {m.id: (m.text, m.author.id) for m in await record.recent(CONV.id, 50)}
+    assert texts["fake:out1"] == ("final", BOT.id)
+    assert texts["fake:out2"][0] == "page two"
+
+
+async def test_a_platform_with_history_keeps_its_sink_unwrapped():
+    adapter = FakeAdapter()
+    sink = recording(adapter.sink, adapter)
+    await sink.send_first(Content("hello"))
+    assert await _ids() == []
+
+
+async def test_the_rate_limit_notice_is_recorded_too(monkeypatch):
+    monkeypatch.setattr(core, "check_rate_limit", AsyncMock(return_value=(False, 5)))
+    adapter = NoHistoryAdapter()
+    await core.handle_message(adapter, msg(1, "hi", conversation=DM))
+    assert any(m.author.id == BOT.id for m in await record.recent(DM.id, 10))

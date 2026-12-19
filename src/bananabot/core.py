@@ -5,6 +5,7 @@ core.py — the platform-neutral front door for an incoming message.
 always run on Discord, and only then hands off to `answer`, the part that
 still builds context and calls the model:
 
+    0. record the message when the platform has no History of its own
     1. never answer ourselves
     2. other bots only when the admin allows it
     3. a pending text approval consumes "yes"/"no" (adapters without Reactions)
@@ -26,7 +27,8 @@ from bananabot.commands.spec import CommandContext, CommandError, parse
 from bananabot.log import get_logger
 from bananabot.permissions import is_admin
 from bananabot.platform.adapter import Content, PlatformAdapter
-from bananabot.platform.capabilities import Commands, Reactions
+from bananabot.platform import record
+from bananabot.platform.capabilities import Commands, History, Reactions
 from bananabot.platform.model import Message, MessageRef
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 
@@ -55,6 +57,13 @@ async def handle_message(
     and replies with `message.reply`); by default the limiter is the shared one
     and the notice goes out through `adapter.send` as a reply.
     """
+    # A platform that can't be asked for its history is served from the
+    # record, so every message it delivers is written to it, ours and other
+    # bots' included, before any gate can drop it. (Discord has History and is
+    # recorded by its gateway cog, which also sees edits and deletions.)
+    if not isinstance(adapter, History):
+        await record.record(message)
+
     if message.author.id == adapter.self_user.id:
         return False
     if message.author.is_bot and not is_bot_replies_enabled():
@@ -90,17 +99,23 @@ async def handle_message(
         if notify is not None:
             await notify(text)
         else:
-            await adapter.send(
+            from bananabot.platform.reply import record_sent
+
+            ref = await adapter.send(
                 message.conversation,
                 Content(text=text),
                 reply_to=MessageRef(message.id, message.conversation.id),
             )
+            if isinstance(ref, MessageRef):
+                await record_sent(adapter, message.conversation, ref, text)
         return False
 
     if answer is None:
         from bananabot.answer import answer_message
 
-        await answer_message(adapter, message, adapter.reply_sink(message))
+        from bananabot.platform.reply import recording
+
+        await answer_message(adapter, message, recording(adapter.reply_sink(message), adapter))
     else:
         await answer(message)
     return True

@@ -127,6 +127,10 @@ async def default_delivery(reminder: reminders.Reminder) -> None:
         except Exception as exc:
             log.warning(f"Reminder #{reminder.id}: no reply sink ({exc}); sending plain text.")
     if sink is not None:
+        from bananabot.platform.reply import recording
+
+        sink = recording(sink, adapter)
+    if sink is not None:
         await _deliver_with_model(adapter, sink, reminder)
         return
 
@@ -136,7 +140,11 @@ async def default_delivery(reminder: reminders.Reminder) -> None:
         id=reminder.channel_id, kind=reminder.conversation_kind or "group"  # type: ignore[arg-type]
     )
     try:
-        await adapter.send(conversation, Content(text=f"⏰ {_who(adapter, reminder)}: {reminder.note}"))
+        text = f"⏰ {_who(adapter, reminder)}: {reminder.note}"
+        ref = await adapter.send(conversation, Content(text=text))
+        from bananabot.platform.reply import record_sent
+
+        await record_sent(adapter, conversation, ref, text)
     except asyncio.CancelledError:
         raise
     except Exception as exc:

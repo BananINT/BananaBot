@@ -4,8 +4,8 @@ and of every optional capability Discord genuinely has.
 
 Thin on purpose. Each method resolves the native object (channel, message)
 from the namespaced id and makes one discord.py call; the policy — splitting,
-retries, what to do on failure — stays in the core. `start`/`stop` are no-ops
-until the entry point hands the client's lifecycle to the adapter.
+retries, what to do on failure — stays in the core. `start`/`stop` run and close
+the client on the loop `bootstrap.run` owns.
 
 One adapter per client (`discord_adapter_for`): it holds nothing but the
 client, but identity matters for callers that compare or key by adapter.
@@ -21,7 +21,7 @@ from typing import Any, AsyncIterator
 
 import discord
 
-from bananabot.platform.adapter import Content, Limits, OutgoingFile
+from bananabot.platform.adapter import AdapterStartError, Content, Limits, OutgoingFile
 from bananabot.platform.discord import PLATFORM
 from bananabot.platform.discord.convert import to_conversation, to_message, to_user
 from bananabot.platform.model import (
@@ -84,10 +84,19 @@ class DiscordAdapter:
         return discord_ready(self.client)
 
     async def start(self) -> None:
-        """No-op: main.py still runs the client."""
+        """Log in and run the gateway until the client closes. The loop
+        belongs to `bootstrap.run`, so this is `client.start`, not `run`."""
+        from bananabot.config import config
+
+        try:
+            await self.client.start(config.discord_token)
+        except discord.LoginFailure as exc:
+            raise AdapterStartError("Discord rejected the bot token.") from exc
+        finally:
+            await self.client.close()
 
     async def stop(self) -> None:
-        """No-op: main.py still owns the client's shutdown."""
+        await self.client.close()
 
     # ── addressing ────────────────────────────────────────────────────────────
 

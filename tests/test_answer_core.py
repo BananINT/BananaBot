@@ -20,97 +20,11 @@ from bananabot.config import config
 from bananabot.core import handle_message
 from bananabot.llm_client import set_llm_client
 from bananabot.platform import record
-from bananabot.platform.adapter import Content, Limits
-from bananabot.platform.model import Conversation, Message, MessageRef, User
-from bananabot.platform.reply import ReplySink, SentMessage
+from bananabot.platform.model import MessageRef
+from fakes import ALICE, BOT, CONV, T0, FakeAdapter, FakeSink, NoHistoryAdapter, msg
 
-_T0 = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1)
-CONV = Conversation("fake:room", "group", None, "room")
-BOT = User("fake:bot", "Banana", True)
-ALICE = User("fake:alice", "Alice")
-
-
-def _msg(n: int, text: str, *, author: User = ALICE, reply_to: str | None = None,
-         mentions: tuple[User, ...] = ()) -> Message:
-    return Message(
-        id=f"fake:{n}", conversation=CONV, author=author, text=text,
-        created_at=_T0 + timedelta(minutes=n), reply_to=reply_to, mentions=mentions,
-    )
-
-
-class FakeSink(ReplySink):
-    limits = Limits(2000, 1_000_000, "plain")
-    capabilities = frozenset()
-
-    def __init__(self) -> None:
-        self.conversation = CONV
-        self.requester = ALICE
-        self.bot_name = "Banana"
-        self.sent: list[Content] = []
-        self.private: list[str] = []
-
-    async def send_first(self, content: Content) -> SentMessage:
-        self.sent.append(content)
-        return SentMessage(MessageRef(f"fake:out{len(self.sent)}", CONV.id), content)
-
-    send_next = send_first
-
-    async def notice_private(self, text: str) -> None:
-        self.private.append(text)
-
-
-class FakeAdapter:
-    """A platform with history but nothing else."""
-
-    name = "fake"
-    limits = Limits(2000, 1_000_000, "plain")
-    self_user = BOT
-
-    def __init__(self, messages: list[Message]) -> None:
-        self.messages = messages
-        self.sink = FakeSink()
-        self.fetched: list[MessageRef] = []
-
-    async def start(self): ...
-    async def stop(self): ...
-
-    def is_addressed(self, message: Message) -> bool:
-        return True
-
-    async def send(self, conversation, content, reply_to=None):
-        return MessageRef("fake:x", conversation.id)
-
-    def reply_sink(self, message: Message) -> ReplySink:
-        return self.sink
-
-    # History
-    async def fetch_history(self, conversation, limit, before=None):
-        ordered = [m for m in self.messages if m.conversation.id == conversation.id]
-        return list(reversed(ordered))[:limit]  # newest first
-
-    async def fetch_message(self, ref: MessageRef):
-        self.fetched.append(ref)
-        return next((m for m in self.messages if m.id == ref.id), None)
-
-
-class NoHistoryAdapter:
-    """The same platform without the History capability."""
-
-    name = "fake"
-    limits = Limits(2000, 1_000_000, "plain")
-    self_user = BOT
-
-    def __init__(self) -> None:
-        self.sink = FakeSink()
-
-    async def start(self): ...
-    async def stop(self): ...
-    def is_addressed(self, message): return True
-
-    async def send(self, conversation, content, reply_to=None):
-        return MessageRef("fake:x", conversation.id)
-
-    def reply_sink(self, message): return self.sink
+_T0 = T0
+_msg = msg
 
 
 @pytest.fixture(autouse=True)

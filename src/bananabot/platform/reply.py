@@ -32,9 +32,11 @@ abstract methods is a complete — if plain — reply path.
 """
 from __future__ import annotations
 
+import asyncio
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from typing import Any, Iterator
 
 from bananabot.log import get_logger
@@ -202,3 +204,92 @@ class ReplySink(ABC):
             RequestContext(conversation=self.conversation, requester=self.requester)
         ) as ctx:
             yield ctx
+
+
+# Streaming edits land many times a second; the record only needs the text the
+# message ends up with, so an edit is written at most this often per message
+# (the latest text wins and the last edit is always written).
+EDIT_WRITE_SECONDS = 1.0
+
+
+async def record_sent(
+    adapter: object, conversation: "Conversation", ref: MessageRef, text: str
+) -> None:
+    """Write a message we sent into the record, for a platform without
+    `History` (a no-op for one with it). Never raises."""
+    from bananabot.platform import record
+    from bananabot.platform.capabilities import History
+    from bananabot.platform.model import Conversation, Message
+
+    if isinstance(adapter, History) or not record.enabled():
+        return
+    try:
+        if conversation.id != ref.conversation_id:
+            conversation = Conversation(ref.conversation_id, conversation.kind)
+        await record.record(
+            Message(
+                id=ref.id,
+                conversation=conversation,
+                author=adapter.self_user,  # type: ignore[attr-defined]
+                text=text,
+                created_at=datetime.now(timezone.utc),
+            )
+        )
+    except Exception as exc:
+        log.debug(f"Could not record our message: {exc}")
+
+
+def recording(sink: ReplySink, adapter: object) -> ReplySink:
+    """Make `sink` write what it sends into the message record, when the
+    platform cannot be asked for its history (no `History`): without this the
+    bot's own replies would be missing from the context it is later given.
+
+    A platform with `History` is returned untouched (its history already
+    holds our replies; on Discord the gateway cog records them). Sends are
+    written at once; edits are coalesced (`EDIT_WRITE_SECONDS`) so only the
+    final text is stored. Idempotent.
+    """
+    from bananabot.platform.capabilities import History
+
+    if (
+        isinstance(adapter, History)
+        or getattr(sink, "_records_replies", False)
+        or not all(hasattr(sink, n) for n in ("send_first", "send_next", "edit"))
+    ):
+        return sink
+
+    pending: dict[str, tuple[SentMessage, str]] = {}
+    flushers: dict[str, asyncio.Task] = {}
+
+    async def flush(key: str) -> None:
+        await asyncio.sleep(EDIT_WRITE_SECONDS)
+        flushers.pop(key, None)
+        entry = pending.pop(key, None)
+        if entry is not None:
+            await record_sent(adapter, sink.conversation, entry[0].ref, entry[1])
+
+    def wrap(name: str, content_index: int, *, coalesce: bool) -> None:
+        original = getattr(sink, name)
+
+        async def wrapped(*args, **kwargs):
+            sent = await original(*args, **kwargs)
+            content = args[content_index] if len(args) > content_index else kwargs.get("content")
+            if isinstance(sent, SentMessage) and isinstance(content, Content):
+                if coalesce:
+                    pending[sent.ref.id] = (sent, content.text)
+                    if sent.ref.id not in flushers:
+                        flushers[sent.ref.id] = asyncio.get_running_loop().create_task(
+                            flush(sent.ref.id)
+                        )
+                else:
+                    pending.pop(sent.ref.id, None)
+                    await record_sent(adapter, sink.conversation, sent.ref, content.text)
+            return sent
+
+        setattr(sink, name, wrapped)
+
+    wrap("send_first", 0, coalesce=False)
+    wrap("send_next", 0, coalesce=False)
+    wrap("edit", 1, coalesce=True)
+    sink._records_replies = True  # type: ignore[attr-defined]
+    return sink
