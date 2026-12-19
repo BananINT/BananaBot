@@ -145,7 +145,12 @@ async def _resolve_attachment(attachment_id: str) -> tuple[bytes, str, str, str 
     from bananabot.attachments import download_attachment_bytes
     from bananabot.tools.attachment_lookup import find_attachment
     from bananabot.platform.discord.request import current_discord as current
+    from bananabot.platform.request import current_request
 
+    # The lookup reads a Discord channel; elsewhere the text can still be
+    # remembered, just not the file.
+    if current_request().platform != "discord":
+        return "Error: attachments can't be saved to memory on this platform yet; save the text instead."
     found = await find_attachment(current().channel, attachment_id)
     if isinstance(found, str):
         return found

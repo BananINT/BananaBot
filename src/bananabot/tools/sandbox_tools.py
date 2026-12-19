@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from bananabot.log import get_logger
+from bananabot.platform.capabilities import only_on
 from bananabot.sandbox_client import sandbox_client
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
@@ -394,6 +395,7 @@ async def sandbox_attach_file(
     return f"[File '{display_name}' attached to your reply]"
 
 
+@only_on("discord")
 async def sandbox_load_discord_file(
     attachment_id: str,
     destination_path: str = "",

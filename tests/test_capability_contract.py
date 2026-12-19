@@ -31,6 +31,43 @@ def test_gated_tools_without_a_platform_do_not_touch_discord() -> None:
     assert checked >= 4  # polls and the voice tools at least
 
 
+# Modules whose tools are offered everywhere although the module mentions
+# Discord, each checked by hand: the Discord path is one branch, and the tool
+# still works (or says plainly what it can't do) on another platform.
+_DEGRADE_OFF_DISCORD = {
+    # Network approvals fall back to a text prompt through the adapter.
+    "bananabot.tools.sandbox_tools": "approvals fall back to text prompts",
+    # remember(attachment_id=...) says attachments can't be saved there yet.
+    "bananabot.tools.knowledge_tools": "attachments refused off Discord",
+}
+
+
+def test_every_tool_that_reaches_for_discord_is_marked_or_degrades() -> None:
+    """Every tool, gated or not: its own code must not use Discord unless it
+    is marked only_on, and its module only when listed above."""
+    for tool in _all_tools():
+        if getattr(tool, "__platforms__", None):
+            continue
+        own = inspect.getsource(tool)
+        for needle in _FORBIDDEN:
+            assert needle not in own, f"{tool.__name__} uses {needle!r}: mark it only_on(\"discord\")"
+        module = inspect.getmodule(tool)
+        source = inspect.getsource(module)
+        if any(needle in source for needle in _FORBIDDEN):
+            assert module.__name__ in _DEGRADE_OFF_DISCORD, (
+                f"{tool.__name__}: {module.__name__} uses Discord; mark the tool only_on(\"discord\") "
+                "or make it work without Discord and list the module in _DEGRADE_OFF_DISCORD"
+            )
+
+
+def test_degrade_list_is_not_stale() -> None:
+    import importlib
+
+    for name in _DEGRADE_OFF_DISCORD:
+        source = inspect.getsource(importlib.import_module(name))
+        assert any(needle in source for needle in _FORBIDDEN), f"{name} no longer uses Discord; drop it from the list"
+
+
 def test_history_and_directory_tools_are_discord_only() -> None:
     for tool in _all_tools():
         if getattr(tool, "__requires__", frozenset()) & {"History", "Directory"}:

@@ -285,22 +285,22 @@ def _call_shape(key: str) -> str:
 # exists to stop the same template three times in a row, which is a
 # conversation-scale problem, not one worth persisting.
 RECENT_TEMPLATE_MEMORY = 8
-_recent_templates: dict[int, deque[str]] = {}
+_recent_templates: dict[int | str, deque[str]] = {}
 
 
-def recent_templates(channel_id: int | None) -> list[str]:
+def recent_templates(channel_id: int | str | None) -> list[str]:
     if channel_id is None:
         return []
     return list(_recent_templates.get(channel_id, ()))
 
 
-def _remember_template(channel_id: int | None, key: str) -> None:
+def _remember_template(channel_id: int | str | None, key: str) -> None:
     if channel_id is None:
         return
     _recent_templates.setdefault(channel_id, deque(maxlen=RECENT_TEMPLATE_MEMORY)).append(key)
 
 
-def suggest_templates(channel_id: int | None, count: int = SHORTLIST_SIZE) -> list[str]:
+def suggest_templates(channel_id: int | str | None, count: int = SHORTLIST_SIZE) -> list[str]:
     """A random shortlist that skips what this channel just saw."""
     recent = set(recent_templates(channel_id))
     fresh = [k for k in MEME_SPECS if k not in recent]
@@ -581,7 +581,7 @@ def _template_key(template: Any) -> str:
 
 
 async def _create_meme(template: Any, captions: Any) -> str:
-    from bananabot.platform.discord.request import current_discord as current
+    from bananabot.platform.request import current_request
 
     key = _template_key(template)
     if key not in MEME_SPECS:
@@ -593,7 +593,8 @@ async def _create_meme(template: Any, captions: Any) -> str:
     if isinstance(filled, str):
         return filled
 
-    channel_id = getattr(current().channel, "id", None)
+    conversation = current_request().conversation
+    channel_id = conversation.id if conversation is not None else None
     try:
         png_bytes = await render_meme(key, _complete(key, filled))
     except Exception as exc:
@@ -646,7 +647,7 @@ Args:
 
 
 def meme_tool_for(
-    channel_id: int | None = None, templates: list[str] | None = None
+    channel_id: int | str | None = None, templates: list[str] | None = None
 ) -> Callable[..., Awaitable[str]]:
     """`create_meme` for one request: its description shows a random
     shortlist (minus what this channel saw recently) or exactly `templates`.

@@ -11,6 +11,7 @@ from bananabot.attachments import AttachmentError, VIDEO_EXTENSIONS, download_at
 from bananabot.audio import AudioError, is_audio_name, transcribe_cached
 from bananabot.context import neutralise_tags, tag, truncate
 from bananabot.log import get_logger
+from bananabot.platform.capabilities import only_on
 from bananabot.tools.attachment_lookup import Found, find_attachment, poster
 
 log = get_logger(__name__)
@@ -49,6 +50,7 @@ async def _find_clip(attachment_id: str) -> tuple[Found, bytes] | str:
     return found, data
 
 
+@only_on("discord")  # finds the attachment in a Discord channel
 async def transcribe_audio(attachment_id: str, language: str = "", timestamps: bool = True) -> str:
     """
     Transcribe the speech in a voice message, audio file or video posted in this channel.

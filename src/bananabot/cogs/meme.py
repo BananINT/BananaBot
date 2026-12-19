@@ -12,6 +12,7 @@ from discord.ext import commands
 import httpx
 
 from bananabot.log import get_logger
+from bananabot.platform.model import make_id
 from bananabot.tools.meme_tools import (
     FETCH_TIMEOUT_SECONDS,
     MEME_SPECS,
@@ -181,7 +182,10 @@ class MemeCog(commands.Cog):
         # request's copy shows the chosen template, or the channel's fresh
         # shortlist. Repeating it here would be a second list that can
         # disagree with the first.
-        meme_tool = meme_tool_for(interaction.channel_id, [chosen] if chosen else None)
+        meme_tool = meme_tool_for(
+            make_id("discord", interaction.channel_id) if interaction.channel_id else None,
+            [chosen] if chosen else None,
+        )
         if chosen:
             task = (
                 f"The user picked the '{chosen}' template. Make exactly one real `create_meme` "
