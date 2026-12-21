@@ -465,7 +465,7 @@ async def test_provider_assign_calls_targets_and_validates(client, fresh_targets
     monkeypatch.setattr(fresh_targets, "assign_provider", fake_assign)
     csrf = await _login(client)
     resp = await _post(client, "/models/provider", csrf, kind="image", provider="inherit")
-    assert resp.status == 303 and resp.headers["Location"] == "/models"
+    assert resp.status == 303 and resp.headers["Location"] == "/models?open=image"
     assert calls == [("image", "inherit")]
     assert "Assigned!" in await (await client.get("/models")).text()
 
@@ -525,7 +525,7 @@ async def test_empty_catalog_shows_text_input_and_typed_name_wins(client, fresh_
     monkeypatch.setattr(model_cache, "get_cached_available_sync", lambda kind="chat", client=None: [])
     csrf = await _login(client)
     page = await (await client.get("/models")).text()
-    assert 'id="model-chat"' not in page and "The catalog is empty" in page
+    assert 'id="model-chat"' not in page and "No model list yet" in page
 
     seen = []
 
@@ -581,6 +581,49 @@ async def test_provider_save_keeps_old_provider_when_save_fails(client, fresh_ta
     await _post(client, "/providers/save", csrf, id="keep_me", name="Keep", engine="openai", host="h:1", default_model="")
     assert get_provider("keep_me").default_model is None
     assert (await _post(client, "/providers/delete", csrf, id="keep_me")).headers["Location"] == "/models"
+
+
+async def test_each_job_is_one_row_and_the_one_just_used_stays_open(client, fresh_targets, monkeypatch):
+    from bananabot import model_targets
+
+    async def fake_test(kind):
+        return (True, "✅ **Works** at `http://x`")
+
+    monkeypatch.setattr(model_targets, "test_target", fake_test)
+    csrf = await _login(client)
+
+    def opened(page):
+        rows = re.findall(r'<details class=target id="(\w+)"( open)?>', page)
+        assert [kind for kind, _ in rows] == list(model_targets.TARGET_KINDS)
+        return [kind for kind, is_open in rows if is_open]
+
+    assert opened(await (await client.get("/models")).text()) == []
+    resp = await _post(client, "/models/test", csrf, kind="image")
+    page = await (await client.get(resp.headers["Location"])).text()
+    assert opened(page) == ["image"]
+    assert ">Works at http://x<" in page  # Discord markdown and emoji are not shown
+    assert opened(await (await client.get("/models?open=<b>nope")).text()) == []
+    resp = await _post(client, "/models/voice", csrf, voice="ryan")
+    assert resp.headers["Location"] == "/models?open=speech"
+    assert (await _post(client, "/models/clear", csrf, kind="bogus")).headers["Location"] == "/models"
+
+
+async def test_models_rows_say_what_serves_each_job(client, fresh_targets, monkeypatch):
+    from bananabot import audio_state
+    from bananabot.model_targets import Binding
+    from bananabot.provider_manager import save_custom_provider
+
+    save_custom_provider(id="lan_box", name="LAN", engine="openai", host="http://10.0.0.5:1")
+    fresh_targets._bindings["music"] = Binding("lan_box", None)
+    audio_state.set_speech_backend("piper")
+    monkeypatch.setattr(type(fresh_targets["chat"]), "active", property(lambda self: "m<1>" if self.kind == "chat" else None))
+    await _login(client)
+    page = await (await client.get("/models")).text()
+    rows = dict(re.findall(r'<details class=target id="(\w+)"[^>]*>(<summary.*?</summary>)', page, re.S))
+    assert "m&lt;1&gt;" in rows["chat"] and "No model" not in rows["chat"]
+    assert "No model" in rows["image"] and "Same provider as chat" in rows["image"]
+    assert "Piper, local voices" in rows["speech"]
+    assert ">LAN<" in rows["music"] and page.count("Used for music") == 1
 
 
 async def test_speech_voice_routes(client, fresh_targets):
@@ -727,7 +770,7 @@ async def test_repeated_buttons_say_what_they_act_on(client):
         page = await (await client.get(path)).text()
         names = re.findall(r'<button class="btn[^>]*aria-label="([^"]+)"', page)
         assert names and len(names) == len(set(names)), path
-        for text in ("Set", "Clear", "Apply", "Load", "Make default"):
+        for text in ("Set", "Clear", "Apply", "Use this model", "Test connection", "Make default"):
             bare = [b for b in re.findall(rf'<button class="btn[^>]*>{text}</button>', page) if "aria-label" not in b]
             assert not [b for b in bare if "value=confirm" not in b], (path, text)
 

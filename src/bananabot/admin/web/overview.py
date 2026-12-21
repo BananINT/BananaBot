@@ -76,7 +76,7 @@ def _next_steps_card() -> str:
     if not any(platforms.is_connected(a) for a in platforms.adapters()):
         steps.append(("Connect a platform", "No chat platform is running, so nobody can talk to the bot.", "Set up", "/social", "forum"))
     if not targets["chat"].active:
-        steps.append(("Choose a model", "The bot cannot answer without a chat model.", "Choose", "/models", "psychology"))
+        steps.append(("Choose a model", "The bot cannot answer without a chat model.", "Choose", "/models?open=chat", "psychology"))
     if not account.chats():
         steps.append(("Link your chats", "The bot does not know you in chat yet: admin commands and approvals work only here.", "Link", "/account", "person"))
     return _card("Finish setting up", "".join(
@@ -169,7 +169,7 @@ def _connections_card(host: Any) -> str:
     chat = targets.info("chat")
     rows.append(_row(
         "Chat model", f"{e(chat.model or 'None chosen')}<br>{e(chat.provider.name)}",
-        _link_button("Change", "/models"), icon="psychology",
+        _link_button("Change", "/models?open=chat"), icon="psychology",
     ))
     return _card("Connections", "".join(rows))
 

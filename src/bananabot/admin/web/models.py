@@ -1,15 +1,27 @@
 """models.py — the Models page (targets) and the providers it lists and edits."""
 from __future__ import annotations
 
+import unicodedata
 from typing import Any
 
 from aiohttp import web
 
 from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session, _flash
 from bananabot.admin.web.layout import (
-    _KIND_ICONS, _button, _card, _chip, _confirm_dialog, _field, _link_button, _page, _plain, _post_form, _redirect,
+    _KIND_ICONS, _button, _card, _chip, _confirm_dialog, _field, _icon, _link_button, _page, _post_form, _redirect,
     _row, _text_input, e,
 )
+
+
+# What each target does, in the words of someone choosing a model for it.
+_JOBS: dict[str, tuple[str, str]] = {
+    "chat": ("Chat", "Answers messages"),
+    "image": ("Images", "Draws and edits pictures"),
+    "embedding": ("Knowledge search", "Finds saved notes and documents"),
+    "transcription": ("Speech to text", "Hears voice messages and audio"),
+    "speech": ("Text to speech", "Speaks replies out loud"),
+    "music": ("Music", "Composes songs"),
+}
 
 
 def _client(request: web.Request) -> Any:
@@ -36,10 +48,10 @@ def _provider_choices(kind: str, selected: str) -> list[tuple[str, str]]:
     if kind == "speech":
         choices.append(("piper", "Piper (local voices)"))
     if kind != "chat":
-        choices.append((INHERIT, "Inherit from Chat"))
+        choices.append((INHERIT, "Same as chat"))
     default = targets[kind].default_provider
     if default is not None:
-        choices.append((DEFAULT, f"{default.name} (built-in default)"))
+        choices.append((DEFAULT, default.name if default.name.startswith("Default") else f"{default.name} (default)"))
     for p in list_providers():
         # A provider with no endpoint for this target isn't a choice; the
         # current binding stays listed so the select can still show it.
@@ -68,7 +80,7 @@ def _model_picker(kind: str, current: str | None, client: Any) -> str:
     if not catalog:
         return (
             typed.format(k=e(kind), label="Model name")
-            + '<p class=hint>The catalog is empty. Type a model name, or refresh the catalog.</p>'
+            + '<p class=hint>No model list yet. Refresh it below, or type a name.</p>'
         )
     marked = False
     seen: set[str] = set()
@@ -126,43 +138,70 @@ def _voice_controls(session: Session, kind: str, hidden: str) -> str:
     ), cls="inline-form")
 
 
-def _target_card(session: Session, kind: str, client: Any) -> str:
+def _summary(kind: str, info: Any, local: bool) -> tuple[str, str]:
+    """(the model in use, where it runs) for a closed row; the model is "" when none is set."""
+    if local:
+        from bananabot import audio_state
+        from bananabot.tools.speech_tools import VOICES
+
+        voice = audio_state.get_default_voice()
+        return (VOICES[voice].label if voice in VOICES else voice), "Piper, local voices"
+    return info.model or "", "Same provider as chat" if info.inherited else info.provider.name
+
+
+def _target_row(session: Session, kind: str, client: Any, opened: bool) -> str:
+    """One job of the bot: what serves it, opening to the controls that change it."""
     from bananabot.model_targets import is_local_speech, targets
 
+    label, purpose = _JOBS[kind]
     info = targets.info(kind)
-    title = _plain(info.title)
+    local = kind == "speech" and is_local_speech()
+    model, where = _summary(kind, info, local)
+    now = f"<span class=now>{e(model)}</span>" if model else _chip("No model", "error" if kind == "chat" else "")
+    summary = (
+        f'<summary class=row>{_icon(_KIND_ICONS[kind])}<span class=grow><span class=label>{e(label)}</span>'
+        f'<span class=support>{e(purpose)}</span></span>'
+        f'<span class=serves>{now}<span class=support>{e(where)}</span></span>{_icon("expand_more")}</summary>'
+    )
+
     hidden = f'<input type=hidden name=kind value="{e(kind)}">'
     selected = _selected_provider(kind)
-    provider_select = "".join(
-        f'<option value="{e(v)}"{" selected" if v == selected else ""}>{e(label)}</option>'
-        for v, label in _provider_choices(kind, selected)
+    options = "".join(
+        f'<option value="{e(v)}"{" selected" if v == selected else ""}>{e(text)}</option>'
+        for v, text in _provider_choices(kind, selected)
     )
-    local = kind == "speech" and is_local_speech()
-    provider_form = _post_form(session, "/models/provider", (
+    provider = _post_form(session, "/models/provider", (
         hidden + f'<div class=field><label for="provider-{e(kind)}">Provider</label>'
-        f'<select id="provider-{e(kind)}" name=provider>{provider_select}</select></div>'
-        + _button("Apply", "tonal", about=title)
-    ), cls="inline-form")
+        f'<select id="provider-{e(kind)}" name=provider>{options}</select></div>'
+        + _button("Change provider", "tonal", about=label)
+    ), cls="model-form")
+    actions = _post_form(session, "/models/test", hidden + _button("Test connection", "outlined", about=label))
     if local:
-        summary = "Piper, local voices. Pick the default voice below."
-        model_part = ""
+        choice = _voice_controls(session, kind, hidden)
     else:
-        summary = f'{e(info.provider.name)} · {e(info.describe)}<br>Current model: <code>{e(info.model or "none")}</code>'
-        model_part = _post_form(session, "/models/select", (
-            hidden + _model_picker(kind, info.model, client) + _button("Load", "tonal", about=title)
-        ), cls="model-form")
-    actions = (
-        '<div class=actions>'
-        + _post_form(session, "/models/test", hidden + _button("Test connection", "outlined", about=title))
-        + ("" if local else _post_form(session, "/models/clear", hidden + _button("Clear", "outlined", cls="danger", about=title)))
-        + _post_form(session, "/models/refresh", hidden + _button("Refresh catalog", "text", about=title))
-        + "</div>"
+        choice = _post_form(session, "/models/select", (
+            hidden + _model_picker(kind, info.model, client) + _button("Use this model", "tonal", about=label)
+        ), cls="model-form") + _voice_controls(session, kind, hidden)
+        actions += _post_form(session, "/models/refresh", hidden + _button("Refresh model list", "text", about=label))
+        if kind in ("chat", "image"):  # these can be loaded on the server without being set here
+            actions += _post_form(session, "/models/clear", hidden + _button("Unload model", "text", cls="danger", about=label))
+        elif targets[kind].binding.model:
+            actions += _post_form(session, "/models/clear", hidden + _button("Reset model", "text", about=label))
+    return (
+        f'<details class=target id="{e(kind)}"{" open" if opened else ""}>{summary}'
+        f'<div class=model-grid>{provider}<div>{choice}</div></div><div class=actions>{actions}</div></details>'
     )
-    return _card(title, (
-        f'<p class="support intro">{summary}</p>'
-        f'<div class=model-grid>{provider_form}{model_part}</div>'
-        + _voice_controls(session, kind, hidden) + actions
-    ), icon=_KIND_ICONS.get(kind, ""))
+
+
+def _used_by(provider_id: str) -> str:
+    """The jobs a provider serves now, as "Used for chat, images"."""
+    from bananabot.model_targets import TARGET_KINDS, is_local_speech, targets
+
+    jobs = [
+        _JOBS[kind][0].lower() for kind in TARGET_KINDS
+        if not (kind == "speech" and is_local_speech()) and targets.info(kind).provider.id == provider_id
+    ]
+    return f"Used for {', '.join(jobs)}" if jobs else ""
 
 
 def _providers_section(session: Session) -> str:
@@ -188,7 +227,8 @@ def _providers_section(session: Session) -> str:
             ))
         rows.append(_row(
             p.name,
-            f'{e(p.engine)} · {e(p.root_url)} · API key: {"set" if p.api_key else "none"}',
+            f'{e(p.engine)} · {e(p.root_url)} · API key: {"set" if p.api_key else "none"}'
+            + (f"<br>{e(used)}" if (used := _used_by(p.id)) else ""),
             controls, icon="cloud", avatar=True,
             tags=f'<span class=tags>{_chip("built-in" if p.is_builtin else "custom", "" if p.is_builtin else "tonal")}</span>',
         ))
@@ -205,14 +245,25 @@ async def models_page(request: web.Request) -> web.Response:
 
     session: Session = request[REQ_SESSION]
     client = _client(request)
-    parts = ['<p class=support>The catalog fills in the background; reload after Refresh.</p>']
+    rows = []
     for kind in TARGET_KINDS:
         try:
-            parts.append(_target_card(session, kind, client))
+            rows.append(_target_row(session, kind, client, opened=request.query.get("open") == kind))
         except Exception as exc:
-            parts.append(_card(kind, f'<p class=support>unavailable: {e(exc)}</p>', icon=_KIND_ICONS.get(kind, "")))
-    parts.append(_providers_section(session))
-    return _page(session, "Models", "".join(parts), current="/models")
+            rows.append(_row(_JOBS[kind][0], f"Unavailable: {e(exc)}", icon=_KIND_ICONS[kind]))
+    jobs = _card("", "".join(rows), attrs=' aria-label="What each job uses"')
+    return _page(session, "Models", jobs + _providers_section(session), current="/models")
+
+
+def _back(kind: str | None) -> web.HTTPSeeOther:
+    """To the page with the row just used still open."""
+    return _redirect(f"/models?open={kind}" if kind else "/models")
+
+
+def _report(request: web.Request, ok: bool, message: str) -> None:
+    """Show a result written for Discord, without its markdown and emoji."""
+    plain = "".join(c for c in message if c not in "*`\ufe0f" and unicodedata.category(c) != "So")
+    _flash(request, "ok" if ok else "error", " ".join(plain.split()))
 
 
 def _valid_kind(request_data: Any) -> str | None:
@@ -241,10 +292,10 @@ async def models_provider(request: web.Request) -> web.Response:
                 _flash(request, "ok", "Speech now uses Piper (local voices).")
             else:
                 ok, message = await targets.assign_provider(kind, provider_id)
-                _flash(request, "ok" if ok else "error", message)
+                _report(request, ok, message)
         except Exception as exc:
             _flash(request, "error", f"Could not change the provider: {exc}")
-    raise _redirect("/models")
+    raise _back(kind)
 
 
 async def models_select(request: web.Request) -> web.Response:
@@ -254,15 +305,15 @@ async def models_select(request: web.Request) -> web.Response:
     kind = _valid_kind(data)
     if kind is None:
         _flash(request, "error", "Unknown model target.")
-        raise _redirect("/models")
+        raise _back(kind)
     # A typed name wins over the list.
     model = _field(data, "custom_model").strip() or _field(data, "model").strip()
     if not model:
         _flash(request, "error", "Choose or type a model name first.")
     else:
         ok, message = await targets.select_model(kind, model, client=_client(request))
-        _flash(request, "ok" if ok else "error", message)
-    raise _redirect("/models")
+        _report(request, ok, message)
+    raise _back(kind)
 
 
 async def models_clear(request: web.Request) -> web.Response:
@@ -274,8 +325,8 @@ async def models_clear(request: web.Request) -> web.Response:
         _flash(request, "error", "Unknown model target.")
     else:
         ok, message = await targets.clear_model(kind, client=_client(request))
-        _flash(request, "ok" if ok else "error", message)
-    raise _redirect("/models")
+        _report(request, ok, message)
+    raise _back(kind)
 
 
 async def models_refresh(request: web.Request) -> web.Response:
@@ -291,7 +342,7 @@ async def models_refresh(request: web.Request) -> web.Response:
             _flash(request, "ok", f"{len(found)} model(s) found for {kind}.")
         except Exception as exc:
             _flash(request, "error", f"Could not refresh the catalog: {exc}")
-    raise _redirect("/models")
+    raise _back(kind)
 
 
 async def models_test(request: web.Request) -> web.Response:
@@ -304,10 +355,10 @@ async def models_test(request: web.Request) -> web.Response:
     else:
         try:
             ok, message = await model_targets.test_target(kind)
-            _flash(request, "ok" if ok else "error", message)
+            _report(request, ok, message)
         except Exception as exc:
             _flash(request, "error", f"Test failed: {exc}")
-    raise _redirect("/models")
+    raise _back(kind)
 
 
 async def models_voice(request: web.Request) -> web.Response:
@@ -319,7 +370,7 @@ async def models_voice(request: web.Request) -> web.Response:
         _flash(request, "ok", "Default voice updated.")
     except ValueError as exc:
         _flash(request, "error", str(exc))
-    raise _redirect("/models")
+    raise _back("speech")
 
 
 async def models_provider_voice(request: web.Request) -> web.Response:
@@ -328,7 +379,7 @@ async def models_provider_voice(request: web.Request) -> web.Response:
     data = await request.post()
     audio_state.set_provider_voice(_field(data, "voice")[:100])
     _flash(request, "ok", "Provider voice updated.")
-    raise _redirect("/models")
+    raise _back("speech")
 
 
 # Providers --------------------------------------------------------------------
