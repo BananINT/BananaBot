@@ -136,19 +136,3 @@ def get_all_tools(
 
     return tools + (get_mcp_tools(mcp_servers) if include_mcp else [])
 
-
-def for_request(tools: list[Callable] | None, channel_id: int | None) -> list[Callable] | None:
-    """`tools` with each per-request tool swapped for this request's copy.
-
-    A tool whose description should change between requests (create_meme's
-    rotating template shortlist) carries `__per_request__`, a factory taking
-    the channel id. Schemas are memoised per callable, so the variation has to
-    be a fresh callable rather than an edited docstring — and a copy that
-    was already made for a request (/automeme's) carries no factory and stays.
-    """
-    if not tools:
-        return tools
-    return [
-        factory(channel_id) if (factory := getattr(tool, "__per_request__", None)) else tool
-        for tool in tools
-    ]

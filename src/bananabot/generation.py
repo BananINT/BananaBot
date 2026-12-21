@@ -21,13 +21,10 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
-import discord
-
 from bananabot.config import config
 from bananabot.context import ChatMessage, fit_messages_to_context
 from bananabot.llm_client import llm_client
 from bananabot.log import get_logger
-from bananabot.platform.discord.reply import ChannelTarget, DiscordReplySink  # noqa: F401  (ChannelTarget is re-exported: cogs import it from here)
 from bananabot.platform.model import ensure_id
 from bananabot.platform.reply import ReplySink
 
@@ -123,13 +120,8 @@ async def _spoken_reply(reply: str) -> bytes | None:
 
 async def run_managed_request(
     *,
-    # The Discord client, for the callers that have one. Optional: without it
-    # the inference client is `llm_client()` and the bot's name comes from the
-    # sink, so a platform-neutral caller needs no Discord object at all.
-    bot: discord.Client | None = None,
-    # Where the reply goes: a Discord trigger (wrapped in a DiscordReplySink
-    # here), or a ReplySink built by another platform.
-    target: discord.Interaction | discord.Message | ChannelTarget | ReplySink,
+    # Where the reply goes, and who asked: built by the platform's adapter.
+    sink: ReplySink,
     system_prompt: str,
     messages: list[ChatMessage],
     response_format: dict | None = None,
@@ -144,20 +136,13 @@ async def run_managed_request(
     enable_thinking: bool | None = None,
     show_thinking: bool | None = None,
     show_artifacts: bool | None = None,
-    # Who actually asked, for the cases where that isn't whoever `target`
-    # belongs to. A reaction's target is the message being reacted to, not
-    # the reactor — deriving "requester" from it the way every other trigger
-    # does would attribute the request to a bystander, which is wrong for
-    # rate limiting, cancellation DMs, and the lockdown admin bypass alike.
-    requester_id: int | None = None,
-    requester_name: str | None = None,
     persona: Any = None,
     # Attach a spoken copy of the reply: set when the request was itself a
     # voice message, so a voice note is answered in kind.
     speak_reply: bool = False,
     # Hooks for customization
-    on_update_callback: Optional[Callable[[str, str, str, Optional[discord.Message]], Awaitable[Optional[discord.Message]]]] = None,
-    on_finalize_callback: Optional[Callable[[str, str, bool, int, float, str, Optional[discord.Message], Optional[list[dict]]], Awaitable[None]]] = None,
+    on_update_callback: Optional[Callable[[str, str, str, Optional[Any]], Awaitable[Optional[Any]]]] = None,
+    on_finalize_callback: Optional[Callable[[str, str, bool, int, float, str, Optional[Any], Optional[list[dict]]], Awaitable[None]]] = None,
 ) -> None:
     """
     Centralized lifecycle for an LLM request.
@@ -190,23 +175,13 @@ async def run_managed_request(
     )
     from bananabot.tools.reminder_tools import origin as reminder_origin
 
-    if isinstance(target, ReplySink):
-        sink = target
-    else:
-        if bot is None:
-            raise TypeError("run_managed_request needs `bot` for a Discord target")
-        sink = DiscordReplySink.from_target(bot, target, requester_id, requester_name)
     client = llm_client()
     channel_id = sink.channel_key
-    if requester_id is None:
-        requester_id = sink.requester_key
-        requester_name = sink.requester.name if sink.requester is not None else ""
-    if bot is not None:
-        bot_name = bot.user.display_name if bot.user else DEFAULT_ATTRIBUTION
-    else:
-        bot_name = sink.bot_name or DEFAULT_ATTRIBUTION
+    requester_id = sink.requester_key
+    requester_name = sink.requester.name if sink.requester is not None else ""
+    bot_name = sink.bot_name or DEFAULT_ATTRIBUTION
 
-    from bananabot.discussion_state import (
+    from bananabot.flags import (
         is_show_artifacts_enabled,
         is_show_thinking_enabled,
         is_show_tools_enabled,
@@ -236,7 +211,7 @@ async def run_managed_request(
     # one person who can still get through: they're the only one who can
     # lift the lock again, so a lockdown that also shut them out would need
     # a restart to undo.
-    from bananabot.lockdown_state import is_locked
+    from bananabot.flags import is_locked
     from bananabot.permissions import is_admin
 
     if is_locked() and not is_admin(requester_id):
@@ -258,12 +233,6 @@ async def run_managed_request(
         await sink.notice_private(no_model_msg)
         return
 
-    # Before anything measures or sends them: a tool whose description varies
-    # per request (create_meme's template shortlist) gets this channel's copy.
-    from bananabot.tools import for_request
-
-    tools = for_request(tools, channel_id)
-
     # Inject environment context into the system prompt.
     active_sys_prompt = system_prompt + sink.environment_note()
 
@@ -284,7 +253,7 @@ async def run_managed_request(
     if not sink.shows_progress:
         typing_task = asyncio.create_task(sink.typing_loop())
 
-    sent_message: discord.Message | None = None
+    sent_message: Any | None = None
     send_lock = asyncio.Lock()
     # Picked once and held fixed for the whole generation — see
     # thinking_status()'s docstring for why it shouldn't change mid-stream.
@@ -571,15 +540,15 @@ async def run_managed_request(
                 for block in live.take_renders():
                     try:
                         if block.kind == MATH:
-                            from bananabot.render_state import is_math_rendering_enabled
+                            from bananabot.flags import is_math_rendering_enabled
 
                             image = await render_latex(block.source) if is_math_rendering_enabled() else None
                         elif block.kind == TABLE:
-                            from bananabot.render_state import is_table_rendering_enabled
+                            from bananabot.flags import is_table_rendering_enabled
 
                             image = await render_table(block.source) if is_table_rendering_enabled() else None
                         else:
-                            from bananabot.render_state import is_mermaid_rendering_enabled
+                            from bananabot.flags import is_mermaid_rendering_enabled
 
                             image = await render_mermaid(block.source) if is_mermaid_rendering_enabled() else None
                         if image:

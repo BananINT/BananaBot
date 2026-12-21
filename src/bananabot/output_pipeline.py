@@ -541,13 +541,3 @@ def transform_text(text: str) -> str:
 def encapsulate_blocks(text: str) -> str:
     """Encapsulate unfenced structures using the default OutputPipeline."""
     return default_pipeline.encapsulate_blocks(text)
-
-
-def convert_inline_math_to_unicode(text: str) -> str:
-    """Direct conversion of inline math to Unicode."""
-    return InlineMathTransformer().transform(text)
-
-
-def encapsulate_tables(text: str) -> str:
-    """Direct encapsulation of raw markdown tables into ```table blocks."""
-    return MarkdownTableInterceptor().encapsulate(text)

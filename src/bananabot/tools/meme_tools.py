@@ -22,6 +22,7 @@ from typing import Annotated, Any, Awaitable, Callable, TypedDict
 import httpx
 
 from bananabot.log import get_logger
+from bananabot.platform.capabilities import sends_files
 from bananabot.tools.image_tools import destination_upload_limit, hold_image
 from bananabot.tools.meme_templates import MEME_SPECS, MEME_TEMPLATES_DIR, MemeSpec, Slot
 
@@ -141,17 +142,15 @@ async def download_image_bytes(
         return None
 
 
+@sends_files
 async def fetch_meme(
     subreddit: Annotated[
         str,
-        "Optional subreddit name or topic (e.g. 'wholesomememes', 'ProgrammerHumor', 'me_irl', 'dankmemes', 'historymemes'). "
-        "Leave empty to fetch from popular default meme subreddits.",
+        "Optional subreddit (e.g. 'ProgrammerHumor'). Empty for popular meme subreddits.",
     ] = "",
 ) -> str:
     """
-    Fetch a random meme from Reddit (via Meme-Api) and attach it directly to your Discord reply.
-
-    Downloads the meme image and attaches it to the response. Accompany the meme with your commentary.
+    Attach a random meme from Reddit to your reply.
 
     Args:
         subreddit: Optional subreddit name to fetch from. Leave empty to fetch from default meme subreddits.
@@ -231,10 +230,8 @@ get_meme = fetch_meme
 # sans that the black outline swallows. Anton (OFL) is shipped and embedded.
 MEME_FONT_PATH = Path(__file__).parent.parent / "vendor" / "fonts" / "Anton-Regular.ttf"
 
-# How many templates one request's tool description spells out. The whole
-# catalogue would be thousands of tokens on every request, and a model shown
-# everything picks the first familiar name anyway; a fresh random handful is
-# what actually spreads the picks around.
+# How many templates /automeme spells out: a fresh random handful spreads the
+# picks around, where a model shown everything takes the first familiar name.
 SHORTLIST_SIZE = 6
 
 
@@ -589,12 +586,19 @@ async def _create_meme(template: Any, captions: Any) -> str:
         hint = f" Did you mean: {', '.join(close)}?" if close else ""
         return f"Error: Unknown meme template '{template}'.{hint} Pick one of the templates in the tool description."
 
+    conversation = current_request().conversation
+    channel_id = conversation.id if conversation is not None else None
+    if not captions:
+        # Asking what the slots are is the normal first step, not a failure.
+        recent = " It was used here recently; another template may be fresher." if (
+            key in recent_templates(channel_id)
+        ) else ""
+        return f"Slots of this template.{recent} Call again with {_call_shape(key)}.\n{template_guide(key)}"
+
     filled = _parse_captions(key, captions)
     if isinstance(filled, str):
         return filled
 
-    conversation = current_request().conversation
-    channel_id = conversation.id if conversation is not None else None
     try:
         png_bytes = await render_meme(key, _complete(key, filled))
     except Exception as exc:
@@ -613,72 +617,80 @@ async def _create_meme(template: Any, captions: Any) -> str:
     return f"[Meme '{key}' created and attached to reply] Placed: {placed}"
 
 
-def _tool_description(shortlist: list[str], offer_others: bool) -> str:
-    picks = "\n".join(template_guide(k) for k in shortlist)
-    others = ""
-    if offer_others:
-        rest = ", ".join(k for k in MEME_SPECS if k not in shortlist)
-        others = (
-            "\n\nOther template ids, only if the user asks for one by name: "
-            f"{rest}. Call it with your best guess at the slots; if they're "
-            "wrong, the tool replies with the right ones."
-        )
-    return f"""
-Generate an original captioned meme from a template and attach it to your reply.
+_CAPTION_RULES = """Captions: 1 to 10 words each, in the chat's language, about the real people and
+moments in the conversation."""
 
-HOW TO CALL: pick ONE template, then pass `captions` as an array with one
-{{"slot", "text"}} object per caption. Each slot name says which character,
-panel or label the caption goes on: read where every slot sits in the picture
-and give it the caption that belongs THERE. Slots marked optional can be left
-out. Make the actual tool call; never write the call or its arguments in your
-reply.
 
-PICK BY THE JOKE'S SHAPE, not its topic. Today's templates:
-{picks}{others}
+async def create_meme(template: str, captions: list[Caption] | None = None, **extra: Any) -> str:
+    # `extra` swallows an older call shape (texts=, top_text=...) so the model
+    # gets the template's slots back instead of a TypeError.
+    return await _create_meme(template, captions if captions else extra.get("texts"))
 
-CAPTIONS: 1 to 10 words each, punchy, in the chat's language. Make it about
-the real people and moments in the conversation (use their names), not a
-generic joke.
+
+# The same text on every request, so the prompt prefix stays cacheable. Slots
+# are looked up per template: spelling them all out costs thousands of tokens.
+_CREATE_MEME_DOC = f"""
+Make a captioned meme from a template and attach it to your reply.
+
+Pick the template by the joke's shape, not its topic. Call with `template`
+alone to see its caption slots, then again with `captions`.
+{_CAPTION_RULES}
+
+Templates: {", ".join(MEME_SPECS)}
 
 Args:
-    template: Template id, one of the templates listed above.
-    captions: One {{"slot", "text"}} object per caption, slot named exactly as listed for the template.
+    template: Template id.
+    captions: One caption per slot, slot named exactly as the lookup gave it.
 """
 
 
 def meme_tool_for(
     channel_id: int | str | None = None, templates: list[str] | None = None
 ) -> Callable[..., Awaitable[str]]:
-    """`create_meme` for one request: its description shows a random
-    shortlist (minus what this channel saw recently) or exactly `templates`.
+    """`create_meme` for /automeme, with the slots already spelled out for
+    `templates`, or for a random shortlist minus what this channel saw recently.
 
-    A new function object each time, because tool schemas are memoised on
-    the callable (engines.payloads.describe_tool) and the description is the
-    one thing that changes.
+    A new function object, because tool schemas are memoised on the callable
+    (engines.payloads.describe_tool).
     """
     shortlist = [k for k in (templates or []) if k in MEME_SPECS] or suggest_templates(channel_id)
+    guides = "\n".join(template_guide(k) for k in shortlist)
+    return _advertise(
+        create_meme,
+        f"""
+Make a captioned meme from a template and attach it to your reply.
 
-    async def create_meme(template: str, captions: list[Caption] | None = None, **extra: Any) -> str:
-        # `extra` and the default swallow an older call shape (texts=,
-        # top_text=...) so the model gets the template's slots back instead
-        # of a TypeError.
-        return await _create_meme(template, captions if captions else extra.get("texts"))
+Pick by the joke's shape, not its topic. Templates and their caption slots:
+{guides}
 
-    create_meme.__doc__ = _tool_description(shortlist, offer_others=not templates)
-    create_meme.__signature__ = inspect.signature(_advertised)
-    create_meme.__annotations__ = dict(_advertised.__annotations__)
-    return create_meme
+{_CAPTION_RULES}
 
-
-# What the schema shows, to every engine (payloads reads the signature, the
-# LM Studio SDK the annotations): just `template` and a required `captions`,
-# so constrained-decoding backends always produce it, while the function
-# itself still tolerates a call without it.
-async def _advertised(template: str, captions: list[Caption]) -> str: ...
+Args:
+    template: Template id, one of those above.
+    captions: One caption per slot, slot named exactly as listed.
+""",
+        _with_captions,
+    )
 
 
-# The registered tool (TOOL_FAMILIES). Each request swaps in its own copy via
-# __per_request__ (tools.for_request), so the shortlist changes per request
-# and per channel; this one only serves callers that skip that.
-create_meme = meme_tool_for()
-create_meme.__per_request__ = meme_tool_for
+# What the schemas show, to every engine (payloads reads the signature, the
+# LM Studio SDK the annotations). Neither shows `extra`.
+async def _slots_or_captions(template: str, captions: list[Caption] | None = None) -> str: ...
+
+
+async def _with_captions(template: str, captions: list[Caption]) -> str: ...
+
+
+def _advertise(call: Callable[..., Awaitable[str]], doc: str, shape: Callable) -> Callable[..., Awaitable[str]]:
+    async def tool(*args: Any, **kwargs: Any) -> str:
+        return await call(*args, **kwargs)
+
+    tool.__name__ = tool.__qualname__ = "create_meme"
+    tool.__doc__ = doc
+    tool.__signature__ = inspect.signature(shape)
+    tool.__annotations__ = dict(shape.__annotations__)
+    tool.__sends_files__ = True
+    return tool
+
+
+create_meme = _advertise(create_meme, _CREATE_MEME_DOC, _slots_or_captions)

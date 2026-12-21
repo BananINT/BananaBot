@@ -10,10 +10,11 @@ from unittest.mock import AsyncMock
 os.environ.setdefault("DISCORD_TOKEN", "test-token")
 os.environ.setdefault("ADMIN_USER_ID", "123456789")
 
-import discord
 import pytest
 
-from bananabot import discussion_state
+from bananabot.platform.discord.reply import ChannelTarget, DiscordReplySink
+
+from bananabot import flags
 from bananabot.helpers import format_thinking_trace
 
 
@@ -50,9 +51,9 @@ def test_admin_switches_reflect_discussion_trace_settings():
     """The shared admin switches (Discord panel and web page) read the trace settings."""
     from bananabot.admin import registry
 
-    discussion_state.set_show_artifacts_enabled(True)
-    discussion_state.set_show_tools_enabled(False)
-    discussion_state.set_show_thinking_enabled(False)
+    flags.set_show_artifacts_enabled(True)
+    flags.set_show_tools_enabled(False)
+    flags.set_show_thinking_enabled(False)
 
     assert registry.find_switch("show_artifacts").getter() is True
     assert registry.find_switch("show_tools").getter() is False
@@ -165,11 +166,10 @@ async def test_run_managed_request_calls_generate_response_end_to_end(monkeypatc
     monkeypatch.setattr(generation, "resolve_model", AsyncMock(return_value="fake-model"))
 
     channel = _FakeChannel()
-    target = generation.ChannelTarget(channel=channel, requester_id=42, requester_name="Bob")
+    target = ChannelTarget(channel=channel, requester_id=42, requester_name="Bob")
 
     await generation.run_managed_request(
-        bot=_FakeBot(),
-        target=target,
+        sink=DiscordReplySink.from_target(_FakeBot(), target),
         system_prompt="prompt",
         messages=[ChatMessage(role="user", content="hi")],
         show_artifacts=False,
@@ -268,11 +268,10 @@ async def test_artifact_alone_does_not_trigger_thread(monkeypatch):
     monkeypatch.setattr(generation, "resolve_model", AsyncMock(return_value="fake-model"))
 
     channel = _FakeChannel()
-    target = generation.ChannelTarget(channel=channel, requester_id=42, requester_name="Bob")
+    target = ChannelTarget(channel=channel, requester_id=42, requester_name="Bob")
 
     await generation.run_managed_request(
-        bot=_FakeBot(),
-        target=target,
+        sink=DiscordReplySink.from_target(_FakeBot(), target),
         system_prompt="prompt",
         messages=[ChatMessage(role="user", content="hi")],
         show_artifacts=True,
@@ -351,11 +350,10 @@ async def test_thread_creation_includes_artifacts_in_place(monkeypatch):
 
     # Test 1: show_artifacts = True, show_tools = True
     channel = _FakeChannel()
-    target = generation.ChannelTarget(channel=channel, requester_id=42, requester_name="Bob")
+    target = ChannelTarget(channel=channel, requester_id=42, requester_name="Bob")
 
     await generation.run_managed_request(
-        bot=_FakeBot(),
-        target=target,
+        sink=DiscordReplySink.from_target(_FakeBot(), target),
         system_prompt="prompt",
         messages=[ChatMessage(role="user", content="hi")],
         show_artifacts=True,
@@ -375,11 +373,10 @@ async def test_thread_creation_includes_artifacts_in_place(monkeypatch):
     created_threads.clear()
     thread_messages.clear()
     channel2 = _FakeChannel()
-    target2 = generation.ChannelTarget(channel=channel2, requester_id=42, requester_name="Bob")
+    target2 = ChannelTarget(channel=channel2, requester_id=42, requester_name="Bob")
 
     await generation.run_managed_request(
-        bot=_FakeBot(),
-        target=target2,
+        sink=DiscordReplySink.from_target(_FakeBot(), target2),
         system_prompt="prompt",
         messages=[ChatMessage(role="user", content="hi")],
         show_artifacts=False,

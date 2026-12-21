@@ -47,6 +47,7 @@ RUN mkdir -p /workspaces /app && \
 
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY server.py /app/server.py
+COPY matplotlibrc /app/matplotlibrc
 
 RUN chmod +x /usr/local/bin/entrypoint.sh /app/server.py
 

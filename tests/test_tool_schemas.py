@@ -241,11 +241,11 @@ def test_create_meme_schema():
     assert props["captions"]["type"] == "array"
     assert props["captions"]["items"]["properties"]["slot"]["type"] == "string"
     assert "extra" not in props
-    assert schema.parameters["required"] == ["template", "captions"]
+    assert schema.parameters["required"] == ["template"]
 
 
 def test_typeddict_schema():
-    from typing import Annotated, TypedDict
+    from typing import TypedDict
 
     from bananabot.engines.payloads import json_schema_for_annotation
 

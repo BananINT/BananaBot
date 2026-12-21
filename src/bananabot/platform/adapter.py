@@ -10,7 +10,7 @@ that implements only this file is a complete, if plain, chat bot.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Literal, Protocol, runtime_checkable
+from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from bananabot.platform.model import Conversation, Message, MessageRef, User
 
@@ -37,7 +37,7 @@ class Limits:
     should be formatted in (e.g. "discord", "plain")."""
 
     max_message_len: int
-    max_upload_bytes: int
+    max_upload_bytes: int  # 0: files can't be sent at all
     markdown: str = "plain"
 
 

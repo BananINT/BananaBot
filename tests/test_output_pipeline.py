@@ -5,15 +5,15 @@ inline math conversion, and raw table encapsulation.
 from __future__ import annotations
 
 from bananabot.output_pipeline import (
+    InlineMathTransformer,
     MarkdownTableInterceptor,
     OutputPipeline,
-    convert_inline_math_to_unicode,
 )
 
 
 def test_inline_math_greek_symbols():
     text = r"Values: $\alpha = 0.05$, $\beta \approx 1.2$, $\gamma < 3$, $\pi \approx 3.14$, $\Omega = 100$"
-    res = convert_inline_math_to_unicode(text)
+    res = InlineMathTransformer().transform(text)
     assert "α = 0.05" in res
     assert "β ≈ 1.2" in res
     assert "γ < 3" in res
@@ -23,7 +23,7 @@ def test_inline_math_greek_symbols():
 
 def test_inline_math_operators_and_relations():
     text = r"Given $a \le b$, $c \ge d$, $x \ne y$, $p \pm q$, $u \times v \div w$"
-    res = convert_inline_math_to_unicode(text)
+    res = InlineMathTransformer().transform(text)
     assert "a ≤ b" in res
     assert "c ≥ d" in res
     assert "x ≠ y" in res
@@ -33,7 +33,7 @@ def test_inline_math_operators_and_relations():
 
 def test_inline_math_superscripts_and_subscripts():
     text = r"Formula: $x^2 + y^2 = z^2$ and $x^{2n}$ with $a_i \le b_{k}$ and $x_0$"
-    res = convert_inline_math_to_unicode(text)
+    res = InlineMathTransformer().transform(text)
     assert "x² + y² = z²" in res
     assert "x²ⁿ" in res
     assert "aᵢ ≤ bₖ" in res
@@ -42,7 +42,7 @@ def test_inline_math_superscripts_and_subscripts():
 
 def test_inline_math_fractions_and_roots():
     text = r"We have $\frac{1}{2}$ and $\frac{a + b}{c}$ and $\sqrt{x}$"
-    res = convert_inline_math_to_unicode(text)
+    res = InlineMathTransformer().transform(text)
     assert "1/2" in res
     assert "(a + b)/c" in res
     assert "√(x)" in res
@@ -50,7 +50,7 @@ def test_inline_math_fractions_and_roots():
 
 def test_inline_math_set_and_logic():
     text = r"If $x \in A$ and $A \subseteq B$, then $\forall y \exists z$ such that $y \to z$"
-    res = convert_inline_math_to_unicode(text)
+    res = InlineMathTransformer().transform(text)
     assert "x ∈ A" in res
     assert "A ⊆ B" in res
     assert "∀ y ∃ z" in res
@@ -59,7 +59,7 @@ def test_inline_math_set_and_logic():
 
 def test_currency_is_strictly_protected():
     text = "The item costs $50, or between $10 and $20. I gave $100.00 for it."
-    res = convert_inline_math_to_unicode(text)
+    res = InlineMathTransformer().transform(text)
     assert res == text
 
 
@@ -75,7 +75,7 @@ def test_code_blocks_and_display_math_protected():
         "$$\n"
         "Real math: $z^2 = 4$."
     )
-    res = convert_inline_math_to_unicode(text)
+    res = InlineMathTransformer().transform(text)
     assert "`$x^2$`" in res
     assert "val = '$y^2$'" in res
     assert r"\int x^2 dx" in res

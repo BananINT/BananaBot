@@ -23,6 +23,7 @@ from bananabot.generation import (
 )
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
+from bananabot.platform.discord.reply import DiscordReplySink
 from bananabot.model_state import model_supports_vision
 
 log = get_logger(__name__)
@@ -237,13 +238,10 @@ class ReactionsCog(commands.Cog):
         # rendering, pagination, code-block squeezing and cancellation, same
         # as /ask and @mentions.
         await run_managed_request(
-            bot=self.bot,
-            target=message,
+            sink=DiscordReplySink.from_target(self.bot, message, requester_id, requester_name),
             system_prompt=BANANA_PROMPT,
             messages=[user_msg],
             extra_info=f"Reacted by {requester_name}",
-            requester_id=requester_id,
-            requester_name=requester_name,
         )
 
     # ── Notepad 📝 ────────────────────────────────────────────────────────────
@@ -311,13 +309,10 @@ class ReactionsCog(commands.Cog):
                 await message.reply(embed=embed, mention_author=False)
 
         await run_managed_request(
-            bot=self.bot,
-            target=message,
+            sink=DiscordReplySink.from_target(self.bot, message, requester_id, requester_name),
             system_prompt=NOTEPAD_PROMPT,
             messages=[user_msg],
             extra_info=f"Requested by {requester_name}",
-            requester_id=requester_id,
-            requester_name=requester_name,
             on_update_callback=on_update,
             on_finalize_callback=on_finalize,
         )

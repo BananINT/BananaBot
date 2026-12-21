@@ -100,8 +100,8 @@ BananaBot will now send requests to `smart-coder`, and OmniRoute handles automat
 
 ## 🍌 Discord Bot Commands with OmniRoute
 
-* **/admin panel**:
-  Open the interactive admin panel to view provider status, model routes, and **change the router on the fly** without modifying `.env` or restarting BananaBot. Switch between OmniRoute Gateway and other backends, edit endpoint host and API keys, run connection tests, or revert to `.env` defaults directly. Also provides direct clickable links to the **OmniRoute Dashboard**.
+* **Web admin page** (address and token: `/admin panel`):
+  View provider status and model routes, switch between OmniRoute and other backends, edit endpoints and API keys, and run connection tests, without a restart.
 * **/admin load `model:<name>`**:
   Sets the active route in BananaBot. OmniRoute switches the upstream routing target instantly without wasting dummy completion tokens.
 * **/admin unload `slot:chat`**:

@@ -55,7 +55,7 @@ class SendError(Exception):
 
 class InstagramAdapter:
     name = PLATFORM
-    limits = Limits(max_message_len=MAX_TEXT_BYTES, max_upload_bytes=25 * 1024 * 1024, markdown="plain")
+    limits = Limits(max_message_len=MAX_TEXT_BYTES, max_upload_bytes=0, markdown="plain")
 
     def __init__(self, api: InstagramApi | None = None) -> None:
         self._api = api

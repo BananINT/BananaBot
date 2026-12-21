@@ -117,7 +117,7 @@ def set_reminder(note: str, in_minutes: float, repeat_every_minutes: float = 0) 
     """
     Schedule a reminder for a future time in this channel, once or on a repeating cycle.
 
-    When the reminder expires, BananaBot is prompted in this channel and pings the requester. Confirm the scheduled time and note to the user.
+    The requester is pinged here when it fires. Confirm the time and note to them.
 
     Args:
         note: What to remind the user about, preserving their specific details.

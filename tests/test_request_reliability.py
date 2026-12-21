@@ -170,7 +170,7 @@ async def test_auto_recall_includes_close_notes_only():
 
     search = AsyncMock(return_value=[_hit(0.4), _hit(1.4, "unrelated"), _hit(0.2, kind="image")])
     with patch.object(knowledge_tools, "search_knowledge", search), \
-         patch("bananabot.memory_state.is_auto_memory_enabled", return_value=True), \
+         patch("bananabot.flags.is_auto_memory_enabled", return_value=True), \
          patch("bananabot.tools.families.is_family_enabled", return_value=True):
         note = await knowledge_tools.auto_recall_note("what language does Alice like?")
     assert "<MEMORY" in note and "Alice prefers Rust" in note
@@ -188,7 +188,7 @@ async def test_auto_recall_gating(auto, family, text):
 
     search = AsyncMock(return_value=[_hit(0.1)])
     with patch.object(knowledge_tools, "search_knowledge", search), \
-         patch("bananabot.memory_state.is_auto_memory_enabled", return_value=auto), \
+         patch("bananabot.flags.is_auto_memory_enabled", return_value=auto), \
          patch("bananabot.tools.families.is_family_enabled", return_value=family):
         assert await knowledge_tools.auto_recall_note(text) == ""
     search.assert_not_awaited()
@@ -199,7 +199,7 @@ async def test_auto_recall_failure_is_silent():
     from bananabot.tools import knowledge_tools
 
     with patch.object(knowledge_tools, "search_knowledge", AsyncMock(side_effect=RuntimeError("db down"))), \
-         patch("bananabot.memory_state.is_auto_memory_enabled", return_value=True), \
+         patch("bananabot.flags.is_auto_memory_enabled", return_value=True), \
          patch("bananabot.tools.families.is_family_enabled", return_value=True):
         assert await knowledge_tools.auto_recall_note("what language does Alice like?") == ""
 
@@ -252,9 +252,9 @@ def test_capability_hints_follow_offered_tools():
     from bananabot.cogs.ask import build_tool_guidance
 
     bare = build_tool_guidance(tools=[_tool("calculate")])
-    assert "Memory:" not in bare and "Video links" not in bare
-    full = build_tool_guidance(tools=[_tool("recall"), _tool("watch_video"), _tool("sandbox_run_bash")])
-    assert "Memory:" in full and "Video links" in full and "no sudo" in full
+    assert "Memory:" not in bare and "News," not in bare
+    full = build_tool_guidance(tools=[_tool("recall"), _tool("web_search")])
+    assert "Memory:" in full and "News," in full
 
 
 # ── Search parsing ───────────────────────────────────────────────────────────

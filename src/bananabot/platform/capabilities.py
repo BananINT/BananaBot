@@ -10,7 +10,6 @@ needs, not a mirror of any one platform's API.
 """
 from __future__ import annotations
 
-from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
 from bananabot.platform.adapter import Content, PlatformAdapter
@@ -47,40 +46,12 @@ class History(Protocol):
 
 
 @runtime_checkable
-class Typing(Protocol):
-    """A "bot is typing" indicator for the duration of a block."""
-
-    def typing(self, conversation: Conversation) -> AbstractAsyncContextManager[None]: ...
-
-
-@runtime_checkable
 class Threads(Protocol):
     """Create a sub-conversation (used for thinking traces)."""
 
     async def create_thread(
         self, ref: MessageRef, name: str
     ) -> Conversation: ...
-
-
-@runtime_checkable
-class Reactions(Protocol):
-    async def add_reaction(self, ref: MessageRef, emoji: str) -> None: ...
-
-
-@runtime_checkable
-class Interactive(Protocol):
-    """Buttons/prompts the user can answer; returns the chosen option id, or
-    None on timeout."""
-
-    async def prompt(
-        self,
-        conversation: Conversation,
-        text: str,
-        options: list[tuple[str, str]],
-        *,
-        to: User | None = None,
-        timeout: float = 120.0,
-    ) -> str | None: ...
 
 
 @runtime_checkable
@@ -170,10 +141,7 @@ class VoiceChannels(Protocol):
 CAPABILITIES: dict[str, type] = {
     "Editable": Editable,
     "History": History,
-    "Typing": Typing,
     "Threads": Threads,
-    "Reactions": Reactions,
-    "Interactive": Interactive,
     "Polls": Polls,
     "Directory": Directory,
     "Commands": Commands,
@@ -226,6 +194,13 @@ def only_on(*platform_names: str):
     return mark
 
 
+def sends_files(fn):
+    """Mark a tool whose whole result is a file on the reply, so a platform
+    that can't take files (`limits.max_upload_bytes` 0) is never offered it."""
+    fn.__sends_files__ = True
+    return fn
+
+
 def supported_tools(tools, adapter: PlatformAdapter | object | None):
     """`tools` minus those needing a capability or platform `adapter` lacks,
     order kept.
@@ -238,8 +213,11 @@ def supported_tools(tools, adapter: PlatformAdapter | object | None):
         return list(tools)
     have = capabilities_of(adapter)
     name = getattr(adapter, "name", None)
+    takes_files = getattr(getattr(adapter, "limits", None), "max_upload_bytes", 1) > 0
 
     def offered(tool) -> bool:
+        if not takes_files and getattr(tool, "__sends_files__", False):
+            return False
         platforms = getattr(tool, "__platforms__", None)
         if platforms and name not in platforms:
             return False

@@ -121,11 +121,9 @@ async def recall_attachment(
     this channel — or to any message a Discord search, catch-up or message read
     showed you this request, whatever channel or age.
 
-    An empty tag pair like <FILE name id=…></FILE> or <IMAGE name id=…></IMAGE>
-    means the attachment exists but was omitted from your prompt. Pass its id:
-      - For text files, code, and PDFs: returns the document's text content.
-      - For images: shows you the picture itself (or its OCR text if it can't be shown).
-      - For audio and video: returns a transcript of what was said.
+    An empty tag pair like <FILE name id=…></FILE> means the content was left
+    out. You get a document's text, the picture itself, or a transcript of
+    audio and video.
 
     Args:
         attachment_id: The id from the attachment's tag (id=…). Filenames are not unique.

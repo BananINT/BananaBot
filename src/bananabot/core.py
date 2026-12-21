@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from typing import Awaitable, Callable
 
-from bananabot.bot_chat_state import is_bot_replies_enabled
+from bananabot.flags import is_bot_replies_enabled
 from bananabot.commands import builtin  # noqa: F401 — registers the neutral commands
 from bananabot.commands.spec import CommandContext, CommandError, command_name, parse, registered
 from bananabot.log import get_logger

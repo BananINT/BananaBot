@@ -76,17 +76,15 @@ TOOL_GUIDANCE = (
     "Call a tool only when the reply needs something you don't have. Banter, jokes "
     "and casual chat get a direct reply with no tool calls. If the message is about "
     "an attachment whose content was omitted, fetch that attachment by its id first "
-    "rather than guessing what it shows. The window is usually enough; look further "
-    "back in the channel only when the message depends on something you can't see. "
+    "rather than guessing what it shows. "
     "Use as many calls as the task needs: \"find X\" often means listing or searching "
     "first, then acting on what came back. "
     "For bulk data (long lists, files, many pages), filter and count with code "
-    "instead of reading it by eye, say which rule you applied, and before trusting "
-    "an empty result check that the rule catches an example you know should match. "
-    "If a tool fails, times out, or returns an error, do not repeat the identical call. "
-    "Adjust arguments, attempt an alternative approach, or explain what is missing. "
-    "Formulate your final response only after all required tool calls have completed, "
-    "and always finish with a reply to the last <M>."
+    "instead of reading it by eye, and say which rule you applied. "
+    "If a tool fails, times out, or returns an error, do not repeat the identical call: "
+    "adjust it, try another approach, or explain what is missing. "
+    "Files and pictures a tool makes are attached to your reply for you. "
+    "Always finish with a reply to the last <M>."
 )
 
 # One line per capability, added only when a tool that provides it is offered,
@@ -96,9 +94,9 @@ TOOL_GUIDANCE = (
 _CAPABILITY_HINTS: list[tuple[frozenset[str], str]] = [
     (
         frozenset({"recall", "remember"}),
-        "Memory: when a message involves a person, this server, an earlier decision, "
-        "a running joke or someone's preferences, check your saved memory before "
-        "answering. When someone shares a lasting fact or preference, or asks you to "
+        "Memory: when the answer depends on a person, an earlier decision, a running "
+        "joke or someone's preferences and nothing here covers it, check your saved "
+        "memory. When someone shares a lasting fact or preference, or asks you to "
         "remember something, save it.",
     ),
     (
@@ -111,30 +109,9 @@ _CAPABILITY_HINTS: list[tuple[frozenset[str], str]] = [
         "can be opened by their id, wherever they were posted.",
     ),
     (
-        frozenset({"catch_up"}),
-        "Summaries: \"what did I miss\", \"tldr\", a recap of a channel, a debate or a "
-        "day, or notes written from a discussion: read the whole stretch in one call "
-        "with the catch-up lookup rather than summarising only your window.",
-    ),
-    (
-        frozenset({"list_reminders", "cancel_reminder"}),
-        "Reminders: you can list and cancel the requester's own reminders, not only set them.",
-    ),
-    (
-        frozenset({"watch_video"}),
-        "Video links (YouTube, Instagram, TikTok, X, Reddit…): watch the video itself "
-        "with the video tool; a web page fetch only sees the page around it.",
-    ),
-    (
         frozenset({"web_search"}),
         "News, prices, versions, recent events or anything you're unsure of: search the "
         "web rather than answer from memory.",
-    ),
-    (
-        frozenset({"sandbox_run_bash"}),
-        "Code execution runs as an unprivileged user with no sudo or apt; pip and npm "
-        "install into your home and work. If one package won't install, switch library "
-        "or approach rather than giving up or retrying the same command.",
     ),
 ]
 
@@ -265,7 +242,7 @@ async def answer_message(
         )
 
         await run_managed_request(
-            target=sink,
+            sink=sink,
             system_prompt=active_sys_prompt,
             messages=user_messages,
             extra_info="",

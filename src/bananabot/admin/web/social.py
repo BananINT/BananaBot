@@ -80,9 +80,10 @@ def _platform_chip_and_facts(spec: Any, status: Any, running: set[str], enabled:
     facts = ""
     if status is not None:
         limits = status.limits
+        upload = f"{limits.max_upload_bytes / (1024 * 1024):g} MB" if limits.max_upload_bytes else "none, text only"
         facts = (
             f"{e(status.status)}<br>Message limit {limits.max_message_len:,} characters · "
-            f"upload limit {limits.max_upload_bytes / (1024 * 1024):g} MB · markdown: {e(limits.markdown)}"
+            f"upload limit {upload} · markdown: {e(limits.markdown)}"
         )
     if state is not None:
         label = {"needs_setup": "needs setup", "failed": "failed"}.get(state.kind, "stopped")

@@ -52,7 +52,7 @@ class InstagramReplySink(ReplySink):
     def environment_note(self) -> str:
         return (
             "\n\n<ENV>\nThis is a private Instagram direct message. Only plain text can be sent here: "
-            "no Markdown, images, audio or other files, so do not generate or attach any. "
+            "no Markdown, images, audio or other files. "
             "Keep replies short.\n</ENV>"
         )
 

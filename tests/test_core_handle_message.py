@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bananabot import bot_chat_state, core
+from bananabot import core, flags
 from bananabot.platform.adapter import Limits
 from bananabot.platform.discord.adapter import DiscordAdapter
 from bananabot.platform.discord.convert import to_message
@@ -63,10 +63,10 @@ def _env(monkeypatch):
         "bananabot.authorization.authorization_manager.handle_text_reply",
         AsyncMock(return_value=False),
     )
-    saved = bot_chat_state.is_bot_replies_enabled()
-    bot_chat_state.set_bot_replies_enabled(False)
+    saved = flags.is_bot_replies_enabled()
+    flags.set_bot_replies_enabled(False)
     yield
-    bot_chat_state.set_bot_replies_enabled(saved)
+    flags.set_bot_replies_enabled(saved)
 
 
 async def _run(adapter, message):
@@ -94,7 +94,7 @@ async def test_own_message_is_ignored():
 async def test_bot_ignored_when_bot_replies_off_and_answered_when_on():
     _, answer = await _run(FakeAdapter(), msg(bot=True))
     answer.assert_not_awaited()
-    bot_chat_state.set_bot_replies_enabled(True)
+    flags.set_bot_replies_enabled(True)
     _, answer = await _run(FakeAdapter(), msg(bot=True))
     answer.assert_awaited_once()
 
@@ -106,7 +106,7 @@ async def test_rate_limited_human_is_told_bot_is_not(monkeypatch):
     answer.assert_not_awaited()
     assert len(adapter.sent) == 1 and "12s" in adapter.sent[0]
 
-    bot_chat_state.set_bot_replies_enabled(True)
+    flags.set_bot_replies_enabled(True)
     adapter = FakeAdapter()
     await _run(adapter, msg(bot=True))
     assert adapter.sent == []

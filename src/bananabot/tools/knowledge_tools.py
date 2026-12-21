@@ -415,7 +415,7 @@ async def auto_recall_note(text: str) -> str:
     import asyncio
 
     from bananabot.context import neutralise_tags
-    from bananabot.memory_state import is_auto_memory_enabled
+    from bananabot.flags import is_auto_memory_enabled
     from bananabot.tools.families import is_family_enabled
 
     query = (text or "").strip()

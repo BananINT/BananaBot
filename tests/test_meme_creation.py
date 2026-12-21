@@ -174,38 +174,40 @@ def test_schema_asks_for_labelled_captions():
     assert schema.parameters["required"] == ["template", "captions"]
 
 
-def test_each_request_gets_a_fresh_shortlist_without_recent_templates():
+def test_create_meme_reads_the_same_on_every_request():
+    """A fixed description keeps the prompt prefix cacheable."""
+    from bananabot.tools.meme_templates import MEME_SPECS
+
+    schema = describe_tool(create_meme)
+    assert schema.name == "create_meme"
+    assert all(key in schema.description for key in MEME_SPECS)
+    assert schema.parameters["required"] == ["template"]
+
+
+@pytest.mark.asyncio
+async def test_template_alone_returns_its_slots():
+    result = await create_meme("grus_plan")
+    assert not result.startswith("Error")
+    assert "- grus_plan:" in result and "captions=[" in result
+
+
+def test_automeme_shortlist_skips_recent_templates():
     from bananabot.tools import meme_tools
 
     meme_tools._recent_templates.clear()
     for key in ("tuxedo_pooh", "buff_doge"):
         meme_tools._remember_template(42, key)
-    descriptions = set()
     for _ in range(10):
-        tool = meme_tool_for(42)
-        assert tool.__name__ == "create_meme"
+        assert meme_tool_for(42).__name__ == "create_meme"
         picks = meme_tools.suggest_templates(42)
         assert len(picks) == meme_tools.SHORTLIST_SIZE
         assert not {"tuxedo_pooh", "buff_doge"} & set(picks)
-        descriptions.add(describe_tool(tool).description)
-    assert len(descriptions) > 1
 
 
 def test_explicit_template_shows_only_that_template():
     desc = describe_tool(meme_tool_for(1, ["grus_plan"])).description
     assert "- grus_plan:" in desc
     assert "- drake:" not in desc and "Other template ids" not in desc
-
-
-def test_for_request_swaps_only_per_request_tools():
-    from bananabot.tools import for_request
-    from bananabot.tools.meme_tools import fetch_meme
-
-    pinned = meme_tool_for(1, ["drake"])
-    swapped = for_request([fetch_meme, create_meme, pinned], 7)
-    assert swapped[0] is fetch_meme
-    assert swapped[1] is not create_meme and swapped[1].__name__ == "create_meme"
-    assert swapped[2] is pinned
 
 
 @pytest.mark.asyncio

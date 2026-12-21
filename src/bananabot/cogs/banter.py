@@ -25,12 +25,13 @@ import time
 import discord
 from discord.ext import commands
 
-from bananabot.banter_state import is_banter_enabled
+from bananabot.flags import is_banter_enabled
 from bananabot.cogs.ask import system_block
 from bananabot.config import config
 from bananabot.context import DEFAULT_AMBIENT_MESSAGES, build_conversation
-from bananabot.generation import ChannelTarget, resolve_model, run_managed_request
+from bananabot.generation import resolve_model, run_managed_request
 from bananabot.log import get_logger
+from bananabot.platform.discord.reply import ChannelTarget, DiscordReplySink
 
 log = get_logger(__name__)
 
@@ -157,12 +158,11 @@ class BanterCog(commands.Cog):
 
             log.info(f"Popping into #{getattr(message.channel, 'name', '?')}")
             await run_managed_request(
-                bot=self.bot,
-                target=ChannelTarget(
+                sink=DiscordReplySink.from_target(self.bot, ChannelTarget(
                     channel=message.channel,
                     requester_id=message.author.id,
                     requester_name=message.author.display_name,
-                ),
+                )),
                 system_prompt=system_prompt,
                 messages=user_messages,
                 tools=[],

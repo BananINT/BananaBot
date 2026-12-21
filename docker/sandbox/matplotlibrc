@@ -1,0 +1,18 @@
+# Dark by default, matching Discord, so plots look right without styling code.
+figure.facecolor: 313338
+figure.edgecolor: 313338
+savefig.facecolor: 313338
+savefig.edgecolor: 313338
+axes.facecolor: 2b2d31
+axes.edgecolor: 4e5058
+axes.labelcolor: DBDEE1
+axes.titlecolor: DBDEE1
+text.color: DBDEE1
+xtick.color: 949BA4
+ytick.color: 949BA4
+grid.color: 4e5058
+legend.facecolor: 2b2d31
+legend.edgecolor: 4e5058
+axes3d.xaxis.panecolor: 2b2d31
+axes3d.yaxis.panecolor: 2b2d31
+axes3d.zaxis.panecolor: 2b2d31

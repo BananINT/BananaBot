@@ -11,7 +11,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from bananabot import admin_panel, persisted_state, runtime_settings
+from bananabot import persisted_state, runtime_settings
 from bananabot.admin import registry, web, web_settings
 
 TOKEN = "test-token-0123456789-abcdefghijklmnopqrstuvwxyz"
@@ -291,9 +291,6 @@ async def test_switch_toggle_uses_registry_setter(client):
         resp = await _post(client, "/switch", csrf, key="footer", value="off" if original else "on")
         assert resp.status == 303
         assert switch.getter() is (not original)
-        # The Discord panel reads the same registry, so it sees the change.
-        discord_switch = next(s for s in admin_panel._switches("formatting") if s.key == "footer")
-        assert discord_switch.getter() is (not original)
     finally:
         switch.setter(original)
 
@@ -576,10 +573,9 @@ EXPECTED_SWITCHES = {
 
 
 @pytest.mark.parametrize("group", EXPECTED_SWITCHES)
-def test_admin_panel_switches_unchanged(group):
-    switches = admin_panel._switches(group)
+def test_switch_groups(group):
+    switches = registry.switches(group)
     assert [s.key for s in switches] == EXPECTED_SWITCHES[group]
-    assert switches == registry.switches(group)
     assert all(s.label and s.description for s in switches)
 
 
@@ -729,7 +725,6 @@ def test_families_requiring_is_derived_from_tool_marks():
     for fam in registry.families_requiring("Polls"):
         assert any("Polls" in getattr(t, "__requires__", ()) for t in TOOL_FAMILIES[fam])
     assert [s.key for s in registry.switches_requiring("Threads")] == ["show_thinking"]
-    assert registry.families_requiring("Typing") == []
 
 
 async def test_social_page_with_ready_client_escapes_the_bot_name():

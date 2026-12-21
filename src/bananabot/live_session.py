@@ -234,7 +234,7 @@ class LiveSession:
 
     async def _turn(self, batch: list[tuple[int, np.ndarray, float]]) -> None:
         from bananabot.audio import transcribe_samples
-        from bananabot.lockdown_state import is_locked
+        from bananabot.flags import is_locked
         from bananabot.permissions import is_admin
         from bananabot.rate_limiter import check_rate_limit
 
@@ -339,17 +339,14 @@ class LiveSession:
                 take_sentences(text, final=False)
 
         async def generate():
-            from bananabot.tools import TOOL_FAMILIES, for_request
+            from bananabot.tools import TOOL_FAMILIES
             from bananabot.platform.discord.request import bind_discord
             from bananabot.tools.families import voice_tools
             from bananabot.tools.file_collector import drain_all_pending_files, start_all_collecting
 
             from bananabot.platform.discord.adapter import discord_adapter_for
 
-            tools = for_request(
-                voice_tools(TOOL_FAMILIES, adapter=discord_adapter_for(self.bot)),
-                self.vc.channel.id,
-            ) or None
+            tools = voice_tools(TOOL_FAMILIES, adapter=discord_adapter_for(self.bot)) or None
             # Tools run as the person who spoke, in the voice channel: that's
             # who "play something" plays for, and where its files go.
             name = self._name(speaker) if speaker else ""

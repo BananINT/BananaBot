@@ -303,7 +303,7 @@ async def test_raw_markdown_table_streaming_across_chunks():
 
 @pytest.mark.asyncio
 async def test_table_rendering_disabled_keeps_raw_block():
-    from bananabot.render_state import set_table_rendering_enabled
+    from bananabot.flags import set_table_rendering_enabled
 
     set_table_rendering_enabled(False)
     try:
@@ -321,7 +321,7 @@ async def test_table_rendering_disabled_keeps_raw_block():
 
 @pytest.mark.asyncio
 async def test_table_text_disabled_omits_code_block():
-    from bananabot.render_state import set_table_text_enabled
+    from bananabot.flags import set_table_text_enabled
 
     set_table_text_enabled(False)
     try:

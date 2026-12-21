@@ -25,6 +25,8 @@ import time
 
 import pytest
 
+from bananabot.platform.discord.reply import ChannelTarget, DiscordReplySink
+
 # config.py exits the process on a missing variable, and it's imported
 # transitively by nearly everything. Satisfy it before the first import.
 os.environ.setdefault("DISCORD_TOKEN", "x")
@@ -366,10 +368,9 @@ async def test_a_due_reminder_posts_into_its_channel_with_the_ping(monkeypatch):
 
     channel = _FakeChannel()
     await generation.run_managed_request(
-        bot=_FakeBot(),
-        target=generation.ChannelTarget(
+        sink=DiscordReplySink.from_target(_FakeBot(), ChannelTarget(
             channel=channel, requester_id=USER, requester_name="Alice"
-        ),
+        )),
         system_prompt="<SYSTEM>be a bot</SYSTEM>",
         messages=[
             ChatMessage(role="user", content="<REMINDER>Alice asked: drink water</REMINDER>")
@@ -434,8 +435,8 @@ async def test_the_self_prompt_carries_the_note_and_not_its_orders(monkeypatch):
 
     # The ping is the harness's, and the target is the channel it was set in.
     assert sent["header"] == f"⏰ <@{USER}>"
-    assert sent["target"].channel is channel
-    assert sent["target"].requester_id == USER
+    assert sent["sink"].channel is channel
+    assert sent["sink"].requester_key == USER
     # Tools come along: a reminder that has to look something up can.
     assert sent["tools"]
 
@@ -591,7 +592,7 @@ async def test_an_adapter_with_a_sink_gets_a_model_written_reminder(monkeypatch)
     registry.register(adapter)
     await reminder_scheduler.deliver(_other("drink water"))
 
-    assert seen["target"] is sink
+    assert seen["sink"] is sink
     assert seen["header"] == "⏰ @Bob"
     assert seen["messages"][0].content.startswith("<REMINDER>")
     assert "drink water" in seen["messages"][0].content

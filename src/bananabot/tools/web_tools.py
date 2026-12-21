@@ -26,7 +26,7 @@ import trafilatura
 
 from bananabot.config import config
 from bananabot.context import neutralise_tags, tag, truncate
-from bananabot.external_services_state import is_external_web_fallback_enabled
+from bananabot.flags import is_external_web_fallback_enabled
 from bananabot.log import get_logger
 from bananabot.network_safety import UnsafeURL, get_public, validate_public_url
 from bananabot.outbound_proxy import aiohttp_session, pick_proxy, playwright_proxy

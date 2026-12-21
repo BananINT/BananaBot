@@ -40,6 +40,7 @@ from bananabot.context import ImageSegment
 from bananabot.engines.payloads import describe_tool, prepare_image
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator, retry_empty_round
 from bananabot.log import get_logger
+from bananabot.engines.tool_history import shorten_old_results
 from bananabot.tool_guard import ToolGuard, canonical_tool_name
 from bananabot.tool_runner import run_tool
 
@@ -333,6 +334,12 @@ class AnthropicEngine(InferenceEngine):
                     "content": results if results else image_blocks,
                 }
             )
+            shorten_old_results([
+                block
+                for m in messages if isinstance(m["content"], list)
+                for block in m["content"]
+                if isinstance(block, dict) and block.get("type") == "tool_result"
+            ])
 
     async def _run_round(
         self,

@@ -60,7 +60,7 @@ This starts:
   - **Browser** — Chromium behind a Playwright server, for charts, diagrams, LaTeX, memes and JS-heavy pages; it can reach the bot but none of the other services
   - **Piper** — local text-to-speech; voices download on first use into a volume
 
-None of the workers publishes a port. Their addresses are set under Diagnostics → 🔌 Workers in `/admin panel`.
+None of the workers publishes a port. Their addresses are set on the admin page, under Settings.
 
 ### Instagram direct messages (optional)
 
@@ -72,22 +72,18 @@ an answer (nobody by default). No public address is needed. Replies are text
 only, and Instagram only lets the bot write to someone within 24 hours of their
 last message.
 
-### 3. In-Discord Administration
+### 3. Administration
 
-All runtime configuration (switching inference engines, loading models, adding custom providers, toggling tool families, configuring personas, and adding MCP servers) is managed directly inside Discord:
-
-```
-/admin panel
-```
+Everything (engines, models, providers, tools, personas, MCP servers, limits) is configured on the web admin page. `/admin panel` in Discord gives its address and login token, plus emergency controls: lockdown, abort all replies, leave voice. `/admin load` and `/admin unload` switch models from Discord.
 
 ### Audio
 
-Audio is set up in `/admin panel`: the 🎧 Transcription and 🗣️ Speech provider targets (Piper is listed for Speech) under Providers, switches, music library and limits under Features, the voice persona under Personas, and voice sessions under Diagnostics.
+Audio is set up on the admin page: the Transcription and Speech targets under Models, the music library and voice tools under Tools & MCP, limits under Settings, and the voice persona under Personas.
 
 - **Live voice** (`/voice live [language]`): talk with the bot in your voice channel. Each turn is transcribed when you pause and goes into the conversation; the model decides whether to speak and answers sentence by sentence as the reply streams in. Talk over it and it stops, like a person would. Giving the language stops the speech model from mishearing hesitations as another language; fillers and stray noises are dropped either way. Each exchange is written into the voice channel's text chat, and every turn logs its timings.
 - **Hearing**: voice messages, audio files and video soundtracks reach the model as transcripts, through the **🎧 Transcription** provider target (any OpenAI-compatible `/v1/audio/transcriptions`, e.g. Unsloth, speaches, whisper.cpp, OpenAI). It inherits Chat until you point it elsewhere. Reply to the bot with a voice message and it answers out loud as well.
 - **Speaking**: local Piper voices by default, or the **🗣️ Speech** provider target (any OpenAI-compatible `/v1/audio/speech`). Effect voices work on both, and a failing provider falls back to Piper. The robot voices (`bonzi_tom`, `bonzi_gilles`) always use Piper.
-- **Composing**: `generate_music` writes new tracks and songs through the **🎼 Music** provider target (`/v1/music/generations`, OmniRoute's shape, e.g. ElevenLabs Music or Suno behind OmniRoute) and attaches them to the reply. It inherits Chat until you point it elsewhere; its timeout is under Features → Timeouts.
+- **Composing**: `generate_music` writes new tracks and songs through the **🎼 Music** provider target (`/v1/music/generations`, OmniRoute's shape, e.g. ElevenLabs Music or Suno behind OmniRoute) and attaches them to the reply. It inherits Chat until you point it elsewhere; its timeout is under Settings → Timeouts.
 - **Voice channels**: `/voice join | say | play | skip | stop | queue | leave`, one queue per server; the bot leaves when idle or when everyone else leaves. Voice is received and encrypted (DAVE) in-process, and Opus is handled by PyAV, so the host needs no ffmpeg or libopus.
 
 To stop the stack:

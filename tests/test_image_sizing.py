@@ -8,7 +8,7 @@ import io
 from PIL import Image
 import pytest
 
-from bananabot.tables import compute_table_scale, _wrap_cell_text, _load_font, render_table
+from bananabot.tables import compute_table_scale, render_table
 from bananabot.diagrams import compute_diagram_scale, _post_process_diagram
 from bananabot.latex import compute_latex_params, _post_process_latex
 
@@ -22,22 +22,6 @@ def test_table_complexity_scaling():
     assert compute_table_scale(6, 10, 15) == 3
     assert compute_table_scale(4, 15, 20) == 3
     assert compute_table_scale(7, 20, 60) == 3
-
-
-def test_table_cell_word_wrapping():
-    font = _load_font(15)
-    temp = Image.new("RGB", (1, 1))
-    from PIL import ImageDraw
-    draw = ImageDraw.Draw(temp)
-
-    short_text = "Hello world"
-    lines = _wrap_cell_text(draw, short_text, font, max_width=300)
-    assert lines == ["Hello world"]
-
-    long_text = "This is a rather long sentence designed to test cell word wrapping in our table renderer."
-    wrapped = _wrap_cell_text(draw, long_text, font, max_width=120)
-    assert len(wrapped) > 1
-    assert " ".join(wrapped) == long_text
 
 
 @pytest.mark.asyncio

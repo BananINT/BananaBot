@@ -14,6 +14,7 @@ from bananabot.generation import run_managed_request
 from bananabot.command_params import SHARED_DESCRIBES
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
+from bananabot.platform.discord.reply import DiscordReplySink
 
 log = get_logger(__name__)
 
@@ -98,8 +99,7 @@ class TranslateCog(commands.Cog):
                 await interaction.edit_original_response(embeds=[embed])
 
             await run_managed_request(
-                bot=self.bot,
-                target=interaction,
+                sink=DiscordReplySink.from_target(self.bot, interaction),
                 system_prompt=sys_prompt,
                 messages=[ChatMessage(role="user", content=text)],
                 on_update_callback=on_update,

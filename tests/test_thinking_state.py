@@ -9,33 +9,10 @@ os.environ.setdefault("DISCORD_TOKEN", "x")
 os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.thinking_state import (
-    cycle_thinking_mode,
     get_thinking_mode,
     resolve_enable_thinking,
     set_thinking_mode,
 )
-
-
-def test_thinking_mode_cycle():
-    # Save original state
-    orig = get_thinking_mode()
-    try:
-        set_thinking_mode("auto")
-        assert get_thinking_mode() == "auto"
-
-        next1 = cycle_thinking_mode()
-        assert next1 == "on"
-        assert get_thinking_mode() == "on"
-
-        next2 = cycle_thinking_mode()
-        assert next2 == "off"
-        assert get_thinking_mode() == "off"
-
-        next3 = cycle_thinking_mode()
-        assert next3 == "auto"
-        assert get_thinking_mode() == "auto"
-    finally:
-        set_thinking_mode(orig)
 
 
 def test_resolve_enable_thinking_per_request_override():
@@ -82,7 +59,7 @@ def test_admin_thinking_mode_through_the_registry():
 
 def test_admin_switch_show_thinking_trace():
     from bananabot.admin import registry
-    from bananabot.discussion_state import is_show_thinking_enabled, set_show_thinking_enabled
+    from bananabot.flags import is_show_thinking_enabled, set_show_thinking_enabled
 
     orig = is_show_thinking_enabled()
     switch = registry.find_switch("show_thinking")

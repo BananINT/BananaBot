@@ -14,9 +14,10 @@ from typing import Any, Literal
 import httpx
 
 from bananabot.browser import launch_browser
-from bananabot.external_services_state import is_external_chart_fallback_enabled
+from bananabot.flags import is_external_chart_fallback_enabled
 from bananabot.log import get_logger
 from bananabot.expressions import evaluate
+from bananabot.platform.capabilities import sends_files
 from bananabot.tools.image_tools import hold_image
 
 log = get_logger(__name__)
@@ -526,6 +527,7 @@ async def _render_surface_via_playwright(
             await browser.close()
 
 
+@sends_files
 async def render_chart(
     chart_type: Literal["bar", "line", "pie", "doughnut", "radar", "surface"],
     title: str,
@@ -535,27 +537,19 @@ async def render_chart(
     datasets_json: str = "",
 ) -> str:
     """
-    Plot and attach a high-DPI dark-mode chart (2D or 3D surface) to your Discord reply.
+    Draw a chart from numbers you have and attach it to your reply.
 
-    Supported chart types:
-    - 'bar': Categorical comparisons with rounded bar corners.
-    - 'line': Multi-point trend lines with smooth curves and area fill.
-    - 'pie' / 'doughnut': Proportional circular distribution charts.
-    - 'radar': Multi-axis spider chart comparing multivariate data.
-    - 'surface': 3D surface plot with Discord dark-theme styling, realistic lighting, and contours.
-
-    3D Surface inputs:
-    - Mathematical equation in 'datasets_json' or 'series_label' (e.g. 'sin(sqrt(x^2 + y^2))', 'x^2 - y^2', 'peaks', 'sombrero', 'saddle').
-    - 2D grid matrix of Z numbers in 'datasets_json' (e.g. '[[1, 2], [3, 4]]').
-    - Optional JSON object: '{"z": [[...]], "x": [...], "y": [...], "colorscale": "Viridis"}'.
+    For 'surface' (3D), put a formula in datasets_json ('sin(sqrt(x^2 + y^2))',
+    'peaks', 'saddle'), a grid of Z numbers ('[[1, 2], [3, 4]]'), or
+    '{"z": [[...]], "x": [...], "y": [...], "colorscale": "Viridis"}'.
 
     Args:
-        chart_type: The type of chart: 'bar', 'line', 'pie', 'doughnut', 'radar', or 'surface'.
+        chart_type: Kind of chart.
         title: Title shown at the top of the chart.
         labels: Category labels for the X-axis (required for 2D charts, optional for surface).
         data: Numeric data points for a single series.
         series_label: Name for the data series or formula name.
-        datasets_json: Optional JSON string for multiple series, 2D surface matrix, or formula.
+        datasets_json: JSON for several series, or the surface input above.
     """
     cleaned_type = chart_type.strip().lower()
     if cleaned_type not in ("bar", "line", "pie", "doughnut", "radar", "surface", "surface3d", "3d_surface"):

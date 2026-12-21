@@ -22,7 +22,7 @@ CONV = "matrix:!room"
 
 
 class FakeAdapter:
-    """Send-only adapter: no Reactions, Interactive or Editable."""
+    """Send-only adapter: no Editable."""
 
     name = "matrix"
 
@@ -172,7 +172,7 @@ async def test_discord_path_still_uses_reactions() -> None:
 
 
 class ReactingAdapter(FakeAdapter):
-    """Has Reactions but is not Discord: its approvals are still text replies."""
+    """Can react but is not Discord: its approvals are still text replies."""
 
     async def add_reaction(self, ref, emoji) -> None: ...
 
@@ -183,11 +183,9 @@ async def test_non_discord_adapter_with_reactions_gets_its_text_answer(monkeypat
 
     from bananabot import core
     from bananabot.authorization import authorization_manager
-    from bananabot.platform.capabilities import Reactions
     from bananabot.platform.model import Message, User
 
     adapter = ReactingAdapter()
-    assert isinstance(adapter, Reactions)
     adapter.self_user = User("matrix:bot", "bot", True)
     adapter.is_addressed = lambda m: True
     monkeypatch.setattr(core, "check_rate_limit", AsyncMock(return_value=(True, 0)))

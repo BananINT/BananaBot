@@ -16,8 +16,7 @@ import asyncio
 import io
 import re
 import weakref
-from contextlib import AbstractAsyncContextManager, asynccontextmanager
-from typing import Any, AsyncIterator
+from typing import Any
 
 import discord
 
@@ -210,27 +209,11 @@ class DiscordAdapter:
             return None
         return to_message(message, bot_id=self.client.user.id)
 
-    # ── Typing ────────────────────────────────────────────────────────────────
-
-    def typing(self, conversation: Conversation) -> AbstractAsyncContextManager[None]:
-        @asynccontextmanager
-        async def _typing() -> AsyncIterator[None]:
-            channel = await self._channel(conversation.id)
-            async with channel.typing():
-                yield
-
-        return _typing()
-
     # ── Threads ───────────────────────────────────────────────────────────────
 
     async def create_thread(self, ref: MessageRef, name: str) -> Conversation:
         thread = await (await self._message(ref)).create_thread(name=name)
         return to_conversation(thread)
-
-    # ── Reactions ─────────────────────────────────────────────────────────────
-
-    async def add_reaction(self, ref: MessageRef, emoji: str) -> None:
-        await (await self._message(ref)).add_reaction(emoji)
 
     # ── Approvals ─────────────────────────────────────────────────────────────
 
@@ -415,52 +398,6 @@ class DiscordAdapter:
             channel = self.client.get_channel(native_int(conversation.id))
         guild = getattr(channel, "guild", None)
         return int(getattr(guild, "filesize_limit", 10 * 1024 * 1024))
-
-    # ── Interactive ───────────────────────────────────────────────────────────
-
-    async def prompt(
-        self,
-        conversation: Conversation,
-        text: str,
-        options: list[tuple[str, str]],
-        *,
-        to: User | None = None,
-        timeout: float = 120.0,
-    ) -> str | None:
-        """Buttons labelled by option, answered by `to` (anyone when None)."""
-        channel = await self._channel(conversation.id)
-        loop = asyncio.get_running_loop()
-        answer: asyncio.Future[str] = loop.create_future()
-        view = discord.ui.View(timeout=timeout)
-
-        def make_button(option_id: str, label: str) -> discord.ui.Button:
-            button: discord.ui.Button = discord.ui.Button(label=label)
-
-            async def callback(interaction: discord.Interaction) -> None:
-                if to is not None and make_id(PLATFORM, interaction.user.id) != to.id:
-                    await interaction.response.send_message("Not for you.", ephemeral=True)
-                    return
-                if not answer.done():
-                    answer.set_result(option_id)
-                await interaction.response.defer()
-
-            button.callback = callback  # type: ignore[assignment]
-            return button
-
-        for option_id, label in options:
-            view.add_item(make_button(option_id, label))
-        message = await channel.send(text, view=view)
-        try:
-            return await asyncio.wait_for(answer, timeout)
-        except asyncio.TimeoutError:
-            return None
-        finally:
-            view.stop()
-            try:
-                await message.edit(view=None)
-            except discord.HTTPException:
-                pass
-
 
 _ADAPTERS: "weakref.WeakKeyDictionary[Any, DiscordAdapter]" = weakref.WeakKeyDictionary()
 

@@ -12,7 +12,7 @@ A Provider is a complete endpoint configuration:
   - default_model: optional default route/model
   - is_builtin: whether it is a core built-in template
 
-Managed directly via /admin panel (Providers tab) and persisted in data/config.json.
+Managed on the web admin page (Providers) and persisted in data/config.json.
 Which provider serves which target is not kept here: that is a binding in
 model_targets, the one place that owns it.
 """

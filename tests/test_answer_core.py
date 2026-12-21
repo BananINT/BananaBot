@@ -8,7 +8,6 @@ is checked against what the cog's old `_answer` built.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -21,7 +20,7 @@ from bananabot.core import handle_message
 from bananabot.llm_client import set_llm_client
 from bananabot.platform import record
 from bananabot.platform.model import MessageRef
-from fakes import ALICE, BOT, CONV, T0, FakeAdapter, FakeSink, NoHistoryAdapter, msg
+from fakes import BOT, CONV, T0, FakeAdapter, FakeSink, NoHistoryAdapter, msg
 
 _T0 = T0
 _msg = msg
@@ -52,7 +51,7 @@ def _env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(generation, "resolve_model", fake_resolve_model)
     monkeypatch.setattr(generation, "generate_response", fake_generate)
-    monkeypatch.setattr("bananabot.lockdown_state.is_locked", lambda: False)
+    monkeypatch.setattr("bananabot.flags.is_locked", lambda: False)
     yield seen
     context._anchors.clear()
     set_llm_client(None)

@@ -583,34 +583,6 @@ def compute_table_scale(num_cols: int, num_rows: int, max_cell_len: int) -> int:
     return 2
 
 
-def _wrap_cell_text(
-    draw: ImageDraw.ImageDraw,
-    text: str,
-    font: ImageFont.ImageFont,
-    max_width: int,
-) -> list[str]:
-    """Wrap plain cell text into lines so it fits within max_width (backward compatibility)."""
-    if not text:
-        return [""]
-    bbox = draw.textbbox((0, 0), text, font=font)
-    if (bbox[2] - bbox[0]) <= max_width:
-        return [text]
-
-    words = text.split(" ")
-    lines: list[str] = []
-    current = words[0]
-    for word in words[1:]:
-        candidate = f"{current} {word}"
-        bbox = draw.textbbox((0, 0), candidate, font=font)
-        if (bbox[2] - bbox[0]) <= max_width:
-            current = candidate
-        else:
-            lines.append(current)
-            current = word
-    lines.append(current)
-    return lines
-
-
 async def _wrap_rich_cell(
     draw: ImageDraw.ImageDraw,
     raw_text: str,

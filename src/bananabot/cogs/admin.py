@@ -113,15 +113,9 @@ class AdminCog(commands.Cog):
 
     # ── Interactive panel ────────────────────────────────────────────────
     #
-    # Footer, banter, lockdown, tool families and MCP servers (and, via its
-    # two settings buttons, runtime_settings' numeric knobs) used to be nine
-    # separate status/enable/disable commands plus two more enable/disable
-    # pairs — remembering exact family/server name strings and typing them
-    # into a command. One command opens a view instead: buttons for the
-    # three flat toggles, a multi-select each for tool families and MCP
-    # servers, and two modals for the numeric settings. See admin_panel.py.
+    # Emergency controls and the way into the web admin page (admin_panel.py).
 
-    @admin.command(name="panel", description="[Admin] Open the interactive settings panel")
+    @admin.command(name="panel", description="[Admin] Emergency controls and the web admin page")
     async def panel(self, interaction: discord.Interaction) -> None:
         if not is_admin(interaction.user.id):
             await interaction.response.send_message("🚫 Admin only.", ephemeral=True)
@@ -129,7 +123,7 @@ class AdminCog(commands.Cog):
 
         from bananabot.admin_panel import send_panel
 
-        await send_panel(interaction, initial_tab="providers")
+        await send_panel(interaction)
 
     @load.autocomplete("model")
     async def model_autocomplete(

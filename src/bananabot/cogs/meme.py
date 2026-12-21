@@ -12,6 +12,7 @@ from discord.ext import commands
 import httpx
 
 from bananabot.log import get_logger
+from bananabot.platform.discord.reply import DiscordReplySink
 from bananabot.platform.model import make_id
 from bananabot.tools.meme_tools import (
     FETCH_TIMEOUT_SECONDS,
@@ -211,8 +212,7 @@ class MemeCog(commands.Cog):
         )
 
         await run_managed_request(
-            bot=self.bot,
-            target=interaction,
+            sink=DiscordReplySink.from_target(self.bot, interaction),
             system_prompt=sys_prompt,
             messages=user_messages,
             extra_info="",

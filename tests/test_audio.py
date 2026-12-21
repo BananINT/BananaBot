@@ -380,16 +380,6 @@ def _buttons(container):
     ]
 
 
-def test_providers_tab_offers_both_audio_targets() -> None:
-    from bananabot.admin_panel import _TargetSelectButton, _build_container
-
-    container = _build_container(active_tab="providers", selected_target="speech")
-    targets = {b.target for b in _buttons(container) if isinstance(b, _TargetSelectButton)}
-    assert {"transcription", "speech"} <= targets
-    texts = "\n".join(i.content for i in container.children if isinstance(i, discord.ui.TextDisplay))
-    assert "🗣️ Text-to-Speech" in texts
-
-
 def test_audio_settings_clear_to_code_defaults() -> None:
     from bananabot import runtime_settings
 
@@ -735,88 +725,6 @@ def _items(container):
     return list(walk(container))
 
 
-def test_features_fits_audio_under_the_component_cap() -> None:
-    from bananabot.admin_panel import _MusicLibrarySelect, _SettingsButton, _SwitchSelect, _build_container
-
-    items = _items(_build_container(active_tab="features"))
-    assert len(items) <= 40
-    groups = {i.group for i in items if isinstance(i, _SwitchSelect)}
-    assert groups == {"formatting", "traces", "moderation", "audio"}
-    assert any(isinstance(i, _MusicLibrarySelect) for i in items)
-    audio_settings = next(i for i in items if isinstance(i, _SettingsButton) and i.label == "Audio & voice")
-    assert "live_silence_ms" in audio_settings.keys
-
-
-def test_no_audio_tab_anymore() -> None:
-    from bananabot.admin_panel import _TabButton, _build_container
-
-    tabs = {i.tab_name for i in _items(_build_container()) if isinstance(i, _TabButton)}
-    assert tabs == {"providers", "features", "tools", "personas", "diagnostics"}
-
-
-@pytest.mark.asyncio
-async def test_switch_select_sets_exactly_what_is_ticked() -> None:
-    from bananabot import audio_state
-    from bananabot.admin_panel import AdminPanelView, _SwitchSelect
-
-    view = AdminPanelView(admin_id=1, initial_tab="features")
-    view.refresh = AsyncMock()
-    select = _SwitchSelect("audio")
-    select._view = view
-    select._values = ["transcription"]
-    with patch("bananabot.persisted_state.save_flag"):
-        before = (audio_state.is_voice_replies_enabled(), audio_state.is_live_transcript_enabled())
-        await select.callback(MagicMock())
-        assert audio_state.is_transcription_enabled() is True
-        assert audio_state.is_voice_replies_enabled() is False
-        assert audio_state.is_live_transcript_enabled() is False
-        audio_state.set_voice_replies_enabled(before[0])
-        audio_state.set_live_transcript_enabled(before[1])
-    view.refresh.assert_awaited_once()
-
-
-def test_speech_lists_piper_first_and_picks_voices_for_it() -> None:
-    from bananabot.admin_panel import _DefaultVoiceSelect, _ModelSelect, _ProviderSelect, _ProviderVoiceButton, _build_container
-
-    with patch("bananabot.audio_state.get_speech_backend", return_value="piper"):
-        items = _items(_build_container(active_tab="providers", selected_target="speech"))
-    select = next(i for i in items if isinstance(i, _ProviderSelect))
-    assert select.options[0].value == "piper" and select.options[0].default
-    assert any(isinstance(i, _DefaultVoiceSelect) for i in items)
-    assert not any(isinstance(i, (_ModelSelect, _ProviderVoiceButton)) for i in items)
-
-    with patch("bananabot.audio_state.get_speech_backend", return_value="provider"):
-        items = _items(_build_container(active_tab="providers", selected_target="speech"))
-    assert any(isinstance(i, _ProviderVoiceButton) for i in items)
-    assert not any(isinstance(i, _DefaultVoiceSelect) for i in items)
-
-    chat = _items(_build_container(active_tab="providers", selected_target="chat"))
-    assert all(o.value != "piper" for i in chat if isinstance(i, _ProviderSelect) for o in i.options)
-
-
-@pytest.mark.asyncio
-async def test_choosing_piper_or_a_provider_sets_the_speech_backend() -> None:
-    from bananabot.admin_panel import AdminPanelView, _ProviderSelect
-    from bananabot.provider_manager import list_providers
-
-    view = AdminPanelView(admin_id=1, initial_tab="providers")
-    view.refresh = AsyncMock()
-    select = _ProviderSelect("speech", list_providers(), selected_id="piper")
-    select._view = view
-    interaction = MagicMock()
-    interaction.response.is_done.return_value = True
-    with patch("bananabot.audio_state.set_speech_backend") as backend, \
-         patch("bananabot.model_targets.targets.assign_provider", AsyncMock(return_value=(True, "ok"))) as assign:
-        select._values = ["piper"]
-        await select.callback(interaction)
-        backend.assert_called_with("piper")
-        assign.assert_not_called()
-        select._values = ["openai"]
-        await select.callback(interaction)
-        backend.assert_called_with("provider")
-        assert assign.call_args.args == ("speech", "openai")
-
-
 @pytest.mark.asyncio
 async def test_speech_test_button_tests_piper_when_local() -> None:
     from bananabot.model_targets import test_target
@@ -824,23 +732,6 @@ async def test_speech_test_button_tests_piper_when_local() -> None:
     with patch("bananabot.audio_state.get_speech_backend", return_value="piper"), \
          patch("bananabot.tools.speech_tools.test_piper_probe", AsyncMock(return_value=(True, "piper ok"))):
         assert await test_target("speech") == (True, "piper ok")
-
-
-def test_persona_tab_shows_the_prompt_and_voice_button() -> None:
-    from bananabot.admin_panel import _PersonaVoiceButton, _build_container
-
-    items = _items(_build_container(active_tab="personas"))
-    texts = "\n".join(i.content for i in items if isinstance(i, discord.ui.TextDisplay))
-    assert "```" in texts and "🎙️ Voice:" in texts
-    assert any(isinstance(i, _PersonaVoiceButton) for i in items)
-
-
-def test_prompt_block_is_bounded_and_fence_safe() -> None:
-    from bananabot.admin_panel import _prompt_block
-
-    block = _prompt_block("```inject```" + "x" * 5000)
-    assert block.startswith("```\n") and block.endswith("\n```")
-    assert block.count("```") == 2 and len(block) < 1700
 
 
 def test_voice_persona_overrides_then_follows_the_default() -> None:
@@ -1130,38 +1021,3 @@ async def test_live_answers_with_voice_tools_as_the_speaker_and_posts_their_file
 
 
 # ── Admin panel polish ────────────────────────────────────────────────────────
-
-
-def test_tools_tab_has_emojis_voice_tools_and_no_hint() -> None:
-    from bananabot.admin_panel import _FamilySelect, _VoiceFamilySelect, _build_container
-
-    items = _items(_build_container(active_tab="tools"))
-    family = next(i for i in items if isinstance(i, _FamilySelect))
-    assert all(not o.label[0].isascii() for o in family.options)  # each starts with an emoji
-    voice = next(i for i in items if isinstance(i, _VoiceFamilySelect))
-    assert {o.value for o in voice.options} == {o.value for o in family.options}
-    texts = "\n".join(i.content for i in items if isinstance(i, discord.ui.TextDisplay))
-    assert "Add MCP Server" not in texts and "Voice Tools" in texts
-
-
-def test_persona_tab_layout() -> None:
-    from bananabot.admin_panel import (
-        _PersonaCreateButton, _PersonaDeleteButton, _PersonaEditButton, _PersonaSetGlobalButton,
-        _PersonaVoiceButton, _build_container,
-    )
-
-    container = _build_container(active_tab="personas")
-    texts = [i.content for i in container.children if isinstance(i, discord.ui.TextDisplay)]
-    header = next(t for t in texts if "Persona Manager" in t)
-    assert header.splitlines()[1].startswith("-# ⭐ Default:") and "🎙️ Voice:" in header
-    rows = [[type(b) for b in r.children] for r in container.children if isinstance(r, discord.ui.ActionRow)]
-    assert [_PersonaSetGlobalButton, _PersonaVoiceButton] in rows
-    assert [_PersonaCreateButton, _PersonaEditButton, _PersonaDeleteButton] in rows
-
-
-def test_no_gateway_dashboard_link() -> None:
-    from bananabot.admin_panel import _build_container
-
-    container = _build_container(active_tab="providers", selected_target="chat")
-    texts = "\n".join(i.content for i in _items(container) if isinstance(i, discord.ui.TextDisplay))
-    assert "Dashboard" not in texts

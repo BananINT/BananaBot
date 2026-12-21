@@ -8,6 +8,8 @@ from zoneinfo._common import ZoneInfoNotFoundError
 
 import dateutil.parser
 
+from bananabot.platform.capabilities import only_on
+
 
 def get_current_time(timezone: str = "UTC") -> str:
     """
@@ -85,27 +87,17 @@ def _resolve(when: str, tz: dt_timezone | ZoneInfo) -> datetime:
     return dt if dt.tzinfo else dt.replace(tzinfo=tz)
 
 
+@only_on("discord")  # the <t:…> tag means nothing elsewhere
 def get_timestamp(when: str = "now", style: TimestampStyle = "f", timezone: str = "UTC") -> str:
     """
-    Generate a dynamic Discord timestamp tag (<t:UNIX:STYLE>) from a relative
-    or absolute date/time expression. In Discord, dynamic timestamps automatically
-    adapt to each user's local timezone and locale.
-
-    Supported styles:
-      - 't': Short Time (e.g. 16:20)
-      - 'T': Long Time with seconds (e.g. 16:20:30)
-      - 'd': Short Date (e.g. 20/04/2026)
-      - 'D': Long Date (e.g. 20 April 2026)
-      - 'f': Short Date and Time (e.g. 20 April 2026 16:20) [default]
-      - 'F': Full Date and Time with day of week (e.g. Monday, 20 April 2026 16:20)
-      - 'R': Relative dynamic time (e.g. 'in 2 hours', '5 minutes ago')
+    A Discord timestamp tag (<t:UNIX:STYLE>), shown in each reader's own timezone.
 
     Args:
         when: Time specification — e.g. 'now', 'in 2 hours 30 minutes', '1.5h',
             'tomorrow 15:00', 'next friday 8pm', 'friday 20:00 EST',
             '2026-10-15 14:30', or a raw integer Unix timestamp.
-        style: Discord timestamp style code ('t', 'T', 'd', 'D', 'f', 'F', 'R').
-            Defaults to 'f'.
+        style: t 16:20, T 16:20:30, d 20/04/2026, D 20 April 2026, f date and time,
+            F with weekday, R relative ("in 2 hours").
         timezone: IANA timezone the time is meant in, e.g. 'Europe/Paris', when
             the person gave a clock time ("8pm") without a zone. Defaults to UTC.
     """

@@ -11,6 +11,7 @@ from discord.ext import commands
 from bananabot.context import solo_window
 from bananabot.generation import run_managed_request
 from bananabot.log import get_logger
+from bananabot.platform.discord.reply import DiscordReplySink
 from bananabot.tools import get_all_tools
 from bananabot.platform.discord.adapter import discord_adapter_for
 
@@ -297,8 +298,7 @@ class DossierCog(commands.Cog):
         tools = get_all_tools(adapter=discord_adapter_for(self.bot))
 
         await run_managed_request(
-            bot=self.bot,
-            target=interaction,
+            sink=DiscordReplySink.from_target(self.bot, interaction),
             system_prompt=system_prompt,
             messages=messages,
             extra_info="",

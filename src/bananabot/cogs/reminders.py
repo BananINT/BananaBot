@@ -33,8 +33,9 @@ from discord.ext import commands
 from bananabot import reminders, reminder_scheduler
 from bananabot.cogs.ask import with_tool_guidance, system_block
 from bananabot.context import ChatMessage
-from bananabot.generation import ChannelTarget, run_managed_request
+from bananabot.generation import run_managed_request
 from bananabot.log import get_logger
+from bananabot.platform.discord.reply import ChannelTarget, DiscordReplySink
 from bananabot.tools import get_all_tools
 from bananabot.platform.discord.adapter import discord_adapter_for
 from bananabot.platform.model import make_id, native_int
@@ -94,12 +95,11 @@ class RemindersCog(commands.Cog):
         log.info(f"Delivering reminder #{reminder.id} to #{getattr(channel, 'name', '?')}")
         try:
             await run_managed_request(
-                bot=self.bot,
-                target=ChannelTarget(
+                sink=DiscordReplySink.from_target(self.bot, ChannelTarget(
                     channel=channel,
                     requester_id=user_native,
                     requester_name=reminder.user_name,
-                ),
+                )),
                 system_prompt=system_prompt,
                 messages=[ChatMessage(role="user", content=prompt)],
                 # The ping, placed by the harness rather than by the model:

@@ -229,7 +229,7 @@ def _login_page(message: str = "", status: int = 200, retry_after: int = 0) -> w
         '<div class=field><label for=token>Login token or password</label>'
         '<input type=password id=token name=token autocomplete="current-password" required autofocus></div>'
         f'{_button("Sign in", "filled")}</form>'
-        '<p class=hint>The token is in the Discord admin panel: Diagnostics, then Web admin. '
+        '<p class=hint>The token is in Discord: <code>/admin panel</code>, then Web admin. '
         'Or run <code>docker compose exec -u bananabot bananabot python -m bananabot.admin</code>.</p>'
         "</section></main></div>"
     )

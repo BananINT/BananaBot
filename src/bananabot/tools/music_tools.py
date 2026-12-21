@@ -37,6 +37,7 @@ from bananabot.config import config
 from bananabot.context import tag
 from bananabot.log import get_logger
 from bananabot.persisted_state import load_str, save_str
+from bananabot.platform.capabilities import sends_files
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 from bananabot.tools.image_tools import destination_upload_limit
 
@@ -138,6 +139,7 @@ async def _fetch_manifest() -> list[Track]:
     ]
 
 
+@sends_files  # only useful with the tools that play them
 async def list_music_tracks() -> str:
     """
     List the banana-themed music tracks available to play. Call this before
@@ -214,11 +216,12 @@ async def download_track(track: Track, limit: int, limit_name: str) -> bytes | s
     return bytes(data)
 
 
+@sends_files
 async def play_music(title: str) -> str:
     """
     Play an audio track from the banana music library by attaching it to your reply.
 
-    Call list_music_tracks first to inspect available titles, then pass the matching title here. The audio file attaches directly to your Discord response.
+    Call list_music_tracks first to inspect available titles, then pass the matching title here.
 
     Args:
         title: Exact track title chosen from list_music_tracks.
@@ -258,6 +261,7 @@ def _track_filename(prompt: str, ext: str) -> str:
     return f"{slug or 'track'}.{ext}"
 
 
+@sends_files
 async def generate_music(prompt: str, duration: int = DEFAULT_MUSIC_SECONDS, instrumental: bool = False) -> str:
     """
     Compose an original piece of music or a song from a description, and attach it to your reply.
@@ -283,7 +287,7 @@ async def generate_music(prompt: str, duration: int = DEFAULT_MUSIC_SECONDS, ins
     if not target.active:
         model = await targets.resolve("music")
         if not model:
-            return "Error: the music provider lists no music model. Ask an admin to pick one in /admin panel."
+            return "Error: the music provider lists no music model. Ask an admin to pick one on the admin page."
         backend = target.backend
 
     try:

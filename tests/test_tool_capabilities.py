@@ -186,3 +186,18 @@ def test_upload_limit_falls_back_to_adapter_limits() -> None:
     ctx = RequestContext(adapter=BareAdapter(), conversation=Conversation("bare:1", "group"))
     with bind_request(ctx):
         assert upload_limit() == 1234
+
+
+def test_a_platform_without_uploads_is_never_offered_file_tools():
+    from types import SimpleNamespace
+
+    from bananabot.platform.capabilities import supported_tools
+    from bananabot.tools import ALL_TOOLS
+
+    text_only = SimpleNamespace(name="instagram", limits=SimpleNamespace(max_upload_bytes=0))
+    offered = {t.__name__ for t in supported_tools(ALL_TOOLS, text_only)}
+    assert not offered & {
+        "generate_image", "attach_image", "create_meme", "fetch_meme", "caption_gif", "render_chart",
+        "speak", "play_music", "generate_music", "sandbox_attach_file", "get_timestamp",
+    }
+    assert {"web_search", "recall", "set_reminder", "sandbox_run_bash"} <= offered

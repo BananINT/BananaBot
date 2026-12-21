@@ -10,7 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from bananabot.log import get_logger
-from bananabot.platform.capabilities import only_on
+from bananabot.platform.capabilities import only_on, sends_files
 from bananabot.sandbox_client import sandbox_client
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
@@ -80,25 +80,16 @@ async def sandbox_run_bash(
     timeout: int = 30,
 ) -> str:
     """
-    Execute a bash command safely inside an isolated persistent workspace.
-    The sandbox has Python (numpy, pandas, matplotlib, scipy, requests, bs4, yt-dlp…),
-    Node.js, bash, git, curl, ffmpeg, imagemagick and build tools installed.
-    You run as an unprivileged user: sudo and apt-get fail here. `pip install x`
-    and `npm install -g x` install into the workspace; for system packages
-    (libraries, GTK/X11, browser deps) call sandbox_install_packages. Installs persist.
-    Data in the workspace persists across restarts. Private LAN access is blocked.
-    Package registries (PyPI, npm, GitHub, crates, Hugging Face…) are open; other
-    hosts require real-time Discord authorization, so don't retry one that was refused.
+    Run a bash command in an isolated workspace whose files persist.
 
-    Any newly created or updated image/plot files (e.g. matplotlib or seaborn plots saved to .png, .jpg, .svg)
-    are automatically extracted and attached directly to your Discord reply.
+    Installed: Python (numpy, pandas, matplotlib, scipy, requests, bs4, yt-dlp…),
+    Node.js, git, curl, ffmpeg, imagemagick and build tools. You are an unprivileged
+    user: `pip install` and `npm install -g` work, but system packages need
+    sandbox_install_packages. Package registries are open; any other host asks a
+    person for approval, so don't retry one that was refused. The LAN is blocked.
 
-    Plot Styling (Discord Dark Theme):
-    - Match Discord dark mode: figure background '#313338', axes background '#2b2d31', text/labels '#DBDEE1', ticks '#949BA4'.
-    - For 3D plots (`projection='3d'`), style axes panes to eliminate white glare:
-      `fig.patch.set_facecolor('#313338'); ax.set_facecolor('#313338')`
-      `for p in (ax.xaxis.pane, ax.yaxis.pane, ax.zaxis.pane): p.set_facecolor('#2b2d31'); p.set_edgecolor('#4e5058')`
-      `ax.tick_params(colors='#DBDEE1')`
+    Images saved in the workspace's top folder are attached to your reply. Plots
+    already use a dark theme.
 
     Args:
         command: The shell command to run (e.g. 'python3 main.py', 'pip install requests', 'git status').
@@ -350,20 +341,21 @@ async def sandbox_create_project(
     return f"[Workspace '{ws_name}' created]"
 
 
+@sends_files
 async def sandbox_attach_file(
     path: str,
     workspace: str = "default",
     filename: str = "",
 ) -> str:
     """
-    Attach a file from a persistent sandbox workspace to your Discord reply as a downloadable attachment.
+    Attach a workspace file to your reply as a download.
 
-    Call this after creating or updating files (such as HTML pages/games, Python scripts, CSV reports, or diagrams) that the user requested or should inspect directly.
+    Use it for files the user asked for or should open themselves (pages, scripts, reports).
 
     Args:
         path: Relative path to the file inside the workspace (e.g. 'index.html', 'script.py', 'output.csv').
         workspace: Workspace name. Defaults to 'default'.
-        filename: Optional custom filename for the Discord attachment. Defaults to the base name of the path.
+        filename: Name to show, if different from the path's.
     """
     data = await sandbox_client.download_file(path=path, workspace=workspace)
     if data is None:
@@ -382,10 +374,8 @@ async def sandbox_load_discord_file(
     workspace: str = "default",
 ) -> str:
     """
-    Download an attachment provided in Discord (current message, recent chat history, or
-    a message a Discord search showed you) and load it directly into the sandbox workspace.
-
-    Supports any file type: code files, CSVs, JSON, datasets, ZIP archives, images, binaries, etc.
+    Copy an attachment (from this chat, or from a message a search showed you)
+    into the sandbox workspace. Any file type.
 
     Args:
         attachment_id: The id from the attachment's <FILE name id=…> or <IMAGE name id=…> tag. Filenames are not unique.

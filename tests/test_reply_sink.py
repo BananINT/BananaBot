@@ -175,7 +175,7 @@ async def test_run_managed_request_on_a_non_discord_sink(monkeypatch):
 
     sink = PlainSink()
     await generation.run_managed_request(
-        bot=_Bot(), target=sink, system_prompt="p",
+        sink=sink, system_prompt="p",
         messages=[ChatMessage(role="user", content="hi")],
         show_tools=True, show_thinking=False, show_artifacts=False,
     )

@@ -43,14 +43,6 @@ def set_thinking_mode(mode: str) -> None:
     log.info(f"🧠 Thinking generation set to '{normalized}' by admin.")
 
 
-def cycle_thinking_mode() -> str:
-    """Cycle thinking mode: auto -> on -> off -> auto."""
-    order = {"auto": "on", "on": "off", "off": "auto"}
-    next_mode = order.get(get_thinking_mode(), "auto")
-    set_thinking_mode(next_mode)
-    return next_mode
-
-
 def resolve_enable_thinking(per_request: bool | None) -> bool | None:
     """Resolve the effective `enable_thinking` flag for a request.
 

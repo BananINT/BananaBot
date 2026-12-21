@@ -33,13 +33,14 @@ from bananabot.mcp_client import (
 )
 from bananabot.permissions import is_admin
 from bananabot.tools import get_all_tools
-from bananabot.platform.discord.adapter import DiscordAdapter, discord_adapter_for
+from bananabot.platform.discord.adapter import discord_adapter_for
 from bananabot.tools.knowledge_tools import auto_recall_note
 from bananabot.command_params import SHARED_DESCRIBES
 from bananabot.core import handle_message
 from bananabot.platform.discord.convert import to_message
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
+from bananabot.platform.discord.reply import DiscordReplySink
 from bananabot.persona_manager import (
     DEFAULT_PERSONA,
     list_personas,
@@ -89,9 +90,9 @@ class AskCog(commands.Cog):
         context="How many previous messages to include as context — 0 for none (default from config)",
         private=SHARED_DESCRIBES["private"],
         thinking="Allow the model to reason before answering? (default: model's own setting)",
-        show_thinking="Show reasoning trace in a thread? (default: from admin panel)",
-        show_tools="Show tool calls and results? (default: from admin panel)",
-        show_artifacts="Show thinking artifacts (pre-tool commentary)? (default: from admin panel)",
+        show_thinking="Show reasoning trace in a thread? (default: set by the admin)",
+        show_tools="Show tool calls and results? (default: set by the admin)",
+        show_artifacts="Show thinking artifacts (pre-tool commentary)? (default: set by the admin)",
         tools="Enable tool calling for this request? (default: true)",
         # Discord caps a parameter description at 100 characters.
         mcp="MCP servers for this request — names, comma-separated, or 'all'/'none' (default: admin's setting)",
@@ -211,8 +212,7 @@ class AskCog(commands.Cog):
             active_sys_prompt = with_tool_guidance(active_sys_prompt, active_tools)
 
             await run_managed_request(
-                bot=self.bot,
-                target=interaction,
+                sink=DiscordReplySink.from_target(self.bot, interaction),
                 system_prompt=active_sys_prompt,
                 messages=user_messages,
                 extra_info=extra_info,

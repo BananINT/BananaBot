@@ -91,11 +91,6 @@ class ModelBackend(Protocol):
         """Free the model. Returns a warning when it couldn't really be freed."""
 
 
-class ImageBackend(ModelBackend, Protocol):
-    async def generate(self, prompt: str, size: str) -> bytes:
-        """Render `prompt`; raises engines.ImageModelNotLoaded when the slot is empty."""
-
-
 # ── Shared REST helpers ───────────────────────────────────────────────────────
 
 def _auth(endpoint: Endpoint) -> dict[str, str]:

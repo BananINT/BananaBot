@@ -12,7 +12,7 @@ import time
 import discord
 from typing import TYPE_CHECKING, Any, Iterable
 
-from bananabot.footer_state import is_footer_enabled
+from bananabot.flags import is_footer_enabled
 from bananabot.log import get_logger
 from bananabot.platform.model import ensure_id, native_int
 
@@ -807,7 +807,7 @@ async def send_private_error(
     the user has DMs disabled), so the error isn't silently dropped.
 
     A message is replied to and a channel is posted in: a request the bot
-    raised itself (generation.ChannelTarget — a reminder coming due) has no
+    raised itself (ChannelTarget — a reminder coming due) has no
     message behind it, and `.reply` on the channel would only fail into the
     same silence this function exists to avoid."""
     error_text = (error_text or "").strip() or "⚠️ An unexpected error occurred."

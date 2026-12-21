@@ -17,6 +17,7 @@ from bananabot.platform.request import current_request
 from bananabot.tools.music_tools import download_track, resolve_track
 from bananabot.tools.speech_tools import (
     MAX_SPEECH_CHARS,
+    VOICE_NOTE,
     VOICES,
     VoiceName,
     resolve_voice,
@@ -70,8 +71,7 @@ Say something out loud in the voice channel the requester is in (the bot
 joins it). Use only when they ask you to talk, announce or do a voice in
 voice chat / vc; to send a voice note in the text channel, use speak.
 
-Voices:
-{chr(10).join(f"- {name}: {spec.label}" for name, spec in VOICES.items())}
+{VOICE_NOTE}
 
 Args:
     text: The exact words to say (max 1000 characters), in the voice's language.

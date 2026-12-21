@@ -57,10 +57,6 @@ def unhealthy_platforms() -> list[str]:
     return [n for n, st in _STATES.items() if st.kind != "stopped"]
 
 
-def clear_state(name: str) -> None:
-    _STATES.pop(name, None)
-
-
 def set_native_commands(name: str, commands: "set[str] | frozenset[str]") -> None:
     _NATIVE_COMMANDS[name] = frozenset(c.lower() for c in commands)
 

@@ -107,15 +107,15 @@ def render_kind(lang: str) -> str:
     """
     tag = lang.strip().lower()
     if tag == MERMAID:
-        from bananabot.render_state import is_mermaid_rendering_enabled
+        from bananabot.flags import is_mermaid_rendering_enabled
 
         return MERMAID if is_mermaid_rendering_enabled() else ""
     if tag == MATH:
-        from bananabot.render_state import is_math_rendering_enabled
+        from bananabot.flags import is_math_rendering_enabled
 
         return MATH if is_math_rendering_enabled() else ""
     if tag in (TABLE, "tables", "tabular"):
-        from bananabot.render_state import is_table_rendering_enabled
+        from bananabot.flags import is_table_rendering_enabled
 
         return TABLE if is_table_rendering_enabled() else ""
     return ""
@@ -500,7 +500,7 @@ class LiveView:
             code_tag_match = re.search(
                 r"<(?:CODE|code)(?:\s+([a-zA-Z0-9_+-]+))?\s*>", work
             )
-            from bananabot.render_state import is_table_rendering_enabled
+            from bananabot.flags import is_table_rendering_enabled
 
             # Check for table start in self._tail + work
             table_match = None
@@ -634,7 +634,7 @@ class LiveView:
         lang, content = self._code_parts()
         kind = render_kind(lang)
         if not kind and lang.strip().lower() in ("markdown", "md") and _is_table_content(content):
-            from bananabot.render_state import is_table_rendering_enabled
+            from bananabot.flags import is_table_rendering_enabled
 
             if is_table_rendering_enabled():
                 kind = TABLE
@@ -673,7 +673,7 @@ class LiveView:
         page = self._last()
         kind = render_kind(lang)
         if not kind and lang.strip().lower() in ("markdown", "md") and _is_table_content(content):
-            from bananabot.render_state import is_table_rendering_enabled
+            from bananabot.flags import is_table_rendering_enabled
 
             if is_table_rendering_enabled():
                 kind = TABLE
@@ -684,19 +684,19 @@ class LiveView:
                 if kind == MATH:
                     self._formula_count += 1
                     source_name = f"formula-{self._formula_count}.tex"
-                    from bananabot.render_state import is_math_text_enabled
+                    from bananabot.flags import is_math_text_enabled
 
                     show_text = is_math_text_enabled()
                 elif kind == TABLE:
                     self._table_count += 1
                     source_name = f"table-{self._table_count}.md"
-                    from bananabot.render_state import is_table_text_enabled
+                    from bananabot.flags import is_table_text_enabled
 
                     show_text = is_table_text_enabled()
                 else:
                     self._diagram_count += 1
                     source_name = f"diagram-{self._diagram_count}.mmd"
-                    from bananabot.render_state import is_mermaid_text_enabled
+                    from bananabot.flags import is_mermaid_text_enabled
 
                     show_text = is_mermaid_text_enabled()
 
@@ -783,23 +783,23 @@ class LiveView:
         lang, content = self._code_parts()
         kind = render_kind(lang)
         if not kind and lang.strip().lower() in ("markdown", "md") and _is_table_content(content):
-            from bananabot.render_state import is_table_rendering_enabled
+            from bananabot.flags import is_table_rendering_enabled
 
             if is_table_rendering_enabled():
                 kind = TABLE
 
         if kind == MERMAID:
-            from bananabot.render_state import is_mermaid_text_enabled
+            from bananabot.flags import is_mermaid_text_enabled
 
             if not is_mermaid_text_enabled():
                 return ""
         elif kind == MATH:
-            from bananabot.render_state import is_math_text_enabled
+            from bananabot.flags import is_math_text_enabled
 
             if not is_math_text_enabled():
                 return ""
         elif kind == TABLE:
-            from bananabot.render_state import is_table_text_enabled
+            from bananabot.flags import is_table_text_enabled
 
             if not is_table_text_enabled():
                 return ""

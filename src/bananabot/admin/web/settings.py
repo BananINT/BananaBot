@@ -190,12 +190,7 @@ async def admin_remove_post(request: web.Request) -> web.Response:
 
 
 async def abort_post(request: web.Request) -> web.Response:
-    from bananabot import generation
-
-    cancelled = 0
-    for key in list(generation.active_ops):
-        if await generation.cancel_active_op(key, "web-admin", "the web admin page"):
-            cancelled += 1
+    cancelled = await registry.cancel_all("web-admin", "the web admin page")
     log.info(f"Web admin cancelled {cancelled} in-flight operation(s).")
     _flash(request, "ok", f"Cancelled {cancelled} operation(s).")
     raise _redirect("/settings")

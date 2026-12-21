@@ -4,7 +4,6 @@ from __future__ import annotations
 import asyncio
 from types import SimpleNamespace
 
-import pytest
 
 from bananabot.platform.adapter import PlatformAdapter
 from bananabot.platform.capabilities import capabilities_of
@@ -100,8 +99,7 @@ def test_adapter_protocol_and_capabilities():
     assert adapter.limits.max_message_len == 2000
     assert adapter.self_user.id == f"discord:{ME}"
     assert capabilities_of(adapter) == {
-        "Editable", "History", "Typing", "Threads", "Reactions",
-        "Interactive", "Polls", "Directory", "Commands", "Voice", "VoiceChannels",
+        "Editable", "History", "Threads", "Polls", "Directory", "Commands", "Voice", "VoiceChannels",
     }
 
 

@@ -34,6 +34,7 @@ from bananabot.engines.payloads import describe_tool, prepare_image
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator, retry_empty_round
 from bananabot.log import get_logger
 from bananabot.model_kinds import chat_ids
+from bananabot.engines.tool_history import shorten_old_results
 from bananabot.tool_guard import ToolGuard, canonical_tool_name
 from bananabot.tool_runner import run_tool
 
@@ -584,6 +585,8 @@ class OpenAIEngine(InferenceEngine):
 
                 acc.record_result(call["id"], result)
                 payload.add_tool_result(call["id"], result)
+
+            shorten_old_results([m for m in payload.messages if m.get("role") == "tool"])
 
             # reload_image dropped bytes here rather than in its own string
             # result (see tools/history_tools.py) — splice them in as a fresh

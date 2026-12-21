@@ -29,6 +29,7 @@ from typing import Literal, NamedTuple
 import httpx
 
 from bananabot.log import get_logger
+from bananabot.platform.capabilities import sends_files
 from bananabot.services import CONNECT_TIMEOUT_SECONDS, get_service_url
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
@@ -221,6 +222,7 @@ async def test_piper_probe() -> tuple[bool, str]:
     return True, f"🟢 **Piper OK**: voice `{voice}` spoke in {latency_ms:.0f}ms ({len(data) // 1024} KB)."
 
 
+@sends_files
 async def speak(text: str, voice: VoiceName | None = None) -> str:
     # Docstring is generated from VOICES below the function.
     cleaned = (text or "").strip()
@@ -248,15 +250,18 @@ async def speak(text: str, voice: VoiceName | None = None) -> str:
         return f"Error: speech synthesis failed: {exc}"
 
 
+# The voice names reach the model as the parameter's enum; only what the names
+# don't say is spelled out here.
+VOICE_NOTE = (
+    "Voices: lessac and ryan are American English, alan and northern British, "
+    "thorsten German, davefx Spanish; the rest are French, and from chipmunk on "
+    "they are effects."
+)
+
 speak.__doc__ = f"""
-Speak text aloud with a synthesized voice and attach it to your reply as a voice note.
+Say something aloud and attach it to your reply as a voice note.
 
-Use it to say something out loud, deliver a punchline with audio, or do a
-character voice. Pick the voice that fits the language of the text and the
-joke, or leave it out for the server's default. Effect voices read French best.
-
-Voices:
-{chr(10).join(f"- {name}: {spec.label}" for name, spec in VOICES.items())}
+Pick a voice that fits the language and the joke. {VOICE_NOTE}
 
 Args:
     text: The exact sentence or dialogue to speak aloud (max 1000 characters), in the voice's language.

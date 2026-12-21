@@ -121,7 +121,7 @@ async def test_the_source_is_replaced_by_its_picture():
 
 async def test_a_short_diagram_is_squeezed_too():
     """When text is disabled, the code block is omitted so it just shows the image."""
-    from bananabot.render_state import set_mermaid_text_enabled
+    from bananabot.flags import set_mermaid_text_enabled
 
     set_mermaid_text_enabled(False)
     try:
@@ -367,7 +367,7 @@ async def test_an_empty_formula_renders_nothing():
 
 
 async def test_mermaid_rendering_disabled_keeps_raw_block():
-    from bananabot.render_state import set_mermaid_rendering_enabled
+    from bananabot.flags import set_mermaid_rendering_enabled
 
     set_mermaid_rendering_enabled(False)
     try:
@@ -385,7 +385,7 @@ async def test_mermaid_rendering_disabled_keeps_raw_block():
 
 
 async def test_math_rendering_disabled_keeps_raw_block():
-    from bananabot.render_state import set_math_rendering_enabled
+    from bananabot.flags import set_math_rendering_enabled
 
     set_math_rendering_enabled(False)
     try:
@@ -402,7 +402,7 @@ async def test_math_rendering_disabled_keeps_raw_block():
 
 
 async def test_formula_text_disabled_omits_code_block():
-    from bananabot.render_state import set_math_text_enabled
+    from bananabot.flags import set_math_text_enabled
 
     set_math_text_enabled(False)
     try:

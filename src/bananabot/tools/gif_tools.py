@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 import httpx
 
 from bananabot.log import get_logger
+from bananabot.platform.capabilities import sends_files
 from bananabot.tools.image_tools import destination_upload_limit, hold_image
 from bananabot.tools.meme_tools import (
     FETCH_TIMEOUT_SECONDS,
@@ -181,6 +182,7 @@ def _fit_to_limit(gif_bytes: bytes, caption: str, limit: int) -> bytes | None:
     return None
 
 
+@sends_files
 async def caption_gif(caption: str, search: str) -> str:
     """
     Find a reaction GIF on Tenor, put a caption on a white banner above it

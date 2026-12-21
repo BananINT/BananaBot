@@ -49,7 +49,7 @@ async def check_name_and_identity(env: ContractEnv) -> None:
 async def check_limits(env: ContractEnv) -> None:
     limits = env.adapter.limits
     assert limits.max_message_len >= 100
-    assert limits.max_upload_bytes > 0
+    assert limits.max_upload_bytes >= 0  # 0: no files
     assert limits.markdown
 
 

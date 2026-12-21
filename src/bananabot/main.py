@@ -71,7 +71,6 @@ class BananaBot(commands.Bot):
             log.info(f"Loaded cog: {cog.split('.')[-1]}")
 
     async def on_ready(self) -> None:
-        from bananabot.engines import engine
         log.info(f"BananaBot online as {self.user}")
         log.info(f"  🤖 Model : {model_targets.targets['chat'].active or '(none loaded — admin: /admin load)'}")
         log.info(f"  Engine  : {engine.describe()}")
@@ -110,13 +109,6 @@ def create_discord_adapter():
     from bananabot.platform.discord.adapter import discord_adapter_for
 
     return discord_adapter_for(BananaBot())
-
-
-def run_discord() -> None:
-    """Run the Discord platform alone until it stops (blocks)."""
-    from bananabot.bootstrap import run_adapters
-
-    run_adapters(("discord",))
 
 
 def main() -> None:

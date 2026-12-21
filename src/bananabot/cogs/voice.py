@@ -112,7 +112,7 @@ class VoiceCog(commands.Cog):
     async def live_cmd(self, interaction: discord.Interaction, language: str | None = None) -> None:
         from bananabot import live_session
         from bananabot.audio_state import is_transcription_enabled
-        from bananabot.lockdown_state import is_locked
+        from bananabot.flags import is_locked
         from bananabot.permissions import is_admin
         from bananabot.voice_receive import ReceivingVoiceClient
 
@@ -125,7 +125,7 @@ class VoiceCog(commands.Cog):
             return
         if not is_transcription_enabled():
             await interaction.response.send_message(
-                "⚠️ Transcription is turned off in the admin panel, so I can't hear anyone.", ephemeral=True
+                "⚠️ Transcription is turned off on the admin page, so I can't hear anyone.", ephemeral=True
             )
             return
         await interaction.response.defer()

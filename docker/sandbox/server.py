@@ -609,6 +609,7 @@ async def handle_execute(request: web.Request) -> web.Response:
         "NPM_CONFIG_PREFIX": f"{ws_dir}/.npm-global",
         "npm_config_prefix": f"{ws_dir}/.npm-global",
         "MPLBACKEND": "Agg",
+        "MATPLOTLIBRC": "/app/matplotlibrc",
         "LANG": "C.UTF-8",
         "LC_ALL": "C.UTF-8",
         "USER": "sandboxuser",

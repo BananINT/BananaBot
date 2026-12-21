@@ -182,7 +182,7 @@ async def _deliver_with_model(adapter, sink, reminder: reminders.Reminder) -> No
     log.info(f"Delivering reminder #{reminder.id} to {reminder.channel_id}")
     try:
         await run_managed_request(
-            target=sink,
+            sink=sink,
             system_prompt=system_prompt,
             messages=[ChatMessage(role="user", content=delivery_prompt(reminder))],
             header=f"⏰ {_who(adapter, reminder)}",

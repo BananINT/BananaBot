@@ -246,7 +246,7 @@ def _service_error(kind: str, exc: Exception) -> AudioError:
         message += (
             ". OmniRoute couldn't route this model to an audio provider. If it comes from a "
             "custom node such as Unsloth, enable AUDIO_REMOTE_PROVIDER_NODES in OmniRoute's "
-            "feature flags, or point this target straight at the node in /admin panel"
+            "feature flags, or point this target straight at the node on the admin page"
         )
     return AudioError(message)
 

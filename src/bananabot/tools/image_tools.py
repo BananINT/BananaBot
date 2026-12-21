@@ -37,6 +37,7 @@ import httpx
 
 from bananabot.log import get_logger
 from bananabot.network_safety import UnsafeURL, get_public, validate_public_url
+from bananabot.platform.capabilities import sends_files
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
 log = get_logger(__name__)
@@ -127,11 +128,10 @@ def _filename(prompt: str) -> str:
     return f"{slug or 'image'}.png"
 
 
+@sends_files
 async def generate_image(prompt: str, size: ImageSize = DEFAULT_SIZE) -> str:
     """
     Generate an original image, drawing, or illustration from a descriptive prompt.
-
-    The generated image attaches directly to your Discord reply. Accompany the image with your natural commentary.
 
     Args:
         prompt: Detailed visual description in English of what to draw.
@@ -212,11 +212,10 @@ _USER_AGENT = (
 )
 
 
+@sends_files
 async def attach_image(url: str, caption: str = "") -> str:
     """
-    Attach an online picture to your Discord reply from a direct image URL.
-
-    Downloads the image from the web (e.g. found via web_search or fetched pages) and attaches it directly as a Discord image attachment. Use this whenever sharing existing web images rather than generating new ones.
+    Attach an existing picture from the web to your reply, from its direct URL.
 
     Args:
         url: Direct HTTP(S) URL pointing to the image file (e.g. ending in .png, .jpg, .webp).
