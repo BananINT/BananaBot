@@ -1,108 +1,15 @@
-"""settings.py — the Settings page: diagnostics, worker addresses, runtime settings."""
+"""settings.py — the Settings page: how replies look and behave, runtime
+settings, worker addresses."""
 from __future__ import annotations
-
-import asyncio
-from typing import Any
 
 from aiohttp import web
 
 from bananabot.admin import registry
-from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session, _flash
+from bananabot.admin.web.auth import REQ_SESSION, Session, _flash
 from bananabot.admin.web.layout import (
-    _button, _card, _chip, _confirm_dialog, _field, _page, _post_form, _redirect, _return_to, _row, _safe_url,
-    _setting_row, _text_input, e,
+    _button, _card, _field, _page, _plain, _post_form, _redirect, _return_to, _row, _setting_row, _switch_row, _text_input,
+    e,
 )
-from bananabot.log import get_logger
-
-log = get_logger(__name__)
-
-
-def _uptime(seconds: float) -> str:
-    mins, secs = divmod(int(seconds), 60)
-    hours, mins = divmod(mins, 60)
-    days, hours = divmod(hours, 24)
-    return (f"{days}d " if days else "") + (f"{hours}h " if hours or days else "") + f"{mins}m {secs}s"
-
-
-REACHABILITY_BUDGET_SECONDS = 2.0
-
-
-async def _worker_states() -> dict[str, bool | None]:
-    """Whether each worker answers: checked in parallel, with 2 s in total.
-    None means it did not answer in time."""
-    from bananabot import services
-
-    tasks = {key: asyncio.ensure_future(services.is_reachable(key)) for key in services.SERVICES}
-    if tasks:
-        await asyncio.wait(tasks.values(), timeout=REACHABILITY_BUDGET_SECONDS)
-    states: dict[str, bool | None] = {}
-    for key, task in tasks.items():
-        if not task.done():
-            task.cancel()
-            states[key] = None
-        else:
-            states[key] = False if task.exception() else bool(task.result())
-    return states
-
-
-async def _diagnostics_card(session: Session, host: Any) -> str:
-    import math
-    import time
-
-    from bananabot import generation, services
-    from bananabot.config import config
-
-    started = getattr(host, "start_time", None)
-    uptime = _uptime(time.time() - started) if isinstance(started, (int, float)) else "unknown"
-    latency = host.latency()
-    ping = f"{latency * 1000:.0f} ms" if isinstance(latency, (int, float)) and math.isfinite(latency) else "not connected"
-    ops = len(generation.active_ops)
-    try:
-        from bananabot.rag import embedding_status
-
-        info = embedding_status()
-        if info.get("exists"):
-            rag = f"{info.get('total', 0)} chunks in {info.get('collections', 0)} collections"
-            if info.get("stale", 0) > 0:
-                rag += f", {info['stale']} stale"
-        else:
-            rag = "empty or not initialised"
-    except Exception:
-        rag = "unavailable"
-    try:
-        voice = host.voice_sessions()
-    except Exception:
-        voice = []
-    voice_lines = "; ".join(
-        f"{v.guild} / {v.channel}" + (f", playing {v.now_playing}" if v.now_playing else "") for v in voice[:8]
-    )
-    states = await _worker_states()
-
-    facts = (
-        _row("Uptime", e(uptime), icon="monitoring")
-        + _row("WebSocket latency", e(ping), icon="cloud")
-        + _row("Active operations", e(f"{ops} in flight" if ops else "idle"), icon="build")
-        + _row("Knowledge base", e(rag), icon="database")
-        + _row("Sandbox", f"<code>{e(_safe_url(config.sandbox_host) if config.sandbox_host else 'not configured')}</code>", icon="memory")
-        + _row("Voice channels", e(f"{len(voice)}" + (f": {voice_lines}" if voice_lines else "")), icon="record_voice_over")
-    )
-    workers = ""
-    for key, svc in services.SERVICES.items():
-        state = states[key]
-        chip = (
-            _chip("reachable", "tonal") if state else _chip("no answer", "error") if state is None else _chip("unreachable", "error")
-        )
-        default = " (default)" if services.is_default(key) else ""
-        workers += _row(svc.label, f"<code>{e(_safe_url(services.get_service_url(key)))}</code>{e(default)}", chip, icon="hub")
-    abort = _post_form(session, "/settings/abort", _button("Abort all in-flight", "outlined", cls="danger", icon="dangerous"), confirm="confirm-abort")
-    leave = _post_form(session, "/settings/leave_voice", _button("Leave all voice channels", "outlined", icon="volume_off"))
-    return (
-        _card("Diagnostics", facts + workers + f'<div class=actions>{abort}{leave}</div>', icon="monitoring")
-        + _confirm_dialog(
-            "confirm-abort", "Abort everything in flight?",
-            "Every running generation is cancelled now. Users are told it was cancelled by an admin.", "Abort all",
-        )
-    )
 
 
 def _workers_card(session: Session) -> str:
@@ -115,27 +22,56 @@ def _workers_card(session: Session) -> str:
         )
         for key, svc in services.SERVICES.items()
     )
-    return _card("Worker addresses", _post_form(
+    names = " ".join(svc.label for svc in services.SERVICES.values())
+    form = _post_form(
         session, "/settings/workers",
-        f'<p class=support>Blank restores the default.</p>{fields}<div class=actions>{_button("Save", "filled")}</div>',
-    ), icon="hub")
+        f'<p class="support intro">Blank restores the default.</p>{fields}<div class=actions>{_button("Save", "filled")}</div>',
+    )
+    return _card(
+        "Worker addresses", f'<div data-filter="worker addresses url {e(names.lower())}">{form}</div>',
+        attrs=" data-filter-card",
+    )
 
 
-async def abort_post(request: web.Request) -> web.Response:
-    cancelled = await registry.cancel_all("web-admin", "the web admin page")
-    log.info(f"Web admin cancelled {cancelled} in-flight operation(s).")
-    _flash(request, "ok", f"Cancelled {cancelled} operation(s).")
-    raise _redirect("/settings")
+def _switch_cards(session: Session) -> list[str]:
+    """How replies look and what they use. Platform-dependent switches live on
+    the Social page."""
+    cards = []
+    for group, title in registry.SWITCH_GROUP_TITLES.items():
+        rows = [
+            _switch_row(
+                session, sw, group, return_to="/settings", filter_text=f"{_plain(sw.label)} {sw.description} {sw.key} {title}",
+            )
+            for sw in registry.switches(group) if sw.key not in registry.SOCIAL_SWITCH_KEYS
+        ]
+        if group == "traces":
+            rows.insert(0, _thinking_row(session))
+        if rows:
+            cards.append(_card(title, "".join(rows), attrs=" data-filter-card"))
+    return cards
 
 
-async def leave_voice_post(request: web.Request) -> web.Response:
+def _thinking_row(session: Session) -> str:
+    mode = registry.thinking_mode()
+    options = "".join(
+        f'<option value="{m}"{" selected" if m == mode else ""}>{m}</option>' for m in registry.THINKING_MODES
+    )
+    return _row(
+        "Thinking mode", "auto defers to the model; on and off force it.",
+        _post_form(session, "/thinking", (
+            f"<select id=thinking-mode name=mode>{options}</select>" + _button("Apply", "tonal", about="Thinking mode")
+        )),
+        icon="psychology", label_for="thinking-mode", filter_text="thinking mode reasoning auto on off",
+    )
+
+
+async def thinking_post(request: web.Request) -> web.Response:
+    data = await request.post()
     try:
-        left = await request.app[APP_HOST].leave_all_voice()
-    except Exception as exc:
-        _flash(request, "error", f"Could not leave voice: {exc}")
-    else:
-        log.info(f"Web admin left {left} voice channel(s).")
-        _flash(request, "ok", f"Left {left} voice channel(s).")
+        registry.set_thinking_mode(_field(data, "mode"))
+        _flash(request, "ok", "Thinking mode updated.")
+    except ValueError as exc:
+        _flash(request, "error", str(exc))
     raise _redirect("/settings")
 
 
@@ -164,12 +100,11 @@ async def settings_page(request: web.Request) -> web.Response:
     # Rendered in place for everyone; admin.css hides it without scripting and
     # admin.js makes it filter, so nothing moves when the script loads.
     parts = [
-        await _diagnostics_card(session, request.app[APP_HOST]),
-        _workers_card(session),
         '<search class=search data-filter-box><label for=settings-filter>Filter settings</label>'
         '<input type=search id=settings-filter autocomplete=off autocapitalize=none spellcheck=false enterkeyhint=search></search>',
         '<p class=hint id=filter-empty role=status hidden>No settings match that filter.</p>',
-        '<p class=support>Type a value and press Set, or Clear to restore the default.</p>',
+        *_switch_cards(session),
+        '<p class="support page-note">Type a value and press Set, or Clear to restore the default.</p>',
     ]
     for section in registry.SETTINGS_SECTIONS:
         # The social settings live on the Social page; skip sections left empty.
@@ -181,6 +116,7 @@ async def settings_page(request: web.Request) -> web.Response:
             for key in keys
         ]
         parts.append(_card(section.label, "".join(rows), attrs=" data-filter-card"))
+    parts.append(_workers_card(session))
     return _page(session, "Settings", "".join(parts), current="/settings")
 
 
@@ -205,7 +141,6 @@ async def settings_post(request: web.Request) -> web.Response:
 ROUTES = [
     web.get("/settings", settings_page),
     web.post("/settings", settings_post),
-    web.post("/settings/abort", abort_post),
-    web.post("/settings/leave_voice", leave_voice_post),
     web.post("/settings/workers", workers_post),
+    web.post("/thinking", thinking_post),
 ]

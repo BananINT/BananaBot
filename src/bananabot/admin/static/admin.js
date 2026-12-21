@@ -49,7 +49,7 @@ function setUpFilter() {
   const box = document.querySelector('[data-filter-box]');
   const input = box?.querySelector('input');
   if (!box || !input) return;
-  const rows = $$('.row[data-filter]');
+  const rows = $$('[data-filter]');
   const cards = $$('[data-filter-card]');
   const empty = document.getElementById('filter-empty');
   input.addEventListener('input', () => {
@@ -60,7 +60,7 @@ function setUpFilter() {
       row.hidden = !terms.every((t) => hay.includes(t));
       if (!row.hidden) shown += 1;
     }
-    for (const card of cards) card.hidden = !card.querySelector('.row[data-filter]:not([hidden])');
+    for (const card of cards) card.hidden = !card.querySelector('[data-filter]:not([hidden])');
     if (empty) empty.hidden = shown > 0;
   });
 }
@@ -96,8 +96,51 @@ function setUpPasswordToggles() {
   }
 }
 
+/** Every action posts a form and comes back to a page. When it is the same page,
+ *  put the admin back where they were instead of at the top. */
+function setUpReturnToPlace() {
+  const KEY = 'return-to-place';
+  let saved = null;
+  try {
+    saved = JSON.parse(sessionStorage.getItem(KEY));
+    sessionStorage.removeItem(KEY);
+  } catch { /* storage blocked: start at the top */ }
+  if (saved?.path === location.pathname && !location.hash) {
+    // Line up the control itself: a banner or a cleared filter moves what is above it.
+    const control = saved.id && document.getElementById(saved.id);
+    const top = control ? scrollY + control.getBoundingClientRect().top - saved.controlTop : saved.y;
+    scrollTo({ top, behavior: 'instant' });
+    control?.focus({ preventScroll: true });
+  }
+  const forget = () => { try { sessionStorage.removeItem(KEY); } catch { /* same */ } };
+  document.addEventListener('submit', (event) => {
+    const form = event.target;
+    if (form.method !== 'post') return; // a dialog's own buttons
+    // Keyboard users continue from the control they used, or its field.
+    const control = event.submitter?.id ? event.submitter : form.querySelector('[id]');
+    try {
+      sessionStorage.setItem(KEY, JSON.stringify({
+        path: location.pathname, y: scrollY, id: control?.id, controlTop: control?.getBoundingClientRect().top,
+      }));
+    } catch { /* same */ }
+  }, { capture: true });
+  document.addEventListener('confirm-cancelled', forget, { capture: true });
+}
+
+/** "Dismiss" on the banner that reports the last action. */
+function setUpDismiss() {
+  for (const button of $$('[data-dismiss]')) {
+    button.addEventListener('click', () => button.closest('.banner').remove());
+  }
+}
+
+/** Something typed but not saved yet, which a reload would lose. */
+const hasUnsavedInput = () =>
+  $$('input:not([type=hidden]), textarea').some((field) => field.value !== field.defaultValue);
+
 /** A page marked data-live shows things that change by themselves (an approval
- *  waiting, a chat just linked): reload it when the server's key differs. */
+ *  waiting, a chat just linked): reload it when the server's key differs. What
+ *  the bot is doing changes too often for that, so only its text is replaced. */
 function setUpLiveReload() {
   const mark = document.querySelector('[data-live]');
   if (!mark) return;
@@ -105,11 +148,17 @@ function setUpLiveReload() {
     if (document.hidden || document.querySelector('dialog[open]')) return;
     try {
       const response = await fetch('/live', { redirect: 'error' });
-      if (response.ok && await response.text() !== mark.dataset.live) location.reload();
+      if (!response.ok) return;
+      const { key, activity } = await response.json();
+      const line = document.querySelector('[data-activity]');
+      if (line && line.textContent !== activity) line.textContent = activity;
+      if (key !== mark.dataset.live && !hasUnsavedInput()) location.reload();
     } catch { /* signed out or restarting: the next click will tell */ }
   }, 4000);
 }
 
+setUpReturnToPlace();
+setUpDismiss();
 setUpConfirmDialogs();
 setUpPasswordToggles();
 setUpLiveReload();

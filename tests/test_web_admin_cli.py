@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import os
-from types import SimpleNamespace
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -26,7 +25,7 @@ def isolated(tmp_path, monkeypatch):
 
 @pytest.fixture
 async def client():
-    app = web.create_app(SimpleNamespace(client=None))
+    app = web.create_app()
     async with TestClient(TestServer(app)) as c:
         yield c
 

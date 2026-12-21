@@ -252,7 +252,7 @@ async def test_pages_have_no_inline_script(client, fresh_targets):
     pages = {**await _all_pages(client), "/login": login_page}
     for path, page in pages.items():
         tags = re.findall(r"<script[^>]*>", page)
-        assert tags == ['<script type=module src="/static/admin.js">'], path
+        assert tags == ['<script type=module blocking=render src="/static/admin.js">'], path
         assert not re.search(r"\son\w+\s*=", page), path  # no inline event handlers
         assert 'rel=stylesheet href="/static/admin.css"' in page
 
@@ -507,9 +507,9 @@ async def test_test_connection_flashes_result(client, fresh_targets, monkeypatch
     csrf = await _login(client)
     await _post(client, "/models/test", csrf, kind="chat")
     page = await (await client.get("/models")).text()
-    assert 'class="banner ok" role=status>chat says hi &lt;b&gt;' in page
+    assert 'class="banner ok"><span role=status>chat says hi &lt;b&gt;' in page
     await _post(client, "/models/test", csrf, kind="music")
-    assert 'class="banner err" role=alert>music says hi' in await (await client.get("/models")).text()
+    assert 'class="banner err"><span role=alert>music says hi' in await (await client.get("/models")).text()
     await _post(client, "/models/test", csrf, kind="bogus")
     assert "Unknown model target" in await (await client.get("/models")).text()
 
@@ -668,12 +668,60 @@ async def test_social_page_has_a_card_per_capability_with_controls_and_a_list_fo
     assert "polls" in page and "voice_channel" in page and 'href="/tools"' in page
 
 
-async def test_moved_switches_leave_overview(client):
+async def test_each_switch_is_on_one_page_and_overview_keeps_only_lockdown(client):
     await _login(client)
-    overview = await (await client.get("/")).text()
-    for key in ("show_thinking", "voice_replies", "live_transcript"):
-        assert f'id="sw-{key}"' not in overview
-    assert 'id="sw-show_tools"' in overview
+    pages = {path: await (await client.get(path)).text() for path in ("/", "/social", "/settings")}
+    for group in registry.SWITCH_GROUP_TITLES:
+        for sw in registry.switches(group):
+            home = "/social" if sw.key in registry.SOCIAL_SWITCH_KEYS else "/settings"
+            assert [p for p, page in pages.items() if f'id="sw-{sw.key}"' in page] == [home], sw.key
+    assert 'id="sw-lockdown"' in pages["/"] and "id=thinking-mode" in pages["/settings"]
+
+
+async def test_repeated_buttons_say_what_they_act_on(client):
+    await _login(client)
+    for path in ("/settings", "/social", "/models", "/personas"):
+        page = await (await client.get(path)).text()
+        names = re.findall(r'<button class="btn[^>]*aria-label="([^"]+)"', page)
+        assert names and len(names) == len(set(names)), path
+        for text in ("Set", "Clear", "Apply", "Load", "Make default"):
+            bare = [b for b in re.findall(rf'<button class="btn[^>]*>{text}</button>', page) if "aria-label" not in b]
+            assert not [b for b in bare if "value=confirm" not in b], (path, text)
+
+
+async def test_the_default_persona_is_not_offered_as_default(client):
+    from bananabot import persona_manager as pm
+
+    await _login(client)
+    page = await (await client.get("/personas")).text()
+    assert page.count(">Make default<") == len(pm.list_personas()) - 1
+    assert f'Make default: {pm.get_persona(pm.get_global_default_persona_id()).name}"' not in page
+
+
+async def test_overview_state_follows_lockdown_platform_and_model(client, fresh_targets, monkeypatch):
+    from bananabot.admin.web import overview
+    from bananabot.platform import registry as platforms
+
+    assert overview._state()[0] == "Not reachable"
+    monkeypatch.setattr(platforms, "adapters", lambda: [object()])
+    monkeypatch.setattr(platforms, "is_connected", lambda adapter: True)
+    monkeypatch.setattr(type(fresh_targets["chat"]), "active", None)
+    assert overview._state()[0] == "Cannot answer"
+    monkeypatch.setattr(type(fresh_targets["chat"]), "active", "some-model")
+    assert overview._state()[0] == "Ready"
+    monkeypatch.setattr(registry, "is_locked", lambda: True)
+    assert overview._state()[0] == "Locked down"
+
+
+async def test_live_reports_activity_apart_from_the_reload_key(client, monkeypatch):
+    from bananabot import generation
+
+    await _login(client)
+    before = await (await client.get("/live")).json()
+    monkeypatch.setattr(generation, "active_ops", {"a": object()})
+    after = await (await client.get("/live")).json()
+    assert before["activity"] == "Idle" and after["activity"] == "1 request in progress"
+    assert after["key"] == before["key"]  # a busy bot does not keep reloading the page
 
 
 async def test_unsupported_capability_shows_not_on_chip_fallback_and_still_posts(client, monkeypatch):
@@ -765,7 +813,7 @@ async def test_no_icon_font_no_online_chip_no_emoji_chrome(client, fresh_targets
         assert "Online" not in page, path
         assert "<svg class=icon" in page
     overview = pages["/"]
-    assert "📝" not in overview and "🍌" not in overview and "Footer" in overview
+    assert "📝" not in pages["/settings"] and "🍌" not in overview and "Footer" in pages["/settings"]
     assert "Lockdown" not in re.search(r"<header.*?</header>", overview, re.S).group(0)
     try:
         registry.set_thinking_mode(registry.thinking_mode())
@@ -782,7 +830,7 @@ async def test_no_duplicated_headings_or_emoji_avatars(client, fresh_targets):
     pages = await _all_pages(client)
     assert "<h2>Personas</h2>" not in pages["/personas"] and "<h2>Providers</h2>" not in pages["/providers"]
     assert "<h2>Lockdown</h2>" not in pages["/"] and "<h2>Thinking</h2>" not in pages["/"]
-    assert "<h2>Controls</h2>" in pages["/"]
+    assert "<h2>Connections</h2>" in pages["/"] and "<h2>Services</h2>" in pages["/"]
     for path in ("/personas/edit", "/personas/edit?id=pg1", "/providers/edit", "/providers/edit?id=pg_box"):
         assert "<h2>" not in pages[path], path
     assert pages["/personas"].count(">Pg<") == 1  # name once; the emoji is not repeated
@@ -938,8 +986,8 @@ async def test_mcp_routes_require_csrf(client, mcp):
     await _login(client)
     for path, fields in [("/tools/mcp/save", {"name": "x", "transport": "command", "command": "c"}),
                          ("/tools/mcp/delete", {"name": "x"}), ("/tools/voice", {}), ("/tools/families", {}), ("/tools/proxies", {"proxies": ""}),
-                         ("/tools/music", {"choice": "local"}), ("/settings/abort", {}),
-                         ("/settings/leave_voice", {}), ("/settings/workers", {})]:
+                         ("/tools/music", {"choice": "local"}), ("/abort", {}),
+                         ("/leave_voice", {}), ("/settings/workers", {})]:
         resp = await client.post(path, data=fields, headers=_origin(client), allow_redirects=False)
         assert resp.status == 403, path
     assert persisted_state.load_dict("mcp_servers") == {}
@@ -1073,21 +1121,22 @@ async def test_diagnostics_with_fake_bot(workers, monkeypatch):
     host = FakeHost(start_time=__import__("time").time() - 3700, latency=0.0421)
     async with TestClient(TestServer(web.create_app(host))) as c:
         await _login(c)
-        page = await (await c.get("/settings")).text()
-    assert "Diagnostics" in page and "1h 1m" in page and "42 ms" in page and "2 in flight" in page
+        page = await (await c.get("/")).text()
+        settings = await (await c.get("/settings")).text()
+    assert "1h 1m" in page and "42 ms" in page and "2 requests in progress" in page
     assert "OCR worker" in page and "http://ocr:8000" in page
     assert page.count(">unreachable<") == 1 and page.count(">reachable<") == 2
-    assert 'data-confirm="confirm-abort"' in page and "Leave all voice channels" in page
-    assert 'name=worker_ocr value="http://ocr:8000"' in page
+    assert 'data-confirm="confirm-abort"' in page and "Leave all voice channels" not in page  # not in a call
+    assert 'name=worker_ocr value="http://ocr:8000"' in settings
 
 
 async def test_diagnostics_with_unready_bot(workers):
     host = FakeHost(start_time=None, latency=float("nan"))
     async with TestClient(TestServer(web.create_app(host))) as c:
         await _login(c)
-        resp = await c.get("/settings")
+        resp = await c.get("/")
         page = await resp.text()
-    assert resp.status == 200 and "not connected" in page and "unknown" in page
+    assert resp.status == 200 and "Not reachable" in page and "latency" not in page and "Up " not in page
 
 
 async def test_diagnostics_is_capped_when_a_worker_hangs(monkeypatch):
@@ -1095,17 +1144,17 @@ async def test_diagnostics_is_capped_when_a_worker_hangs(monkeypatch):
     import time
 
     from bananabot import services
-    from bananabot.admin.web import settings as settings_module
+    from bananabot.admin.web import overview as overview_module
 
     async def hang(key):
         await asyncio.sleep(30)
 
     monkeypatch.setattr(services, "is_reachable", hang)
-    monkeypatch.setattr(settings_module, "REACHABILITY_BUDGET_SECONDS", 0.2)
+    monkeypatch.setattr(overview_module, "REACHABILITY_BUDGET_SECONDS", 0.2)
     async with TestClient(TestServer(web.create_app())) as c:
         await _login(c)
         start = time.monotonic()
-        page = await (await c.get("/settings")).text()
+        page = await (await c.get("/")).text()
     assert time.monotonic() - start < 3 and page.count(">no answer<") == len(services.SERVICES)
 
 
@@ -1121,16 +1170,16 @@ async def test_abort_all_cancels_each_operation(client, monkeypatch):
     monkeypatch.setattr(generation, "active_ops", {"a": object(), "b": object()})
     monkeypatch.setattr(generation, "cancel_active_op", fake_cancel)
     csrf = await _login(client)
-    resp = await _post(client, "/settings/abort", csrf)
-    assert resp.status == 303 and resp.headers["Location"] == "/settings"
-    assert calls == ["a", "b"] and "Cancelled 2 operation(s)" in await _flash_text(client, "/settings")
+    resp = await _post(client, "/abort", csrf)
+    assert resp.status == 303 and resp.headers["Location"] == "/"
+    assert calls == ["a", "b"] and "Cancelled 2 operation(s)" in await _flash_text(client, "/")
 
 
 async def test_leave_all_voice_goes_through_the_host():
     host = FakeHost(left=3)
     async with TestClient(TestServer(web.create_app(host))) as c:
         csrf = await _login(c)
-        await _post(c, "/settings/leave_voice", csrf)
+        await _post(c, "/leave_voice", csrf)
         page = await (await c.get("/settings")).text()
     assert host.left_voice == 1 and "Left 3 voice channel(s)" in page
 

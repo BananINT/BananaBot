@@ -41,11 +41,11 @@ def _credential_rows(session: Session, spec: Any) -> str:
             session, "/social/platforms/credential",
             f'{hidden}<input type=password id="{e(cid)}" name=value autocomplete=new-password '
             f'autocapitalize=none spellcheck=false maxlength={catalog.MAX_CREDENTIAL_CHARS} placeholder="New value">'
-            + _button("Set", "filled", name="action", value="set"),
+            + _button("Set", "filled", name="action", value="set", about=f"{spec.label} {cred.label}"),
         )
         clear = _post_form(
             session, "/social/platforms/credential",
-            f'{hidden}' + _button("Clear", "text", name="action", value="clear"),
+            f'{hidden}' + _button("Clear", "text", name="action", value="clear", about=f"{spec.label} {cred.label}"),
             confirm="confirm-clear-credential",
         )
         rows.append(_row(
@@ -117,7 +117,7 @@ def _platform_card(session: Session, platforms: list[Any]) -> str:
             session, "/social/platforms/enabled",
             f'<input type=hidden name=platform value="{e(spec.name)}">'
             f'<input type=checkbox id="{e(cid)}" name=enabled value=1{" checked" if spec.name in enabled else ""}>'
-            f'<label for="{e(cid)}">Enabled</label>' + _button("Save", "tonal"),
+            f'<label for="{e(cid)}">Enabled</label>' + _button("Save", "tonal", about=spec.label),
             confirm="confirm-disable-platform" if spec.name in enabled else "",
         )
         rows.append(_row(spec.label, facts, toggle, icon="forum", avatar=True, tags=f'<span class=tags>{chip}</span>'))

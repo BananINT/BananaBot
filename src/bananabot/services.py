@@ -8,7 +8,7 @@ none of their weight and updating the bot never means rebuilding them:
   - piper    Piper text-to-speech                       (docker/piper)
 
 Each address persists in data/config.json under one key and is set from
-the admin panel's Diagnostics tab. The defaults are the compose services;
+the web admin's Settings page. The defaults are the compose services;
 clearing one restores its default.
 """
 from __future__ import annotations

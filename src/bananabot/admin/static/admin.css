@@ -212,16 +212,22 @@ main { padding: 1.5rem 1rem 3rem; max-width: 60rem; width: 100%; }
 }
 .card > h2 + .row, .card > .intro + .row, .card > .row:first-child { border-block-start: 0; }
 .card > h2.with-icon { display: flex; align-items: center; gap: .75rem; }
-.tags.block { margin: .5rem 0 .25rem; }
 .card.danger .row { border-color: color-mix(in srgb, currentColor 25%, transparent); }
 .row .grow { flex: 1 1 14rem; min-width: 0; }
-.row .label { display: block; font: 500 1rem/1.5rem var(--font); }
+/* The name with its status chips beside it; they wrap together when they must. */
+.row .head { display: flex; align-items: center; flex-wrap: wrap; gap: .125rem .625rem; }
+.row .label { font: 500 1rem/1.5rem var(--font); }
 .row .control { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; margin-inline-start: auto; }
 .row .control form { margin: 0; display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; }
+/* A lone switch, link or chip stays beside its text, on phones too. */
+.row:has(> .control > :is(.btn, .chip):only-child, > .control > form:only-child > .toggle) {
+  flex-wrap: nowrap;
+  > .control { flex: none; }
+}
 .support, .hint { font: 400 .875rem/1.25rem var(--font); letter-spacing: .015625rem; color: var(--md-sys-color-on-surface-variant); }
 .support { margin: 0; overflow-wrap: anywhere; }
 .hint { margin: .25rem 0 0; }
-.tags { display: inline-flex; flex-wrap: wrap; gap: .375rem; margin-inline-start: .375rem; vertical-align: middle; }
+.tags { display: inline-flex; flex-wrap: wrap; gap: .375rem; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .5rem 0 1rem; }
 .actions form { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
 .stack { display: flex; flex-direction: column; gap: 1rem; margin-block-end: 1rem; }
@@ -251,7 +257,7 @@ button:disabled { opacity: .38; cursor: default; box-shadow: none; }
 /* ── Switch: a native toggle button drawn as an M3 switch ────────────────── */
 .toggle {
   position: relative; flex: none; width: 3.25rem; min-height: 2rem; height: 2rem; padding: 0; border-radius: 1rem;
-  border: 2px solid var(--md-sys-color-outline); background: var(--md-sys-color-surface-variant); box-shadow: none;
+  border: 2px solid var(--md-sys-color-outline); background: var(--md-sys-color-surface-container-highest); box-shadow: none;
   transition: background-color .15s, border-color .15s;
 }
 .toggle::before { content: ""; position: absolute; inset: -.5rem -.25rem; }
@@ -326,11 +332,16 @@ select option { color: var(--md-sys-color-on-surface); background: var(--md-sys-
 }
 
 /* ── Banners ─────────────────────────────────────────────────────────────── */
+/* Sticky, so the result of an action shows wherever on the page it was taken. */
+.banners { position: sticky; top: calc(var(--bar-height) + .5rem); z-index: 3; }
 .banners:empty { display: none; }
-.banner { margin: 0 0 1rem; padding: .75rem 1rem; border-radius: .75rem; font: 400 .9375rem/1.375rem var(--font);
+.banner { display: flex; align-items: center; justify-content: space-between; gap: .5rem 1rem; margin: 0 0 1rem; padding: .25rem .5rem .25rem 1rem; border-radius: .75rem; font: 400 .9375rem/1.375rem var(--font);
   background: var(--md-sys-color-inverse-surface); color: var(--md-sys-color-inverse-on-surface); }
 .banner.err { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
-.banner.err::before { content: "Error: "; font-weight: 500; }
+.banner.err [role=alert]::before { content: "Error: "; font-weight: 500; }
+.banner span { padding-block: .5rem; overflow-wrap: anywhere; min-width: 0; }
+.banner .btn { flex: none; color: inherit; }
+@media (scripting: none) { .banner .btn { display: none; } }
 
 /* ── Dialog (native <dialog>; no display override, so it stays closed) ───── */
 dialog {
@@ -366,7 +377,23 @@ main > form { margin: 0 0 1rem; }
   .app-bar { position: static; flex-wrap: nowrap; gap: .5rem; padding: .5rem .75rem; }
   .app-bar .brand { font-size: 1.125rem; white-space: nowrap; }
   .nav { top: 0; }
+  .banners { top: 3.5rem; }
 }
+
+/* The narrowest phones: the header wraps instead of widening the page. */
+@media (max-width: 23rem) { .app-bar { flex-wrap: wrap; } }
+
+/* ── Overview ────────────────────────────────────────────────────────────── */
+.columns { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 0 1rem; align-items: start; }
+.state { display: flex; align-items: flex-start; gap: 1rem; padding-block: .25rem 1rem; }
+.state h2 { font: 400 1.5rem/2rem var(--font); margin: 0; }
+.state p { margin: 0; }
+.state .avatar { width: 3rem; height: 3rem; }
+.state.good .avatar { background: var(--md-sys-color-tertiary-container); }
+.state.good .icon { color: var(--md-sys-color-on-tertiary-container); }
+.state.bad .avatar { background: var(--md-sys-color-error-container); }
+.state.bad .icon { color: var(--md-sys-color-on-error-container); }
+.page-note { margin-block-end: 1rem; }
 
 /* Models page: provider and model side by side on wide screens, stacked on narrow ones. */
 .model-grid { display: grid; grid-template-columns: 1fr; gap: 1rem 1.5rem; align-items: start; margin-bottom: .5rem; }

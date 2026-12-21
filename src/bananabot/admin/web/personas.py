@@ -27,10 +27,12 @@ async def personas_page(request: web.Request) -> web.Response:
             tags.append(_chip("voice", "tonal"))
         if p.is_builtin:
             tags.append(_chip("built-in"))
-        controls = [
-            _post_form(session, "/personas/default", f'<input type=hidden name=id value="{e(p.id)}">{_button("Make default", "outlined")}'),
-            _post_form(session, "/personas/voice", f'<input type=hidden name=id value="{e(p.id)}">{_button("Use for voice", "outlined")}'),
-        ]
+        hidden = f'<input type=hidden name=id value="{e(p.id)}">'
+        controls = []
+        if p.id != default_id:
+            controls.append(_post_form(session, "/personas/default", hidden + _button("Make default", "outlined", about=p.name)))
+        if p.id != voice_id:
+            controls.append(_post_form(session, "/personas/voice", hidden + _button("Use for voice", "outlined", about=p.name)))
         if not p.is_builtin:
             controls.append(f'<a class="btn text" href="/personas/edit?id={e(p.id)}">Edit</a>')
         rows.append(_row(

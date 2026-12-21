@@ -130,6 +130,7 @@ def _target_card(session: Session, kind: str, client: Any) -> str:
     from bananabot.model_targets import is_local_speech, targets
 
     info = targets.info(kind)
+    title = _plain(info.title)
     hidden = f'<input type=hidden name=kind value="{e(kind)}">'
     selected = _selected_provider(kind)
     provider_select = "".join(
@@ -140,7 +141,7 @@ def _target_card(session: Session, kind: str, client: Any) -> str:
     provider_form = _post_form(session, "/models/provider", (
         hidden + f'<div class=field><label for="provider-{e(kind)}">Provider</label>'
         f'<select id="provider-{e(kind)}" name=provider>{provider_select}</select></div>'
-        + _button("Apply", "tonal")
+        + _button("Apply", "tonal", about=title)
     ), cls="inline-form")
     if local:
         summary = "Piper, local voices. Pick the default voice below."
@@ -148,16 +149,16 @@ def _target_card(session: Session, kind: str, client: Any) -> str:
     else:
         summary = f'{e(info.provider.name)} · {e(info.describe)}<br>Current model: <code>{e(info.model or "none")}</code>'
         model_part = _post_form(session, "/models/select", (
-            hidden + _model_picker(kind, info.model, client) + _button("Load", "filled")
+            hidden + _model_picker(kind, info.model, client) + _button("Load", "filled", about=title)
         ), cls="model-form")
     actions = (
         '<div class=actions>'
-        + _post_form(session, "/models/test", hidden + _button("Test connection", "outlined"))
-        + ("" if local else _post_form(session, "/models/clear", hidden + _button("Clear", "outlined", cls="danger")))
-        + _post_form(session, "/models/refresh", hidden + _button("Refresh catalog", "text"))
+        + _post_form(session, "/models/test", hidden + _button("Test connection", "outlined", about=title))
+        + ("" if local else _post_form(session, "/models/clear", hidden + _button("Clear", "outlined", cls="danger", about=title)))
+        + _post_form(session, "/models/refresh", hidden + _button("Refresh catalog", "text", about=title))
         + "</div>"
     )
-    return _card(_plain(info.title), (
+    return _card(title, (
         f'<p class="support intro">{summary}</p>'
         f'<div class=model-grid>{provider_form}{model_part}</div>'
         + _voice_controls(session, kind, hidden) + actions
@@ -177,7 +178,7 @@ def _providers_section(session: Session) -> str:
                 f'<a class="btn text" href="/providers/edit?id={e(p.id)}">Edit</a>'
                 + _post_form(
                     session, "/providers/delete",
-                    f'<input type=hidden name=id value="{e(p.id)}">{_button("Delete", "text", cls="danger")}',
+                    f'<input type=hidden name=id value="{e(p.id)}">{_button("Delete", "text", cls="danger", about=p.name)}',
                     confirm=dialog_id,
                 )
             )

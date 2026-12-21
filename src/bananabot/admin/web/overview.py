@@ -1,31 +1,38 @@
-"""overview.py — the Overview page: what needs the admin, switches, lockdown,
-thinking mode."""
+"""overview.py — the Overview page: what needs the admin, whether the bot is
+working, and the emergency controls. Settings live on their own page."""
 from __future__ import annotations
+
+import asyncio
+import math
+import time
+from typing import Any
 
 from aiohttp import web
 
 from bananabot.admin import account, registry
-from bananabot.admin.web.auth import REQ_SESSION, Session, _flash
+from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session, _flash
 from bananabot.admin.web.layout import (
-    e, _card, _confirm_dialog, _button, _field, _link_button, _live, _page, _plain, _post_form, _redirect, _return_to, _row, _switch_row,
-    _toggle_form,
+    e, _button, _card, _chip, _confirm_dialog, _field, _icon, _link_button, _live, _page, _plain, _post_form, _redirect,
+    _return_to, _row, _safe_url, _toggle_form,
 )
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
+REACHABILITY_BUDGET_SECONDS = 2.0
+
 
 def _live_key() -> str:
     """What an open page shows that changes by itself: approvals waiting for an
-    answer, and which chats are linked."""
+    answer, which chats are linked, and the bot's overall state."""
     from bananabot.authorization import authorization_manager
 
     waiting = [str(p.message_id) for p in authorization_manager.pending()]
-    return "|".join([*waiting, "chats", *sorted(account.chats())])
+    return "|".join([*waiting, "chats", *sorted(account.chats()), _state()[0]])
 
 
 async def live(request: web.Request) -> web.Response:
-    return web.Response(text=_live_key())
+    return web.json_response({"key": _live_key(), "activity": _activity()})
 
 
 def _approvals_card(session: Session) -> str:
@@ -34,7 +41,10 @@ def _approvals_card(session: Session) -> str:
     rows = []
     for pending in authorization_manager.pending():
         action = pending.action
-        buttons = _button("Approve", "filled", name="answer", value="yes") + _button("Deny", "text", name="answer", value="no")
+        buttons = (
+            _button("Approve", "filled", name="answer", value="yes", about=action.description)
+            + _button("Deny", "text", name="answer", value="no", about=action.description)
+        )
         rows.append(_row(
             action.description, f"<code>{e(action.target)}</code><br>Asked for by {e(action.requester_name or 'someone')}",
             _post_form(session, "/approvals", f'<input type=hidden name=id value="{e(pending.message_id)}">{buttons}'),
@@ -64,53 +74,160 @@ def _next_steps_card() -> str:
 
     steps = []
     if not any(platforms.is_connected(a) for a in platforms.adapters()):
-        steps.append(("Connect a platform", "No chat platform is running, so nobody can talk to the bot.", "/social", "forum"))
+        steps.append(("Connect a platform", "No chat platform is running, so nobody can talk to the bot.", "Set up", "/social", "forum"))
     if not targets["chat"].active:
-        steps.append(("Choose a model", "The bot cannot answer without a chat model.", "/models", "psychology"))
+        steps.append(("Choose a model", "The bot cannot answer without a chat model.", "Choose", "/models", "psychology"))
     if not account.chats():
-        steps.append(("Link your chats", "The bot does not know you in chat yet: admin commands and approvals work only here.", "/account", "person"))
+        steps.append(("Link your chats", "The bot does not know you in chat yet: admin commands and approvals work only here.", "Link", "/account", "person"))
     return _card("Finish setting up", "".join(
-        _row(label, e(why), _link_button("Open", path, "tonal"), icon=icon) for label, why, path, icon in steps
+        _row(label, e(why), _link_button(action, path, "tonal"), icon=icon) for label, why, action, path, icon in steps
     ), icon="check_circle") if steps else ""
+
+
+def _uptime(seconds: float) -> str:
+    mins, secs = divmod(int(seconds), 60)
+    hours, mins = divmod(mins, 60)
+    days, hours = divmod(hours, 24)
+    return (f"{days}d " if days else "") + (f"{hours}h " if hours or days else "") + f"{mins}m {secs}s"
+
+
+def _activity() -> str:
+    """What the bot is doing now, in a few words; admin.js keeps it current."""
+    from bananabot import generation
+
+    running = len(generation.active_ops)
+    return f"{running} {'request' if running == 1 else 'requests'} in progress" if running else "Idle"
+
+
+def _voice_calls(host: Any) -> str:
+    try:
+        calls = host.voice_sessions()
+    except Exception:
+        return ""
+    return "; ".join(f"{v.guild} / {v.channel}" + (f", playing {v.now_playing}" if v.now_playing else "") for v in calls[:8])
+
+
+def _state() -> tuple[str, str, str, str]:
+    """(headline, why, icon, look) for the whole bot."""
+    from bananabot.model_targets import targets
+    from bananabot.platform import registry as platforms
+
+    if registry.is_locked():
+        return "Locked down", "Every new request is refused until you lift the lockdown.", "lock", "bad"
+    if not any(platforms.is_connected(a) for a in platforms.adapters()):
+        return "Not reachable", "No chat platform is connected, so nobody can talk to the bot.", "cloud", "bad"
+    if not targets["chat"].active:
+        return "Cannot answer", "No chat model is chosen.", "psychology", "bad"
+    return "Ready", "Connected and able to answer.", "check_circle", "good"
+
+
+def _state_card(session: Session, host: Any) -> str:
+    """The answer to "is it working?", and the controls for when it is not."""
+    headline, why, icon, look = _state()
+    started, latency = getattr(host, "start_time", None), host.latency()
+    facts = []
+    if isinstance(started, (int, float)):
+        facts.append(f"Up {_uptime(time.time() - started)}")
+    if isinstance(latency, (int, float)) and math.isfinite(latency):
+        facts.append(f"{latency * 1000:.0f} ms latency")
+    activity = f"<span data-activity>{e(_activity())}</span>" + "".join(f" · {e(fact)}" for fact in facts)
+    calls = _voice_calls(host)
+    locked = registry.is_locked()
+    # Lockdown cancels work in flight, so turning it on asks first (with JS).
+    lockdown = _row(
+        "Lockdown", "Refuses every new request and cancels the ones in flight.",
+        _toggle_form(session, "/lockdown", {}, locked, "sw-lockdown", confirm="" if locked else "confirm-lockdown"),
+        icon="lock", label_for="sw-lockdown",
+    )
+    abort = _post_form(session, "/abort", _button("Abort all in-flight", "outlined", cls="danger", icon="dangerous"), confirm="confirm-abort")
+    leave = _post_form(session, "/leave_voice", _button("Leave all voice channels", "outlined", icon="volume_off")) if calls else ""
+    dialogs = _confirm_dialog(
+        "confirm-abort", "Abort everything in flight?",
+        "Every running generation is cancelled now. Users are told it was cancelled by an admin.", "Abort all",
+    )
+    if not locked:
+        dialogs += _confirm_dialog(
+            "confirm-lockdown", "Engage lockdown?",
+            "Every new request will be refused and the ones in flight will be cancelled until you lift it.",
+            "Engage lockdown",
+        )
+    return _card("", (
+        f'<div class="state {look}"><span class=avatar>{_icon(icon)}</span>'
+        f'<div><h2>{e(headline)}</h2><p>{e(why)}</p><p class=support>{activity}</p></div></div>'
+        + (_row("Voice calls", e(calls), icon="call") if calls else "") + lockdown
+        + f"<div class=actions>{abort}{leave}</div>"
+    )) + dialogs
+
+
+def _connections_card(host: Any) -> str:
+    from bananabot.model_targets import targets
+
+    rows = [
+        _row(p.label, e(p.status), _chip("connected", "tonal") if p.connected else _chip("offline", "error"), icon="forum")
+        for p in host.platforms()
+    ]
+    chat = targets.info("chat")
+    rows.append(_row(
+        "Chat model", f"{e(chat.model or 'None chosen')}<br>{e(chat.provider.name)}",
+        _link_button("Change", "/models"), icon="psychology",
+    ))
+    return _card("Connections", "".join(rows))
+
+
+async def _worker_states() -> dict[str, bool | None]:
+    """Whether each worker answers: checked in parallel, with 2 s in total.
+    None means it did not answer in time."""
+    from bananabot import services
+
+    tasks = {key: asyncio.ensure_future(services.is_reachable(key)) for key in services.SERVICES}
+    if tasks:
+        await asyncio.wait(tasks.values(), timeout=REACHABILITY_BUDGET_SECONDS)
+    states: dict[str, bool | None] = {}
+    for key, task in tasks.items():
+        if not task.done():
+            task.cancel()
+            states[key] = None
+        else:
+            states[key] = False if task.exception() else bool(task.result())
+    return states
+
+
+def _knowledge_base() -> str:
+    try:
+        from bananabot.rag import embedding_status
+
+        info = embedding_status()
+    except Exception:
+        return "unavailable"
+    if not info.get("exists"):
+        return "empty or not initialised"
+    stale = f", {info['stale']} stale" if info.get("stale", 0) > 0 else ""
+    return f"{info.get('total', 0)} chunks in {info.get('collections', 0)} collections{stale}"
+
+
+async def _services_card() -> str:
+    from bananabot import services
+    from bananabot.config import config
+
+    states = await _worker_states()
+    rows = []
+    for key, svc in services.SERVICES.items():
+        state = states[key]
+        chip = _chip("reachable", "tonal") if state else _chip("no answer" if state is None else "unreachable", "error")
+        rows.append(_row(svc.label, f"<code>{e(_safe_url(services.get_service_url(key)))}</code>", chip, icon="hub"))
+    sandbox = _safe_url(config.sandbox_host) if config.sandbox_host else "not configured"
+    rows.append(_row("Sandbox", f"<code>{e(sandbox)}</code>", icon="memory"))
+    rows.append(_row("Knowledge base", e(_knowledge_base()), icon="database"))
+    return _card("Services", "".join(rows))
 
 
 async def overview(request: web.Request) -> web.Response:
     session: Session = request[REQ_SESSION]
-    parts: list[str] = []
-    for group, title in registry.SWITCH_GROUP_TITLES.items():
-        # Platform-dependent switches live on the Social page.
-        rows = [
-            _switch_row(session, sw, group)
-            for sw in registry.switches(group) if sw.key not in registry.SOCIAL_SWITCH_KEYS
-        ]
-        if rows:
-            parts.append(_card(title, "".join(rows)))
-    locked = registry.is_locked()
-    mode = registry.thinking_mode()
-    options = "".join(
-        f'<option value="{m}"{" selected" if m == mode else ""}>{m}</option>' for m in registry.THINKING_MODES
-    )
-    # Lockdown cancels work in flight, so turning it on asks first (with JS).
-    parts.insert(0, _card("Controls", _row(
-        "Lockdown", "Refuses every new request and cancels the ones in flight.",
-        _toggle_form(session, "/lockdown", {}, locked, "sw-lockdown", confirm="" if locked else "confirm-lockdown"),
-        icon="lock", label_for="sw-lockdown",
-    ) + _row(
-        "Thinking mode", "auto defers to the model; on and off force it.",
-        _post_form(
-            session, "/thinking",
-            f"<select id=thinking-mode name=mode>{options}</select>{_button('Apply', 'tonal')}",
-        ),
-        icon="psychology", label_for="thinking-mode",
-    )))
-    if not locked:
-        parts.append(_confirm_dialog(
-            "confirm-lockdown", "Engage lockdown?",
-            "Every new request will be refused and the ones in flight will be cancelled until you lift it.",
-            "Engage lockdown",
-        ))
-    top = _live(_live_key()) + _approvals_card(session) + _next_steps_card()
-    return _page(session, "Overview", top + "".join(parts), current="/")
+    host = request.app[APP_HOST]
+    return _page(session, "Overview", (
+        _live(_live_key()) + _approvals_card(session) + _state_card(session, host) + _next_steps_card()
+        + f"<div class=columns>{_connections_card(host)}{await _services_card()}</div>"
+    ), current="/")
 
 
 async def switch_post(request: web.Request) -> web.Response:
@@ -139,13 +256,21 @@ async def lockdown_post(request: web.Request) -> web.Response:
     raise _redirect("/")
 
 
-async def thinking_post(request: web.Request) -> web.Response:
-    data = await request.post()
+async def abort_post(request: web.Request) -> web.Response:
+    cancelled = await registry.cancel_all("web-admin", "the web admin page")
+    log.info(f"Web admin cancelled {cancelled} in-flight operation(s).")
+    _flash(request, "ok", f"Cancelled {cancelled} operation(s).")
+    raise _redirect("/")
+
+
+async def leave_voice_post(request: web.Request) -> web.Response:
     try:
-        registry.set_thinking_mode(_field(data, "mode"))
-        _flash(request, "ok", "Thinking mode updated.")
-    except ValueError as exc:
-        _flash(request, "error", str(exc))
+        left = await request.app[APP_HOST].leave_all_voice()
+    except Exception as exc:
+        _flash(request, "error", f"Could not leave voice: {exc}")
+    else:
+        log.info(f"Web admin left {left} voice channel(s).")
+        _flash(request, "ok", f"Left {left} voice channel(s).")
     raise _redirect("/")
 
 
@@ -155,5 +280,6 @@ ROUTES = [
     web.post("/approvals", approval_post),
     web.post("/switch", switch_post),
     web.post("/lockdown", lockdown_post),
-    web.post("/thinking", thinking_post),
+    web.post("/abort", abort_post),
+    web.post("/leave_voice", leave_voice_post),
 ]

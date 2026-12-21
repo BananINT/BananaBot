@@ -81,7 +81,7 @@ async def tools_page(request: web.Request) -> web.Response:
             + _link_button("Edit", f"/tools/mcp/edit?name={quote(srv.name, safe='')}", "text", icon="edit")
             + _post_form(
                 session, "/tools/mcp/delete",
-                name_hidden + _button("Delete", "text", cls="danger", icon="delete"),
+                name_hidden + _button("Delete", "text", cls="danger", icon="delete", about=srv.name),
                 confirm="confirm-mcp-delete",
             )
         )

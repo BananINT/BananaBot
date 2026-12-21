@@ -53,7 +53,8 @@ def e(value: Any) -> str:
 
 def _document(title: str, body: str) -> str:
     # The page is fully usable from this markup alone. admin.css only styles it;
-    # admin.js (the one external script) upgrades it when Material Web loads.
+    # admin.js adds small behaviours. It blocks rendering (where supported) so the
+    # scroll position it restores is there on the first paint.
     return (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
         '<meta name=viewport content="width=device-width,initial-scale=1">'
@@ -61,7 +62,7 @@ def _document(title: str, body: str) -> str:
         f"<title>{e(title)} · BananaBot admin</title>"
         f"{_FONT_LINKS}"
         '<link rel=stylesheet href="/static/admin.css">'
-        '<script type=module src="/static/admin.js"></script>'
+        '<script type=module blocking=render src="/static/admin.js"></script>'
         f"</head><body>{body}</body></html>"
     )
 
@@ -112,8 +113,13 @@ def _return_field(path: str) -> str:
 
 def _button(
     text: str, kind: str = "tonal", *, name: str = "", value: str = "", cls: str = "", extra: str = "", icon: str = "",
+    about: str = "",
 ) -> str:
-    """A native submit button. `kind` (filled/tonal/outlined/text) picks the look in admin.css."""
+    """A native submit button. `kind` (filled/tonal/outlined/text) picks the look
+    in admin.css. `about` names what it acts on, for screen readers: use it when
+    the page repeats the same button ("Set: Tool timeout")."""
+    if about:
+        extra += f' aria-label="{e(text)}: {e(about)}"'
     attrs = f' name={name} value={value}' if name else ""
     return f'<button class="btn {kind}{f" {cls}" if cls else ""}"{attrs}{extra}>{_icon(icon) if icon else ""}{e(text)}</button>'
 
@@ -138,7 +144,7 @@ def _row(
     target = f' for="{e(label_for)}"' if label_for else ""
     data = f' data-filter="{e(filter_text.lower())}"' if filter_text else ""
     return (
-        f'<div class=row{data}>{lead}<div class=grow><{tag} class=label{target}>{e(label)}</{tag}>{tags}'
+        f'<div class=row{data}>{lead}<div class=grow><div class=head><{tag} class=label{target}>{e(label)}</{tag}>{tags}</div>'
         f'{f"<p class=support>{support}</p>" if support else ""}</div>'
         f'{f"<div class=control>{control}</div>" if control else ""}</div>'
     )
@@ -190,7 +196,7 @@ def _password_input(name: str, label: str, autocomplete: str, *, hint: str = "",
 
 
 def _live(key: str) -> str:
-    """Marks a page that admin.js reloads when `/live` no longer answers `key`."""
+    """Marks a page that admin.js reloads when `/live` answers another `key`."""
     return f'<div data-live="{e(key)}" hidden></div>'
 
 
@@ -207,17 +213,22 @@ def _confirm_dialog(dialog_id: str, title: str, body: str, confirm_label: str) -
     )
 
 
+def _banner(kind: str, text: str) -> str:
+    """The result of the last action. It stays until dismissed or the next page."""
+    look, role = ("err", "alert") if kind == "error" else ("ok", "status")
+    return (
+        f'<div class="banner {look}"><span role={role}>{e(text)}</span>'
+        '<button type=button class="btn text" data-dismiss>Dismiss</button></div>'
+    )
+
+
 def _page(session: Session, title: str, content: str, *, current: str = "/") -> web.Response:
     nav = "".join(
         f'<a href="{href}"{" aria-current=page" if href == current else ""}>'
         f'<span class=pill>{_icon(icon)}</span><span class=label>{e(label)}</span></a>'
         for href, label, icon in _NAV
     )
-    flashes = "".join(
-        f'<div class="banner err" role=alert>{e(text)}</div>' if kind == "error"
-        else f'<div class="banner ok" role=status>{e(text)}</div>'
-        for kind, text in session.flashes
-    )
+    flashes = "".join(_banner(kind, text) for kind, text in session.flashes)
     session.flashes.clear()
     status = _chip("Lockdown", "error", icon="lock") if registry.is_locked() else ""
     me = _link_button(account.name(), "/account", icon="person")
@@ -250,7 +261,9 @@ def _toggle_form(
     return _post_form(session, action, f"{fields}<input type=hidden name=value value={nxt}>{button}", confirm=confirm)
 
 
-def _switch_row(session: Session, sw: registry.Switch, group: str, *, return_to: str = "", card_title: str = "") -> str:
+def _switch_row(
+    session: Session, sw: registry.Switch, group: str, *, return_to: str = "", card_title: str = "", filter_text: str = "",
+) -> str:
     on = bool(sw.getter())
     cid = f"sw-{sw.key}"
     label = _plain(sw.label)
@@ -261,7 +274,7 @@ def _switch_row(session: Session, sw: registry.Switch, group: str, *, return_to:
         hidden["return_to"] = return_to
     return _row(
         label, e(sw.description), _toggle_form(session, "/switch", hidden, on, cid),
-        icon=_SWITCH_ICONS.get(sw.key, "toggle_on"), label_for=cid,
+        icon=_SWITCH_ICONS.get(sw.key, "toggle_on"), label_for=cid, filter_text=filter_text,
     )
 
 
@@ -284,8 +297,8 @@ def _setting_row(session: Session, key: str, *, return_to: str = "", filter_text
             f'<input type=hidden name=key value="{e(key)}">{_return_field(return_to)}'
             f'<input type=text id="{e(cid)}" name=value value="{e("" if v.current is None else v.current)}" '
             f'class=num inputmode={mode} autocomplete=off autocapitalize=none spellcheck=false>'
-            + _button("Set", "filled", name="action", value="set")
-            + _button("Clear", "text", name="action", value="clear"),
+            + _button("Set", "filled", name="action", value="set", about=v.label)
+            + _button("Clear", "text", name="action", value="clear", about=v.label),
         ),
         label_for=cid, filter_text=filter_text,
     )

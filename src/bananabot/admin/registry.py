@@ -41,8 +41,8 @@ def make_switch(
 SWITCH_GROUP_TITLES: dict[str, str] = {
     "formatting": "Rendering & formatting",
     "traces": "Traces & thinking",
-    "moderation": "Moderation",
-    "audio": "Audio",
+    "moderation": "Memory & fallbacks",
+    "audio": "Listening",
 }
 
 
