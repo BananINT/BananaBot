@@ -149,7 +149,7 @@ def _target_card(session: Session, kind: str, client: Any) -> str:
     else:
         summary = f'{e(info.provider.name)} · {e(info.describe)}<br>Current model: <code>{e(info.model or "none")}</code>'
         model_part = _post_form(session, "/models/select", (
-            hidden + _model_picker(kind, info.model, client) + _button("Load", "filled", about=title)
+            hidden + _model_picker(kind, info.model, client) + _button("Load", "tonal", about=title)
         ), cls="model-form")
     actions = (
         '<div class=actions>'

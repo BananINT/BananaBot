@@ -52,6 +52,11 @@ function setUpFilter() {
   const rows = $$('[data-filter]');
   const cards = $$('[data-filter-card]');
   const empty = document.getElementById('filter-empty');
+  // A field that fails its check must be visible, or the browser blocks Save in silence.
+  document.addEventListener('invalid', (event) => {
+    const row = event.target.closest('[data-filter]');
+    if (row) row.hidden = false;
+  }, { capture: true });
   input.addEventListener('input', () => {
     const terms = input.value.toLowerCase().split(/\s+/).filter(Boolean);
     let shown = 0;

@@ -305,21 +305,64 @@ async def test_unknown_switch_is_reported(client):
 async def test_runtime_setting_range_error_and_clear(client):
     csrf = await _login(client)
     default = runtime_settings._DEFAULTS_BY_ATTR["tool_timeout_seconds"]
-    await _post(client, "/settings", csrf, key="tool_timeout_seconds", value="99999", action="set")
+    await _post(client, "/settings", csrf, **{"setting-tool_timeout_seconds": "99999"})
     page = await (await client.get("/settings")).text()
     assert "must be between" in page
     assert runtime_settings.current("tool_timeout_seconds") != 99999
 
-    await _post(client, "/settings", csrf, key="tool_timeout_seconds", value="77", action="set")
+    await _post(client, "/settings", csrf, **{"setting-tool_timeout_seconds": "77"})
     assert runtime_settings.current("tool_timeout_seconds") == 77
-    await _post(client, "/settings", csrf, key="tool_timeout_seconds", action="clear")
+    await _post(client, "/settings", csrf, reset="tool_timeout_seconds")
     assert runtime_settings.current("tool_timeout_seconds") == default
+
+
+async def test_one_save_covers_a_card_and_touches_only_what_changed(client, monkeypatch):
+    csrf = await _login(client)
+    saved = []
+    real = registry.set_setting
+    monkeypatch.setattr(registry, "set_setting", lambda key, raw: (saved.append(key), real(key, raw))[1])
+    page = await (await client.get("/settings")).text()
+    fields = dict(re.findall(r'name="(setting-[a-z_]+)" value="([^"]*)"', page))
+    assert "reset=" not in page and ">Reset<" not in page  # everything is at its default
+    try:
+        fields["setting-tool_timeout_seconds"] = "77"
+        await _post(client, "/settings", csrf, **fields)
+        assert saved == ["tool_timeout_seconds"] and runtime_settings.current("tool_timeout_seconds") == 77
+        page = await (await client.get("/settings")).text()
+        assert "Saved: Tool timeout (s)." in page
+        assert re.findall(r"name=reset value=(\w+)", page) == ["tool_timeout_seconds"]
+        # Reset belongs to a form of its own, so Enter in a field saves.
+        assert all("form=reset-setting" in b for b in re.findall(r"<button[^>]*name=reset[^>]*>", page))
+        assert page.count("<form id=reset-setting") == 1
+        await _post(client, "/settings", csrf, **{"setting-tool_timeout_seconds": ""})  # blank: the default
+        assert runtime_settings.current("tool_timeout_seconds") == 30
+        await _post(client, "/settings", csrf, **{"setting-tool_timeout_seconds": "30"})
+        assert "Nothing changed." in await (await client.get("/settings")).text()
+    finally:
+        runtime_settings.clear_setting("tool_timeout_seconds")
+
+
+async def test_attachment_limit_is_edited_in_megabytes(client):
+    csrf = await _login(client)
+    key, field = "max_attachment_bytes", "setting-max_attachment_bytes"
+    try:
+        page = await (await client.get("/settings")).text()
+        assert f'name="{field}" value="100"' in page and "Default 100 MB" in page
+        await _post(client, "/settings", csrf, **{field: "1.5"})
+        assert runtime_settings.current(key) == 1572864
+        assert f'name="{field}" value="1.5"' in await (await client.get("/settings")).text()
+        for bad in ("inf", "nan", "lots", "-1"):
+            await _post(client, "/settings", csrf, **{field: bad})
+            assert "banner err" in await (await client.get("/settings")).text(), bad
+        assert runtime_settings.current(key) == 1572864
+    finally:
+        runtime_settings.clear_setting(key)
 
 
 async def test_web_admin_port_not_editable_from_page(client):
     csrf = await _login(client)
     before = runtime_settings.current("web_admin_port")
-    await _post(client, "/settings", csrf, key="web_admin_port", value="9999", action="set")
+    await _post(client, "/settings", csrf, **{"setting-web_admin_port": "9999"})
     assert runtime_settings.current("web_admin_port") == before
 
 
@@ -404,7 +447,7 @@ async def test_nav_order_and_providers_redirects_to_models(client):
     page = await (await client.get("/models")).text()
     nav = re.search(r"<nav.*?</nav>", page, re.S).group(0)
     labels = re.findall(r"<span class=label>([^<]*)</span>", nav)
-    assert labels == ["Overview", "Social", "Models", "Tools &amp; MCP", "Personas", "Settings"]
+    assert labels == ["Overview", "Social", "Models", "Tools", "Personas", "Settings"]
     resp = await client.get("/providers", allow_redirects=False)
     assert resp.status == 303 and resp.headers["Location"] == "/models#providers"
     assert "<title>Models" in page and 'id=providers' in page
@@ -647,7 +690,7 @@ async def test_social_page_without_client_shows_static_discord_limits(client):
     assert 'href="/social" aria-current=page' in page and page.count("aria-current=page") == 1
     for key in registry.SOCIAL_SWITCH_KEYS + registry.SOCIAL_SETTING_KEYS:
         assert (f'id="sw-{key}"' in page) or (f'id="setting-{key}"' in page), key
-    assert len(re.findall(r'name="?return_to"? value="/social"', page)) == len(registry.SOCIAL_SWITCH_KEYS + registry.SOCIAL_SETTING_KEYS)
+    assert len(re.findall(r'name="?return_to"? value="/social"', page)) == len(registry.SOCIAL_SWITCH_KEYS) + 2  # and the settings card, and Reset
 
 
 async def test_social_page_has_a_card_per_capability_with_controls_and_a_list_for_the_rest(client):
@@ -787,9 +830,9 @@ async def test_switch_return_to_is_allowlisted(client):
     for bad in ("https://evil.example", "//evil.example", "/social/../x", "/personas", ""):
         resp = await _post(client, "/switch", csrf, key="banter", value="off", return_to=bad)
         assert resp.headers["Location"] == "/", bad
-    resp = await _post(client, "/settings", csrf, key="banter_chance", action="clear", return_to="/social")
+    resp = await _post(client, "/settings", csrf, reset="banter_chance", return_to="/social")
     assert resp.headers["Location"] == "/social"
-    resp = await _post(client, "/settings", csrf, key="banter_chance", action="clear", return_to="//evil.example")
+    resp = await _post(client, "/settings", csrf, reset="banter_chance", return_to="//evil.example")
     assert resp.headers["Location"] == "/settings"
 
 

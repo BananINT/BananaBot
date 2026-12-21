@@ -7,8 +7,8 @@ from aiohttp import web
 from bananabot.admin import registry
 from bananabot.admin.web.auth import REQ_SESSION, Session, _flash
 from bananabot.admin.web.layout import (
-    _button, _card, _field, _page, _plain, _post_form, _redirect, _return_to, _row, _setting_row, _switch_row, _text_input,
-    e,
+    _SHOWN_UNITS, _button, _card, _field, _page, _plain, _post_form, _redirect, _reset_form, _return_to, _row,
+    _settings_form, _shown, _switch_row, _text_input, e,
 )
 
 
@@ -25,7 +25,7 @@ def _workers_card(session: Session) -> str:
     names = " ".join(svc.label for svc in services.SERVICES.values())
     form = _post_form(
         session, "/settings/workers",
-        f'<p class="support intro">Blank restores the default.</p>{fields}<div class=actions>{_button("Save", "filled")}</div>',
+        f'<p class="support intro">Blank restores the default.</p>{fields}<div class=actions>{_button("Save", "tonal", about="Worker addresses")}</div>',
     )
     return _card(
         "Worker addresses", f'<div data-filter="worker addresses url {e(names.lower())}">{form}</div>',
@@ -33,22 +33,32 @@ def _workers_card(session: Session) -> str:
     )
 
 
-def _switch_cards(session: Session) -> list[str]:
-    """How replies look and what they use. Platform-dependent switches live on
+def _switch_rows(session: Session, group: str) -> str:
+    """One group's switches, except the platform-dependent ones, which live on
     the Social page."""
-    cards = []
-    for group, title in registry.SWITCH_GROUP_TITLES.items():
-        rows = [
-            _switch_row(
-                session, sw, group, return_to="/settings", filter_text=f"{_plain(sw.label)} {sw.description} {sw.key} {title}",
-            )
-            for sw in registry.switches(group) if sw.key not in registry.SOCIAL_SWITCH_KEYS
-        ]
-        if group == "traces":
-            rows.insert(0, _thinking_row(session))
-        if rows:
-            cards.append(_card(title, "".join(rows), attrs=" data-filter-card"))
-    return cards
+    title = registry.SWITCH_GROUP_TITLES[group]
+    rows = [
+        _switch_row(
+            session, sw, group, return_to="/settings",
+            filter_text=f"{_plain(sw.label)} {sw.description} {sw.key} {title}",
+        )
+        for sw in registry.switches(group) if sw.key not in registry.SOCIAL_SWITCH_KEYS
+    ]
+    if group == "traces":
+        rows.insert(0, _thinking_row(session))
+    return "".join(rows)
+
+
+def _cards(session: Session) -> list[str]:
+    """Switches, then numbers. A group and a section with one title share a card."""
+    cards = {title: _switch_rows(session, group) for group, title in registry.SWITCH_GROUP_TITLES.items()}
+    for section in registry.SETTINGS_SECTIONS:
+        # The social settings live on the Social page; skip sections left empty.
+        keys = [k for k in section.keys if k not in registry.SOCIAL_SETTING_KEYS]
+        if keys:
+            form = _settings_form(session, section.label, keys, filter_text=section.label)
+            cards[section.label] = cards.get(section.label, "") + form
+    return [_card(title, inner, attrs=" data-filter-card") for title, inner in cards.items() if inner]
 
 
 def _thinking_row(session: Session) -> str:
@@ -97,44 +107,59 @@ async def workers_post(request: web.Request) -> web.Response:
 
 async def settings_page(request: web.Request) -> web.Response:
     session: Session = request[REQ_SESSION]
-    # Rendered in place for everyone; admin.css hides it without scripting and
-    # admin.js makes it filter, so nothing moves when the script loads.
-    parts = [
+    return _page(session, "Settings", "".join([
+        # Rendered in place for everyone; admin.css hides it without scripting and
+        # admin.js makes it filter, so nothing moves when the script loads.
         '<search class=search data-filter-box><label for=settings-filter>Filter settings</label>'
         '<input type=search id=settings-filter autocomplete=off autocapitalize=none spellcheck=false enterkeyhint=search></search>',
         '<p class=hint id=filter-empty role=status hidden>No settings match that filter.</p>',
-        *_switch_cards(session),
-        '<p class="support page-note">Type a value and press Set, or Clear to restore the default.</p>',
-    ]
-    for section in registry.SETTINGS_SECTIONS:
-        # The social settings live on the Social page; skip sections left empty.
-        keys = [k for k in section.keys if k not in registry.SOCIAL_SETTING_KEYS]
-        if not keys:
-            continue
-        rows = [
-            _setting_row(session, key, filter_text=f"{registry.describe_setting(key).label} {key} {section.label}")
-            for key in keys
-        ]
-        parts.append(_card(section.label, "".join(rows), attrs=" data-filter-card"))
-    parts.append(_workers_card(session))
-    return _page(session, "Settings", "".join(parts), current="/settings")
+        *_cards(session),
+        _workers_card(session),
+        _reset_form(session),
+    ]), current="/settings")
+
+
+def _save(key: str, text: str) -> str:
+    """Save one setting from its field; returns an error line, or ""."""
+    if not text:
+        registry.clear_setting(key)
+        return ""
+    if key in _SHOWN_UNITS:
+        try:
+            text = str(round(float(text) * _SHOWN_UNITS[key][0]))
+        except (ValueError, OverflowError):
+            pass  # not a number: set_setting says so
+    return registry.set_setting(key, text)
 
 
 async def settings_post(request: web.Request) -> web.Response:
+    """Save one card's fields, or reset the one setting named by `reset`."""
     data = await request.post()
-    key = _field(data, "key")
     back = _return_to(data, "/settings")
-    allowed = {k for s in registry.SETTINGS_SECTIONS for k in s.keys}
-    if key not in allowed:
-        _flash(request, "error", "Unknown setting.")
+    allowed = [k for s in registry.SETTINGS_SECTIONS for k in s.keys]
+    if key := _field(data, "reset"):
+        if key in allowed:
+            registry.clear_setting(key)
+            _flash(request, "ok", f"{registry.describe_setting(key).label} reset to its default.")
+        else:
+            _flash(request, "error", "Unknown setting.")
         raise _redirect(back)
-    if _field(data, "action") == "clear":
-        registry.clear_setting(key)
-        _flash(request, "ok", f"{registry.describe_setting(key).label} reset to its default.")
-    elif err := registry.set_setting(key, _field(data, "value")):
-        _flash(request, "error", err)
-    else:
-        _flash(request, "ok", f"{registry.describe_setting(key).label} updated.")
+    saved, errors = [], []
+    for key in allowed:
+        text = _field(data, f"setting-{key}").strip()
+        view = registry.describe_setting(key)
+        if f"setting-{key}" not in data or text == _shown(key, view.current):
+            continue
+        if err := _save(key, text):
+            errors.append(err)
+        else:
+            saved.append(view.label)
+    if errors:
+        _flash(request, "error", " ".join(errors))
+    if saved:
+        _flash(request, "ok", f"Saved: {', '.join(saved)}.")
+    elif not errors:
+        _flash(request, "ok", "Nothing changed.")
     raise _redirect(back)
 
 

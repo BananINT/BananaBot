@@ -42,7 +42,7 @@ SWITCH_GROUP_TITLES: dict[str, str] = {
     "formatting": "Rendering & formatting",
     "traces": "Traces & thinking",
     "moderation": "Memory & fallbacks",
-    "audio": "Listening",
+    "audio": "Audio & voice",
 }
 
 

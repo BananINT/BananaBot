@@ -47,7 +47,7 @@ class Setting:
 
 SETTINGS: dict[str, Setting] = {
     "max_attachment_bytes": Setting(
-        "max_attachment_bytes", "Attachment limit (bytes, 0=unlimited)", int,
+        "max_attachment_bytes", "Attachment limit (MB, 0 = unlimited)", int,
         0, 2**63 - 1,
     ),
     "default_context_messages": Setting(
@@ -91,11 +91,11 @@ SETTINGS: dict[str, Setting] = {
         "RATE_LIMIT_WINDOW_SECONDS",
     ),
     "scrollback_blob_messages": Setting(
-        "scrollback_blob_messages", "Scrollback blob messages", int, 0, 50,
+        "scrollback_blob_messages", "Earlier messages whose attachments are read in full", int, 0, 50,
         "SCROLLBACK_BLOB_MESSAGES",
     ),
     "squeeze_code_chars": Setting(
-        "squeeze_code_chars", "Squeeze code chars", int, 100, 4000, "SQUEEZE_CODE_CHARS"
+        "squeeze_code_chars", "Collapse code blocks longer than (characters)", int, 100, 4000, "SQUEEZE_CODE_CHARS"
     ),
     "banter_chance": Setting(
         "banter_chance", "Banter chance (0-1)", float, 0.0, 1.0, "BANTER_CHANCE"

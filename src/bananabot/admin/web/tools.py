@@ -62,7 +62,7 @@ async def tools_page(request: web.Request) -> web.Response:
     parts = [_card("Built-in tool families", _post_form(
         session, "/tools/families",
         "<p class=support>The tool families the bot may use in chat. Unticked families are off everywhere, voice included.</p>"
-        f'<div class=checks>{fam_boxes}</div><div class=actions>{_button("Save", "filled")}</div>',
+        f'<div class=checks>{fam_boxes}</div><div class=actions>{_button("Save", "tonal", about="Built-in tool families")}</div>',
     ), icon="build")]
 
     # MCP servers
@@ -110,7 +110,7 @@ async def tools_page(request: web.Request) -> web.Response:
     parts.append(_card("Voice tool families", _post_form(
         session, "/tools/voice",
         "<p class=support>The tool families the live voice model may use. None ticked means no tools in voice.</p>"
-        f'<div class=checks>{boxes}</div><div class=actions>{_button("Save", "filled")}</div>',
+        f'<div class=checks>{boxes}</div><div class=actions>{_button("Save", "tonal", about="Voice tool families")}</div>',
     ), icon="record_voice_over"))
 
     # Outbound proxies
@@ -124,7 +124,7 @@ async def tools_page(request: web.Request) -> web.Response:
         f'spellcheck=false placeholder="socks5://10.0.0.2:1080">{e(shown)}</textarea>'
         '<p class=hint>Blank means direct connections. A saved password shows as ***; '
         "leave a line as it is to keep its password.</p></div>"
-        f'<div class=actions>{_button("Save", "filled")}</div>',
+        f'<div class=actions>{_button("Save", "tonal", about="Outbound proxies")}</div>',
     ), icon="hub"))
 
     # Music library
@@ -149,7 +149,7 @@ async def tools_page(request: web.Request) -> web.Response:
             hint="Used for a custom manifest: a JSON file listing tracks.",
             extra='maxlength=300 inputmode=url autocapitalize=none spellcheck=false placeholder="https://example.com/audio/manifest.json"',
         )
-        + f'<div class=actions>{_button("Save", "filled")}</div>',
+        + f'<div class=actions>{_button("Save", "tonal", about="Music library")}</div>',
     ), icon="music_note"))
     return _page(session, "Tools & MCP", "".join(parts), current="/tools")
 

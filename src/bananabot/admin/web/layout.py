@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import re
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -30,7 +31,7 @@ _NAV = (
     ("/", "Overview", "dashboard"),
     ("/social", "Social", "forum"),
     ("/models", "Models", "psychology"),
-    ("/tools", "Tools & MCP", "build"),
+    ("/tools", "Tools", "build"),
     ("/personas", "Personas", "theater_comedy"),
     ("/settings", "Settings", "tune"),
 )
@@ -57,7 +58,7 @@ def _document(title: str, body: str) -> str:
     # scroll position it restores is there on the first paint.
     return (
         "<!doctype html><html lang=en><head><meta charset=utf-8>"
-        '<meta name=viewport content="width=device-width,initial-scale=1">'
+        '<meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover">'
         '<meta name=color-scheme content="light dark">'
         f"<title>{e(title)} · BananaBot admin</title>"
         f"{_FONT_LINKS}"
@@ -278,30 +279,57 @@ def _switch_row(
     )
 
 
-def _show(value: Any) -> str:
-    return "unset" if value is None else str(value)
+# Settings stored in a unit nobody types: (stored units per shown unit, shown unit).
+_SHOWN_UNITS = {"max_attachment_bytes": (1024 * 1024, "MB")}
 
 
-def _setting_row(session: Session, key: str, *, return_to: str = "", filter_text: str = "") -> str:
-    """One runtime setting with its Set / Clear form."""
+def _shown(key: str, value: Any) -> str:
+    """A setting's value as its field shows it; "" when unset."""
+    if value is None:
+        return ""
+    return f"{value / _SHOWN_UNITS[key][0]:g}" if key in _SHOWN_UNITS else str(value)
+
+
+def _setting_row(key: str, filter_text: str) -> str:
     v = registry.describe_setting(key)
-    numeric = runtime_settings.SETTINGS[key].kind
-    mode = "numeric" if numeric is int else "decimal" if numeric is float else "text"
+    scale, unit = _SHOWN_UNITS.get(key, (1, ""))
+    low, high = v.minimum / scale if scale > 1 else v.minimum, v.maximum / scale if scale > 1 else v.maximum
+    whole = runtime_settings.SETTINGS[key].kind is int and scale == 1
+    bounded = high < 2**40  # some limits only stop an overflow
+    default = f"{_shown(key, v.default)} {unit}".strip() if v.default is not None else "unset"
+    allowed = f"{low:,g} to {high:,.10g}" if bounded else ""
+    upper = f' max="{high:.10g}"' if bounded else ""
     cid = f"setting-{key}"
+    reset = (
+        _button("Reset", "text", name="reset", value=key, extra=" form=reset-setting", about=v.label)
+        if v.current != v.default else ""
+    )
+    field = (
+        f'<input type=number id="{e(cid)}" name="{e(cid)}" value="{e(_shown(key, v.current))}" class=num '
+        f'min="{low:g}"{upper} step={1 if whole else "any"} '
+        f'inputmode={"numeric" if whole else "decimal"} autocomplete=off aria-describedby="{e(cid)}-hint">'
+    )
     return _row(
         v.label,
-        f'now <code>{e(_show(v.current))}</code> · default <code>{e(_show(v.default))}</code>'
-        f' · range {e(v.minimum)} to {e(v.maximum)}',
-        _post_form(
-            session, "/settings",
-            f'<input type=hidden name=key value="{e(key)}">{_return_field(return_to)}'
-            f'<input type=text id="{e(cid)}" name=value value="{e("" if v.current is None else v.current)}" '
-            f'class=num inputmode={mode} autocomplete=off autocapitalize=none spellcheck=false>'
-            + _button("Set", "filled", name="action", value="set", about=v.label)
-            + _button("Clear", "text", name="action", value="clear", about=v.label),
-        ),
-        label_for=cid, filter_text=filter_text,
+        f'<span id="{e(cid)}-hint">Default {e(default)}{f" · {allowed}" if allowed else ""}</span>',
+        reset + field, label_for=cid, filter_text=f"{v.label} {key} {filter_text}" if filter_text else "",
     )
+
+
+def _settings_form(session: Session, name: str, keys: Sequence[str], *, return_to: str = "", filter_text: str = "") -> str:
+    """The runtime settings of one card with a single Save. The page must also
+    carry `_reset_form`, which the Reset buttons post."""
+    save = _button("Save", "tonal", extra=f" id=save-{e(keys[0])}", about=name)
+    return _post_form(session, "/settings", (
+        _return_field(return_to) + "".join(_setting_row(key, filter_text) for key in keys)
+        + f'<div class=actions>{save}</div>'
+    ), cls="settings")
+
+
+def _reset_form(session: Session, *, return_to: str = "") -> str:
+    """What every Reset button on the page belongs to. Separate from the cards'
+    forms, so Enter in a field saves instead of pressing the first Reset."""
+    return f'<form id=reset-setting method=post action="/settings">{_csrf(session)}{_return_field(return_to)}</form>'
 
 
 def _safe_url(url: str) -> str:

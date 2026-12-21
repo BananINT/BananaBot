@@ -8,7 +8,7 @@ from aiohttp import web
 from bananabot.admin import registry
 from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session
 from bananabot.admin.web.layout import (
-    _button, _card, _chip, _confirm_dialog, _field, _link_button, _page, _post_form, _redirect, _row, _setting_row,
+    _button, _card, _chip, _confirm_dialog, _field, _link_button, _page, _post_form, _redirect, _reset_form, _row, _settings_form,
     _switch_row, e,
 )
 from bananabot.admin.web.auth import _flash
@@ -41,7 +41,7 @@ def _credential_rows(session: Session, spec: Any) -> str:
             session, "/social/platforms/credential",
             f'{hidden}<input type=password id="{e(cid)}" name=value autocomplete=new-password '
             f'autocapitalize=none spellcheck=false maxlength={catalog.MAX_CREDENTIAL_CHARS} placeholder="New value">'
-            + _button("Set", "filled", name="action", value="set", about=f"{spec.label} {cred.label}"),
+            + _button("Set", "tonal", name="action", value="set", about=f"{spec.label} {cred.label}"),
         )
         clear = _post_form(
             session, "/social/platforms/credential",
@@ -232,8 +232,7 @@ async def social_page(request: web.Request) -> web.Response:
 
     conversation = (
         switch("bot_replies") + switch("banter")
-        + "".join(_setting_row(session, k, return_to=back) for k in ("banter_chance", "banter_min_messages", "banter_cooldown_seconds"))
-        + "".join(_setting_row(session, k, return_to=back) for k in ("message_record_per_conversation", "message_record_retention_days"))
+        + _settings_form(session, "Conversation", registry.SOCIAL_SETTING_KEYS, return_to=back)
         + "<p class=support>The message record is what platforms without history are read from.</p>"
     )
     parts = [_platform_card(session, platforms), _card("Conversation", conversation, icon="chat_bubble")]
@@ -250,7 +249,7 @@ async def social_page(request: web.Request) -> web.Response:
             ))
     if plain:
         parts.append(_card("Other capabilities", "".join(plain), icon="tune"))
-    return _page(session, "Social", "".join(parts), current="/social")
+    return _page(session, "Social", "".join(parts) + _reset_form(session, return_to=back), current="/social")
 
 
 ROUTES = [
