@@ -15,7 +15,6 @@ import os
 # config.py exits the process on a missing variable, and it's imported
 # transitively by nearly everything. Satisfy it before the first import.
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot import mcp_client  # noqa: E402
 from bananabot.mcp_client import wrap_mcp_tool  # noqa: E402

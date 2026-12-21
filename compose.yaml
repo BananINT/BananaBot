@@ -24,8 +24,9 @@ services:
       - path: .env
         required: false
     environment:
-      # Legacy only: an older .env may still carry these; the bot token and the
-      # admins are set on the web admin page now. Empty when unset.
+      # Legacy only: an older .env may still carry these. The bot token is set on
+      # the web admin page now; ADMIN_USER_ID is read once, on upgrading, to link
+      # that Discord user to the admin account. Empty when unset.
       DISCORD_TOKEN: ${DISCORD_TOKEN:-}
       ADMIN_USER_ID: ${ADMIN_USER_ID:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
@@ -34,7 +35,7 @@ services:
     extra_hosts:
       - "host.docker.internal:host-gateway"
     # Web admin page: reachable from the local network over plain HTTP. The
-    # login token is printed by `docker compose exec -u bananabot bananabot python -m bananabot.admin`.
+    # setup code for the admin account is printed by `docker compose exec -u bananabot bananabot python -m bananabot.admin`.
     ports:
       - "8090:8090"
     volumes:

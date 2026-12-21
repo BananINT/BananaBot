@@ -135,8 +135,8 @@ async def check_declared_native_commands_cover_every_spec(env: ContractEnv) -> N
     declared = getattr(env.adapter, "native_commands", None)
     if declared is None:
         return
-    missing = {s.name for s in registered()} - set(declared)
-    assert not missing, f"{env.adapter.name} must serve (or not) {sorted(missing)}: add to native_commands"
+    missing = {s.name for s in registered()} - set(declared) - set(getattr(env.adapter, "text_commands", ()))
+    assert not missing, f"{env.adapter.name} must serve (or not) {sorted(missing)}: add to native_commands or text_commands"
 
 
 async def check_stop_ends_start(env: ContractEnv) -> None:

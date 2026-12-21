@@ -174,7 +174,7 @@ async def test_discord_serves_every_neutral_command_through_its_cogs(monkeypatch
     monkeypatch.setattr("bananabot.generation.cancel_active_op", cancel)
     adapter = DiscordAdapter(SimpleNamespace(user=_me))
     served = await adapter.register_commands(registered())
-    assert served == {s.name for s in registered()} and {"ftg", "help"} <= served
+    assert served == {"ftg", "help"}
     registry.register(adapter)  # its static `native_commands` is in force at once
     assert registry.native_commands(adapter) == frozenset({"help", "ftg"})
     await core.handle_message(adapter, msg("!ftg", conv=Conversation("discord:5", "group"), author="discord:7"), AsyncMock())

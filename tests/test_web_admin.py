@@ -12,7 +12,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from bananabot import persisted_state, runtime_settings
-from bananabot.admin import registry, web, web_settings
+from bananabot.admin import account, registry, web, web_settings
 
 TOKEN = "test-token-0123456789-abcdefghijklmnopqrstuvwxyz"
 
@@ -22,8 +22,9 @@ def isolated(tmp_path, monkeypatch):
     """A private config file and personas dir, and a known login token."""
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
     monkeypatch.setenv("PERSONAS_DIR", str(tmp_path / "personas"))
-    persisted_state.save_str("web_admin_token", TOKEN)
     web_settings.reset_cache()
+    account.reset_cache()
+    account.create("admin", TOKEN)
     yield
     for key in ("tool_timeout_seconds", "default_context_messages"):
         runtime_settings.clear_setting(key)
@@ -41,7 +42,7 @@ def _origin(client: TestClient) -> dict[str, str]:
 
 
 async def _login(client: TestClient) -> str:
-    resp = await client.post("/login", data={"token": TOKEN}, headers=_origin(client), allow_redirects=False)
+    resp = await client.post("/login", data={"name": "admin", "password": TOKEN}, headers=_origin(client), allow_redirects=False)
     assert resp.status == 303
     page = await (await client.get("/")).text()
     return re.search(r'name=csrf value="([^"]+)"', page).group(1)
@@ -63,7 +64,7 @@ async def test_unauthenticated_get_redirects_to_login(client):
 
 
 async def test_wrong_token_is_rejected(client):
-    resp = await client.post("/login", data={"token": "nope"}, headers=_origin(client))
+    resp = await client.post("/login", data={"name": "admin", "password": "nope"}, headers=_origin(client))
     assert resp.status == 401
     assert COOKIE not in resp.cookies
 
@@ -78,7 +79,7 @@ async def test_throttle_after_five_failures(client):
     assert resp.status == 429
     assert int(resp.headers["Retry-After"]) > 0
     # Even the right token is refused while throttled: no guessing oracle.
-    assert (await client.post("/login", data={"token": TOKEN}, headers=_origin(client))).status == 429
+    assert (await client.post("/login", data={"name": "admin", "password": TOKEN}, headers=_origin(client))).status == 429
 
 
 def test_throttle_window_expires():
@@ -100,7 +101,7 @@ def test_global_throttle_cap():
 
 
 async def test_login_sets_strict_httponly_cookie_and_never_echoes_token(client):
-    resp = await client.post("/login", data={"token": TOKEN}, headers=_origin(client), allow_redirects=False)
+    resp = await client.post("/login", data={"name": "admin", "password": TOKEN}, headers=_origin(client), allow_redirects=False)
     cookie = resp.cookies[COOKIE]
     assert cookie["httponly"] and cookie["samesite"] == "Strict" and cookie["path"] == "/"
     assert TOKEN not in resp.headers.get("Location", "")
@@ -119,10 +120,10 @@ async def test_idle_session_expires():
     assert store.get(sid) is None
 
 
-async def test_regenerating_token_invalidates_sessions(client):
+async def test_changing_the_password_invalidates_sessions(client):
     await _login(client)
     assert (await client.get("/", allow_redirects=False)).status == 200
-    web_settings.regenerate_token()
+    account.update("admin", "another long password")
     assert (await client.get("/", allow_redirects=False)).status == 303
 
 
@@ -181,7 +182,7 @@ async def test_security_headers_on_every_response(client):
     pages.append(await client.get("/static/admin.js"))
     expected_csp = (
         "default-src 'none'; script-src 'self'; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+        "connect-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
         "img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
     )
     for resp in pages:
@@ -270,8 +271,7 @@ async def test_nav_marks_current_page_and_dialogs_are_closed_and_labelled(client
 
 async def test_login_form_is_autofill_friendly(client):
     page = await (await client.get("/login")).text()
-    assert '<label for=token>' in page
-    assert re.search(r'<input type=password id=token name=token autocomplete="current-password" required autofocus>', page)
+    assert "<label for=" in page and "autocomplete=username" in page and "autocomplete=current-password" in page
     assert "python -m bananabot.admin" in page
 
 
@@ -587,16 +587,6 @@ def test_settings_sections_cover_the_old_panel_buttons():
 
 
 # ── Web admin settings & server lifecycle ─────────────────────────────────────
-
-def test_token_is_generated_once_and_persisted(monkeypatch):
-    persisted_state.save_str("web_admin_token", "")
-    web_settings.reset_cache()
-    first = web_settings.get_token()
-    assert len(first) >= 32
-    web_settings.reset_cache()
-    assert web_settings.get_token() == first
-    assert web_settings.regenerate_token() != first
-
 
 def test_bind_host_default(monkeypatch):
     monkeypatch.setattr(web_settings, "_is_container", lambda: True)

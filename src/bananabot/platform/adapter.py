@@ -80,6 +80,10 @@ class PlatformAdapter(Protocol):
     #       answered through `AuthorizationManager.handle_reaction`).
     #       Without it the prompt is a text message answered with a `yes`/`no`
     #       reply, which the core feeds to the manager for any adapter.
+    #   find_contacts(query, requester_id) -> list[Contact] and
+    #       open_contact(contact) -> Conversation (both async) — who and where
+    #       the bot can write to on someone's behalf (`platform/contacts.py`).
+    #       Without them, the people whose direct messages are on record.
     #   latency (float | None property), voice_sessions() / leave_all_voice()
     #       — shown by the web admin when present (see `VoiceChannels`).
 

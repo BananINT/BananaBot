@@ -31,8 +31,8 @@ class WebAdminServer:
     async def reconcile(self) -> None:
         """Start, stop or move the server to match enable flag and port.
 
-        Sessions are cleared whenever the token changes (the fingerprint check
-        in SessionStore) and on every stop, so a disabled page keeps nothing.
+        Sessions end when the password changes (the fingerprint check in
+        SessionStore) and on every stop, so a disabled page keeps nothing.
         """
         async with self._lock:
             wanted = (web_settings.bind_host(), web_settings.port()) if web_settings.is_enabled() else None

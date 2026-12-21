@@ -9,7 +9,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from bananabot import bootstrap, permissions, persisted_state
-from bananabot.admin import web, web_settings
+from bananabot.admin import account, web, web_settings
 from bananabot.config import config
 from bananabot.platform import catalog, registry
 from bananabot.platform.adapter import AdapterNeedsSetup
@@ -23,9 +23,9 @@ SECRET = "SECRET-bot-token-abc123.xyz"
 def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
     monkeypatch.delenv("DISCORD_TOKEN", raising=False)
-    persisted_state.save_str("web_admin_token", TOKEN)
     web_settings.reset_cache()
-    monkeypatch.setattr(config, "admin_user_id", None, raising=False)
+    account.reset_cache()
+    account.create("admin", TOKEN)
     yield
 
 
@@ -39,110 +39,54 @@ def telegram(monkeypatch):
 # ── Admins ────────────────────────────────────────────────────────────────────
 
 def test_no_admins_by_default():
-    assert permissions.effective_admins() == set()
     assert not permissions.is_admin(1) and not permissions.is_admin("discord:1")
 
 
-def test_the_legacy_admin_still_counts_and_cannot_be_removed(monkeypatch):
-    monkeypatch.setattr(config, "admin_user_id", 4242, raising=False)
-    assert permissions.effective_admins() == {"discord:4242"}
-    assert permissions.is_admin(4242) and permissions.is_admin("discord:4242")
-    assert not permissions.is_admin(4243)
-    with pytest.raises(ValueError, match="legacy"):
-        permissions.remove_admin("discord:4242")
-    with pytest.raises(ValueError, match="already an admin"):
-        permissions.add_admin("discord:4242")
-
-
-def test_add_remove_and_non_discord_admin(telegram):
-    assert permissions.add_admin("  Telegram:456 ") == "telegram:456"
-    permissions.add_admin("discord:123")
-    assert permissions.effective_admins() == {"telegram:456", "discord:123"}
-    assert permissions.is_admin("telegram:456") and permissions.is_admin("TELEGRAM:456")
-    assert permissions.is_admin(123) and permissions.is_admin("discord:123")
-    assert not permissions.is_admin("telegram:123") and not permissions.is_admin("456")
-    with pytest.raises(ValueError, match="already"):
-        permissions.add_admin("telegram:456")
-    permissions.remove_admin("telegram:456")
-    assert not permissions.is_admin("telegram:456")
-    with pytest.raises(ValueError, match="not an admin"):
-        permissions.remove_admin("telegram:456")
-
-
-@pytest.mark.parametrize("bad", ["", "123", ":123", "discord:", "discord: ", "dis cord:1", "discord:1 2", "a/b:1", None])
-def test_admin_ids_are_validated(bad, telegram):
+def test_link_code_works_once_for_whoever_sends_it():
+    assert not account.redeem_link_code("", "discord:1")  # no code in force
+    code = account.new_link_code()
+    assert not account.redeem_link_code("WRONGCODE2", "discord:1")
+    assert account.redeem_link_code(f" {code.lower()} ", "instagram:9", "me")
+    assert permissions.is_admin("instagram:9") and not permissions.is_admin("discord:9")
+    assert not account.redeem_link_code(code, "discord:1")
+    account.unlink("instagram:9")
+    assert not permissions.is_admin("instagram:9")
     with pytest.raises(ValueError):
-        permissions.add_admin(bad)
-    assert permissions.persisted_admins() == []
+        account.unlink("instagram:9")
 
 
-def test_admin_add_needs_a_known_platform_and_normalizes_discord_ids():
-    with pytest.raises(ValueError, match="Unknown platform 'nope'"):
-        permissions.add_admin("nope:1")
-    with pytest.raises(ValueError, match="number"):
-        permissions.add_admin("discord:abc")
-    with pytest.raises(ValueError, match="number"):
-        permissions.add_admin("discord:12x")
-    assert permissions.add_admin("discord:00123") == "discord:123"
-    assert permissions.is_admin("discord:000123") and permissions.is_admin(123)
+def test_link_code_expires(monkeypatch):
+    now = [100.0]
+    monkeypatch.setattr(account.time, "monotonic", lambda: now[0])
+    code = account.new_link_code()
+    now[0] += account.LINK_CODE_SECONDS
+    assert account.link_code() == ""
+    assert not account.redeem_link_code(code, "discord:1")
 
 
-def test_stored_admins_of_an_unknown_platform_are_kept():
-    persisted_state.save_disabled_set("admin_ids", {"gone:7"})
-    assert permissions.persisted_admins() == ["gone:7"]
-    assert permissions.is_admin("gone:7")
+def test_existing_admins_are_linked_once(monkeypatch):
+    persisted_state.save_disabled_set("admin_ids", {"instagram:7", "nonsense"})
+    monkeypatch.setenv("ADMIN_USER_ID", "0042")
+    account.import_old_admins()
+    assert set(account.chats()) == {"instagram:7", "discord:42"}
+    assert not persisted_state.has_key("admin_ids")
+    account.unlink("discord:42")
+    account.import_old_admins()  # the variable is not read again
+    assert not permissions.is_admin(42)
 
 
-def test_is_admin_does_not_reparse_the_file_each_call(monkeypatch):
-    permissions.add_admin("discord:5")
-    parses = []
-    real = persisted_state._load_all
-    monkeypatch.setattr(persisted_state, "_load_all", lambda: parses.append(1) or real())
-    for _ in range(20):
-        assert permissions.is_admin(5)
-    assert len(parses) <= 1
-    # A change made elsewhere (another process, the page) still applies.
-    permissions.remove_admin("discord:5")
-    assert not permissions.is_admin(5)
-
-
-def test_a_failed_save_is_reported_not_swallowed(monkeypatch, telegram):
-    persisted_state.save_disabled_set("admin_ids", {"telegram:2"})
+def test_a_failed_save_is_reported_not_swallowed(monkeypatch):
+    code = account.new_link_code()
     monkeypatch.setattr(persisted_state, "_write_atomic", lambda path, data: None)  # the write is lost
     for call in (
-        lambda: permissions.add_admin("telegram:1"),
+        lambda: account.redeem_link_code(code, "discord:1"),
+        lambda: account.update("other"),
         lambda: catalog.set_credential("discord", "token", SECRET),
         lambda: catalog.clear_credential("discord", "token"),
         lambda: catalog.set_platform_enabled("discord", True),
     ):
         with pytest.raises(persisted_state.SaveFailed):
             call()
-    with pytest.raises(persisted_state.SaveFailed):
-        permissions.remove_admin("telegram:2")
-
-
-def test_invalid_legacy_admin_is_reported(monkeypatch):
-    monkeypatch.setenv("ADMIN_USER_ID", "abc")
-    assert permissions.invalid_legacy_admin() == "abc"
-    monkeypatch.setattr(config, "admin_user_id", 12, raising=False)
-    assert permissions.invalid_legacy_admin() == ""
-
-
-def test_invalid_persisted_entries_are_skipped():
-    persisted_state.save_disabled_set("admin_ids", {"discord:1", "nonsense", ":x"})
-    assert permissions.persisted_admins() == ["discord:1"]
-
-
-def test_legacy_admin_env_is_optional(monkeypatch):
-    from bananabot import config as config_module
-
-    monkeypatch.delenv("ADMIN_USER_ID", raising=False)
-    assert config_module._legacy_admin_id() is None
-    monkeypatch.setenv("ADMIN_USER_ID", "55")
-    assert config_module._legacy_admin_id() == 55
-    monkeypatch.setenv("ADMIN_USER_ID", "abc")
-    assert config_module._legacy_admin_id() is None  # ignored with a warning, not a crash
-    assert not hasattr(config, "discord_token")  # no secret is held by config
 
 
 # ── Enabled platforms ─────────────────────────────────────────────────────────
@@ -295,7 +239,7 @@ def _origin(c):
 
 
 async def _login(c) -> str:
-    resp = await c.post("/login", data={"token": TOKEN}, headers=_origin(c), allow_redirects=False)
+    resp = await c.post("/login", data={"name": "admin", "password": TOKEN}, headers=_origin(c), allow_redirects=False)
     assert resp.status == 303
     page = await (await c.get("/")).text()
     return re.search(r'name=csrf value="([^"]+)"', page).group(1)
@@ -305,41 +249,18 @@ async def _post(c, path, csrf, **fields):
     return await c.post(path, data={"csrf": csrf, **fields}, headers=_origin(c), allow_redirects=False)
 
 
-async def test_settings_page_lists_admins_and_marks_the_legacy_one(client, monkeypatch, telegram):
-    monkeypatch.setattr(config, "admin_user_id", 7, raising=False)
-    permissions.add_admin("telegram:9")
-    await _login(client)
-    page = await (await client.get("/settings")).text()
-    assert "discord:7" in page and "telegram:9" in page
-    assert "can't be removed here" in page
-    assert page.count('action="/settings/admins/remove"') == 1  # only the persisted one
-    assert 'action="/settings/admins/add"' in page
-    assert len(re.findall(r'name=return_to value="/settings"', page)) >= 2
-
-
-async def test_admin_add_and_remove_forms(client, telegram):
-    csrf = await _login(client)
-    resp = await _post(client, "/settings/admins/add", csrf, admin_id="Telegram:55", return_to="/settings")
-    assert resp.status == 303 and resp.headers["Location"] == "/settings"
-    assert permissions.is_admin("telegram:55")
-    resp = await _post(client, "/settings/admins/add", csrf, admin_id="bad id", return_to="/settings")
-    assert permissions.persisted_admins() == ["telegram:55"]
-    assert "namespaced id" in await (await client.get("/settings")).text()
-    await _post(client, "/settings/admins/remove", csrf, id="telegram:55", return_to="/settings")
-    assert not permissions.is_admin("telegram:55")
-
-
 async def test_admin_and_platform_forms_need_the_csrf_token(client):
     await _login(client)
     for path, fields in (
-        ("/settings/admins/add", {"admin_id": "telegram:1"}),
-        ("/settings/admins/remove", {"id": "telegram:1"}),
+        ("/account", {"name": "x", "password": TOKEN}),
+        ("/account/link", {}),
+        ("/account/unlink", {"id": "telegram:1"}),
         ("/social/platforms/enabled", {"platform": "discord"}),
         ("/social/platforms/credential", {"platform": "discord", "key": "token", "value": SECRET}),
     ):
         resp = await client.post(path, data=fields, headers=_origin(client), allow_redirects=False)
         assert resp.status in (400, 403), path
-    assert permissions.persisted_admins() == []
+    assert account.name() == "admin" and account.link_code() == ""
     assert catalog.credential("discord", "token") is None
 
 
@@ -457,11 +378,7 @@ async def test_credential_form_rejects_unknown_platform_and_key(client):
     assert SECRET not in await (await client.get("/social")).text()
 
 
-async def test_settings_page_warns_about_an_invalid_legacy_admin(client, monkeypatch):
-    monkeypatch.setenv("ADMIN_USER_ID", "not-a-number")
-    await _login(client)
-    page = await (await client.get("/settings")).text()
-    assert "Legacy ADMIN_USER_ID ignored" in page and "not-a-number" in page
+
 
 
 # ── config.json handling ──────────────────────────────────────────────────────
@@ -488,7 +405,7 @@ def test_an_unparseable_config_is_never_overwritten(telegram):
     open(path, "w").write("{ not json")
     assert persisted_state.load_str("anything", "dflt") == "dflt"  # reads keep their defaults
     for call in (
-        lambda: permissions.add_admin("telegram:1"),
+        lambda: account.create("other", TOKEN),
         lambda: catalog.set_credential("discord", "token", SECRET),
         lambda: persisted_state.save_checked("k", "v"),
     ):
@@ -496,13 +413,6 @@ def test_an_unparseable_config_is_never_overwritten(telegram):
             call()
     persisted_state.save_str("k", "v")  # the unchecked saves refuse too (logged)
     assert open(path).read() == "{ not json"
-
-
-def test_stored_admin_ids_are_canonicalized_with_the_platforms_form():
-    persisted_state.save_disabled_set("admin_ids", {"discord:00123", "gone:7", "discord:abc"})
-    assert sorted(permissions.persisted_admins()) == ["discord:123", "gone:7"]
-    assert permissions.is_admin(123)
-    assert permissions.remove_admin("discord:0123") == "discord:123"
 
 
 async def test_the_restart_note_ignores_platforms_with_a_state(client, fake_platform):

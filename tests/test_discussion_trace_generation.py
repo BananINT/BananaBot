@@ -8,7 +8,6 @@ import os
 from unittest.mock import AsyncMock
 
 os.environ.setdefault("DISCORD_TOKEN", "test-token")
-os.environ.setdefault("ADMIN_USER_ID", "123456789")
 
 import pytest
 

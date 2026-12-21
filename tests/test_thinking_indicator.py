@@ -24,7 +24,6 @@ import re
 from unittest.mock import patch
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot import helpers  # noqa: E402
 from bananabot.helpers import (  # noqa: E402

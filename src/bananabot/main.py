@@ -51,7 +51,8 @@ class BananaBot(commands.Bot):
         super().__init__(
             command_prefix="!",  # Required even for slash-only bots
             intents=intents,
-            allowed_mentions=discord.AllowedMentions(users=True, replied_user=True),
+            # Never @everyone, whatever the model or someone it relays writes.
+            allowed_mentions=discord.AllowedMentions(everyone=False, users=True, replied_user=True),
         )
         self._synced = False
         import time

@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "mock_token")
-os.environ.setdefault("ADMIN_USER_ID", "99999")
 
 from bananabot.authorization import AuthorizableAction, AuthorizationManager
 from bananabot.platform.adapter import Content
@@ -32,6 +31,11 @@ class FakeAdapter:
     async def send(self, conversation, content, reply_to=None) -> MessageRef:
         self.sent.append(content)
         return MessageRef(id=f"matrix:m{len(self.sent)}", conversation_id=conversation.id)
+
+
+@pytest.fixture(autouse=True)
+def _boss(link_admin):
+    link_admin("matrix:boss")
 
 
 def _action(**kw) -> AuthorizableAction:
@@ -66,16 +70,16 @@ async def test_prompt_is_sent_with_yes_no_line() -> None:
     task = await _start(manager, adapter)
     assert "`yes`" in adapter.sent[0].text and "`no`" in adapter.sent[0].text
     assert "example.com" in adapter.sent[0].text
-    await manager.handle_text_reply(CONV, "matrix:alice", "no")
+    await manager.handle_text_reply(CONV, "matrix:boss", "no")
     assert await task is False
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("text,expected", [("yes", True), (" Y ", True), ("No", False), ("n", False)])
-async def test_requester_answer(text: str, expected: bool) -> None:
+async def test_admin_answer(text: str, expected: bool) -> None:
     manager, adapter = AuthorizationManager(), FakeAdapter()
     task = await _start(manager, adapter)
-    assert await manager.handle_text_reply(CONV, "matrix:alice", text) is True
+    assert await manager.handle_text_reply(CONV, "matrix:boss", text) is True
     assert await task is expected
     assert manager.get_pending_message_ids() == set()
     assert len(adapter.sent) == 2  # prompt + outcome follow-up (no Editable)
@@ -86,14 +90,24 @@ async def test_other_user_ignored_and_not_consumed() -> None:
     manager, adapter = AuthorizationManager(), FakeAdapter()
     task = await _start(manager, adapter, timeout=0.2)
     assert await manager.handle_text_reply(CONV, "matrix:mallory", "yes") is False
+    assert await manager.handle_text_reply(CONV, "matrix:alice", "yes") is False  # nor whoever asked
     assert await task is False  # timed out, never granted
 
 
 @pytest.mark.asyncio
-async def test_admin_can_grant(monkeypatch) -> None:
-    from bananabot import permissions
+async def test_the_dashboard_can_answer() -> None:
+    manager, adapter = AuthorizationManager(), FakeAdapter()
+    task = await _start(manager, adapter)
+    [waiting] = manager.pending()
+    assert not await manager.answer_from_dashboard("matrix:nope", True)
+    assert await manager.answer_from_dashboard(str(waiting.message_id), True)
+    assert await task is True
+    assert not await manager.answer_from_dashboard(str(waiting.message_id), False)
 
-    monkeypatch.setattr(permissions.config, "admin_user_id", 99999, raising=False)
+
+@pytest.mark.asyncio
+async def test_admin_can_grant(link_admin) -> None:
+    link_admin("discord:99999")
     manager, adapter = AuthorizationManager(), FakeAdapter()
     task = await _start(manager, adapter)
     assert await manager.handle_text_reply(CONV, "discord:99999", "yes") is True
@@ -104,8 +118,8 @@ async def test_admin_can_grant(monkeypatch) -> None:
 async def test_non_answer_text_not_consumed_and_other_conversation_ignored() -> None:
     manager, adapter = AuthorizationManager(), FakeAdapter()
     task = await _start(manager, adapter)
-    assert await manager.handle_text_reply(CONV, "matrix:alice", "maybe later") is False
-    assert await manager.handle_text_reply("matrix:other", "matrix:alice", "yes") is False
+    assert await manager.handle_text_reply(CONV, "matrix:boss", "maybe later") is False
+    assert await manager.handle_text_reply("matrix:other", "matrix:boss", "yes") is False
     await manager.cancel_pending_authorizations(CONV)
     assert await task is False
 
@@ -116,7 +130,7 @@ async def test_timeout_denies_and_cleans_up() -> None:
     task = await _start(manager, adapter, timeout=0.05)
     assert await task is False
     assert manager.get_pending_message_ids() == set()
-    assert "Timed Out" in adapter.sent[-1].text
+    assert "Not approved in time" in adapter.sent[-1].text
 
 
 @pytest.mark.asyncio
@@ -150,7 +164,8 @@ async def test_native_int_cancel_still_matches_discord_action() -> None:
 
 
 @pytest.mark.asyncio
-async def test_discord_path_still_uses_reactions() -> None:
+async def test_discord_path_still_uses_reactions(link_admin) -> None:
+    link_admin("discord:99")
     manager = AuthorizationManager()
     bot, channel, msg = MagicMock(), AsyncMock(), AsyncMock()
     msg.id = 777
@@ -166,8 +181,8 @@ async def test_discord_path_still_uses_reactions() -> None:
         if manager.has_pending_request(777):
             break
     assert [c.args[0] for c in msg.add_reaction.await_args_list] == ["✅", "❌"]
-    assert "React with" in channel.send.await_args.args[0]
-    await manager.handle_reaction(bot, channel, 777, 1, "✅")
+    assert "<@99>: react with" in channel.send.await_args.args[0]  # the admin is pinged
+    await manager.handle_reaction(bot, channel, 777, 99, "✅")
     assert await task is True
 
 
@@ -193,7 +208,7 @@ async def test_non_discord_adapter_with_reactions_gets_its_text_answer(monkeypat
     assert authorization_manager.get_pending_message_ids()
     answer = AsyncMock()
     reply = Message(
-        id="matrix:r", conversation=Conversation(CONV, "group"), author=User("matrix:alice", "Alice"),
+        id="matrix:r", conversation=Conversation(CONV, "group"), author=User("matrix:boss", "Boss"),
         text="yes", created_at=datetime.now(timezone.utc),
     )
     assert await core.handle_message(adapter, reply, answer) is False  # consumed as the answer

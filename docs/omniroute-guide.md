@@ -21,10 +21,10 @@ BananaBot's default `compose.yaml` starts BananaBot and OmniRoute together with 
    ```bash
    cp .env.example .env
    # Nothing else to set here: after the stack starts, open the web admin page
-   # and set the Discord bot token (Social page) and your admin id (Settings page).
-   # `docker compose exec -u bananabot bananabot python -m bananabot.admin` prints its address and login token.
+   # to create the admin account, then set the Discord bot token (Social page).
+   # `docker compose exec -u bananabot bananabot python -m bananabot.admin` prints its address and setup code.
    ```
-   *(An existing `DISCORD_TOKEN` / `ADMIN_USER_ID` in `.env` keeps working as a legacy value.)*
+   *(An existing `DISCORD_TOKEN` in `.env` keeps working as a legacy value.)*
    *(No extra inference variables needed — BananaBot connects to OmniRoute inside Docker on `http://omniroute:20128` by default).*
 
 2. **Start the stack**:
@@ -76,7 +76,7 @@ You can plug your local models into OmniRoute so BananaBot can use them alongsid
      * If running locally: `http://localhost:1234`
 3. In the OmniRoute Dashboard, go to **Providers** → **Add Provider** (or Custom Provider).
 4. Select OpenAI-compatible / Ollama, enter the base URL, and save.
-5. All local models will automatically appear in BananaBot's `/admin load` and `/admin panel`!
+5. All local models will automatically appear in BananaBot's dashboard and `/admin load`!
 
 ---
 
@@ -100,7 +100,7 @@ BananaBot will now send requests to `smart-coder`, and OmniRoute handles automat
 
 ## 🍌 Discord Bot Commands with OmniRoute
 
-* **Web admin page** (address and token: `/admin panel`):
+* **Web admin page**:
   View provider status and model routes, switch between OmniRoute and other backends, edit endpoints and API keys, and run connection tests, without a restart.
 * **/admin load `model:<name>`**:
   Sets the active route in BananaBot. OmniRoute switches the upstream routing target instantly without wasting dummy completion tokens.

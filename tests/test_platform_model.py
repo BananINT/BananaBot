@@ -187,8 +187,8 @@ async def test_rate_limit_int_and_namespaced_share_a_bucket(monkeypatch):
     rate_limiter._buckets.clear()
 
 
-def test_is_admin_accepts_both_forms(monkeypatch):
-    monkeypatch.setattr(config, "admin_user_id", 4242, raising=False)
+def test_is_admin_accepts_both_forms(link_admin):
+    link_admin("discord:4242")
     assert is_admin(4242)
     assert is_admin("discord:4242")
     assert not is_admin(1)

@@ -41,12 +41,13 @@ from .sandbox_tools import (
     sandbox_attach_file as sandbox_attach_file,
     sandbox_load_discord_file as sandbox_load_discord_file,
 )
+from .messaging_tools import send_message
 from .poll_tools import create_poll
 from .families import enabled_tools
 from bananabot.platform.capabilities import supported_tools
 from bananabot.mcp_client import get_mcp_tools
 
-# Every built-in tool, grouped into the families /admin panel toggles by
+# Every built-in tool, grouped into the families the dashboard toggles by
 # name (families.py). Order matters more than it looks within and
 # across groups: it's the order the schemas reach the model, and a model
 # that isn't reasoning about the choice tends to take the first one that
@@ -88,6 +89,7 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     "voice_channel": list(VOICE_TOOLS),
 
     # ── Discord Navigation & History ──
+    "messaging": [send_message],
     "polls": [create_poll],
     # recall_history isn't offered: search_discord with no query reads the
     # channel further back (with `before` to page), and a reply's parent is
@@ -116,7 +118,7 @@ def get_all_tools(
     """Return every tool function active for a request.
 
     Built-ins come from whichever families the admin hasn't disabled
-    (`/admin panel`, families.py) — there's no per-request override for
+    (the dashboard, families.py) — there's no per-request override for
     those, unlike MCP servers, since these ship with the bot rather than
     being plugged in.
 

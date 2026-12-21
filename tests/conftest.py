@@ -4,7 +4,6 @@ Pytest global fixtures and environment setup for BananaBot tests.
 import os
 
 os.environ.setdefault("DISCORD_TOKEN", "mock_token")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 os.environ.setdefault("LOG_LEVEL", "INFO")
 
 # Every test writes settings through persisted_state; keep them out of the
@@ -16,6 +15,16 @@ os.environ.setdefault(
 )
 
 import pytest
+
+
+@pytest.fixture
+def link_admin(tmp_path, monkeypatch):
+    """`link_admin("discord:1", ...)`: these chats are the admin's, in a config
+    file of the test's own."""
+    from bananabot import persisted_state
+
+    monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "admin-config.json"))
+    return lambda *ids: persisted_state.save_dict("admin_chats", dict.fromkeys(ids, "Boss"))
 
 
 @pytest.fixture(autouse=True)

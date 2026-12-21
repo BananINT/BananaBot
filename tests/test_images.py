@@ -31,7 +31,6 @@ import pytest
 from aiohttp import web
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 import bananabot.attachments as attachments  # noqa: E402
 from bananabot.context import ChatMessage  # noqa: E402

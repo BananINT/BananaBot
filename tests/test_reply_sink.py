@@ -12,7 +12,6 @@ import os
 from unittest.mock import AsyncMock
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 import discord
 import pytest

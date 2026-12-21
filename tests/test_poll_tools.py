@@ -13,7 +13,6 @@ import discord
 import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.platform.discord.adapter import DiscordAdapter, _parse_answer_emoji
 from bananabot.platform.model import Conversation, MessageRef, User

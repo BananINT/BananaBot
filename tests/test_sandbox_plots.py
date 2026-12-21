@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.tools.sandbox_tools import sandbox_run_bash, start_collecting, take_pending
 

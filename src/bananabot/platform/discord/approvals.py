@@ -33,11 +33,8 @@ class DiscordReactionApprovals(ApprovalChannel):
     def __init__(self, channel: discord.abc.Messageable) -> None:
         self.channel = channel
 
-    def instructions(self, requester: str) -> str:
-        return (
-            f"React with {APPROVE_EMOJI} to **Authorize & Allow** or {DENY_EMOJI} to **Deny & Block**.\n"
-            f"-# *Authorized by AI request initiator ({requester}) or Bot Admin.*"
-        )
+    def instructions(self, admin: str) -> str:
+        return f"{admin}: react with {APPROVE_EMOJI} or {DENY_EMOJI} here, or use the dashboard."
 
     def mention(self, user: int | str, name: str = "") -> str:
         if isinstance(user, str) and ":" in user:

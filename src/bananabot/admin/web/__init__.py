@@ -1,16 +1,16 @@
 """
 admin.web — the web admin page: server-rendered HTML over aiohttp, one module per page.
 
-It edits the same state as the Discord admin panel, through the same public
-functions (admin.registry and the state modules), never config.json directly.
+It edits state through public functions (admin.registry and the state modules),
+never config.json directly.
 
 Threat model: the page is published on the local network over plain HTTP, so
-any device on it can reach the port. Everything therefore hinges on the login
-credentials (the token, or the optional password set with
-`python -m bananabot.admin --set-password`) and on not leaking them:
-  - a credential is only ever accepted in a POSTed form body, compared in
-    constant time (the password through a salted scrypt hash), and failed attempts are throttled per client address and
-    globally;
+any device on it can reach the port. Everything therefore hinges on the admin's
+password (admin/account.py), on nobody else creating the account (/setup asks
+for the setup code that `python -m bananabot.admin` prints), and on not leaking them:
+  - a credential is only ever accepted in a POSTed form body and compared in
+    constant time (the password through a salted scrypt hash), and failed
+    attempts are throttled per client address and globally;
   - a successful login gets a random server-side session whose cookie is
     HttpOnly + SameSite=Strict (it cannot be Secure over plain HTTP);
   - every state change is a POST carrying a per-session CSRF token, and an
@@ -22,11 +22,11 @@ credentials (the token, or the optional password set with
     a usable page. A strict CSP, no-store caching and
     anti-framing headers go on every response;
   - everything rendered is HTML-escaped; GETs never change anything.
-The token and password are never rendered, logged or placed in a URL.
+The password and setup code are never rendered, logged or placed in a URL.
 
-Layout: layout.py (page shell, HTML helpers), auth.py (login, sessions, CSRF,
-request guards), static.py (the two assets), one module per page (overview,
-social, models, tools, personas, settings), app.py (create_app) and server.py
+Layout: layout.py (page shell, HTML helpers), auth.py (setup, login, sessions,
+CSRF, request guards), static.py (the two assets), one module per page (overview,
+account, social, models, tools, personas, settings), app.py (create_app) and server.py
 (WebAdminServer). Every page module exposes ROUTES and app.py lists the
 modules, so adding a page or a platform's section touches no other page.
 """

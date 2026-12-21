@@ -11,7 +11,6 @@ import discord
 import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.engines.payloads import describe_tool
 from bananabot.tools.discord_context import bind

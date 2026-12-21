@@ -10,7 +10,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "mock_token")
-os.environ.setdefault("ADMIN_USER_ID", "123456789")
 
 from bananabot.engines.payloads import describe_tool
 from bananabot.sandbox_client import SandboxClient

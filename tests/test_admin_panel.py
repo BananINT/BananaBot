@@ -1,4 +1,4 @@
-"""The Discord admin panel: emergency controls and the way into the web page."""
+"""The Discord admin panel: emergency controls."""
 from __future__ import annotations
 
 import os
@@ -8,7 +8,6 @@ import discord
 import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot import admin_panel
 from bananabot.admin import registry
@@ -35,8 +34,7 @@ def test_panel_fits_discord_and_points_at_the_web_page() -> None:
     view = AdminPanelView(1)
     items = list(view.walk_children())
     assert len(items) <= 40
-    assert any(isinstance(i, admin_panel._WebAdminButton) for i in items)
-    assert "web admin page" in " ".join(i.content for i in items if isinstance(i, discord.ui.TextDisplay))
+    assert "dashboard" in " ".join(i.content for i in items if isinstance(i, discord.ui.TextDisplay))
     assert view.to_components()
 
 
@@ -85,7 +83,8 @@ async def test_quick_switch_uses_the_registry() -> None:
 
 
 @pytest.mark.asyncio
-async def test_admin_panel_command() -> None:
+async def test_admin_panel_command(link_admin) -> None:
+    link_admin("discord:1")
     from bananabot.cogs.admin import AdminCog
     from bananabot.main import BananaBot
 

@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import os
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.cogs.ask import TOOL_GUIDANCE, build_tool_guidance, with_tool_guidance
 from bananabot.tools import ALL_TOOLS

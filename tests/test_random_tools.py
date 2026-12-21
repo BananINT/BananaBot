@@ -10,7 +10,6 @@ import os
 import re
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.engines.payloads import describe_tool  # noqa: E402
 from bananabot.tools import ALL_TOOLS  # noqa: E402

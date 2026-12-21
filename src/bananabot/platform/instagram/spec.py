@@ -8,12 +8,6 @@ from bananabot.platform.catalog import PlatformSpec
 from bananabot.platform.instagram import PLATFORM
 
 
-def _user_id(native: str) -> str:
-    if not native.isascii() or not native.isdigit():
-        raise ValueError("An Instagram user id is a number, such as instagram:17841400000000000.")
-    return native
-
-
 def _build() -> PlatformAdapter:
     from bananabot.platform.instagram.adapter import InstagramAdapter
 
@@ -75,4 +69,4 @@ SETUP = AccountSetup(
     ),
 )
 
-SPEC = PlatformSpec(name=PLATFORM, label="Instagram", factory=_build, normalize_user_id=_user_id, accounts=SETUP)
+SPEC = PlatformSpec(name=PLATFORM, label="Instagram", factory=_build, accounts=SETUP)

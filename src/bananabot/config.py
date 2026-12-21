@@ -3,8 +3,8 @@ config.py — Loads and validates all environment variables.
 Exposes a single `config` singleton used across the bot.
 
 Chat-platform tokens and admins are not required here: they are set on the
-admin page (data/config.json). DISCORD_TOKEN and ADMIN_USER_ID are still read
-as a fallback so a deployment that has them keeps working. See .env.example for
+admin page (data/config.json). DISCORD_TOKEN is still read as a fallback so a
+deployment that has it keeps working. See .env.example for
 all recognised keys.
 
 Prompts are not here, and are not configurable. Each one lives beside the code
@@ -78,18 +78,6 @@ def _get_optional_int(key: str) -> Optional[int]:
         return val if val > 0 else None
     except ValueError:
         log.warning(f"{key} must be an integer or unset, got '{raw}'.")
-        return None
-
-
-def _legacy_admin_id() -> Optional[int]:
-    """ADMIN_USER_ID if set (an older deployment's admin); not required."""
-    raw = _get("ADMIN_USER_ID")
-    if not raw:
-        return None
-    try:
-        return int(raw)
-    except ValueError:
-        log.warning(f"ADMIN_USER_ID must be an integer Discord user ID, got '{raw}'. Ignoring it.")
         return None
 
 
@@ -210,7 +198,6 @@ def _endpoint(prefix: str, fallback: "Endpoint | None" = None) -> Endpoint:
 @dataclass
 class Config:
     # ── Discord ──────────────────────────────────────────────────────────
-    admin_user_id: Optional[int]  # legacy: a Discord admin from ADMIN_USER_ID (see permissions)
     log_level: str
 
     # ── Backends ─────────────────────────────────────────────────────────
@@ -362,7 +349,7 @@ class Config:
 
     # ── Web admin ─────────────────────────────────────────────────────────
     # TCP port of the web admin page (admin/web/). Code default only; the
-    # enable flag and login token live in persisted state.
+    # enable flag and the admin account live in persisted state.
     web_admin_port: int
 
     # ── Music ─────────────────────────────────────────────────────────────
@@ -429,7 +416,6 @@ def load_config() -> Config:
 
     return Config(
         # Required
-        admin_user_id=_legacy_admin_id(),
         log_level=_require_log_level(),
 
         # Optional with safe defaults

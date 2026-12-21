@@ -401,7 +401,9 @@ def run_adapters(names: Sequence[str] | None = None) -> None:
 def main() -> None:
     # The overlays of persisted settings and model bindings apply on import.
     from bananabot import model_targets, runtime_settings  # noqa: F401
+    from bananabot.admin import account
     from bananabot.engines import engine
 
+    account.import_old_admins()
     engine.configure()
     run_adapters()

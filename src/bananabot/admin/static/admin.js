@@ -81,7 +81,38 @@ function setUpModelFilters() {
   }
 }
 
+/** "Show password" buttons reveal the field they name. */
+function setUpPasswordToggles() {
+  for (const button of $$('button[data-shows]')) {
+    const input = document.getElementById(button.dataset.shows);
+    if (!(input instanceof HTMLInputElement)) continue;
+    button.addEventListener('click', () => {
+      const shown = input.type === 'password';
+      input.type = shown ? 'text' : 'password';
+      button.setAttribute('aria-pressed', String(shown));
+    });
+    // Back to a password field before posting, so browsers store it as one.
+    input.form?.addEventListener('submit', () => { input.type = 'password'; });
+  }
+}
+
+/** A page marked data-live shows things that change by themselves (an approval
+ *  waiting, a chat just linked): reload it when the server's key differs. */
+function setUpLiveReload() {
+  const mark = document.querySelector('[data-live]');
+  if (!mark) return;
+  setInterval(async () => {
+    if (document.hidden || document.querySelector('dialog[open]')) return;
+    try {
+      const response = await fetch('/live', { redirect: 'error' });
+      if (response.ok && await response.text() !== mark.dataset.live) location.reload();
+    } catch { /* signed out or restarting: the next click will tell */ }
+  }, 4000);
+}
+
 setUpConfirmDialogs();
+setUpPasswordToggles();
+setUpLiveReload();
 setUpCounters();
 setUpModelFilters();
 setUpFilter();

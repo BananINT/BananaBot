@@ -1,4 +1,4 @@
-"""auth.py — login, sessions, CSRF and the request guards.
+"""auth.py — account setup, login, sessions, CSRF and the request guards.
 
 Threat model (see the package docstring): any device on the LAN can reach the
 port, so everything hinges on the credentials and on not leaking them.
@@ -6,7 +6,6 @@ port, so everything hinges on the credentials and on not leaking them.
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import hmac
 import secrets
 import time
@@ -16,8 +15,10 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from bananabot.admin import web_settings
-from bananabot.admin.web.layout import _button, _document, _field, _html, _icon, _redirect, e
+from bananabot.admin import account
+from bananabot.admin.web.layout import (
+    _button, _document, _field, _html, _icon, _password_input, _redirect, _text_input, e,
+)
 from bananabot.admin.web.static import _STATIC_FILES
 from bananabot.log import get_logger
 
@@ -44,7 +45,7 @@ REQ_SID = web.RequestKey("sid", object)
 SECURITY_HEADERS = {
     "Content-Security-Policy": (
         "default-src 'none'; script-src 'self'; "
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+        "connect-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
         "img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
     ),
     "X-Frame-Options": "DENY",
@@ -106,14 +107,6 @@ class Session:
         self.flashes: list[tuple[str, str]] = []  # (kind, text) shown once
 
 
-def _fingerprint(token: str) -> str:
-    # Ties a session to the token and password it was created under, so a
-    # regenerated token or a changed password kills old sessions even if
-    # nobody remembered to clear the store (e.g. a reset from the CLI).
-    material = token + "\0" + web_settings.password_hash()
-    return hashlib.sha256(material.encode()).hexdigest()
-
-
 class SessionStore:
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self._clock = clock
@@ -123,11 +116,11 @@ class SessionStore:
         now = self._clock()
         self._sweep(now)
         sid = secrets.token_urlsafe(32)
-        session = Session(_fingerprint(web_settings.get_token()), now)
+        session = Session(account.fingerprint(), now)
         self._sessions[sid] = session
         return sid, session
 
-    def get(self, sid: str | None) -> Session | None:
+    def get(self, sid: str | None, *, touch: bool = True) -> Session | None:
         if not sid:
             return None
         session = self._sessions.get(sid)
@@ -135,11 +128,12 @@ class SessionStore:
             return None
         now = self._clock()
         if now - session.last_seen > SESSION_IDLE_SECONDS or not hmac.compare_digest(
-            session.fingerprint, _fingerprint(web_settings.get_token())
+            session.fingerprint, account.fingerprint()
         ):
             del self._sessions[sid]
             return None
-        session.last_seen = now
+        if touch:
+            session.last_seen = now
         return session
 
     def drop(self, sid: str | None) -> None:
@@ -178,7 +172,9 @@ def _client_id(request: web.Request) -> str:
     return request.remote or "unknown"
 
 
-_PUBLIC_PATHS = {"/login"}
+_PUBLIC_PATHS = {"/login", "/setup"}
+# Asked for every few seconds by an open page: must not keep a session alive.
+_LIVE_PATH = "/live"
 
 
 @web.middleware
@@ -187,7 +183,7 @@ async def _security_middleware(
 ) -> web.StreamResponse:
     sessions: SessionStore = request.app[APP_SESSIONS]
     sid = request.cookies.get(COOKIE_NAME)
-    session = sessions.get(sid)
+    session = sessions.get(sid, touch=request.path != _LIVE_PATH)
     request[REQ_SESSION] = session
     request[REQ_SID] = sid
 
@@ -203,7 +199,7 @@ async def _security_middleware(
             raise web.HTTPForbidden(text="Cross-site request refused.")
     if request.path not in _PUBLIC_PATHS:
         if session is None:
-            raise _redirect("/login")
+            raise _redirect("/login" if account.exists() else "/setup")
         if request.method == "POST":
             data = await request.post()
             submitted = _field(data, "csrf")
@@ -218,64 +214,111 @@ async def _apply_headers(request: web.Request, response: web.StreamResponse) -> 
 
 
 
-def _login_page(message: str = "", status: int = 200, retry_after: int = 0) -> web.Response:
-    notice = ""
-    if message:
-        notice = f'<div class="banner err" role=alert>{e(message)}</div>'
-    body = (
-        f'<div class=login><main id=main><section class=card><h1 class=brand>{_icon("smart_toy")}BananaBot admin</h1>'
-        f"{notice}"
+def _sign_in_shell(title: str, inner: str, message: str, status: int) -> web.Response:
+    notice = f'<div class="banner err" role=alert>{e(message)}</div>' if message else ""
+    return _html(_document(
+        title,
+        f'<div class=login><main id=main><section class=card><h1 class=brand>{_icon("smart_toy")}{e(title)}</h1>'
+        f"{notice}{inner}</section></main></div>",
+    ), status=status)
+
+
+_COMMAND = "docker compose exec -u bananabot bananabot python -m bananabot.admin"
+
+
+def _login_page(message: str = "", status: int = 200, name: str = "") -> web.Response:
+    return _sign_in_shell("Sign in", (
         '<form method=post action="/login">'
-        '<div class=field><label for=token>Login token or password</label>'
-        '<input type=password id=token name=token autocomplete="current-password" required autofocus></div>'
-        f'{_button("Sign in", "filled")}</form>'
-        '<p class=hint>The token is in Discord: <code>/admin panel</code>, then Web admin. '
-        'Or run <code>docker compose exec -u bananabot bananabot python -m bananabot.admin</code>.</p>'
-        "</section></main></div>"
-    )
-    response = _html(_document("Sign in", body), status=status)
-    if retry_after:
-        response.headers["Retry-After"] = str(retry_after)
+        + _text_input("name", "Name", name, extra=_NAME_ATTRS + ("" if name else " autofocus"))
+        + _password_input("password", "Password", "current-password")
+        + f'{_button("Sign in", "filled")}</form>'
+        f"<p class=hint>Forgot the password? Run <code>{_COMMAND} --reset</code>, which lets you create the account again.</p>"
+    ), message, status)
+
+
+_NAME_ATTRS = 'required maxlength=40 autocomplete=username autocapitalize=none autocorrect=off spellcheck=false'
+
+
+def _setup_page(message: str = "", status: int = 200, name: str = "") -> web.Response:
+    return _sign_in_shell("Set up BananaBot", (
+        "<p>Create the admin account. It is yours on every platform: you link your chats to it afterwards.</p>"
+        '<form method=post action="/setup">'
+        + _text_input(
+            "code", "Setup code", hint=f"Printed by: {_COMMAND}",
+            extra="required autofocus autocomplete=off autocapitalize=none autocorrect=off spellcheck=false",
+        )
+        + _text_input("name", "Name", name, extra=_NAME_ATTRS)
+        + _password_input("password", "Password", "new-password")
+        + f'{_button("Create account", "filled")}</form>'
+    ), message, status)
+
+
+def _too_many(page: Callable[..., web.Response], wait: int) -> web.Response:
+    response = page("Too many failed attempts. Try again later.", status=429)
+    response.headers["Retry-After"] = str(wait)
     return response
+
+
+def _start_session(request: web.Request, location: str) -> web.HTTPSeeOther:
+    """Sign this browser in (dropping the session it had) and send it on."""
+    sessions: SessionStore = request.app[APP_SESSIONS]
+    sessions.drop(request[REQ_SID])
+    sid, _ = sessions.create()
+    response = _redirect(location)
+    response.set_cookie(COOKIE_NAME, sid, httponly=True, samesite="Strict", path="/")
+    return response
+
+
+async def setup_get(request: web.Request) -> web.Response:
+    if account.exists():
+        raise _redirect("/login")
+    return _setup_page()
+
+
+async def setup_post(request: web.Request) -> web.Response:
+    if account.exists():
+        raise _redirect("/login")
+    throttle: LoginThrottle = request.app[APP_THROTTLE]
+    client = _client_id(request)
+    if wait := throttle.retry_after(client):
+        return _too_many(_setup_page, wait)
+    data = await request.post()
+    name = _field(data, "name")
+    if not account.check_setup_code(_field(data, "code")):
+        throttle.record_failure(client)
+        log.warning(f"Web admin: wrong setup code from {client}.")
+        return _setup_page("That is not the setup code.", status=401, name=name)
+    try:
+        # scrypt is slow on purpose; keep it off the shared event loop.
+        await asyncio.to_thread(account.create, name, _field(data, "password"))
+    except ValueError as exc:
+        return _setup_page(str(exc), status=400, name=name)
+    raise _start_session(request, "/")
 
 
 async def login_get(request: web.Request) -> web.Response:
     if request[REQ_SESSION] is not None:
         raise _redirect("/")
+    if not account.exists():
+        raise _redirect("/setup")
     return _login_page()
 
 
 async def login_post(request: web.Request) -> web.Response:
     throttle: LoginThrottle = request.app[APP_THROTTLE]
     client = _client_id(request)
-    wait = throttle.retry_after(client)
-    if wait:
-        return _login_page("Too many failed attempts. Try again later.", status=429, retry_after=wait)
-
+    if wait := throttle.retry_after(client):
+        return _too_many(_login_page, wait)
     data = await request.post()
-    raw = _field(data, "token")
-    # The token never has whitespace, so a pasted one may be stripped; the
-    # password is checked exactly as typed, the way set_password stored it.
-    submitted = raw.strip()
-    expected = web_settings.get_token()
-    ok = hmac.compare_digest(submitted.encode(), expected.encode())
-    if not ok and raw and web_settings.has_password():
-        # scrypt is slow on purpose; keep it off the shared event loop.
-        ok = await asyncio.to_thread(web_settings.verify_password, raw)
-    if not ok:
+    name = _field(data, "name")
+    if not await asyncio.to_thread(account.verify, name, _field(data, "password")):
         throttle.record_failure(client)
-        # The submitted value is deliberately not logged: it may be a typo of
-        # the real token or password.
+        # What was submitted is deliberately not logged: it may be a typo of
+        # the real password.
         log.warning(f"Web admin: failed login from {client}.")
-        return _login_page("Wrong token or password.", status=401)
-
-    sessions: SessionStore = request.app[APP_SESSIONS]
-    sessions.drop(request[REQ_SID])
-    new_sid, _ = sessions.create()
+        return _login_page("Wrong name or password.", status=401, name=name)
     log.info(f"Web admin: login from {client}.")
-    response = _redirect("/")
-    response.set_cookie(COOKIE_NAME, new_sid, httponly=True, samesite="Strict", path="/")
-    raise response
+    raise _start_session(request, "/")
 
 
 async def logout_post(request: web.Request) -> web.Response:
@@ -291,6 +334,8 @@ def _flash(request: web.Request, kind: str, text: str) -> None:
 
 
 ROUTES = [
+    web.get("/setup", setup_get),
+    web.post("/setup", setup_post),
     web.get("/login", login_get),
     web.post("/login", login_post),
     web.post("/logout", logout_post),

@@ -10,7 +10,6 @@ import pytest
 
 import os
 os.environ.setdefault("DISCORD_TOKEN", "mock_token")
-os.environ.setdefault("ADMIN_USER_ID", "99999")
 
 from bananabot.platform.discord.adapter import discord_adapter_for
 from bananabot.authorization import (
@@ -59,7 +58,8 @@ def test_sandbox_network_policy_request_scoped_expiration() -> None:
 
 
 @pytest.mark.asyncio
-async def test_authorization_manager_initiator_approval() -> None:
+async def test_only_the_admin_approves_not_the_person_asking(link_admin) -> None:
+    link_admin("discord:99999")
     manager = AuthorizationManager()
 
     mock_bot = MagicMock()
@@ -80,12 +80,13 @@ async def test_authorization_manager_initiator_approval() -> None:
 
     async def _react_soon() -> None:
         await asyncio.sleep(0.01)
-        # Initiator reacts ✅
+        # Whoever asked cannot approve their own request.
+        assert not await manager.handle_reaction(mock_bot, mock_channel, 10101, 12345, "✅")
         handled = await manager.handle_reaction(
             bot=mock_bot,
             channel=mock_channel,
             message_id=10101,
-            user_id=12345,
+            user_id=99999,
             emoji="✅",
         )
         assert handled is True
@@ -103,52 +104,8 @@ async def test_authorization_manager_initiator_approval() -> None:
 
 
 @pytest.mark.asyncio
-async def test_authorization_manager_admin_approval() -> None:
-    from bananabot.config import config
-
-    manager = AuthorizationManager()
-
-    mock_bot = MagicMock()
-    mock_channel = AsyncMock()
-    mock_message = AsyncMock()
-    mock_message.id = 20202
-    mock_channel.send.return_value = mock_message
-    mock_bot.get_channel.return_value = mock_channel
-
-    action = AuthorizableAction(
-        category="sandbox_network",
-        target="httpbin.org",
-        description="Outbound connection to httpbin.org",
-        requester_id=12345,
-        requester_name="Alice",
-        channel_id=777,
-    )
-
-    admin_id = config.admin_user_id
-
-    async def _react_soon() -> None:
-        await asyncio.sleep(0.01)
-        # Admin reacts ✅
-        handled = await manager.handle_reaction(
-            bot=mock_bot,
-            channel=mock_channel,
-            message_id=20202,
-            user_id=admin_id,
-            emoji="✅",
-        )
-        assert handled is True
-
-    react_task = asyncio.create_task(_react_soon())
-    approved = await manager.authorize_action(adapter=discord_adapter_for(mock_bot), action=action, timeout=5.0)
-    await react_task
-
-    assert approved is True
-    assert manager.is_allowed("sandbox_network", "httpbin.org") is True
-    mock_message.delete.assert_awaited_with(delay=3.0)
-
-
-@pytest.mark.asyncio
-async def test_authorization_manager_bystander_rejected() -> None:
+async def test_authorization_manager_bystander_rejected(link_admin) -> None:
+    link_admin("discord:99999")
     manager = AuthorizationManager()
 
     mock_bot = MagicMock()
@@ -169,7 +126,7 @@ async def test_authorization_manager_bystander_rejected() -> None:
 
     async def _react_sequence() -> None:
         await asyncio.sleep(0.01)
-        # Bystander (user 44444, neither initiator nor admin) tries to approve
+        # Bystander (user 44444, not the admin) tries to approve
         bystander_handled = await manager.handle_reaction(
             bot=mock_bot,
             channel=mock_channel,
@@ -179,12 +136,12 @@ async def test_authorization_manager_bystander_rejected() -> None:
         )
         assert bystander_handled is False  # Rejected/ignored!
 
-        # Then initiator reacts ❌ to deny
+        # Then the admin reacts ❌ to deny
         deny_handled = await manager.handle_reaction(
             bot=mock_bot,
             channel=mock_channel,
             message_id=30303,
-            user_id=12345,
+            user_id=99999,
             emoji="❌",
         )
         assert deny_handled is True
@@ -291,8 +248,9 @@ async def test_authorization_manager_timeout_deletes_even_when_clear_reactions_f
 
 
 @pytest.mark.asyncio
-async def test_authorization_manager_approval_deletes_even_when_clear_reactions_forbidden() -> None:
+async def test_authorization_manager_approval_deletes_even_when_clear_reactions_forbidden(link_admin) -> None:
     """Verify that on approval, delete(delay=3.0) runs even if clear_reactions raises."""
+    link_admin("discord:99999")
     manager = AuthorizationManager()
 
     mock_bot = MagicMock()
@@ -318,7 +276,7 @@ async def test_authorization_manager_approval_deletes_even_when_clear_reactions_
             bot=mock_bot,
             channel=mock_channel,
             message_id=70707,
-            user_id=12345,
+            user_id=99999,
             emoji="✅",
         )
         assert handled is True

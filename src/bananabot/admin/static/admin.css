@@ -348,7 +348,7 @@ dialog form { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5
 .login .card { width: 100%; max-width: 26rem; padding: 1.5rem; }
 .login h1 { font-size: 1.5rem; }
 .login .field { max-width: none; }
-.login .hint { margin-block-start: 1rem; }
+.login form + .hint { margin-block-start: 1rem; }
 
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; } }
 @media (forced-colors: active) {
@@ -386,3 +386,8 @@ fieldset.field legend { padding: 0; font: 500 .875rem/1.25rem var(--font); color
 label:has(> input[type=radio]) { display: inline-flex; align-items: center; gap: .5rem; min-height: 2.5rem; margin-inline-end: 1rem; }
 input[type=radio] { width: 1.25rem; height: 1.25rem; margin: 0; flex: none; }
 .row code { overflow-wrap: anywhere; }
+
+/* ── Account ─────────────────────────────────────────────────────────────── */
+.show-password { align-self: flex-end; }
+.card > .support:has(+ .row) { margin-bottom: .75rem; }
+@media (scripting: none) { .show-password { display: none; } }

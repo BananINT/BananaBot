@@ -13,7 +13,7 @@ from aiohttp import web as aioweb
 from aiohttp.test_utils import TestClient, TestServer
 
 from bananabot import bootstrap, persisted_state
-from bananabot.admin import web, web_settings
+from bananabot.admin import account as admin_account, web, web_settings
 from bananabot.platform import accounts, catalog, record, registry
 from bananabot.platform.accounts import AccountInfo
 from bananabot.platform.adapter import AdapterNeedsSetup, AdapterStartError, Content, OutgoingFile
@@ -31,8 +31,9 @@ IG_ID, ALICE = "17841400000000001", "5550001"
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
-    persisted_state.save_str("web_admin_token", LOGIN)
     web_settings.reset_cache()
+    admin_account.reset_cache()
+    admin_account.create("admin", LOGIN)
     monkeypatch.setattr(api_module, "READ_SPACING_SECONDS", 0)
     monkeypatch.setattr(adapter_module, "POLL_SECONDS", 0.01)
 
@@ -414,7 +415,7 @@ def _origin(c):
 
 
 async def _login(c) -> str:
-    await c.post("/login", data={"token": LOGIN}, headers=_origin(c), allow_redirects=False)
+    await c.post("/login", data={"name": "admin", "password": LOGIN}, headers=_origin(c), allow_redirects=False)
     return re.search(r'name=csrf value="([^"]+)"', await (await c.get("/")).text()).group(1)
 
 

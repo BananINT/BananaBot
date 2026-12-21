@@ -11,7 +11,6 @@ import discord
 import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.cogs.dossier import BIA_HEADER, DossierCog, _score_message_for_framing
 

@@ -10,7 +10,6 @@ import discord
 import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.tools.discord_context import bind
 from bananabot.tools.sandbox_tools import sandbox_load_discord_file

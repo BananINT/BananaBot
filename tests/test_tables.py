@@ -7,7 +7,6 @@ import os
 import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.context import _SNIPPET, _language_for, clean_bot_message
 from bananabot.diagrams import image_name

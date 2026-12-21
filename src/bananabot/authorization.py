@@ -1,10 +1,11 @@
 """
 authorization.py — Expandable real-time authorization engine for BananaBot.
 
-Allows sensitive operations (e.g. sandbox network access to uncommon hosts,
-dangerous bash commands, file mutations) to pause execution, request
-authorization in Discord via reaction emojis (✅ / ❌), and resume once
-authorized by either the bot admin or the AI request initiator.
+For what is big enough to need the admin: anything security sensitive (today,
+sandbox network access to uncommon hosts) and anything posted publicly on
+behalf of the bot's account. Ordinary use, such as sending someone a message,
+never comes here. The operation pauses until the admin answers, in the
+conversation (from a chat linked to their account) or on the dashboard.
 
 *What* to ask lives here; *how* to ask is an `ApprovalChannel`
 (`platform/approvals.py`): the adapter's own `approval_channel` (Discord
@@ -27,6 +28,7 @@ from urllib.parse import urlparse
 import discord
 
 from bananabot.log import get_logger
+from bananabot.admin import account
 from bananabot.permissions import is_admin
 from bananabot.platform.approvals import ApprovalChannel, TextReplyApprovals
 from bananabot.platform.discord.approvals import (  # noqa: F401  (re-exported)
@@ -53,14 +55,6 @@ class AuthorizableAction:
     # these empty; they only key the text-reply flow and cancellation.
     conversation_id: str = ""
     requester_key: str = ""
-
-    def is_requester(self, user: int | str) -> bool:
-        """Whether `user` (a native Discord int or a namespaced id) is who the
-        request was raised for."""
-        if not user:
-            return False
-        mine = {ensure_id(v) for v in (self.requester_id, self.requester_key) if v}
-        return ensure_id(user) in mine
 
     @property
     def conversation_key(self) -> str:
@@ -223,6 +217,13 @@ async def _approval_channel(adapter: Any, conversation: Conversation) -> Approva
     return TextReplyApprovals(adapter, conversation)
 
 
+def _admin_mentions(approvals: ApprovalChannel, conversation: Conversation) -> str:
+    """The admin's own chats on this platform, to ping them; "the admin" if none."""
+    platform = conversation.id.partition(":")[0]
+    here = [(i, name) for i, name in account.chats().items() if i.startswith(f"{platform}:")]
+    return ", ".join(approvals.mention(i, name) for i, name in here) or "the admin"
+
+
 class AuthorizationManager:
     """Central singleton managing expandable authorization requests."""
 
@@ -319,7 +320,7 @@ class AuthorizationManager:
         op = active_op_for(op_key)
         prev_pause_status = op.pause_status if op else None
         if op:
-            op.pause_status = f"⏳ Waiting for authorization to contact {action.target}…"
+            op.pause_status = f"⏳ Waiting for the admin to approve {action.target}…"
 
         requester_name = action.requester_name
         requester = approvals.mention(
@@ -327,12 +328,10 @@ class AuthorizationManager:
             requester_name,
         )
         prompt_text = (
-            f"🛡️ **Security Authorization Required**\n"
-            f"A program in the sandbox is attempting to contact an uncommon host:\n"
-            f"• **Host**: `{action.target}`\n"
-            f"• **Action**: {action.description}\n"
-            f"• **Requested for**: {requester}\n\n"
-            f"{approvals.instructions(requester)}"
+            f"🛡️ **Admin approval needed**\n"
+            f"{action.description}: `{action.target}`\n"
+            f"Asked for by {requester}\n\n"
+            f"{approvals.instructions(_admin_mentions(approvals, conversation))}"
         )
 
         try:
@@ -361,8 +360,8 @@ class AuthorizationManager:
             await approvals.resolve(
                 msg,
                 "timeout",
-                f"⏰ **Security Authorization Timed Out**\n"
-                f"Access to `{action.target}` was not authorized within {timeout:.0f}s.",
+                f"⏰ **Not approved in time**\n"
+                f"{action.description}: `{action.target}` (no answer within {timeout:.0f}s)",
             )
             return False
         finally:
@@ -370,29 +369,36 @@ class AuthorizationManager:
             if op:
                 op.pause_status = prev_pause_status
 
-    async def _settle(self, pending: PendingAuthorization, approved: bool, user: int | str) -> None:
+    def pending(self) -> list[PendingAuthorization]:
+        """The requests waiting for an answer, oldest first."""
+        return [p for p in self._pending.values() if not p.future.done()]
+
+    async def answer_from_dashboard(self, key: str, approved: bool) -> bool:
+        """Answer the request whose `message_id` is `key`; False if it is gone."""
+        found = next((p for p in self.pending() if str(p.message_id) == key), None)
+        if found is None:
+            return False
+        await self._settle(found, approved)
+        return True
+
+    async def _settle(self, pending: PendingAuthorization, approved: bool) -> None:
         """Record the answer and rewrite the prompt. The future is resolved
         first so the waiting tool resumes without waiting on the edit."""
         pending.future.set_result(approved)
         if not (pending.message and pending.channel is not None):
             return
         action = pending.action
-        who = pending.channel.mention(
-            user, action.requester_name if action.is_requester(user) else ""
-        )
         if approved:
             await pending.channel.resolve(
                 pending.message,
                 "granted",
-                f"✅ **Security Authorization Granted**\n"
-                f"Host `{action.target}` authorized by {who} for this response.",
+                f"✅ **Approved by the admin**\n{action.description}: `{action.target}`",
             )
         else:
             await pending.channel.resolve(
                 pending.message,
                 "denied",
-                f"🚫 **Security Authorization Denied**\n"
-                f"Host `{action.target}` denied by {who}.",
+                f"🚫 **Denied by the admin**\n{action.description}: `{action.target}`",
             )
 
     async def handle_reaction(
@@ -408,8 +414,7 @@ class AuthorizationManager:
         if pending is None or pending.future.done():
             return False
 
-        # Permissions check: only AI request initiator OR bot admin
-        if not pending.action.is_requester(user_id) and not is_admin(user_id):
+        if not is_admin(user_id):
             if pending.message:
                 try:
                     user = bot.get_user(user_id) or discord.Object(user_id)
@@ -419,11 +424,11 @@ class AuthorizationManager:
             return False
 
         if emoji == APPROVE_EMOJI:
-            await self._settle(pending, True, user_id)
+            await self._settle(pending, True)
             return True
 
         if emoji == DENY_EMOJI:
-            await self._settle(pending, False, user_id)
+            await self._settle(pending, False)
             return True
 
         return False
@@ -456,10 +461,10 @@ class AuthorizationManager:
         )
         if pending is None:
             return False
-        if not pending.action.is_requester(author_id) and not is_admin(author_id):
+        if not is_admin(author_id):
             return False
 
-        await self._settle(pending, approved, author_id)
+        await self._settle(pending, approved)
         return True
 
 

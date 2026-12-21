@@ -1,17 +1,77 @@
-"""overview.py — the Overview page: switches, lockdown, thinking mode."""
+"""overview.py — the Overview page: what needs the admin, switches, lockdown,
+thinking mode."""
 from __future__ import annotations
 
 from aiohttp import web
 
-from bananabot.admin import registry
+from bananabot.admin import account, registry
 from bananabot.admin.web.auth import REQ_SESSION, Session, _flash
 from bananabot.admin.web.layout import (
-    _card, _confirm_dialog, _button, _field, _page, _plain, _post_form, _redirect, _return_to, _row, _switch_row,
+    e, _card, _confirm_dialog, _button, _field, _link_button, _live, _page, _plain, _post_form, _redirect, _return_to, _row, _switch_row,
     _toggle_form,
 )
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
+
+
+def _live_key() -> str:
+    """What an open page shows that changes by itself: approvals waiting for an
+    answer, and which chats are linked."""
+    from bananabot.authorization import authorization_manager
+
+    waiting = [str(p.message_id) for p in authorization_manager.pending()]
+    return "|".join([*waiting, "chats", *sorted(account.chats())])
+
+
+async def live(request: web.Request) -> web.Response:
+    return web.Response(text=_live_key())
+
+
+def _approvals_card(session: Session) -> str:
+    from bananabot.authorization import authorization_manager
+
+    rows = []
+    for pending in authorization_manager.pending():
+        action = pending.action
+        buttons = _button("Approve", "filled", name="answer", value="yes") + _button("Deny", "text", name="answer", value="no")
+        rows.append(_row(
+            action.description, f"<code>{e(action.target)}</code><br>Asked for by {e(action.requester_name or 'someone')}",
+            _post_form(session, "/approvals", f'<input type=hidden name=id value="{e(pending.message_id)}">{buttons}'),
+            icon="lock",
+        ))
+    return _card("Waiting for your approval", "".join(rows), icon="lock") if rows else ""
+
+
+async def approval_post(request: web.Request) -> web.Response:
+    from bananabot.authorization import authorization_manager
+
+    data = await request.post()
+    answer = _field(data, "answer")
+    if answer not in ("yes", "no"):
+        _flash(request, "error", "Approve or deny it.")
+    elif await authorization_manager.answer_from_dashboard(_field(data, "id"), answer == "yes"):
+        _flash(request, "ok", "Approved." if answer == "yes" else "Denied.")
+    else:
+        _flash(request, "error", "That request is no longer waiting for an answer.")
+    raise _redirect("/")
+
+
+def _next_steps_card() -> str:
+    """What a new bot still needs; nothing once it is set up."""
+    from bananabot.model_targets import targets
+    from bananabot.platform import registry as platforms
+
+    steps = []
+    if not any(platforms.is_connected(a) for a in platforms.adapters()):
+        steps.append(("Connect a platform", "No chat platform is running, so nobody can talk to the bot.", "/social", "forum"))
+    if not targets["chat"].active:
+        steps.append(("Choose a model", "The bot cannot answer without a chat model.", "/models", "psychology"))
+    if not account.chats():
+        steps.append(("Link your chats", "The bot does not know you in chat yet: admin commands and approvals work only here.", "/account", "person"))
+    return _card("Finish setting up", "".join(
+        _row(label, e(why), _link_button("Open", path, "tonal"), icon=icon) for label, why, path, icon in steps
+    ), icon="check_circle") if steps else ""
 
 
 async def overview(request: web.Request) -> web.Response:
@@ -49,7 +109,8 @@ async def overview(request: web.Request) -> web.Response:
             "Every new request will be refused and the ones in flight will be cancelled until you lift it.",
             "Engage lockdown",
         ))
-    return _page(session, "Overview", "".join(parts), current="/")
+    top = _live(_live_key()) + _approvals_card(session) + _next_steps_card()
+    return _page(session, "Overview", top + "".join(parts), current="/")
 
 
 async def switch_post(request: web.Request) -> web.Response:
@@ -90,6 +151,8 @@ async def thinking_post(request: web.Request) -> web.Response:
 
 ROUTES = [
     web.get("/", overview),
+    web.get("/live", live),
+    web.post("/approvals", approval_post),
     web.post("/switch", switch_post),
     web.post("/lockdown", lockdown_post),
     web.post("/thinking", thinking_post),

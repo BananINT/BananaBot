@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 from bananabot import runtime_settings
-from bananabot.admin import registry
+from bananabot.admin import account, registry
 from bananabot.admin.icons import DEFAULT_ICON, ICON, VIEW_BOX
 
 if TYPE_CHECKING:
@@ -172,6 +172,28 @@ def _text_input(
     )
 
 
+def _password_input(name: str, label: str, autocomplete: str, *, hint: str = "", required: bool = True) -> str:
+    """A labelled password field with a "Show" button, which CSS hides without
+    scripting. `autocomplete` tells a password manager which password it is."""
+    from bananabot.admin.account import PASSWORD_MIN_LENGTH
+
+    new = autocomplete == "new-password"
+    hint = hint or (f"At least {PASSWORD_MIN_LENGTH} characters." if new else "")
+    extra = f"autocomplete={autocomplete}" + (" required" if required else "") + (
+        f" minlength={PASSWORD_MIN_LENGTH}" if new else ""
+    )
+    field = _text_input(name, label, type="password", hint=hint, extra=extra)
+    show = (
+        f'<button type=button class="btn text show-password" data-shows="f-{e(name)}" aria-pressed=false>Show password</button>'
+    )
+    return field.removesuffix("</div>") + show + "</div>"
+
+
+def _live(key: str) -> str:
+    """Marks a page that admin.js reloads when `/live` no longer answers `key`."""
+    return f'<div data-live="{e(key)}" hidden></div>'
+
+
 def _confirm_dialog(dialog_id: str, title: str, body: str, confirm_label: str) -> str:
     """A closed native modal dialog; admin.js opens it for forms whose
     data-confirm names it. Without JS the guarded form simply posts directly."""
@@ -198,11 +220,12 @@ def _page(session: Session, title: str, content: str, *, current: str = "/") -> 
     )
     session.flashes.clear()
     status = _chip("Lockdown", "error", icon="lock") if registry.is_locked() else ""
+    me = _link_button(account.name(), "/account", icon="person")
     logout = _post_form(session, "/logout", _button("Sign out", "text"))
     return _html(_document(
         title,
         '<a class=skip href="#main">Skip to content</a>'
-        f'<header class=app-bar><span class=brand>{_icon("smart_toy")}BananaBot</span>{status}<span class=spacer></span>{logout}</header>'
+        f'<header class=app-bar><span class=brand>{_icon("smart_toy")}BananaBot</span>{status}<span class=spacer></span>{me}{logout}</header>'
         f'<div class=shell><nav class=nav aria-label="Sections">{nav}</nav>'
         f'<main id=main><h1>{e(title)}</h1><div class=banners>{flashes}</div>{content}</main></div>',
     ))

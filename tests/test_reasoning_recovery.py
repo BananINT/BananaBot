@@ -20,7 +20,6 @@ import pytest
 # config.py exits the process on a missing variable, and it's imported
 # transitively by nearly everything. Satisfy it before the first import.
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.engines import (  # noqa: E402
     GenerationRequest,

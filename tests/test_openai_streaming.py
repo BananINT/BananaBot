@@ -11,7 +11,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "test-token")
-os.environ.setdefault("ADMIN_USER_ID", "123456789")
 
 from bananabot.engines import GenerationRequest, StreamAccumulator
 from bananabot.engines.openai_engine import OpenAIEngine, _Payload

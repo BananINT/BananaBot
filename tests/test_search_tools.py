@@ -8,7 +8,6 @@ import pytest
 from unittest.mock import patch
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.tools.discord_context import bind
 from bananabot.tools.search_tools import search_discord, search_messages

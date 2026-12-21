@@ -69,9 +69,6 @@ class PlatformSpec:
     label: str
     factory: Callable[[], PlatformAdapter]
     credentials: tuple[CredentialSpec, ...] = ()
-    # Canonical form of a native user id (raises ValueError if it cannot be
-    # one), applied when an admin is added; None accepts any non-blank id.
-    normalize_user_id: Callable[[str], str] | None = None
     # For a platform where the bot runs as a chosen account (platform/accounts.py):
     # how one is connected. The admin page draws its onboarding from this.
     accounts: platform_accounts.AccountSetup | None = None

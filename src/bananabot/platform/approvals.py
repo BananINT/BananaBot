@@ -32,9 +32,9 @@ class ApprovalChannel(ABC):
     opaque to the manager and passed back to `resolve`/`withdraw`."""
 
     @abstractmethod
-    def instructions(self, requester: str) -> str:
-        """The tail of the prompt telling people how to answer; `requester`
-        is the already-rendered mention of who the action is for."""
+    def instructions(self, admin: str) -> str:
+        """The tail of the prompt telling the admin (already rendered as a
+        mention) how to answer here."""
 
     @abstractmethod
     def mention(self, user: int | str, name: str = "") -> str:
@@ -67,11 +67,8 @@ class TextReplyApprovals(ApprovalChannel):
         self.adapter = adapter
         self.conversation = conversation
 
-    def instructions(self, requester: str) -> str:
-        return (
-            "Reply `yes` to **authorize & allow** or `no` to **deny & block**.\n"
-            f"-# Only the AI request initiator ({requester}) or the bot admin can answer."
-        )
+    def instructions(self, admin: str) -> str:
+        return f"Only {admin} can answer: reply `yes` or `no` here, or use the dashboard."
 
     def mention(self, user: int | str, name: str = "") -> str:
         if name:

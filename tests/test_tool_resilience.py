@@ -11,7 +11,6 @@ import httpx
 import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.tool_runner import format_tool_error, run_tool
 

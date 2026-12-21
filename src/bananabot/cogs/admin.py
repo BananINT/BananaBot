@@ -113,9 +113,9 @@ class AdminCog(commands.Cog):
 
     # ── Interactive panel ────────────────────────────────────────────────
     #
-    # Emergency controls and the way into the web admin page (admin_panel.py).
+    # Emergency controls (admin_panel.py); the rest is on the dashboard.
 
-    @admin.command(name="panel", description="[Admin] Emergency controls and the web admin page")
+    @admin.command(name="panel", description="[Admin] Emergency controls")
     async def panel(self, interaction: discord.Interaction) -> None:
         if not is_admin(interaction.user.id):
             await interaction.response.send_message("🚫 Admin only.", ephemeral=True)

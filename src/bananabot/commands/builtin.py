@@ -5,7 +5,7 @@ Imported for its side effect (registration) by `core`.
 """
 from __future__ import annotations
 
-from bananabot.commands.spec import CommandContext, CommandSpec, register, registered
+from bananabot.commands.spec import CommandContext, CommandSpec, ParamSpec, register, registered
 from bananabot.platform.model import split_id
 
 
@@ -33,5 +33,23 @@ async def _help(ctx: CommandContext) -> None:
     )
 
 
+async def _link(ctx: CommandContext) -> None:
+    from bananabot.admin import account
+
+    # In private only: in a group anyone could read the code and send it first.
+    if ctx.message.conversation.kind != "dm":
+        await ctx.reply("Send that to me in a private message.")
+        return
+    author = ctx.message.author
+    if account.redeem_link_code(ctx.args["code"], author.id, author.name):
+        await ctx.reply("Linked: I know you are the admin here now.")
+    else:
+        await ctx.reply("That code isn't valid. Make a new one on the dashboard's Account page.")
+
+
 register(CommandSpec("ftg", "Forget This Garbage — cancel the ongoing operation here", _ftg))
 register(CommandSpec("help", "This message", _help))
+register(CommandSpec(
+    "link", "Admin: link this chat to your account", _link,
+    (ParamSpec("code", description="From the dashboard's Account page"),),
+))

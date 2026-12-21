@@ -42,7 +42,7 @@ async def _poll(cog):
 async def test_poll_follows_config_without_needless_restart(cog, free_port, isolated):
     try:
         # A: enabled in config -> poll starts the server.
-        web_settings.set_enabled(True)
+        persisted_state.save_flag("web_admin_enabled", True)
         cog._signature = ()
         await _poll(cog)
         assert cog.server.running
@@ -65,11 +65,3 @@ async def test_poll_follows_config_without_needless_restart(cog, free_port, isol
         assert not cog.server.running
     finally:
         await cog.server.stop()
-
-
-def test_regenerate_token_twice_in_a_row():
-    first = web_settings.regenerate_token()
-    assert web_settings.get_token() == first
-    second = web_settings.regenerate_token()
-    assert second != first
-    assert web_settings.get_token() == second

@@ -343,6 +343,17 @@ def _get_sync(conversation_id: str, message_id: str) -> Message | None:
 
 # ── Async API ─────────────────────────────────────────────────────────────────
 
+def _direct_sync(platform: str) -> list[Conversation]:
+    with _db() as conn:
+        rows = conn.execute(
+            "SELECT conversation_id, MAX(conversation_name) AS name FROM messages"
+            " WHERE platform = ? AND conversation_kind = 'dm' GROUP BY conversation_id"
+            " HAVING name != '' ORDER BY MAX(created_at) DESC",
+            (platform,),
+        ).fetchall()
+    return [Conversation(r["conversation_id"], "dm", name=r["name"]) for r in rows]
+
+
 def _sweep_sync(retention_days: int) -> int:
     if not os.path.exists(db_path()):
         return 0  # never create the file just to sweep it
@@ -437,6 +448,15 @@ async def recent(
         return await asyncio.to_thread(_recent_sync, conversation_id, limit, before)
     except Exception as exc:
         _failed(f"Message record: could not read {conversation_id}", exc)
+        return []
+
+
+async def direct_conversations(platform: str) -> list[Conversation]:
+    """The named one-to-one conversations on record, latest first."""
+    try:
+        return await asyncio.to_thread(_direct_sync, platform)
+    except Exception as exc:
+        _failed("Message record: could not list conversations", exc)
         return []
 
 

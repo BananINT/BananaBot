@@ -7,7 +7,6 @@ import os
 from unittest.mock import patch
 
 os.environ.setdefault("DISCORD_TOKEN", "test-token")
-os.environ.setdefault("ADMIN_USER_ID", "123456789")
 
 from bananabot import flags
 

@@ -11,7 +11,6 @@ import pytest
 from PIL import Image, ImageSequence
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.tools import gif_tools
 from bananabot.tools.image_tools import start_collecting, take_pending

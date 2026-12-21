@@ -59,7 +59,7 @@ def _auth_handler(workspace: str, command: str):
         action = AuthorizableAction(
             category="sandbox_network",
             target=host,
-            description=f"Outbound network connection to `{host}`",
+            description="Let the sandbox contact an uncommon host",
             requester_id=request.requester_id_str,
             requester_name=requester.name if requester is not None else "",
             channel_id=request.conversation.id,
@@ -85,8 +85,8 @@ async def sandbox_run_bash(
     Installed: Python (numpy, pandas, matplotlib, scipy, requests, bs4, yt-dlp…),
     Node.js, git, curl, ffmpeg, imagemagick and build tools. You are an unprivileged
     user: `pip install` and `npm install -g` work, but system packages need
-    sandbox_install_packages. Package registries are open; any other host asks a
-    person for approval, so don't retry one that was refused. The LAN is blocked.
+    sandbox_install_packages. Package registries are open; any other host needs
+    the admin's approval, so don't retry one that was refused. The LAN is blocked.
 
     Images saved in the workspace's top folder are attached to your reply. Plots
     already use a dark theme.
@@ -170,7 +170,7 @@ async def sandbox_run_bash(
     return "\n\n".join(output_parts)
 
 
-# Allocate generous tool timeout in tool_runner.py for shell executions and Discord reaction authorization
+# Allocate generous tool timeout in tool_runner.py for shell executions and the wait for approval
 setattr(sandbox_run_bash, "__tool_timeout__", 150.0)
 
 

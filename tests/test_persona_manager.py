@@ -7,7 +7,6 @@ import os
 import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.persona_manager import (
     BUILTIN_PERSONAS,

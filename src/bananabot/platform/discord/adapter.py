@@ -21,6 +21,7 @@ from typing import Any
 import discord
 
 from bananabot.platform.adapter import AdapterNeedsSetup, AdapterStartError, Content, Limits, OutgoingFile
+from bananabot.platform.contacts import Contact
 from bananabot.platform.discord import PLATFORM
 from bananabot.platform.discord.convert import to_conversation, to_message, to_user
 from bananabot.platform.model import (
@@ -30,6 +31,7 @@ from bananabot.platform.model import (
     User,
     make_id,
     native_int,
+    split_id,
 )
 
 # Discord's text cap, and the default (non-boosted) upload cap.
@@ -296,19 +298,65 @@ class DiscordAdapter:
         needle = query.lower().lstrip("@")
         return [r.name for r in guild.roles if not r.is_default() and needle in r.name.lower()]
 
+    # ── Contacts (platform/contacts.py) ───────────────────────────────────────
+
+    async def find_contacts(self, query: str, requester_id: str) -> list[Contact]:
+        """People and text channels by name or id, limited to what the person
+        asking could reach themselves: a member finds who and what they can see
+        in the servers they share with the bot; someone from another platform
+        finds channels open to everyone; the admin finds everything."""
+        from bananabot.permissions import is_admin
+
+        platform, native = split_id(requester_id)
+        admin = is_admin(requester_id)
+        needle = query.lower()
+
+        def matches(item: Any, *names: str | None) -> bool:
+            return needle == str(item.id) or any(needle in n.lower() for n in names if n)
+
+        found: dict[str, Contact] = {}
+        for guild in self.client.guilds:
+            viewer: Any = guild.default_role
+            if platform == PLATFORM and not admin:
+                viewer = guild.get_member(int(native))
+                if viewer is None:
+                    continue
+            for member in guild.members:
+                if not member.bot and matches(member, member.display_name, member.name):
+                    pid = make_id(PLATFORM, member.id)
+                    found.setdefault(pid, Contact(pid, member.display_name, "person", "Discord", member.name))
+            for channel in guild.text_channels:
+                if not matches(channel, channel.name):
+                    continue
+                allowed = channel.permissions_for(viewer)
+                if admin or (allowed.view_channel and allowed.send_messages):
+                    cid = make_id(PLATFORM, channel.id)
+                    found[cid] = Contact(cid, channel.name, "channel", guild.name)
+        return list(found.values())
+
+    async def open_contact(self, contact: Contact) -> Conversation:
+        if contact.kind == "channel":
+            return to_conversation(await self._channel(contact.id))
+        uid = native_int(contact.id)
+        user = self.client.get_user(uid) or await self.client.fetch_user(uid)
+        return to_conversation(user.dm_channel or await user.create_dm())
+
     # ── Commands ──────────────────────────────────────────────────────────────
 
     # Neutral commands Discord serves natively, by name. A new neutral command
     # must be added here (with its slash command in a cog) or the contract
     # test fails: that is the point.
     native_commands = frozenset({"help", "ftg"})
+    # Neutral commands left as `!name` text here too: linking the admin's chat
+    # is the same message on every platform.
+    text_commands = frozenset({"link"})
 
     async def register_commands(self, specs: list[Any]) -> set[str]:
         """Discord already serves every neutral command through its cogs, so
         nothing is added to the tree: `help` is `/help` (cogs/help.py) and
-        `ftg` is `/ftg` (cogs/ftg.py). Every spec name is reported as served,
-        so a `!name` typed into Discord chat stays ignored, as it always was;
-        a new neutral command gets its slash command in a cog, not here."""
+        `ftg` is `/ftg` (cogs/ftg.py). Those are reported as served, so typing
+        `!help` into Discord chat stays ignored, as it always was; a new
+        neutral command gets its slash command in a cog, not here."""
         return set(self.native_commands)
 
     # ── Voice ─────────────────────────────────────────────────────────────────

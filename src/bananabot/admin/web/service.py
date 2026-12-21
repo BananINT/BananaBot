@@ -2,16 +2,15 @@
 
 The page itself is the other modules here. This owns its lifetime, for
 `bootstrap.run` (no chat platform involved): start the server if enabled, and
-follow the enable switch and port as they are changed — in the page, or by
-another process (the admin CLI) rewriting config.json, noticed by a short
-poll — so no restart is needed.
+follow the enable switch, which the admin CLI (another process) changes in
+config.json, by a short poll.
 """
 from __future__ import annotations
 
 import asyncio
 from typing import Any
 
-from bananabot.admin import web_settings
+from bananabot.admin import account, web_settings
 from bananabot.admin.web.server import WebAdminServer
 from bananabot.log import get_logger
 
@@ -24,15 +23,8 @@ CONFIG_POLL_SECONDS = 5
 class WebAdminService:
     def __init__(self, host: Any = None) -> None:
         self.server = WebAdminServer(host)
-        self._tasks: set[asyncio.Task] = set()
         self._watcher: asyncio.Task | None = None
         self._signature: tuple = ()
-
-    def _on_change(self) -> None:
-        # Listeners are sync; the restart is async, so hand it to the loop.
-        task = asyncio.get_running_loop().create_task(self.server.reconcile())
-        self._tasks.add(task)
-        task.add_done_callback(self._tasks.discard)
 
     async def poll(self) -> None:
         """Reconcile when config.json changed since the last look."""
@@ -51,16 +43,15 @@ class WebAdminService:
             await self.poll()
 
     async def start(self) -> None:
-        web_settings.add_listener(self._on_change)
         self._signature = web_settings.config_signature()
         self._watcher = asyncio.get_running_loop().create_task(self._watch())
         await self.server.reconcile()
+        if self.server.running and not account.exists():
+            log.info("No admin account yet: `python -m bananabot.admin` prints the setup code for creating it on the web admin page.")
 
     async def stop(self) -> None:
-        web_settings.remove_listener(self._on_change)
-        pending = [t for t in (self._watcher, *self._tasks) if t is not None]
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
-        self._watcher = None
+        if self._watcher is not None:
+            self._watcher.cancel()
+            await asyncio.gather(self._watcher, return_exceptions=True)
+            self._watcher = None
         await self.server.stop()

@@ -33,15 +33,21 @@ Only one environment variable is required:
 |---|---|
 | `LOG_LEVEL` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
 
-The chat platform token and the admins are not environment settings. Start the
-stack, then run `python -m bananabot.admin` (in Docker: `docker compose exec
--u bananabot bananabot python -m bananabot.admin`) to get the web admin address and login
-token. On the admin page, set the Discord bot token (from the
-[Discord Developer Portal](https://discord.com/developers/applications)) on the
-**Social** page and add yourself as an admin (`discord:<your numeric user ID>`) on
-the **Settings** page; both apply after a restart. A deployment that already has
-`DISCORD_TOKEN` and `ADMIN_USER_ID` in `.env` keeps working: they are still read
-as legacy values.
+Everything else is set up in the dashboard, starting with your admin account:
+
+1. Start the stack, then run `docker compose exec -u bananabot bananabot python -m bananabot.admin`
+   (outside Docker: `python -m bananabot.admin`). It prints the dashboard's address and a one-time setup code.
+2. Open the address and create the admin account with that code.
+3. Follow **Finish setting up** on the Overview: connect a platform (for Discord, the bot token from the
+   [Developer Portal](https://discord.com/developers/applications)), choose a model, and link your chats.
+
+The admin account belongs to no platform. To be recognised in chat, open **Account → Link a chat** and send the
+bot the `!link` message it shows, in private, on each platform you use. Forgot the password? Run the command
+again with `--reset`.
+
+Upgrading: `DISCORD_TOKEN` in `.env` keeps working. The admins you had (`ADMIN_USER_ID` and the list on the
+Settings page) become linked chats at the first start and `ADMIN_USER_ID` is not read again; the old login
+token and password are gone, so create the account as above.
 
 ### 2. Start the Stack
 
@@ -74,7 +80,13 @@ last message.
 
 ### 3. Administration
 
-Everything (engines, models, providers, tools, personas, MCP servers, limits) is configured on the web admin page. `/admin panel` in Discord gives its address and login token, plus emergency controls: lockdown, abort all replies, leave voice. `/admin load` and `/admin unload` switch models from Discord.
+Everything (engines, models, providers, tools, personas, MCP servers, limits) is configured on the web admin page. In Discord, `/admin panel` keeps the emergency controls (lockdown, abort all replies, leave voice) and `/admin load` and `/admin unload` switch models.
+
+The admin is asked to approve only what is security sensitive (today, the sandbox contacting an uncommon host) or posted publicly as the bot's account. Requests show up on the Overview and in the conversation, where a linked chat can answer them.
+
+### Messages between platforms
+
+Ask the bot to tell someone something ("tell carol on Instagram I'm late") and it sends it, headed with your name. No approval is needed. People can only reach whom they could reach themselves: on Discord, members and channels of servers they share with the bot; from another platform, channels open to everyone and server members. On Instagram, only people who already wrote to the bot, within 24 hours. Turn it off with the `messaging` family under Tools & MCP.
 
 ### Audio
 

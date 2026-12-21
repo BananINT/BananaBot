@@ -7,7 +7,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
-os.environ.setdefault("ADMIN_USER_ID", "1")
 
 from bananabot.expressions import evaluate
 from bananabot.network_safety import UnsafeURL, validate_public_url
