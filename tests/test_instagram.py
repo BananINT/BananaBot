@@ -442,7 +442,7 @@ async def test_onboarding_from_nothing_to_enabled(client, meta):
     page = await (await client.get(PAGE)).text()
     assert "Connected @banana" in page and "In use" in page and "Turn on</button>" in page
     await _post(client, f"{PAGE}/people", csrf=csrf, people="alice")
-    await _post(client, "/social/platforms/enabled", csrf=csrf, platform="instagram", enabled="1")
+    await _post(client, "/social/platforms/enabled", csrf=csrf, platform="instagram", value="on")
     assert "instagram" in catalog.enabled_platforms()
     social = await (await client.get("/social")).text()
     assert "@banana" in social and "Answers 1 person" in social

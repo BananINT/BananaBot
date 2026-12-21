@@ -728,7 +728,7 @@ async def test_social_page_without_client_shows_static_discord_limits(client):
     await _login(client)
     page = await (await client.get("/social")).text()
     assert "Not connected" in page and "Connected as" not in page
-    assert "2,000" in page and "25 MB" in page and "markdown: discord" in page
+    assert "2,000" in page and "25 MB" in page
     assert "offline" in page and "Live replies" in page  # capabilities of the class, no client needed
     assert 'href="/social" aria-current=page' in page and page.count("aria-current=page") == 1
     for key in registry.SOCIAL_SWITCH_KEYS + registry.SOCIAL_SETTING_KEYS:
@@ -736,22 +736,18 @@ async def test_social_page_without_client_shows_static_discord_limits(client):
     assert len(re.findall(r'name="?return_to"? value="/social"', page)) == len(registry.SOCIAL_SWITCH_KEYS) + 2  # and the settings card, and Reset
 
 
-async def test_social_page_has_a_card_per_capability_with_controls_and_a_list_for_the_rest(client):
+async def test_social_page_lists_what_works_on_the_platform(client, monkeypatch):
     from bananabot.admin.web import e
 
     await _login(client)
     page = await (await client.get("/social")).text()
-    with_controls = {"Threads", "Voice", "VoiceChannels", "Polls", "History", "Directory"}
-    other = set(registry.CAPABILITY_INFO) - with_controls
-    head, _, other_card = page.partition("Other capabilities")
-    for cap in with_controls:
-        assert f"{e(registry.CAPABILITY_INFO[cap].label)}</h2>" in head
-    for cap in other:
-        assert registry.CAPABILITY_INFO[cap].label in other_card
-        assert f"{registry.CAPABILITY_INFO[cap].label}</h2>" not in head
-    for key in ("show_thinking", "voice_replies", "live_transcript"):
-        assert f'id="sw-{key}"' in page
-    assert "polls" in page and "voice_channel" in page and 'href="/tools"' in page
+    features = re.search(r"<ul class=features>.*?</ul>", page, re.S).group(0)
+    labels = re.findall(r"<span class=label>([^<]*)</span>", features)
+    assert labels == [e(info.label) for info in registry.CAPABILITY_INFO.values()]
+    assert "Not available" not in features and "turned off" not in features and 'href="/tools"' in page
+    monkeypatch.setattr("bananabot.tools.families.list_families", lambda families: [])
+    page = await (await client.get("/social")).text()
+    assert "Its tools are turned off." in page
 
 
 async def test_each_switch_is_on_one_page_and_overview_keeps_only_lockdown(client):
@@ -810,7 +806,7 @@ async def test_live_reports_activity_apart_from_the_reload_key(client, monkeypat
     assert after["key"] == before["key"]  # a busy bot does not keep reloading the page
 
 
-async def test_unsupported_capability_shows_not_on_chip_fallback_and_still_posts(client, monkeypatch):
+async def test_unsupported_capability_says_so_and_its_switch_still_posts(client, monkeypatch):
     from dataclasses import replace
 
     from bananabot.platform import running
@@ -820,12 +816,24 @@ async def test_unsupported_capability_shows_not_on_chip_fallback_and_still_posts
     monkeypatch.setattr("bananabot.platform.running.running_platforms", lambda: [bare])
     csrf = await _login(client)
     page = await (await client.get("/social")).text()
-    assert "Not on Discord" in page
-    assert "Replies are text only." in page
+    assert "Not available. Replies are text only." in page
     assert "No connected platform supports this" in page
     assert 'id="sw-voice_replies"' in page
     resp = await _post(client, "/switch", csrf, key="voice_replies", group="audio", value="on", return_to="/social")
     assert resp.status == 303 and resp.headers["Location"] == "/social"
+
+
+async def test_a_switch_says_which_platforms_it_does_not_reach(client, monkeypatch):
+    from dataclasses import replace
+
+    from bananabot.platform import running
+
+    real = running.running_platforms()[0]
+    bare = replace(real, name="plain", label="Plain", capabilities=frozenset())
+    monkeypatch.setattr("bananabot.platform.running.running_platforms", lambda: [real, bare])
+    await _login(client)
+    page = await (await client.get("/social")).text()
+    assert page.count("Not on Plain.") == 3 and "No connected platform supports this" not in page
 
 
 def test_social_switch_keys_are_the_capability_switches_plus_conversation():
@@ -848,7 +856,6 @@ def test_families_requiring_is_derived_from_tool_marks():
     assert {"search"} <= set(registry.families_requiring("History")) & set(registry.families_requiring("Directory"))
     for fam in registry.families_requiring("Polls"):
         assert any("Polls" in getattr(t, "__requires__", ()) for t in TOOL_FAMILIES[fam])
-    assert [s.key for s in registry.switches_requiring("Threads")] == ["show_thinking"]
 
 
 async def test_social_page_with_ready_client_escapes_the_bot_name():

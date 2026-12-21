@@ -112,7 +112,7 @@ def _enable_card(session: Session, spec: catalog.PlatformSpec, ready: bool) -> s
     elif ready:
         control = _post_form(
             session, "/social/platforms/enabled",
-            f'<input type=hidden name=platform value="{e(spec.name)}"><input type=hidden name=enabled value=1>'
+            f'<input type=hidden name=platform value="{e(spec.name)}"><input type=hidden name=value value=on>'
             + _button("Turn on", "filled"),
         )
     else:

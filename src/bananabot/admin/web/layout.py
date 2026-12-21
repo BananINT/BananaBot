@@ -263,18 +263,16 @@ def _toggle_form(
 
 
 def _switch_row(
-    session: Session, sw: registry.Switch, group: str, *, return_to: str = "", card_title: str = "", filter_text: str = "",
+    session: Session, sw: registry.Switch, group: str, *, return_to: str = "", filter_text: str = "", note: str = "",
 ) -> str:
     on = bool(sw.getter())
     cid = f"sw-{sw.key}"
     label = _plain(sw.label)
-    if label.casefold() == card_title.casefold():
-        label = "Enabled"  # the card is already titled with the switch's name
     hidden = {"key": sw.key, "group": group}
     if return_to:
         hidden["return_to"] = return_to
     return _row(
-        label, e(sw.description), _toggle_form(session, "/switch", hidden, on, cid),
+        label, e(sw.description) + (f"<br>{e(note)}" if note else ""), _toggle_form(session, "/switch", hidden, on, cid),
         icon=_SWITCH_ICONS.get(sw.key, "toggle_on"), label_for=cid, filter_text=filter_text,
     )
 

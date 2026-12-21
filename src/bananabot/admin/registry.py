@@ -262,11 +262,6 @@ CAPABILITY_INFO: dict[str, CapabilityInfo] = {
 }
 
 
-def switches_requiring(capability: str) -> list[Switch]:
-    """The switches that only matter on platforms with this capability."""
-    return [sw for g in SWITCH_GROUP_TITLES for sw in switches(g) if capability in sw.requires]
-
-
 def families_requiring(capability: str) -> list[str]:
     """Names of the tool families with at least one tool needing this
     capability, derived from the tools' own `@requires` marks."""
@@ -276,14 +271,3 @@ def families_requiring(capability: str) -> list[str]:
         name for name, tools in TOOL_FAMILIES.items()
         if any(capability in getattr(t, "__requires__", frozenset()) for t in tools)
     ]
-
-
-def family_platforms(name: str) -> frozenset[str]:
-    """Platforms a tool family is limited to, from its tools' `@only_on`
-    marks (union). Empty means it is offered on any platform."""
-    from bananabot.tools import TOOL_FAMILIES
-
-    found: set[str] = set()
-    for tool in TOOL_FAMILIES.get(name, ()):
-        found |= getattr(tool, "__platforms__", frozenset())
-    return frozenset(found)

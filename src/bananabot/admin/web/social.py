@@ -1,4 +1,4 @@
-"""social.py — the Social page: platforms, conversation settings, capabilities."""
+"""social.py — the Social page: a card per platform, and how the bot behaves in chat."""
 from __future__ import annotations
 
 from typing import Any
@@ -8,8 +8,8 @@ from aiohttp import web
 from bananabot.admin import registry
 from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session
 from bananabot.admin.web.layout import (
-    _button, _card, _chip, _confirm_dialog, _field, _link_button, _page, _post_form, _redirect, _reset_form, _row, _settings_form,
-    _switch_row, e,
+    _button, _card, _chip, _confirm_dialog, _field, _icon, _link_button, _page, _post_form, _redirect, _reset_form, _row,
+    _settings_form, _switch_row, _toggle_form, e,
 )
 from bananabot.admin.web.auth import _flash
 from bananabot.log import get_logger
@@ -26,30 +26,38 @@ _SOURCE_NOTES = {
 
 def _credential_rows(session: Session, spec: Any) -> str:
     """One row per credential: whether it is set (never its value), a field to
-    replace it and a button to clear it."""
+    replace it and, once set, a button to clear it."""
     from bananabot.platform import catalog
 
     rows = []
     for cred in spec.credentials:
-        text, kind = _SOURCE_NOTES[catalog.credential_source(spec.name, cred.key)]
+        source = catalog.credential_source(spec.name, cred.key)
+        text, kind = _SOURCE_NOTES[source]
+        note = (
+            "Comes from the old configuration. Replace it to keep it in config.json."
+            if source == "legacy" else "Kept in config.json and never shown again."
+        )
+        is_set = kind == "tonal"
+        about = f"{spec.label} {cred.label}"
         cid = f"cred-{spec.name}-{cred.key}"
         hidden = (
             f'<input type=hidden name=platform value="{e(spec.name)}">'
             f'<input type=hidden name=key value="{e(cred.key)}">'
         )
-        form = _post_form(
+        controls = _post_form(
             session, "/social/platforms/credential",
             f'{hidden}<input type=password id="{e(cid)}" name=value autocomplete=new-password '
             f'autocapitalize=none spellcheck=false maxlength={catalog.MAX_CREDENTIAL_CHARS} placeholder="New value">'
-            + _button("Set", "tonal", name="action", value="set", about=f"{spec.label} {cred.label}"),
+            + _button("Replace" if is_set else "Save", "tonal", name="action", value="set", about=about),
         )
-        clear = _post_form(
-            session, "/social/platforms/credential",
-            f'{hidden}' + _button("Clear", "text", name="action", value="clear", about=f"{spec.label} {cred.label}"),
-            confirm="confirm-clear-credential",
-        )
+        if is_set:
+            controls += _post_form(
+                session, "/social/platforms/credential",
+                hidden + _button("Clear", "text", name="action", value="clear", about=about),
+                confirm="confirm-clear-credential",
+            )
         rows.append(_row(
-            cred.label, "Clearing leaves it unset until you set it again.", form + clear,
+            cred.label, note, controls,
             icon="lock", label_for=cid, tags=f'<span class=tags>{_chip(text, kind)}</span>',
         ))
     return "".join(rows)
@@ -72,79 +80,97 @@ def _account_row(spec: Any) -> str:
     )
 
 
-def _platform_chip_and_facts(spec: Any, status: Any, running: set[str], enabled: set[str]) -> tuple[str, str]:
-    """The status chip and the supporting line of one platform's row."""
+def _platform_state(spec: Any, status: Any, running: set[str], enabled: set[str]) -> tuple[str, str]:
+    """(status chip, one line on what is going on) for one platform."""
     from bananabot.platform import catalog
 
     state = catalog.platform_state(spec.name)
-    facts = ""
-    if status is not None:
-        limits = status.limits
-        upload = f"{limits.max_upload_bytes / (1024 * 1024):g} MB" if limits.max_upload_bytes else "none, text only"
-        facts = (
-            f"{e(status.status)}<br>Message limit {limits.max_message_len:,} characters · "
-            f"upload limit {upload} · markdown: {e(limits.markdown)}"
-        )
     if state is not None:
         label = {"needs_setup": "needs setup", "failed": "failed"}.get(state.kind, "stopped")
-        return _chip(label, "error" if state.kind == "failed" else ""), f"{e(state.reason)}" + (f"<br>{facts}" if facts else "")
+        return _chip(label, "error" if state.kind == "failed" else ""), e(state.reason)
     if spec.name in running:
         connected = status is not None and status.connected
-        return _chip("connected" if connected else "offline", "tonal" if connected else ""), facts
-    if spec.name not in enabled:
-        return _chip("disabled"), facts
-    # Nothing registered at all (starting, or offline): the page shows Discord
-    # as it always has, offline.
-    return (_chip("offline") if status is not None else _chip("not running")), facts
+        note = "" if spec.name in enabled else " Restart to apply: it is turned off."
+        return _chip("connected", "tonal") if connected else _chip("offline", "error"), e(status.status if status else "") + note
+    if spec.name in enabled:
+        if running:
+            return _chip("waiting"), "Restart to apply: it starts with the bot."
+        return _chip("offline", "error"), "Not connected"  # nothing runs: the bot is starting, or this is only the page
+    missing = catalog.missing_credentials(spec.name)
+    return "", f"Off. Add {e(' and '.join(missing))} below to turn it on." if missing else "Off"
 
 
-def _platform_card(session: Session, platforms: list[Any]) -> str:
-    """One row per platform the catalogue knows (status, limits, enable switch),
-    each followed by its credential rows."""
-    from bananabot.platform import catalog, registry as platform_registry
+def _features(status: Any) -> str:
+    """What the platform can do, and what happens where it can't."""
+    from bananabot.tools import TOOL_FAMILIES
+    from bananabot.tools.families import list_families
 
-    live = {p.name: p for p in platforms}
-    enabled = set(catalog.enabled_platforms())
-    running = {a.name for a in platform_registry.adapters()}
-    # A platform that stopped or needs setup is shown with its own state; it
-    # does not make the page ask for a restart.
-    pending = {n for n in enabled if catalog.platform_state(n) is None}
-    rows = []
-    for spec in catalog.specs().values():
-        chip, facts = _platform_chip_and_facts(spec, live.get(spec.name), running, enabled)
-        cid = f"enabled-{spec.name}"
-        toggle = _post_form(
-            session, "/social/platforms/enabled",
-            f'<input type=hidden name=platform value="{e(spec.name)}">'
-            f'<input type=checkbox id="{e(cid)}" name=enabled value=1{" checked" if spec.name in enabled else ""}>'
-            f'<label for="{e(cid)}">Enabled</label>' + _button("Save", "tonal", about=spec.label),
-            confirm="confirm-disable-platform" if spec.name in enabled else "",
+    family_on = {f.name: f.enabled for f in list_families(TOOL_FAMILIES)}
+    items = []
+    for capability, info in registry.CAPABILITY_INFO.items():
+        families = registry.families_requiring(capability)
+        if capability not in status.capabilities:
+            icon, note = "remove", f"Not available. {info.fallback}".strip()
+        elif families and not any(family_on.get(name) for name in families):
+            icon, note = "remove", "Its tools are turned off."
+        else:
+            icon, note = "check_circle", info.enables
+        items.append(
+            f'<li>{_icon(icon)}<div><span class=label>{e(info.label)}</span><p class=support>{e(note)}</p></div></li>'
         )
-        rows.append(_row(spec.label, facts, toggle, icon="forum", avatar=True, tags=f'<span class=tags>{chip}</span>'))
-        rows.append(_account_row(spec) + _credential_rows(session, spec))
-    note = ""
-    if running and pending != running:
-        note = '<p class=support role=status>Restart to apply: the enabled platforms differ from the running ones.</p>'
-    reset = _post_form(
-        session, "/social/platforms/enabled",
-        f'<input type=hidden name=reset value=1>{_button("Reset to default", "text")}',
-    )
+    limits = status.limits
+    upload = f"files up to {limits.max_upload_bytes / (1024 * 1024):g} MB" if limits.max_upload_bytes else "no files"
     return (
-        _card(
-            "Platforms",
-            "".join(rows) + note + f'<div class=actions>{reset}</div>'
-            "<p class=support>Which platforms run, and their credentials, apply on restart. "
-            "A credential is stored in config.json and travels over this page's own connection "
-            "(plain HTTP unless you put it behind HTTPS); it is never shown again.</p>",
-            icon="forum",
+        '<details class=typed><summary>What works here</summary>'
+        f"<p class=support>Messages up to {limits.max_message_len:,} characters, {upload}.</p>"
+        f'<ul class=features>{"".join(items)}</ul>'
+        f'<div class=actions>{_link_button("Manage tools", "/tools", "text", icon="build")}</div></details>'
+    )
+
+
+def _platform_card(session: Session, spec: Any, status: Any, running: set[str], enabled: set[str]) -> str:
+    """One platform: whether it runs, what it needs, what it can do."""
+    from bananabot.platform import catalog
+
+    on = spec.name in enabled
+    chip, note = _platform_state(spec, status, running, enabled)
+    cid = f"enabled-{spec.name}"
+    name, toggle = e(spec.label), ""
+    if on or not catalog.missing_credentials(spec.name):
+        name = f'<label for="{e(cid)}">{name}</label>'
+        toggle = "<div class=control>" + _toggle_form(
+            session, "/social/platforms/enabled", {"platform": spec.name}, on, cid,
+            confirm="confirm-disable-platform" if on else "",
+        ) + "</div>"
+    head = (
+        f'<div class=row><span class=avatar>{_icon("forum")}</span><div class=grow>'
+        f"<div class=head><h2>{name}</h2>{chip}</div><p class=support>{note}</p></div>{toggle}</div>"
+    )
+    return _card("", (
+        head + _account_row(spec) + _credential_rows(session, spec) + (_features(status) if status is not None else "")
+    ), cls="platform")
+
+
+def _platforms_footer(session: Session) -> str:
+    from bananabot.platform import catalog
+
+    reset = ""
+    if set(catalog.enabled_platforms()) != set(catalog.DEFAULT_ENABLED):
+        reset = _post_form(
+            session, "/social/platforms/enabled",
+            f'<input type=hidden name=reset value=1>{_button("Reset which platforms run", "text")}',
         )
+    return (
+        '<p class="support page-note">Changes to platforms apply when the bot restarts. What you type here travels '
+        "over this page's own connection: plain HTTP unless you put it behind HTTPS.</p>"
+        + (f"<div class=actions>{reset}</div>" if reset else "")
         + _confirm_dialog(
             "confirm-clear-credential", "Clear this credential?",
             "The platform will not be able to connect after the next restart until you set it again.", "Clear",
         )
         + _confirm_dialog(
-            "confirm-disable-platform", "Save the enabled platforms?",
-            "A platform you leave unchecked stops running after the next restart.", "Save",
+            "confirm-disable-platform", "Turn this platform off?",
+            "It stops running at the next restart, and nobody can reach the bot there.", "Turn off",
         )
     )
 
@@ -159,7 +185,7 @@ async def platform_enabled_post(request: web.Request) -> web.Response:
             _flash(request, "ok", "Enabled platforms reset to the default. Restart to apply.")
         else:
             name = _field(data, "platform")
-            catalog.set_platform_enabled(name, bool(_field(data, "enabled")))
+            catalog.set_platform_enabled(name, _field(data, "value") == "on")
             _flash(request, "ok", "Saved. Restart to apply.")
     except ValueError as exc:
         _flash(request, "error", str(exc))
@@ -183,73 +209,43 @@ async def platform_credential_post(request: web.Request) -> web.Response:
     raise _redirect("/social")
 
 
-def _support_chips(platforms: list[Any], capability: str) -> str:
-    chips = "".join(
-        _chip(p.label, "tonal", icon="check_circle") if capability in p.capabilities else _chip(f"Not on {p.label}")
-        for p in platforms
-    )
-    return f'<span class=tags>{chips}</span>'
+def _reach(sw: registry.Switch, platforms: list[Any]) -> str:
+    """Where a switch has no effect, for one that needs a platform capability."""
+    without = [p.label for p in platforms if not sw.requires <= p.capabilities]
+    if not without:
+        return ""
+    if len(without) == len(platforms):
+        return "No connected platform supports this; the setting is kept for when one does."
+    return f"Not on {', '.join(without)}."
 
 
-def _capability_card(
-    session: Session, capability: str, platforms: list[Any], switches: list[registry.Switch],
-    families: list[Any], group_of: dict[str, str],
-) -> str:
-    info = registry.CAPABILITY_INFO[capability]
-    supported = [p for p in platforms if capability in p.capabilities]
-    notes = [e(info.enables)]
-    if info.fallback and len(supported) < len(platforms):
-        notes.append(f"Where it is missing: {e(info.fallback)}")
-    if not supported:
-        notes.append("No connected platform supports this; the setting is kept for when one does.")
-    inner = [f'<div class=row>{_support_chips(platforms, capability)}<div class=grow><p class=support>{" ".join(notes)}</p></div></div>']
-    inner += [
-        _switch_row(session, sw, group_of[sw.key], return_to="/social", card_title=info.label) for sw in switches
-    ]
-    for fam in families:
-        count = f"{fam.tool_count} tool{'s' if fam.tool_count != 1 else ''}"
-        only = registry.family_platforms(fam.name)
-        scope = f" · {' / '.join(sorted(n.capitalize() for n in only))} only" if only else ""
-        inner.append(_row(fam.name, f"{'On' if fam.enabled else 'Off'} · {count}{scope}", icon="build"))
-    if families:
-        inner.append(f'<div class=actions>{_link_button("Manage in Tools & MCP", "/tools", "text", icon="build")}</div>')
-    return _card(info.label, "".join(inner), icon=info.icon)
+def _conversation_card(session: Session, platforms: list[Any]) -> str:
+    """How the bot behaves in chat, on every platform."""
+    rows = ""
+    for group in registry.SWITCH_GROUP_TITLES:
+        for sw in registry.switches(group):
+            if sw.key in registry.SOCIAL_SWITCH_KEYS:
+                rows += _switch_row(session, sw, group, return_to="/social", note=_reach(sw, platforms))
+    return _card("Conversation", (
+        '<p class="support intro">The same on every platform.</p>' + rows
+        + _settings_form(session, "Conversation", registry.SOCIAL_SETTING_KEYS, return_to="/social")
+        + "<p class=support>The message record is what the bot reads back where a platform keeps no history.</p>"
+    ), icon="chat_bubble")
 
 
 async def social_page(request: web.Request) -> web.Response:
-    from bananabot.tools import TOOL_FAMILIES
-    from bananabot.tools.families import list_families
+    from bananabot.platform import catalog, registry as platform_registry
 
     session: Session = request[REQ_SESSION]
-    back = "/social"
     platforms = request.app[APP_HOST].platforms()
-    switches = {sw.key: sw for g in registry.SWITCH_GROUP_TITLES for sw in registry.switches(g)}
-    group_of = {sw.key: g for g in registry.SWITCH_GROUP_TITLES for sw in registry.switches(g)}
-    family_info = {f.name: f for f in list_families(TOOL_FAMILIES)}
-
-    def switch(key: str) -> str:
-        return _switch_row(session, switches[key], group_of[key], return_to=back)
-
-    conversation = (
-        switch("bot_replies") + switch("banter")
-        + _settings_form(session, "Conversation", registry.SOCIAL_SETTING_KEYS, return_to=back)
-        + "<p class=support>The message record is what platforms without history are read from.</p>"
-    )
-    parts = [_platform_card(session, platforms), _card("Conversation", conversation, icon="chat_bubble")]
-
-    plain: list[str] = []
-    for capability, info in registry.CAPABILITY_INFO.items():
-        cap_switches = registry.switches_requiring(capability)
-        cap_families = [family_info[n] for n in registry.families_requiring(capability) if n in family_info]
-        if cap_switches or cap_families:
-            parts.append(_capability_card(session, capability, platforms, cap_switches, cap_families, group_of))
-        else:
-            plain.append(_row(
-                info.label, e(info.enables), icon=info.icon, tags=_support_chips(platforms, capability),
-            ))
-    if plain:
-        parts.append(_card("Other capabilities", "".join(plain), icon="tune"))
-    return _page(session, "Social", "".join(parts) + _reset_form(session, return_to=back), current="/social")
+    live = {p.name: p for p in platforms}
+    running = {a.name for a in platform_registry.adapters()}
+    enabled = set(catalog.enabled_platforms())
+    cards = [_platform_card(session, spec, live.get(spec.name), running, enabled) for spec in catalog.specs().values()]
+    return _page(session, "Social", (
+        "".join(cards) + _platforms_footer(session) + _conversation_card(session, platforms)
+        + _reset_form(session, return_to="/social")
+    ), current="/social")
 
 
 ROUTES = [

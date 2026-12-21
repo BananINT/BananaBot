@@ -264,19 +264,19 @@ async def test_admin_and_platform_forms_need_the_csrf_token(client):
     assert catalog.credential("discord", "token") is None
 
 
-async def test_social_page_has_one_platforms_card_with_a_row_per_platform(client, fake_platform):
+async def test_social_page_has_one_card_per_platform(client, fake_platform):
     await _login(client)
     page = await (await client.get("/social")).text()
-    assert page.count("<h2") and page.count(">Platforms</h2>") == 1 and "Platform setup" not in page
-    assert page.count("<span class=label>Discord</span>") == 1 and page.count("<span class=label>Fake</span>") == 1  # one row each
-    assert "2,000" in page  # the limits line is in the same row
+    cards = re.findall(r'<section class="card platform">.*?</section>', page, re.S)
+    assert ["Discord" in cards[0], "Fake" in cards[-1]] == [True, True] and len(cards) == len(catalog.specs())
+    assert "2,000" in cards[0]
     assert 'action="/social/platforms/enabled"' in page
-    assert re.search(r'type=checkbox id="enabled-discord" name=enabled value=1 checked', page)
-    assert 'id="enabled-fake" name=enabled value=1>' in page
-    assert "disabled" in page and "Not set" in page
+    assert re.search(r'id="enabled-discord" role=switch aria-checked=true', page)
+    # Nothing to switch on yet: the card says what is missing instead.
+    assert 'id="enabled-fake"' not in page and "to turn it on" in cards[-1] and "Not set" in cards[-1]
     assert re.search(r'<input type=password id="cred-discord-token"[^>]*autocomplete=new-password', page)
     assert "autocomplete=off" not in page.split("cred-discord-token")[1].split(">")[0]
-    assert 'data-confirm="confirm-clear-credential"' in page
+    assert 'data-confirm="confirm-clear-credential"' not in page  # nothing is set, nothing to clear
     assert 'data-confirm="confirm-disable-platform"' in page  # discord is enabled
     assert 'id="confirm-clear-credential"' in page and 'id="confirm-disable-platform"' in page
     assert "config.json" in page
@@ -307,7 +307,7 @@ async def test_enabling_a_platform_shows_the_restart_note(client, fake_platform)
     catalog.set_credential("fake", "key", "abc")
     registry._ADAPTERS["discord"] = Running()  # what a running Discord looks like
     try:
-        resp = await _post(client, "/social/platforms/enabled", csrf, platform="fake", enabled="1")
+        resp = await _post(client, "/social/platforms/enabled", csrf, platform="fake", value="on")
         assert resp.status == 303
         assert catalog.enabled_platforms() == ["discord", "fake"]
         page = await (await client.get("/social")).text()
@@ -318,14 +318,14 @@ async def test_enabling_a_platform_shows_the_restart_note(client, fake_platform)
 
 async def test_enabling_without_credentials_is_refused_with_a_message(client, fake_platform):
     csrf = await _login(client)
-    await _post(client, "/social/platforms/enabled", csrf, platform="fake", enabled="1")
+    await _post(client, "/social/platforms/enabled", csrf, platform="fake", value="on")
     assert catalog.enabled_platforms() == ["discord"]
     assert "before enabling" in await (await client.get("/social")).text()
 
 
 async def test_disabling_the_last_platform_is_refused(client):
     csrf = await _login(client)
-    await _post(client, "/social/platforms/enabled", csrf, platform="discord")  # no `enabled`: off
+    await _post(client, "/social/platforms/enabled", csrf, platform="discord")  # no `value`: off
     assert catalog.enabled_platforms() == ["discord"]
     assert not persisted_state.has_key("enabled_platforms")
     assert "At least one platform" in await (await client.get("/social")).text()
@@ -341,7 +341,7 @@ async def test_credential_form_never_renders_the_secret(client, monkeypatch):
         assert SECRET not in page, path
         assert "SECRET-bot" not in page, path
     social = await (await client.get("/social")).text()
-    assert ">Set</span>" in social and "Not set" not in social
+    assert ">Set</span>" in social and "Not set" not in social and 'data-confirm="confirm-clear-credential"' in social
 
     # An empty value is an error, not a clear; and the error does not echo input.
     await _post(client, "/social/platforms/credential", csrf, platform="discord", key="token", action="set", value="")
@@ -358,7 +358,7 @@ async def test_legacy_token_is_shown_as_set_from_legacy_config(client, monkeypat
     monkeypatch.setenv("DISCORD_TOKEN", "legacy-secret-value")
     await _login(client)
     social = await (await client.get("/social")).text()
-    assert "Set (from legacy config)" in social and "legacy-secret-value" not in social
+    assert "Set (from legacy config)" in social and "Kept in config.json" not in social and "legacy-secret-value" not in social
 
 
 async def test_a_credential_that_cannot_be_saved_is_an_error_not_a_success(client, monkeypatch):
