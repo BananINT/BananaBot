@@ -88,10 +88,50 @@ def _discord_env() -> ContractEnv:
     )
 
 
+# ── Instagram over a stub API ─────────────────────────────────────────────────
+
+def _instagram_env() -> ContractEnv:
+    from datetime import datetime, timezone
+
+    from bananabot.platform.instagram.adapter import InstagramAdapter
+    from bananabot.platform.instagram.convert import conversation_for, to_message
+
+    class StubApi:
+        token = "t"
+        server_time = datetime.now(timezone.utc)
+        sent = 0
+
+        async def me(self):
+            return {"user_id": "1", "username": "banana"}
+
+        async def conversations(self):
+            return []
+
+        async def send_text(self, recipient, text):
+            self.sent += 1
+            return f"m{self.sent}"
+
+        async def close(self): ...
+
+    adapter = InstagramAdapter(StubApi())  # type: ignore[arg-type]
+    adapter._identify("1", "banana")
+
+    def make(conv: Conversation, text: str, mention: User | None) -> Message:
+        raw = {"id": "x", "message": text, "from": {"id": conv.id.split(":")[1], "username": "u"}}
+        return to_message(raw, me=adapter.self_user, own_ids=frozenset({"1"}))
+
+    # Instagram has no groups: both conversations are DMs.
+    return ContractEnv(
+        adapter, conversation_for("5"), conversation_for("6"), make,
+        unsupported={"is_addressed": "every conversation is a DM, so none is ever not addressed"},
+    )
+
+
 CASES = {
     "fake-with-history": lambda: _fake_env(FakeAdapter()),
     "fake-without-history": lambda: _fake_env(NoHistoryAdapter()),
     "discord-stub": _discord_env,
+    "instagram-stub": _instagram_env,
 }
 
 

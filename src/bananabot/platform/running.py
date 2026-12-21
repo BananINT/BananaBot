@@ -61,7 +61,7 @@ def _discord_status(client: Any) -> PlatformStatus:
 
 
 def _adapter_status(adapter: Any) -> PlatformStatus:
-    from bananabot.platform import registry
+    from bananabot.platform import catalog, registry
     from bananabot.platform.capabilities import capabilities_of
 
     connected = registry.is_connected(adapter)
@@ -76,8 +76,9 @@ def _adapter_status(adapter: Any) -> PlatformStatus:
     except Exception:
         capabilities = frozenset()
     name = adapter.name
+    spec = catalog.spec_for(name)
     return PlatformStatus(
-        name=name, label=name.capitalize(), connected=connected, status=status,
+        name=name, label=spec.label if spec is not None else name.capitalize(), connected=connected, status=status,
         limits=adapter.limits, capabilities=capabilities,
     )
 

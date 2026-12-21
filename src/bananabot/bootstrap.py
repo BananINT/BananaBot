@@ -90,13 +90,8 @@ def _web_admin_available(started: bool) -> bool:
 
 def _scrub(platform: str, text: str) -> str:
     """`text` without any of the platform's credential values."""
-    for cred in (catalog.spec_for(platform).credentials if catalog.spec_for(platform) else ()):
-        try:
-            value = catalog.credential(platform, cred.key)
-        except ValueError:
-            value = None
-        if value:
-            text = text.replace(value, "…")
+    for value in catalog.secret_values(platform):
+        text = text.replace(value, "…")
     return text
 
 

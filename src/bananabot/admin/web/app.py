@@ -5,7 +5,7 @@ from typing import Any
 
 from aiohttp import web
 
-from bananabot.admin.web import auth, models, overview, personas, settings, social, static, tools
+from bananabot.admin.web import accounts, auth, models, overview, personas, settings, social, static, tools
 from bananabot.admin.web.host import AdminHost
 from bananabot.admin.web.auth import (
     APP_HOST, APP_SESSIONS, APP_THROTTLE, MAX_BODY_BYTES, LoginThrottle, SessionStore, _apply_headers,
@@ -13,7 +13,7 @@ from bananabot.admin.web.auth import (
 )
 
 # One list per module; a new page (or a platform's section) adds its module here.
-_PAGES = (static, auth, overview, social, settings, tools, personas, models)
+_PAGES = (static, auth, overview, social, accounts, settings, tools, personas, models)
 
 
 def create_app(

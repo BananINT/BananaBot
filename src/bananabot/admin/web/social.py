@@ -55,6 +55,23 @@ def _credential_rows(session: Session, spec: Any) -> str:
     return "".join(rows)
 
 
+def _account_row(spec: Any) -> str:
+    """The account the bot runs as, on a platform that has to be given one."""
+    from bananabot.admin.web.accounts import account_path
+    from bananabot.platform import accounts
+
+    if spec.accounts is None:
+        return ""
+    current = accounts.active(spec.name)
+    people = len(accounts.people(spec.name))
+    support = f"Answers {people} {'person' if people == 1 else 'people'}" if people else "Answers nobody yet"
+    return _row(
+        f"@{current.name}" if current else "No account chosen", support if current else "",
+        _link_button("Manage" if current else "Set up", account_path(spec.name), "tonal" if current else "filled"),
+        icon="group",
+    )
+
+
 def _platform_chip_and_facts(spec: Any, status: Any, running: set[str], enabled: set[str]) -> tuple[str, str]:
     """The status chip and the supporting line of one platform's row."""
     from bananabot.platform import catalog
@@ -103,7 +120,7 @@ def _platform_card(session: Session, platforms: list[Any]) -> str:
             confirm="confirm-disable-platform" if spec.name in enabled else "",
         )
         rows.append(_row(spec.label, facts, toggle, icon="forum", avatar=True, tags=f'<span class=tags>{chip}</span>'))
-        rows.append(_credential_rows(session, spec))
+        rows.append(_account_row(spec) + _credential_rows(session, spec))
     note = ""
     if running and pending != running:
         note = '<p class=support role=status>Restart to apply: the enabled platforms differ from the running ones.</p>'

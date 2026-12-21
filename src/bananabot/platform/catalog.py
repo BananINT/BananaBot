@@ -29,6 +29,7 @@ from dataclasses import dataclass
 from typing import Callable
 
 from bananabot import persisted_state
+from bananabot.platform import accounts as platform_accounts
 from bananabot.platform import registry
 from bananabot.log import get_logger
 from bananabot.platform.adapter import PlatformAdapter
@@ -43,6 +44,7 @@ _CREDENTIALS_KEY = "platform_credentials"
 # One entry per platform: a module exposing `SPEC`.
 _PLATFORM_MODULES: tuple[str, ...] = (
     "bananabot.platform.discord.spec",
+    "bananabot.platform.instagram.spec",
 )
 
 MAX_CREDENTIAL_CHARS = 1000
@@ -70,6 +72,9 @@ class PlatformSpec:
     # Canonical form of a native user id (raises ValueError if it cannot be
     # one), applied when an admin is added; None accepts any non-blank id.
     normalize_user_id: Callable[[str], str] | None = None
+    # For a platform where the bot runs as a chosen account (platform/accounts.py):
+    # how one is connected. The admin page draws its onboarding from this.
+    accounts: platform_accounts.AccountSetup | None = None
 
 
 _SPECS: dict[str, PlatformSpec] = {}
@@ -211,11 +216,26 @@ def credential_source(platform: str, key: str) -> str:
 
 
 def missing_credentials(platform: str) -> list[str]:
-    """Labels of the required credentials that are unset."""
+    """What has to be set before the platform can run: the labels of the
+    required credentials that are unset, and the account to run as."""
     spec = spec_for(platform)
     if spec is None:
         return []
-    return [c.label for c in spec.credentials if c.required and credential(platform, c.key) is None]
+    missing = [c.label for c in spec.credentials if c.required and credential(platform, c.key) is None]
+    if spec.accounts is not None and platform_accounts.active(platform) is None:
+        missing.append("an account")
+    return missing
+
+
+def secret_values(platform: str) -> list[str]:
+    """Every secret stored for the platform, for scrubbing them out of text."""
+    spec = spec_for(platform)
+    if spec is None:
+        return []
+    values = [credential(platform, c.key) for c in spec.credentials]
+    if spec.accounts is not None:
+        values += platform_accounts.secrets(platform)
+    return [v for v in values if v]
 
 
 def _write_credential(platform: str, key: str, value: str) -> None:

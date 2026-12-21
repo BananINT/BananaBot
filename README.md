@@ -62,6 +62,16 @@ This starts:
 
 None of the workers publishes a port. Their addresses are set under Diagnostics → 🔌 Workers in `/admin panel`.
 
+### Instagram direct messages (optional)
+
+BananaBot can also answer the direct messages of an Instagram professional
+account, through Meta's official API. On the admin page, open **Social →
+Instagram → Set up**: it walks through preparing the account, connecting it with
+an access token, choosing which connected account to use, and listing who gets
+an answer (nobody by default). No public address is needed. Replies are text
+only, and Instagram only lets the bot write to someone within 24 hours of their
+last message.
+
 ### 3. In-Discord Administration
 
 All runtime configuration (switching inference engines, loading models, adding custom providers, toggling tool families, configuring personas, and adding MCP servers) is managed directly inside Discord:
