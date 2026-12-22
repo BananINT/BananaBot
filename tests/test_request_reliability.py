@@ -32,7 +32,7 @@ from bananabot.tool_guard import ToolGuard
 def test_tool_budget_stops_every_tool_after_the_limit():
     with patch.object(config, "max_tool_calls", 3):
         guard = ToolGuard()
-    results = [guard.observe("web_search", {"query": f"q{n}"}, f"result {n}") for n in range(3)]
+    results = [guard.observe("WebSearch", {"query": f"q{n}"}, f"result {n}") for n in range(3)]
     assert "budget" not in results[0] and "budget" not in results[1]
     assert "Tool budget for this reply used up" in results[2]
     assert guard.exhausted
@@ -252,7 +252,7 @@ def test_capability_hints_follow_offered_tools():
 
     bare = build_tool_guidance(tools=[_tool("calculate")])
     assert "Memory:" not in bare and "News," not in bare
-    full = build_tool_guidance(tools=[_tool("recall"), _tool("web_search")])
+    full = build_tool_guidance(tools=[_tool("recall"), _tool("WebSearch")])
     assert "Memory:" in full and "News," in full
 
 

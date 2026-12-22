@@ -7,7 +7,7 @@ from typing import Callable, Iterable
 from .math_tools import TOOLS as MATH_TOOLS
 from .time_tools import get_current_time, get_timestamp
 from .reminder_tools import cancel_reminder, list_reminders, set_reminder
-from .web_tools import web_search, fetch_webpage
+from .web_tools import WebFetch, WebSearch
 from .funny_tools import FUNNY_TOOLS
 from .image_tools import attach_image, generate_image
 from .meme_tools import create_meme, fetch_meme
@@ -19,7 +19,7 @@ from .audio_tools import AUDIO_TOOLS
 from .voice_tools import VOICE_TOOLS
 from .knowledge_tools import (
     create_knowledge_collection,
-    edit,
+    edit_memory,
     forget,
     list_knowledge_collections,
     recall,
@@ -29,18 +29,13 @@ from .video_tools import watch_video
 from .history_tools import ocr_image, recall_attachment, recall_history as recall_history, reload_image as reload_image
 from .search_tools import (
     catch_up,
-    find_channel,
-    find_member,
-    find_role,
+    find_in_server,
     read_message,
     search_discord,
     search_messages as search_messages,
 )
-from .sandbox_tools import (
-    SANDBOX_TOOLS,
-    sandbox_attach_file as sandbox_attach_file,
-    sandbox_load_discord_file as sandbox_load_discord_file,
-)
+from .sandbox_tools import SANDBOX_TOOLS
+from .todo_tools import TodoWrite
 from .messaging_tools import send_message
 from .poll_tools import create_poll
 from .families import enabled_tools
@@ -52,7 +47,7 @@ from bananabot.mcp_client import get_mcp_tools
 # across groups: it's the order the schemas reach the model, and a model
 # that isn't reasoning about the choice tends to take the first one that
 # plausibly fits. Knowledge goes first because it's the family that gets
-# skipped — "what do you know about X" is answerable by web_search too, just
+# skipped — "what do you know about X" is answerable by WebSearch too, just
 # wrongly.
 TOOL_FAMILIES: dict[str, list[Callable]] = {
     # ── Knowledge & Memory ──
@@ -62,7 +57,7 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     ],
     "knowledge_manage": [
         remember,
-        edit,
+        edit_memory,
         forget,
         create_knowledge_collection,
     ],
@@ -73,8 +68,8 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     "reminders": [set_reminder, list_reminders, cancel_reminder],
 
     # ── Web & Network ──
-    "web_search": [web_search],
-    "web_fetch": [fetch_webpage],
+    "web_search": [WebSearch],
+    "web_fetch": [WebFetch],
     "video": [watch_video],
 
     # ── Visual & Media ──
@@ -97,10 +92,11 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     # of what it got called for.
     "history": [recall_attachment],
     "ocr": [ocr_image],
-    "search": [search_discord, read_message, catch_up, find_channel, find_member, find_role],
+    "search": [search_discord, read_message, catch_up, find_in_server],
 
     # ── Execution Sandbox ──
     "sandbox": list(SANDBOX_TOOLS),
+    "planning": [TodoWrite],
 
     # ── Chaos & Humor ──
     "chaos": list(FUNNY_TOOLS),

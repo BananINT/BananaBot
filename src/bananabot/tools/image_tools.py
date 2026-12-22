@@ -203,7 +203,7 @@ generate_image.__tool_timeout__ = generate_timeout_seconds
 # one file," not a render — nowhere near a render's timeout.
 ATTACH_TIMEOUT_SECONDS = 20.0
 
-# Matches web_tools.fetch_webpage's — some hosts block requests with no
+# Matches web_tools.WebFetch's — some hosts block requests with no
 # browser-shaped User-Agent, and there's no reason for the two fetchers in
 # this codebase to be told apart by one.
 _USER_AGENT = (

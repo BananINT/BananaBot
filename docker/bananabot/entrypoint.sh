@@ -8,7 +8,7 @@ set -e
 # are owned by 'bananabot' (UID 1000) before dropping root privileges.
 # ==============================================================================
 
-mkdir -p /app/config /app/data/rag /app/data/reminders /data/rag /data/reminders
-chown -R bananabot:bananabot /app/config /app/data /data 2>/dev/null || true
+mkdir -p /app/config /app/data/rag /app/data/reminders /app/data/personas
+chown -R bananabot:bananabot /app/config /app/data 2>/dev/null || true
 
 exec gosu bananabot "$@"

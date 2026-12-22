@@ -31,7 +31,7 @@ async def test_generation_attempted_once_even_after_tools_and_partial_reply(monk
         calls.append((request, acc))
         if partial:
             acc.add_reply("Partial answer")
-            acc.record_calls([{"id": "write", "name": "sandbox_write_file", "args": {"path": "a.txt"}}])
+            acc.record_calls([{"id": "write", "name": "Write", "args": {"path": "a.txt"}}])
             acc.record_result("write", "written")
         raise failure
 

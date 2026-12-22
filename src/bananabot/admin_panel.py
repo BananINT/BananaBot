@@ -100,11 +100,14 @@ class _LockdownButton(discord.ui.Button):
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        if registry.is_locked():
-            registry.lift_lockdown()
-        else:
-            await interaction.response.defer()
-            await registry.engage_lockdown(interaction.user.id, interaction.user.display_name)
+        await interaction.response.defer()
+        try:
+            if registry.is_locked():
+                registry.lift_lockdown()
+            else:
+                await registry.engage_lockdown(interaction.user.id, interaction.user.display_name)
+        except ValueError as exc:
+            await interaction.followup.send(f"⚠️ Lockdown: {exc}", ephemeral=True)
         await self.view.refresh(interaction)
 
 
@@ -142,7 +145,11 @@ class _SwitchButton(discord.ui.Button):
         )
 
     async def callback(self, interaction: discord.Interaction) -> None:
-        self.switch.setter(not self.switch.getter())
+        try:
+            self.switch.setter(not self.switch.getter())
+        except ValueError as exc:
+            await interaction.response.send_message(f"⚠️ {self.switch.label}: {exc}", ephemeral=True)
+            return
         await self.view.refresh(interaction)
 
 

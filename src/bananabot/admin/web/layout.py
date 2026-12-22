@@ -21,12 +21,6 @@ from bananabot.admin.icons import DEFAULT_ICON, ICON, VIEW_BOX
 if TYPE_CHECKING:
     from bananabot.admin.web.auth import Session
 
-_FONT_LINKS = (
-    "<link rel=preconnect href=https://fonts.googleapis.com>"
-    "<link rel=preconnect href=https://fonts.gstatic.com crossorigin>"
-    "<link rel=stylesheet href=\"https://fonts.googleapis.com/css2?family=Roboto:wght@400;500;700&amp;display=swap\">"
-)
-
 # (path, label, Material Symbols icon)
 _NAV = (
     ("/", "Overview", "dashboard"),
@@ -63,7 +57,6 @@ def _document(title: str, body: str) -> str:
         '<meta name=viewport content="width=device-width,initial-scale=1,viewport-fit=cover">'
         '<meta name=color-scheme content="light dark">'
         f"<title>{e(title)} · BananaBot admin</title>"
-        f"{_FONT_LINKS}"
         '<link rel=stylesheet href="/static/admin.css">'
         '<script type=module blocking=render src="/static/admin.js"></script>'
         f"</head><body>{body}</body></html>"

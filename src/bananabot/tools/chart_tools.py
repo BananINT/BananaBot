@@ -96,14 +96,20 @@ def _eval_surface_formula(
         "sinc": np.sinc,
     }
 
-    with np.errstate(all="raise"):
+    # Undefined at some points (sqrt(x) left of 0, 1/x at 0) is still a surface:
+    # those become gaps.
+    with np.errstate(all="ignore"):
         Z = evaluate(clean_expr, {k: v for k, v in safe_dict.items() if not callable(v)},
-                     {k: v for k, v in safe_dict.items() if callable(v)})
+                     {k: v for k, v in safe_dict.items() if callable(v)}, allow_gaps=True)
     if isinstance(Z, (int, float)):
         Z = np.full_like(X, float(Z))
     if not isinstance(Z, np.ndarray) or Z.shape != X.shape:
         raise ValueError("Formula must produce a scalar or a value for each grid point")
-    return x.round(2).tolist(), y.round(2).tolist(), Z.round(4).tolist()
+    defined = np.isfinite(Z)
+    if not defined.any():
+        raise ValueError("Formula has no value anywhere on the grid")
+    heights = np.where(defined, Z.round(4), None).tolist()
+    return x.round(2).tolist(), y.round(2).tolist(), heights
 
 
 def _build_surface_config(

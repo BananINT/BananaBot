@@ -33,7 +33,7 @@ BananaBot's default `compose.yaml` starts BananaBot and OmniRoute together with 
    ```
 
 3. **Open the OmniRoute Dashboard**:
-   Open [http://localhost:20128](http://localhost:20128) (or from any machine on your network: `http://<machine-ip>:20128`) in your browser to log in (default initial password: `bananabot`, or whatever you set for `ROUTER_ADMIN_PASSWORD`). Connect your cloud providers or enable free-tier providers.
+   On the machine running it, open [http://localhost:20128](http://localhost:20128) and log in (initial password: `bananabot`). From another computer, run `ssh -L 20128:localhost:20128 <that machine>` first, then open the same address. Connect your cloud providers or enable free-tier providers.
 
 ---
 
@@ -112,6 +112,6 @@ BananaBot will now send requests to `smart-coder`, and OmniRoute handles automat
 ## 🔒 Security Best Practices
 
 1. **Docker Network Isolation**:
-   In `compose.yaml`, BananaBot communicates with OmniRoute over the private internal bridge network (`http://omniroute:20128`). The host port `20128` serves both the API and the management UI.
+   In `compose.yaml`, BananaBot communicates with OmniRoute over the private internal bridge network (`http://omniroute:20128`). The host port `20128` serves both the API and the management UI, and is open to that machine only: the API key is the same in every install.
 2. **Dashboard Password**:
-   Set `ROUTER_ADMIN_PASSWORD` in your `.env` to secure the web UI from unauthorized changes on your network.
+   Change the initial password in OmniRoute's own settings before opening the port to your network in `compose.yaml`.

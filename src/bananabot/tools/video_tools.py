@@ -3,7 +3,7 @@ tools/video_tools.py — watch_video, for video *links*.
 
 A video attached to a message is read by attachments.py: frames plus a
 transcript. A link to one (YouTube, Instagram, TikTok, X, Reddit…) was only
-ever a URL to the model, and fetch_webpage on it returns the page around the
+ever a URL to the model, and WebFetch on it returns the page around the
 player — a title at best, a cookie wall at worst. This goes through yt-dlp
 instead, which knows how each of those sites serves its video:
 

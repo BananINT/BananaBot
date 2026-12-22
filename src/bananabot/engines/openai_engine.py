@@ -28,6 +28,7 @@ from typing import Any, Callable, Optional
 
 from openai import AsyncOpenAI
 
+from bananabot import model_profiles
 from bananabot.config import config
 from bananabot.context import ImageSegment
 from bananabot.engines.payloads import describe_tool, prepare_image
@@ -35,7 +36,9 @@ from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumula
 from bananabot.log import get_logger
 from bananabot.model_kinds import chat_ids
 from bananabot.engines.tool_history import shorten_old_results
-from bananabot.tool_guard import ToolGuard, canonical_tool_name
+from bananabot.tool_calls import parse_arguments, resolve_call
+from bananabot.tool_guard import ToolGuard
+from bananabot.tool_offer import ToolOffer
 from bananabot.tool_runner import run_tool
 
 log = get_logger(__name__)
@@ -114,20 +117,15 @@ def _response_format(schema: dict | None) -> dict | None:
     }
 
 
-def _safe_args(raw: Any) -> dict[str, Any]:
-    """Parse a streamed tool-call argument blob, tolerating malformed JSON.
-
-    Models truncated mid-call, or ones that emit a bare string instead of an
-    object, must not take the generation down — an empty dict lets the tool
-    report its own "missing argument" error back to the model instead.
-    """
-    if isinstance(raw, dict):
-        return raw
+def _replayable(raw: str) -> str:
+    """The arguments as sent back with the next round: always valid JSON, since
+    a chat template that parses them (llama.cpp's do) fails the whole request
+    on a call the model got slightly wrong."""
     try:
-        parsed = json.loads(raw) if raw else {}
-    except Exception:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
+        json.loads(raw)
+        return raw
+    except (TypeError, ValueError):
+        return json.dumps(parse_arguments(raw), ensure_ascii=False)
 
 
 # ── Vision capability metadata ───────────────────────────────────────────────
@@ -533,16 +531,15 @@ class OpenAIEngine(InferenceEngine):
     async def _generate(
         self, request: GenerationRequest, acc: StreamAccumulator
     ) -> None:
-        from bananabot.tools.history_tools import resolve_alias, take_pending as take_reloaded_images
+        from bananabot.tools.history_tools import take_pending as take_reloaded_images
 
-        payload = self.payload_cls(request, self.thinking_fields(request.enable_thinking))
+        offer = ToolOffer(request.tools)
+        payload = self.payload_cls(request, self.thinking_fields(request.enable_thinking), tools=offer.initial)
         # What was actually put on the wire, not what was attached: an image
         # nothing could decode never made it into the payload, and the footer
         # badge shouldn't claim the model was shown one.
         acc.used_vision = payload.has_images
-        tool_map = {
-            getattr(t, "__name__", "tool"): t for t in (request.tools or [])
-        }
+        tool_map = offer.tools
 
         # Individual tools are removed when their calls fail repeatedly or
         # cycle without progress, and the whole chain has a budget
@@ -560,16 +557,17 @@ class OpenAIEngine(InferenceEngine):
             await acc.push(force=True)
 
             for call in calls:
-                tool_name = call["name"]
-                if (result := guard.notice(tool_name)) is not None:
+                tool_fn, args = resolve_call(tool_map, call["name"], call["args"])
+                # The tool's own name from here on, so the results teach it.
+                tool_name = getattr(tool_fn, "__name__", call["name"])
+                if (result := guard.refuse(tool_name)) is not None:
                     acc.record_result(call["id"], result)
                     payload.add_tool_result(call["id"], result)
                     continue
 
-                tool_fn = resolve_alias(tool_map, tool_name)
-                result = await run_tool(
-                    tool_fn, tool_name, call["args"]
-                )
+                payload.offer(tool_fn)
+                result = await run_tool(tool_fn, tool_name, args, offered=tool_map)
+                payload.offer(*offer.take_loaded())
 
                 from bananabot.tools.file_collector import drain_all_pending_files
 
@@ -577,11 +575,9 @@ class OpenAIEngine(InferenceEngine):
                 if tool_files:
                     await acc.record_tool_files(tool_files)
 
-                result = guard.observe(tool_name, call["args"], result, tool_fn)
+                result = guard.observe(tool_name, args, result, tool_fn)
                 if guard.notice(tool_name) is not None:
-                    for offered_name in tool_map:
-                        if canonical_tool_name(offered_name) == canonical_tool_name(tool_name):
-                            payload.disable_tool(offered_name)
+                    payload.disable_tool(tool_name)
 
                 acc.record_result(call["id"], result)
                 payload.add_tool_result(call["id"], result)
@@ -654,9 +650,8 @@ class OpenAIEngine(InferenceEngine):
                 # reaches the loop body at all, so a check inside it could
                 # only ever fire once the model resumed.
                 try:
-                    chunk = await asyncio.wait_for(
-                        stream_iter.__anext__(), timeout=acc.idle_timeout
-                    )
+                    async with asyncio.timeout(acc.idle_timeout):
+                        chunk = await stream_iter.__anext__()
                 except asyncio.TimeoutError:
                     log.warning(
                         f"{acc.model_id} stopped producing output for "
@@ -791,8 +786,8 @@ class OpenAIEngine(InferenceEngine):
             call = {
                 "id": call_id,
                 "name": entry["name"] or "unknown",
-                "args": _safe_args(entry["arguments"]),
-                "raw_arguments": entry["arguments"],
+                "args": parse_arguments(entry["arguments"]),
+                "raw_arguments": _replayable(entry["arguments"]),
             }
             self._decorate_tool_call(call, entry)
             calls.append(call)
@@ -833,9 +828,8 @@ class OpenAIEngine(InferenceEngine):
         self, acc: StreamAccumulator, payload: "_Payload"
     ) -> Any | None:
         try:
-            return await asyncio.wait_for(
-                payload.create(acc.model_id), timeout=acc.idle_timeout
-            )
+            async with asyncio.timeout(acc.idle_timeout):
+                return await payload.create(acc.model_id)
         except asyncio.TimeoutError:
             log.warning(
                 f"{acc.model_id} did not start responding within "
@@ -873,7 +867,8 @@ class _Payload:
     """
 
     def __init__(
-        self, request: GenerationRequest, thinking: dict[str, Any] | None = None
+        self, request: GenerationRequest, thinking: dict[str, Any] | None = None,
+        tools: list[Callable] | None = None,
     ) -> None:
         self._client = request.client
         self._schema = request.response_format
@@ -890,13 +885,21 @@ class _Payload:
             self.messages.append(_format_message(m))
 
         self.tools: list[dict[str, Any]] | None = None
-        if request.tools:
-            self.tools = [func_to_openai_tool(t) for t in request.tools]
+        offered = request.tools if tools is None else tools
+        if offered:
+            self.tools = [func_to_openai_tool(t) for t in offered]
 
         self.want_tools = bool(self.tools)
         self.has_images = any(
             isinstance(m.get("content"), list) for m in self.messages
         )
+
+    def offer(self, *tools: Callable | None) -> None:
+        """Add tools the model turned on, or called without having been shown them."""
+        shown = {t.get("function", {}).get("name") for t in self.tools or []}
+        for tool in tools:
+            if tool is not None and self.tools is not None and getattr(tool, "__name__", "tool") not in shown:
+                self.tools.append(func_to_openai_tool(tool))
 
     def disable_tool(self, name: str) -> None:
         """Remove a tool that tripped its failure or repetition breaker."""
@@ -913,6 +916,9 @@ class _Payload:
         }
         if self.tools and self.want_tools:
             kwargs["tools"] = self.tools
+        temperature = model_profiles.get(model_id).temperature
+        if temperature is not None:
+            kwargs["temperature"] = temperature
         response_format = _response_format(self._schema)
         if response_format:
             kwargs["response_format"] = response_format

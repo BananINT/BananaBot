@@ -21,21 +21,21 @@ from bananabot.config import config
 from bananabot.tool_runner import is_shell_exit_failure, is_tool_failure
 
 
-_ALIASES = dict.fromkeys(
-    ("reload_image", "read_file", "reload_file", "read_attachment"),
-    "recall_attachment",
-)
 _READ_ONLY = frozenset({
     "recall", "recall_attachment", "recall_history", "search_discord", "read_message",
     "catch_up", "list_reminders",
-    "find_member", "find_channel", "find_role", "list_knowledge_collections",
-    "web_search", "fetch_webpage", "watch_video", "calculate", "list_music_tracks",
-    "sandbox_read_file", "sandbox_list_files", "sandbox_list_workspaces",
+    "find_in_server", "list_knowledge_collections",
+    "WebSearch", "WebFetch", "watch_video", "calculate", "list_music_tracks",
+    "Read", "Glob", "Grep", "list_workspaces", "load_tools",
 })
-
-
-def canonical_tool_name(name: str) -> str:
-    return _ALIASES.get(name, name)
+# Working with files and commands means getting it wrong and trying something
+# else: only the same call failing again is stuck. And a failure here is easy
+# to gloss over in the reply, so the result says not to.
+_TRIAL_AND_ERROR = frozenset({"Bash", "Read", "Write", "Edit", "Glob", "Grep"})
+_NOT_DONE = (
+    "[That did not succeed. Fix it and try again, or say plainly in your reply "
+    "that it didn't work.]"
+)
 
 
 def _fingerprint(value: Any) -> str:
@@ -62,6 +62,14 @@ class ToolGuard:
         """The request has used its whole tool budget."""
         return self.calls >= self.max_calls
 
+    def refuse(self, name: str) -> str | None:
+        """The answer to a call that will not be run, or None to run it. It
+        counts as a call: a model that keeps asking still runs out of budget."""
+        said = self.notice(name)
+        if said is not None:
+            self.calls += 1
+        return said
+
     def notice(self, name: str) -> str | None:
         if self.exhausted:
             return (
@@ -69,7 +77,7 @@ class ToolGuard:
                 "tools will run. Write your reply now with what you already have, and say "
                 "briefly what you couldn't finish.]"
             )
-        reason = self.disabled.get(canonical_tool_name(name))
+        reason = self.disabled.get(name)
         if reason is None:
             return None
         return (
@@ -83,8 +91,6 @@ class ToolGuard:
         tool: Callable | None = None,
     ) -> str:
         """Record a completed call and append a notice if it trips its breaker."""
-        requested_name = name
-        name = canonical_tool_name(name)
         if (notice := self.notice(name)) is not None:
             return notice
         self.calls += 1
@@ -100,12 +106,12 @@ class ToolGuard:
                 pass
         arguments = _fingerprint(normalized)
 
-        if is_tool_failure(requested_name, result) or is_tool_failure(name, result):
+        if is_tool_failure(name, result):
             # A non-zero exit is ordinary shell feedback (missing helper, empty
             # grep, wrong path); only the same command failing again is stuck.
             if (
-                name == "sandbox_run_bash" and is_shell_exit_failure(result)
-                and self._failed_call.get(name) != arguments
+                name in _TRIAL_AND_ERROR and self._failed_call.get(name) != arguments
+                and (name != "Bash" or is_shell_exit_failure(result) or result.startswith("Error:"))
             ):
                 self._failures[name] = 0
             self._failed_call[name] = arguments
@@ -113,7 +119,7 @@ class ToolGuard:
             if self._failures[name] >= 2:
                 self.disabled[name] = "has failed twice"
                 return f"{result}\n{self.notice(name)}"
-            return result
+            return f"{result}\n{_NOT_DONE}" if name in _TRIAL_AND_ERROR else result
         self._failures[name] = 0
 
         read_only = name in _READ_ONLY or getattr(tool, "__tool_read_only__", False) is True
@@ -126,7 +132,7 @@ class ToolGuard:
 
         # Sandbox envelopes contain timing noise even for identical results.
         content = result
-        if name == "sandbox_run_bash":
+        if name == "Bash":
             content = re.sub(r"Duration: [\d.]+s", "Duration: <elapsed>", content)
         history = self._history[name]
         history.append((arguments, _fingerprint(content)))

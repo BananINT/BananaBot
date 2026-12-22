@@ -10,7 +10,7 @@ from bananabot.cogs.ask import TOOL_GUIDANCE, build_tool_guidance, with_tool_gui
 from bananabot.tools import ALL_TOOLS
 from bananabot.tools.music_tools import list_music_tracks, play_music
 from bananabot.tools.reminder_tools import set_reminder
-from bananabot.tools.web_tools import fetch_webpage, web_search
+from bananabot.tools.web_tools import WebFetch, WebSearch
 
 
 def test_empty_tools_returns_prompt_unmodified():
@@ -25,7 +25,7 @@ def test_empty_families_returns_empty_guidance():
 
 def test_tools_injects_resilience_guidance():
     prompt = "Base system prompt"
-    tools = [web_search, fetch_webpage]
+    tools = [WebSearch, WebFetch]
     result = with_tool_guidance(prompt, tools)
 
     assert "<TOOLS>" in result
@@ -51,7 +51,7 @@ def test_mcp_tools_receive_tool_guidance():
 
 def test_tools_guidance_contains_no_individual_tool_descriptions_or_harness_tags():
     prompt = "Base"
-    tools = [set_reminder, list_music_tracks, play_music, web_search, fetch_webpage]
+    tools = [set_reminder, list_music_tracks, play_music, WebSearch, WebFetch]
     result = with_tool_guidance(prompt, tools)
 
     # Tool execution guidance is present
@@ -67,9 +67,9 @@ def test_tools_guidance_contains_no_individual_tool_descriptions_or_harness_tags
         "list_music_tracks",
         "play_music",
         "sandbox",
-        "sandbox_run_bash",
-        "sandbox_write_file",
-        "fetch_webpage",
+        "Bash",
+        "Write",
+        "WebFetch",
         'category="it"',
         'category="news"',
         "search_messages",
@@ -99,8 +99,8 @@ def test_all_tools_still_retains_lean_guidance():
         "attach_image",
         "list_music_tracks",
         "play_music",
-        "sandbox_run_bash",
-        "fetch_webpage",
+        "Bash",
+        "WebFetch",
         "recall_attachment",
     ]
     for term in forbidden_terms:

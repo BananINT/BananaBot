@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import math
 import time
+from pathlib import Path
 from typing import Any
 
 from aiohttp import web
@@ -85,6 +86,17 @@ def _next_steps_card() -> str:
     ), icon="check_circle") if steps else ""
 
 
+BUILD_DATE_FILE = Path("/app/build-date")  # written by the Dockerfile
+
+
+def _version() -> str:
+    """When the running code was built, to tell whether an update took."""
+    try:
+        return f"Built {BUILD_DATE_FILE.read_text().strip().replace('T', ' ').replace('Z', ' UTC')}"
+    except OSError:
+        return "Running from source"
+
+
 def _uptime(seconds: float) -> str:
     mins, secs = divmod(int(seconds), 60)
     hours, mins = divmod(mins, 60)
@@ -159,7 +171,8 @@ def _state_card(session: Session, host: Any) -> str:
         )
     return _card("", (
         f'<div class="state {look}"><span class=avatar>{_icon(icon)}</span>'
-        f'<div><h2>{e(headline)}</h2><p>{e(why)}</p><p class=support>{activity}</p></div></div>'
+        f'<div><h2>{e(headline)}</h2><p>{e(why)}</p><p class=support>{activity}</p>'
+        f'<p class=support>{e(_version())}</p></div></div>'
         + (_row("Voice calls", e(calls), icon="call") if calls else "") + lockdown
         + f"<div class=actions>{abort}{leave}{restart}</div>"
     )) + dialogs
@@ -244,21 +257,28 @@ async def switch_post(request: web.Request) -> web.Response:
     if sw is None:
         _flash(request, "error", "Unknown switch.")
         raise _redirect(back)
-    sw.setter(value == "on")
-    _flash(request, "ok", f"{_plain(sw.label)} turned {'on' if value == 'on' else 'off'}.")
+    try:
+        sw.setter(value == "on")
+    except ValueError as exc:
+        _flash(request, "error", f"{_plain(sw.label)}: {exc}")
+    else:
+        _flash(request, "ok", f"{_plain(sw.label)} turned {'on' if value == 'on' else 'off'}.")
     raise _redirect(back)
 
 
 async def lockdown_post(request: web.Request) -> web.Response:
     data = await request.post()
-    if _field(data, "value") == "on":
-        cancelled = await registry.engage_lockdown(0, "the web admin page")
-        log.info(f"Web admin engaged lockdown, cancelling {cancelled} operation(s).")
-        _flash(request, "ok", f"Lockdown engaged; {cancelled} operation(s) cancelled.")
-    else:
-        registry.lift_lockdown()
-        log.info("Web admin lifted lockdown.")
-        _flash(request, "ok", "Lockdown lifted.")
+    try:
+        if _field(data, "value") == "on":
+            cancelled = await registry.engage_lockdown(0, "the web admin page")
+            log.info(f"Web admin engaged lockdown, cancelling {cancelled} operation(s).")
+            _flash(request, "ok", f"Lockdown engaged; {cancelled} operation(s) cancelled.")
+        else:
+            registry.lift_lockdown()
+            log.info("Web admin lifted lockdown.")
+            _flash(request, "ok", "Lockdown lifted.")
+    except ValueError as exc:
+        _flash(request, "error", f"Lockdown: {exc}")
     raise _redirect("/")
 
 

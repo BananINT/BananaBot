@@ -41,7 +41,7 @@ from bananabot.log import get_logger
 log = get_logger(__name__)
 
 # on_update(accumulated_text, model_id, state) — state is "animation" or
-# "writing". See docs/generation-flow.md.
+# "writing".
 OnUpdate = Callable[[str, str, str], Awaitable[None]]
 
 # How far apart live Discord edits may be while the reply itself is streaming.

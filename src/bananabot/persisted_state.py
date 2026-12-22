@@ -58,9 +58,14 @@ def create_persisted_flag(
         return cached
 
     def set_enabled(val: bool) -> None:
+        """Applies at once, even when it can't be saved (a kill switch must);
+        raises `SaveFailed` then, so whoever flipped it is told."""
         nonlocal cached
         cached = val
-        save_flag(key, val)
+        try:
+            save_checked(key, val)
+        except SaveFailed as exc:
+            raise SaveFailed(f"On for now only: {exc}" if val else f"Off for now only: {exc}") from exc
         if on_log is not None or off_log is not None:
             msg = on_log if val else off_log
             if msg:
@@ -88,6 +93,15 @@ def _load_all() -> dict:
     except Exception as exc:
         log.warning(f"Could not read {path}: {exc}")
         return {}
+
+
+def config_unreadable() -> bool:
+    """config.json is there but can't be read or parsed."""
+    try:
+        _read_for_update()
+    except SaveFailed:
+        return True
+    return False
 
 
 def _write_atomic(path: str, data: dict) -> None:

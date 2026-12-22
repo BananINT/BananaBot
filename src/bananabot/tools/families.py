@@ -83,6 +83,7 @@ FAMILY_TEXT: dict[str, FamilyText] = {
     "time": FamilyText("Date and time", "Knows what time it is", "Everyday"),
     "reminders": FamilyText("Reminders", "Sets, lists and cancels reminders", "Everyday"),
     "sandbox": FamilyText("Run code", "Works with code and files in an isolated computer", "Everyday"),
+    "planning": FamilyText("Plan long tasks", "Keeps a to-do list while it works", "Everyday"),
     "chaos": FamilyText("Jokes", "Silly tools for fun", "Everyday"),
 }
 

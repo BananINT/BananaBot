@@ -47,20 +47,8 @@ def take_pending() -> list[ReloadedImage]:
     return _collector.take()
 
 
-# Other names models reach for when they mean recall_attachment. Engines map
-# these back to it (resolve_alias) and attach spliced pixels to whichever of
-# IMAGE_SPLICING_TOOLS asked for them — one list, so a new alias can't work
-# in one engine and come back "tool not found" in another.
-RECALL_ALIASES = ("reload_image", "read_file", "reload_file", "read_attachment")
-IMAGE_SPLICING_TOOLS = ("recall_attachment", "watch_video", *RECALL_ALIASES)
-
-
-def resolve_alias(tool_map: dict, name: str):
-    """The tool `name` calls, following RECALL_ALIASES when it isn't offered itself."""
-    tool = tool_map.get(name)
-    if tool is None and name in RECALL_ALIASES:
-        tool = tool_map.get("recall_attachment")
-    return tool
+# Tools whose pictures the engines attach to the result that asked for them.
+IMAGE_SPLICING_TOOLS = ("recall_attachment", "watch_video")
 
 
 def _is_pdf(attachment: discord.Attachment) -> bool:

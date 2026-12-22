@@ -12,7 +12,9 @@ _BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
            ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod}
 
 
-def evaluate(expression: str, names: dict[str, Any], functions: dict[str, Callable]) -> Any:
+def evaluate(
+    expression: str, names: dict[str, Any], functions: dict[str, Callable], *, allow_gaps: bool = False,
+) -> Any:
     if not isinstance(expression, str) or len(expression) > 4096:
         raise ValueError("Expression must be at most 4096 characters")
     tree = ast.parse(expression, mode="eval")
@@ -33,7 +35,9 @@ def evaluate(expression: str, names: dict[str, Any], functions: dict[str, Callab
                 bounded(item)
         else:
             import numpy as np
-            if not isinstance(value, np.ndarray) or value.size > 16384 or not np.isfinite(value).all():
+            if not isinstance(value, np.ndarray) or value.size > 16384 or not (
+                allow_gaps or np.isfinite(value).all()
+            ):
                 raise ValueError("Invalid or oversized numeric array")
         return value
 

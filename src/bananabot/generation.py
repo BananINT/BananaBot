@@ -21,12 +21,14 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
+from bananabot import model_profiles
 from bananabot.config import config
 from bananabot.context import ChatMessage, fit_messages_to_context
 from bananabot.llm_client import llm_client
 from bananabot.log import get_logger
 from bananabot.platform.model import ensure_id
 from bananabot.platform.reply import ReplySink
+from bananabot.tool_offer import initial_tools
 
 log = get_logger(__name__)
 
@@ -214,9 +216,13 @@ async def run_managed_request(
     from bananabot.flags import is_locked
     from bananabot.permissions import is_admin
 
-    if is_locked() and not is_admin(requester_id):
-        lockdown_msg = "🔒 The bot is locked down by an admin. Try again later."
-        await sink.notice_private(lockdown_msg)
+    async def refused_by_lockdown() -> bool:
+        if not is_locked() or is_admin(requester_id):
+            return False
+        await sink.notice_private("🔒 The bot is locked down by an admin. Try again later.")
+        return True
+
+    if await refused_by_lockdown():
         return
 
     # Fresh per request, and before any tool can run: tool attachments drop
@@ -240,8 +246,8 @@ async def run_managed_request(
     messages = fit_messages_to_context(
         system_prompt=active_sys_prompt,
         messages=messages,
-        tools=tools,
-        context_length=config.context_length,
+        tools=initial_tools(tools),
+        context_length=model_profiles.context_length(),
     )
 
     # 1. Setup typing management
@@ -431,6 +437,10 @@ async def run_managed_request(
     try:
         # 3. Process with Global Queue
         async with request_manager.get_context(channel_id):
+            # Again: the lock may have been engaged while this one was queued.
+            if await refused_by_lockdown():
+                return
+
             # 1. Register ActiveOp INSIDE the lock to prevent races
             op = ActiveOp(
                 requester_id=requester_id,
@@ -584,18 +594,21 @@ async def run_managed_request(
                     live.attach("reply.wav", spoken)
 
             # Auto-attach safety net: if the model wrote `<FILE filename></FILE>` in reply text
-            # instead of calling sandbox_attach_file, retrieve and attach it from sandbox.
+            # instead of calling attach_file, retrieve and attach it from sandbox.
             if live and reply:
                 import re
                 from pathlib import Path
                 from bananabot.sandbox_client import sandbox_client
+                from bananabot.tools.sandbox_tools import current_workspace
 
                 for match in re.finditer(r"<FILE\s+([^>]+)>(?:.*?</FILE>)?", reply, re.IGNORECASE):
                     raw_name = match.group(1).strip().strip("\"'").strip("<>")
                     base_name = Path(raw_name).name
                     if base_name and base_name.lower() not in attached_filenames:
                         try:
-                            data = await sandbox_client.download_file(path=raw_name)
+                            data = await sandbox_client.download_file(
+                                path=raw_name, workspace=current_workspace(ensure_id(channel_id))
+                            )
                             if data:
                                 target_page = next(
                                     (i for i, p in enumerate(live._pages) if match.group(0) in p.text or base_name in p.text),
@@ -681,11 +694,12 @@ async def run_managed_request(
         _stop_animating()
         from bananabot.authorization import authorization_manager
 
-        authorization_manager.clear_request_authorizations()
-        try:
-            await authorization_manager.cancel_pending_authorizations(channel_id)
-        except Exception:
-            pass
+        if op is not None:  # one still queued must not end the running one's approvals
+            authorization_manager.clear_request_authorizations(ensure_id(channel_id))
+            try:
+                await authorization_manager.cancel_pending_authorizations(channel_id)
+            except Exception:
+                pass
 
 
 async def resolve_model(client: Optional[Any] = None) -> Optional[str]:

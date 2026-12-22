@@ -228,6 +228,9 @@ data/rag/
 # Local reminder queue
 data/reminders/
 
+# Personas made on the web admin page
+data/personas/
+
 # Local Playwright browser binaries
 data/playwright/
 

@@ -117,8 +117,12 @@ async def engage_lockdown(by_id: int | str, by_name: str) -> int:
     """
     from bananabot.flags import set_locked
 
-    set_locked(True)
-    return await cancel_all(by_id, by_name)
+    # Cancels even when the save fails (SaveFailed): the lock holds until a restart.
+    try:
+        set_locked(True)
+    finally:
+        cancelled = await cancel_all(by_id, by_name)
+    return cancelled
 
 
 async def cancel_all(by_id: int | str, by_name: str) -> int:

@@ -243,7 +243,7 @@ async def forget(entry_id: int) -> str:
     return f"Deleted entry #{entry_id}: {truncate(deleted, MAX_ENTRY_CHARS)}"
 
 
-async def edit(entry_id: int, content: str) -> str:
+async def edit_memory(entry_id: int, content: str) -> str:
     """
     Update an existing knowledge base entry in place with revised text.
 

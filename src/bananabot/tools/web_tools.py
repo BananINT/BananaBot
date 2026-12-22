@@ -2,11 +2,11 @@
 tools/web_tools.py — Fully local web search and intelligent webpage retrieval.
 
 Provides two primary capabilities:
-  1. web_search: Metasearch powered by a local SearXNG instance (aggregating
+  1. WebSearch: Metasearch powered by a local SearXNG instance (aggregating
      Google, Bing, Brave, GitHub, Wikipedia, Reddit, and arXiv), with automatic
      silent fallback to DuckDuckGo (DDGS). Results are formatted in high-density
      structured entries with domain badges, dates, and snippets.
-  2. fetch_webpage: Multi-tier content extraction (trafilatura -> embedded JSON
+  2. WebFetch: Multi-tier content extraction (trafilatura -> embedded JSON
      -> local Playwright headless Chromium -> Jina Reader fallback). Includes
      metadata extraction, Table of Contents generation, and query-focused section
      scoring (via focus=...) to stay within context budgets without losing
@@ -227,7 +227,7 @@ SearchCategory = Literal["general", "it", "news", "science"]
 SearchTimeRange = Literal["", "day", "week", "month", "year"]
 
 
-async def web_search(
+async def WebSearch(
     query: str,
     max_results: int = MAX_SEARCH_RESULTS,
     category: SearchCategory = "general",
@@ -420,6 +420,21 @@ def _segment_by_headings(markdown_text: str) -> list[tuple[str, str]]:
     return sections
 
 
+# Words of a question that say nothing about what it is after.
+_FILLER = frozenset(
+    "a an and are about can do does find for from get give how i in is it list me of on or page please say "
+    "says show summarize summary tell that the their there these this to was what when where which who why "
+    "with you au aux ce ces cette comment dans de des du elle en est et il la le les leur mais ou où par pas "
+    "pour quand que quel quelle quelles quels qui quoi résume résumé sont sur un une".split()
+)
+
+
+def _focus_terms(focus: str) -> list[str]:
+    """The words to look for in "what are the system requirements?"."""
+    words = [w for w in (w.strip(".,;:!?\"'()[]") for w in focus.split()) if len(w) > 1]
+    return [w for w in words if w not in _FILLER] or words
+
+
 def _score_section(title: str, body: str, focus_terms: list[str]) -> float:
     """Score section relevance against focus terms based on keyword overlap."""
     if not focus_terms:
@@ -503,7 +518,7 @@ def _structure_document(
     toc_block = "\n".join(toc_lines)
 
     if focus_clean and sections:
-        focus_terms = [w for w in re.split(r"\s+", focus_clean) if len(w) > 1]
+        focus_terms = _focus_terms(focus_clean)
         scored = [
             (title, body, _score_section(title, body, focus_terms))
             for title, body in sections
@@ -556,7 +571,7 @@ def _structure_document(
                     chars_used += len(line) + 1
                 note = f"[{len(lines)} matching line(s) in section '{title}'"
                 if len(shown) < len(lines):
-                    note += f"; first {len(shown)} shown, narrow the focus or use offset for the rest"
+                    note += f"; first {len(shown)} shown, narrow the prompt or use offset for the rest"
                 selected.append("\n".join([*shown, note + ".]"]))
             else:
                 omitted_sections.append(title)
@@ -574,44 +589,39 @@ def _structure_document(
         if omitted_sections:
             parts.append(
                 f"\n[Additional matching sections omitted: {', '.join(omitted_sections[:4])}. "
-                "Call fetch_webpage with a narrower focus or offset to inspect.]"
+                "Call WebFetch with a narrower prompt or an offset to inspect.]"
             )
 
         return _close_code_fences("\n\n".join(parts))
 
-    lead_sections: list[str] = []
-    chars_used = len(meta_header) + len(toc_block) + 200
-    omitted_count = 0
-
-    for title, body in sections:
-        if chars_used + len(body) < max_chars:
-            lead_sections.append(body)
-            chars_used += len(body)
-        else:
-            omitted_count += 1
-
-    if not lead_sections:
-        lead_sections.append(clean_text[:budget_for_body])
-        chars_used += len(lead_sections[0])
+    # The page from here on, as much as fits, ending between two sections where
+    # that doesn't waste most of the room: what the next offset promises to
+    # continue from is exactly where this stops.
+    room = max(100, max_chars - len(meta_header) - len(toc_block) - 200)
+    end = len(clean_text)
+    if end > room:
+        breaks = [m.start() for m in re.finditer(r"^[ \t]*#{1,4}\s", clean_text[:room], flags=re.MULTILINE)]
+        end = next((at for at in reversed(breaks) if at >= room // 2), 0)
+        end = end or max(clean_text.rfind("\n", room // 2, room), clean_text.rfind(" ", room // 2, room)) + 1 or room
 
     parts = [meta_header] if meta_header else []
     if toc_block:
         parts.append(toc_block)
-    parts.append("\n\n".join(lead_sections))
+    parts.append(clean_text[:end].rstrip())
 
-    next_offset = min(total_len, offset + chars_used)
-    if omitted_count > 0 or next_offset < total_len:
+    next_offset = offset + end
+    if next_offset < total_len:
         parts.append(
             f"\n[Showing characters {offset:,} to {next_offset:,} of {total_len:,}. "
-            f"Call fetch_webpage(url, offset={next_offset}) to continue reading, or use focus='...'.]"
+            f"Call WebFetch with this url and offset {next_offset} to continue reading, or say in prompt what to look for.]"
         )
 
     return _close_code_fences("\n\n".join(parts))
 
 
-async def fetch_webpage(
+async def WebFetch(
     url: str,
-    focus: str = "",
+    prompt: str = "",
     force_js_fallback: bool = False,
     max_chars: int = MAX_PAGE_CHARS,
     offset: int = 0,
@@ -623,11 +633,11 @@ async def fetch_webpage(
     Args:
         url: The full http(s) URL to read. GitHub blob URLs become raw files, and a
             repository's front page becomes its README.
-        focus: Optional topic or keywords to extract the most relevant sections for
-            (e.g., "benchmarks", "installation", or a specific function/feature). On a
-            long flat list (logs, dumps, CSV) it returns only the lines containing it,
-            with a count. A focus that matches nothing is said so and the page is
-            returned without it, so a focus in words the page doesn't use costs nothing.
+        prompt: Optional. What you want from the page, in a few words it would use itself
+            (e.g. "benchmarks", "installation", or a specific function/feature): the most
+            relevant sections are returned. On a long flat list (logs, dumps, CSV) only the
+            lines containing it are, with a count. If nothing matches, that is said and the
+            page is returned as it is, so trying costs nothing.
         force_js_fallback: Set True to force rendering in a headless browser (Playwright or
             Jina Reader). Use this when a previous read came back empty or suspiciously thin.
         max_chars: Maximum character budget for the returned content. Defaults to 5000.
@@ -669,7 +679,7 @@ async def fetch_webpage(
                         structured = _structure_document(
                             clean_text=pw_text,
                             meta_header=f"Site: {sitename}",
-                            focus=focus,
+                            focus=prompt,
                             max_chars=limit,
                             offset=current_offset,
                         )
@@ -712,7 +722,7 @@ async def fetch_webpage(
             structured = _structure_document(
                 clean_text=pdf_text,
                 meta_header=meta_header,
-                focus=focus,
+                focus=prompt,
                 max_chars=limit,
                 offset=current_offset,
             )
@@ -724,12 +734,15 @@ async def fetch_webpage(
                 parsed = json.loads(raw_content)
                 formatted_json = json.dumps(parsed, indent=2)
                 sitename = _extract_domain(clean_url)
-                if current_offset > 0:
-                    formatted_json = formatted_json[current_offset:]
-                if len(formatted_json) > limit:
-                    formatted_json = formatted_json[: limit - 35] + "\n... [truncated]"
+                total = len(formatted_json)
+                formatted_json = formatted_json[current_offset:current_offset + limit]
                 header = f"Type: JSON API Response\nSite: {sitename}"
                 body = f"{header}\n\n```json\n{formatted_json}\n```"
+                if (reached := current_offset + len(formatted_json)) < total:
+                    body += (
+                        f"\n[truncated: characters {current_offset:,} to {reached:,} of {total:,}. "
+                        f"Call WebFetch with this url and offset {reached} for more.]"
+                    )
                 return tag("WEB", neutralise_tags(body), url=clean_url, type="json")
             except Exception:
                 pass
@@ -746,7 +759,7 @@ async def fetch_webpage(
             structured = _structure_document(
                 clean_text=clean_text,
                 meta_header=meta_header,
-                focus=focus,
+                focus=prompt,
                 max_chars=limit,
                 offset=current_offset,
             )
@@ -815,7 +828,7 @@ async def fetch_webpage(
         structured = _structure_document(
             clean_text=clean_text,
             meta_header=meta_header,
-            focus=focus,
+            focus=prompt,
             max_chars=limit,
             offset=current_offset,
         )
@@ -827,5 +840,5 @@ async def fetch_webpage(
     except asyncio.TimeoutError:
         return f"Error: Timed out while trying to fetch the webpage at {clean_url}."
     except Exception as e:
-        log.warning(f"fetch_webpage failed for {clean_url}: {e}")
+        log.warning(f"WebFetch failed for {clean_url}: {e}")
         return f"Error fetching webpage: {e}"

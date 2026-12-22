@@ -48,6 +48,12 @@ services:
       - type: bind
         source: ./data/reminders
         target: /app/data/reminders
+      # Personas made on the web admin page.
+      - type: bind
+        source: ./data/personas
+        target: /app/data/personas
+        bind:
+          create_host_path: true
       - type: bind
         source: ./data/music
         target: /app/data/music
@@ -88,16 +94,21 @@ services:
       - type: volume
         source: llamacpp_cache
         target: /root/.cache/huggingface
+    # This machine only: it answers anyone who can reach it. The bot uses
+    # http://llamacpp:8080 inside Docker.
     ports:
-      - "8081:8080"
+      - "127.0.0.1:8081:8080"
     networks:
       - bananabot_net
 
   omniroute:
     image: diegosouzapw/omniroute:latest
     restart: unless-stopped
+    # This machine only: its password and key below are the same in every
+    # install. The bot uses http://omniroute:20128 inside Docker. From another
+    # computer: ssh -L 20128:localhost:20128 <this machine>.
     ports:
-      - "20128:20128"
+      - "127.0.0.1:20128:20128"
     environment:
       DATA_DIR: /app/data
       PORT: 20128
@@ -189,10 +200,15 @@ services:
       dockerfile: Dockerfile
     restart: unless-stopped
     init: true
+    # For the firewall its entrypoint sets up: pages can't reach the LAN.
+    cap_add:
+      - NET_ADMIN
     develop:
       watch:
         - action: rebuild
           path: ./docker/browser/Dockerfile
+        - action: rebuild
+          path: ./docker/browser/entrypoint.sh
     networks:
       - browser_net
 

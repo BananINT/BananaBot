@@ -8,6 +8,7 @@ from aiohttp import web
 
 from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session, _draft, _flash, _refuse
 from bananabot.admin.web.layout import (
+    _NO_DRAFT, Draft,
     _KIND_ICONS, _button, _card, _chip, _confirm_dialog, _field, _icon, _id_input, _link_button, _page, _post_form,
     _redirect, _row, _text_input, e,
 )
@@ -121,7 +122,54 @@ def _summary(kind: str, info: Any, local: bool) -> tuple[str, str]:
     return info.model or "", "Same provider as chat" if info.inherited else info.provider.name
 
 
-def _target_row(session: Session, kind: str, client: Any, opened: bool) -> str:
+def _profile_form(session: Session, model: str, draft: Draft) -> str:
+    """The settings that go with this one model."""
+    from bananabot import model_profiles
+    from bananabot.config import config
+
+    profile = model_profiles.get(model)
+    general = f"{config.context_length:,} tokens" if config.context_length else "automatic"
+    chosen = draft.value("tools", profile.tools)
+    choices = (("all", "All of them"), ("core", "Everyday ones, others when needed"))
+    options = "".join(f'<option value={v}{" selected" if v == chosen else ""}>{e(text)}</option>' for v, text in choices)
+    low, high = model_profiles.CONTEXT_RANGE
+    return _post_form(session, "/models/profile", (
+        f"<h3>Settings for {e(model)}</h3>"
+        f'<input type=hidden name=model value="{e(model)}">'
+        + _text_input(
+            "context_length", "Context length (tokens)", str(profile.context_length or ""),
+            hint=f"Blank uses the general setting ({general}). LM Studio and Unsloth apply it when they next load the model.",
+            extra=f"inputmode=numeric autocomplete=off placeholder={low}–{high}", draft=draft,
+        )
+        + _text_input(
+            "temperature", "Temperature", "" if profile.temperature is None else f"{profile.temperature:g}",
+            hint="0 is steady, higher is more varied. Blank leaves it to the server. Not used by Anthropic models.",
+            extra='inputmode=decimal autocomplete=off placeholder="0–2"', draft=draft,
+        )
+        + '<div class=field><label for=f-tools>Tools it sees at first</label>'
+        f'<select id=f-tools name=tools aria-describedby=f-tools-hint>{options}</select>'
+        "<p class=hint id=f-tools-hint>A short list can help small models choose. The bot can still use every tool. "
+        "LM Studio always shows all of them.</p></div>"
+        + _button("Save for this model", "tonal")
+    ), cls="model-form")
+
+
+async def models_profile(request: web.Request) -> web.Response:
+    from bananabot import model_profiles
+
+    data = await request.post()
+    model = _field(data, "model")
+    values = {name: _field(data, name) for name in ("context_length", "temperature", "tools")}
+    try:
+        model_profiles.save(model, **values)
+    except ValueError as exc:
+        field = next((n for n, label in (("context_length", "Context"), ("temperature", "Temperature")) if str(exc).startswith(label)), "")
+        raise _refuse(request, "/models?open=chat", data, {field: str(exc)})
+    _flash(request, "ok", f"Saved the settings for {model}.")
+    raise _back("chat")
+
+
+def _target_row(session: Session, kind: str, client: Any, opened: bool, draft: Draft = _NO_DRAFT) -> str:
     """One job of the bot: what serves it, opening to the controls that change it."""
     from bananabot.model_targets import is_local_speech, targets
 
@@ -164,7 +212,8 @@ def _target_row(session: Session, kind: str, client: Any, opened: bool) -> str:
             actions += _post_form(session, "/models/clear", hidden + _button("Reset model", "text", about=label))
     return (
         f'<details class=target id="{e(kind)}"{" open" if opened else ""}>{summary}'
-        f'<div class=model-grid>{provider}<div>{choice}</div></div><div class=actions>{actions}</div></details>'
+        f'<div class=model-grid>{provider}<div>{choice}</div></div><div class=actions>{actions}</div>'
+        f'{_profile_form(session, model, draft) if kind == "chat" and model else ""}</details>'
     )
 
 
@@ -208,10 +257,11 @@ async def models_page(request: web.Request) -> web.Response:
 
     session: Session = request[REQ_SESSION]
     client = _client(request)
+    draft = _draft(request)
     rows = []
     for kind in TARGET_KINDS:
         try:
-            rows.append(_target_row(session, kind, client, opened=request.query.get("open") == kind))
+            rows.append(_target_row(session, kind, client, opened=request.query.get("open") == kind, draft=draft))
         except Exception as exc:
             rows.append(_row(_JOBS[kind][0], f"Unavailable: {e(exc)}", icon=_KIND_ICONS[kind]))
     jobs = _card("", "".join(rows), attrs=' aria-label="What each job uses"') + _confirm_dialog(
@@ -460,6 +510,7 @@ ROUTES = [
     web.post("/models/refresh", models_refresh),
     web.post("/models/provider", models_provider),
     web.post("/models/test", models_test),
+    web.post("/models/profile", models_profile),
     web.get("/providers", providers_page),
     web.get("/providers/edit", provider_edit),
     web.post("/providers/save", provider_save),

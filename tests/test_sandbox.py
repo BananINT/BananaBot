@@ -16,11 +16,11 @@ from bananabot.sandbox_client import SandboxClient
 from bananabot.tools import TOOL_FAMILIES
 from bananabot.tools.sandbox_tools import (
     SANDBOX_TOOLS,
-    sandbox_attach_file,
-    sandbox_list_workspaces,
-    sandbox_read_file,
-    sandbox_run_bash,
-    sandbox_write_file,
+    attach_file,
+    list_workspaces,
+    Read,
+    Bash,
+    Write,
     start_collecting,
     take_pending,
 )
@@ -110,7 +110,7 @@ def test_resolve_safe_file_path() -> None:
 
 
 @pytest.mark.asyncio
-async def test_sandbox_run_bash_formatting() -> None:
+async def test_bash_formatting() -> None:
     mock_client = SandboxClient(base_url="http://mock:8000")
     with patch("bananabot.tools.sandbox_tools.sandbox_client", mock_client):
         with patch.object(mock_client, "execute", new_callable=AsyncMock) as mock_exec:
@@ -121,12 +121,12 @@ async def test_sandbox_run_bash_formatting() -> None:
                 "duration": 0.05,
                 "timed_out": False,
             }
-            output = await sandbox_run_bash(command="echo 'Hello from sandbox!'", workspace="test-ws")
-            assert "[Workspace: 'test-ws' | Exit Code: 0 | Duration: 0.05s]" in output
+            output = await Bash(command="echo 'Hello from sandbox!'")
+            assert "[Workspace: 'default' | Exit Code: 0 | Duration: 0.05s]" in output
             from unittest.mock import ANY
             mock_exec.assert_awaited_once_with(
                 command="echo 'Hello from sandbox!'",
-                workspace="test-ws",
+                workspace="default",
                 timeout=30,
                 allowed_hosts=[],
                 on_auth_request=ANY,
@@ -134,7 +134,7 @@ async def test_sandbox_run_bash_formatting() -> None:
 
 
 @pytest.mark.asyncio
-async def test_sandbox_run_bash_timeout() -> None:
+async def test_bash_timeout() -> None:
     mock_client = SandboxClient(base_url="http://mock:8000")
     with patch("bananabot.tools.sandbox_tools.sandbox_client", mock_client):
         with patch.object(mock_client, "execute", new_callable=AsyncMock) as mock_exec:
@@ -145,7 +145,7 @@ async def test_sandbox_run_bash_timeout() -> None:
                 "duration": 5.0,
                 "timed_out": True,
             }
-            output = await sandbox_run_bash(command="sleep 100", timeout=5)
+            output = await Bash(command="sleep 100", timeout=5)
             assert "[TIMED OUT]" in output
             assert "Execution timed out after 5.0 seconds." in output
 
@@ -156,8 +156,8 @@ async def test_sandbox_read_write_file() -> None:
     with patch("bananabot.tools.sandbox_tools.sandbox_client", mock_client):
         with patch.object(mock_client, "write_file", new_callable=AsyncMock) as mock_write:
             mock_write.return_value = {"status": "ok", "bytes_written": 14}
-            res_write = await sandbox_write_file(path="hello.py", content="print('hello')")
-            assert "[File 'hello.py' written (14 bytes in workspace 'default')]" in res_write
+            res_write = await Write(file_path="hello.py", content="print('hello')")
+            assert "[hello.py written: 14 bytes]" in res_write
 
         with patch.object(mock_client, "read_file", new_callable=AsyncMock) as mock_read:
             mock_read.return_value = {
@@ -166,9 +166,8 @@ async def test_sandbox_read_write_file() -> None:
                 "size": 14,
                 "content": "print('hello')",
             }
-            res_read = await sandbox_read_file(path="hello.py")
-            assert "print('hello')" in res_read
-            assert "[File: 'hello.py' in workspace 'default' | Size: 14 bytes]" in res_read
+            res_read = await Read(file_path="hello.py")
+            assert res_read == "1\tprint('hello')"
 
 
 @pytest.mark.asyncio
@@ -180,8 +179,8 @@ async def test_sandbox_list_workspaces() -> None:
                 {"name": "default", "description": "Default workspace", "file_count": 2},
                 {"name": "scraper", "description": "Web scraper", "file_count": 5},
             ]
-            res = await sandbox_list_workspaces()
-            assert "Found 2 persistent workspace(s):" in res
+            res = await list_workspaces()
+            assert "Found 2 workspace(s)" in res
             assert "• default (2 files) - Default workspace" in res
             assert "• scraper (5 files) - Web scraper" in res
 
@@ -193,7 +192,7 @@ async def test_sandbox_attach_file() -> None:
         start_collecting()
         with patch.object(mock_client, "download_file", new_callable=AsyncMock) as mock_dl:
             mock_dl.return_value = b"<html><body>Playground</body></html>"
-            res = await sandbox_attach_file(path="cosmic_playground.html", workspace="games")
+            res = await attach_file(file_path="cosmic_playground.html")
             assert "cosmic_playground.html" in res
             assert "attached to your reply" in res
 
@@ -201,7 +200,7 @@ async def test_sandbox_attach_file() -> None:
             assert len(pending) == 1
             assert pending[0].filename == "cosmic_playground.html"
             assert pending[0].data == b"<html><body>Playground</body></html>"
-            assert pending[0].workspace == "games"
+            assert pending[0].workspace == "default"
 
 
 @pytest.mark.asyncio
@@ -430,18 +429,63 @@ async def test_reinstall_ignores_names_planted_by_sandboxed_code(tmp_path, monke
 
 @pytest.mark.asyncio
 async def test_sandbox_install_packages_tool() -> None:
-    from bananabot.tools.sandbox_tools import sandbox_install_packages
+    from bananabot.tools.sandbox_tools import install_packages
 
-    assert sandbox_install_packages in SANDBOX_TOOLS
+    assert install_packages in SANDBOX_TOOLS
     mock_client = SandboxClient(base_url="http://mock:8000")
     with patch("bananabot.tools.sandbox_tools.sandbox_client", mock_client):
         with patch.object(mock_client, "execute", new_callable=AsyncMock) as mock_exec:
             mock_exec.return_value = {"exit_code": 0, "stdout": "", "stderr": "", "duration": 12.0}
-            ok = await sandbox_install_packages(["xvfb"])
+            ok = await install_packages(["xvfb"])
             assert mock_exec.call_args.kwargs["apt_packages"] == ["xvfb"]
             assert "Installed: xvfb" in ok
 
             mock_exec.return_value = {"exit_code": 100, "stdout": "", "stderr": "E: Unable to locate package nope"}
-            failed = await sandbox_install_packages(["nope"])
+            failed = await install_packages(["nope"])
             assert "exit code 100" in failed and "Unable to locate" in failed
-    assert (await sandbox_install_packages([])).startswith("Error")
+    assert (await install_packages([])).startswith("Error")
+
+
+async def test_commands_take_turns(tmp_path, monkeypatch):
+    """Approvals live in one proxy: a second command must not share, or cancel, the first one's."""
+    import asyncio
+
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    monkeypatch.setattr(server_module, "WORKSPACES_ROOT", tmp_path)
+    running, most = 0, 0
+
+    async def execute(*_):
+        nonlocal running, most
+        running += 1
+        most = max(most, running)
+        await asyncio.sleep(0.02)
+        running -= 1
+        return web.json_response({"exit_code": 0, "stdout": "", "stderr": ""})
+
+    monkeypatch.setattr(server_module, "_execute", execute)
+    monkeypatch.setattr(server_module, "_execution_lock", asyncio.Lock())
+    app = server_module.create_app()
+    app.on_startup.clear()
+    app.on_cleanup.clear()
+    async with TestServer(app) as server:
+        client = SandboxClient(base_url=str(server.make_url("")))
+        results = await asyncio.gather(*(client.execute("true") for _ in range(4)))
+    assert [r["exit_code"] for r in results] == [0] * 4 and most == 1
+
+
+async def test_a_dropped_sandbox_is_named():
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+
+    async def drop(request):
+        response = web.StreamResponse(headers={"Content-Type": "application/x-ndjson"})
+        await response.prepare(request)
+        return response
+
+    app = web.Application()
+    app.router.add_post("/execute", drop)
+    async with TestServer(app) as server:
+        result = await SandboxClient(base_url=str(server.make_url(""))).execute("true")
+    assert "disconnected" in result["stderr"] and result["exit_code"] == -1

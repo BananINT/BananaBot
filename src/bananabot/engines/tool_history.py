@@ -12,8 +12,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from bananabot.config import config
 from bananabot.log import get_logger
+from bananabot.model_profiles import context_length
 
 log = get_logger(__name__)
 
@@ -25,8 +25,8 @@ TAIL_CHARS = 400
 
 def _budget() -> int:
     """Half the context window when one is set (about 4 characters a token)."""
-    if config.context_length:
-        return min(BUDGET_CHARS, config.context_length * 2)
+    if window := context_length():
+        return min(BUDGET_CHARS, window * 2)
     return BUDGET_CHARS
 
 

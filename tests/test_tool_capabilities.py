@@ -24,9 +24,7 @@ from bananabot.tools.meme_tools import is_current_channel_nsfw
 
 DECORATED = {
     "create_poll": {"Polls"},
-    "find_member": {"Directory"},
-    "find_channel": {"Directory"},
-    "find_role": {"Directory"},
+    "find_in_server": {"Directory"},
     "search_discord": {"History"},
     "read_message": {"History"},
     "catch_up": {"History"},
@@ -198,6 +196,6 @@ def test_a_platform_without_uploads_is_never_offered_file_tools():
     offered = {t.__name__ for t in supported_tools(ALL_TOOLS, text_only)}
     assert not offered & {
         "generate_image", "attach_image", "create_meme", "fetch_meme", "caption_gif", "render_chart",
-        "speak", "play_music", "generate_music", "sandbox_attach_file", "get_timestamp",
+        "speak", "play_music", "generate_music", "attach_file", "get_timestamp",
     }
-    assert {"web_search", "recall", "set_reminder", "sandbox_run_bash"} <= offered
+    assert {"WebSearch", "recall", "set_reminder", "Bash"} <= offered

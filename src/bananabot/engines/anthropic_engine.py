@@ -41,7 +41,9 @@ from bananabot.engines.payloads import describe_tool, prepare_image
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator, retry_empty_round
 from bananabot.log import get_logger
 from bananabot.engines.tool_history import shorten_old_results
-from bananabot.tool_guard import ToolGuard, canonical_tool_name
+from bananabot.tool_calls import parse_arguments, resolve_call
+from bananabot.tool_guard import ToolGuard
+from bananabot.tool_offer import ToolOffer
 from bananabot.tool_runner import run_tool
 
 log = get_logger(__name__)
@@ -189,17 +191,15 @@ class AnthropicEngine(InferenceEngine):
     ) -> None:
         from bananabot.tools.history_tools import (
             IMAGE_SPLICING_TOOLS,
-            resolve_alias,
             take_pending as take_reloaded_images,
         )
 
         acc.used_vision = request.has_images
 
         messages = [_format_message(m) for m in request.messages]
-        tools = [func_to_anthropic_tool(t) for t in (request.tools or [])]
-        tool_map = {
-            getattr(t, "__name__", "tool"): t for t in (request.tools or [])
-        }
+        tool_offer = ToolOffer(request.tools)
+        tools = [func_to_anthropic_tool(t) for t in tool_offer.initial]
+        tool_map = tool_offer.tools
 
         system = request.system_prompt
         if request.response_format:
@@ -245,8 +245,10 @@ class AnthropicEngine(InferenceEngine):
 
             results = []
             for call in calls:
-                tool_name = call["name"]
-                if (output := guard.notice(tool_name)) is not None:
+                tool_fn, args = resolve_call(tool_map, call["name"], call["args"])
+                # The tool's own name from here on, so the results teach it.
+                tool_name = getattr(tool_fn, "__name__", call["name"])
+                if (output := guard.refuse(tool_name)) is not None:
                     acc.record_result(call["id"], output)
                     results.append(
                         {
@@ -257,10 +259,9 @@ class AnthropicEngine(InferenceEngine):
                     )
                     continue
 
-                tool_fn = resolve_alias(tool_map, tool_name)
-                output = await run_tool(
-                    tool_fn, tool_name, call["args"]
-                )
+                state.offer(tool_fn)
+                output = await run_tool(tool_fn, tool_name, args, offered=tool_map)
+                state.offer(*tool_offer.take_loaded())
 
                 from bananabot.tools.file_collector import drain_all_pending_files
 
@@ -268,13 +269,11 @@ class AnthropicEngine(InferenceEngine):
                 if tool_files:
                     await acc.record_tool_files(tool_files)
 
-                output = guard.observe(tool_name, call["args"], output, tool_fn)
+                output = guard.observe(tool_name, args, output, tool_fn)
                 if guard.notice(tool_name) is not None and state.tools:
                     state.tools = [
                         t for t in state.tools
-                        if canonical_tool_name(
-                            t.get("name") if isinstance(t, dict) else getattr(t, "name", "")
-                        ) != canonical_tool_name(tool_name)
+                        if (t.get("name") if isinstance(t, dict) else getattr(t, "name", "")) != tool_name
                     ] or None
 
                 acc.record_result(call["id"], output)
@@ -307,7 +306,8 @@ class AnthropicEngine(InferenceEngine):
                 acc.used_vision = True
                 target_result = None
                 for res, call in zip(results, calls):
-                    if call.get("name") in IMAGE_SPLICING_TOOLS:
+                    asked, _ = resolve_call(tool_map, call["name"], call["args"])
+                    if getattr(asked, "__name__", "") in IMAGE_SPLICING_TOOLS:
                         target_result = res
                         break
                 if target_result is None and results:
@@ -378,9 +378,8 @@ class AnthropicEngine(InferenceEngine):
                 # deadline — a stalled stream never reaches the loop body, so
                 # a check inside it could only fire once Claude resumed.
                 try:
-                    event = await asyncio.wait_for(
-                        stream_iter.__anext__(), timeout=acc.idle_timeout
-                    )
+                    async with asyncio.timeout(acc.idle_timeout):
+                        event = await stream_iter.__anext__()
                 except asyncio.TimeoutError:
                     log.warning(
                         f"{acc.model_id} stopped producing output for "
@@ -429,9 +428,8 @@ class AnthropicEngine(InferenceEngine):
         if state.thinking:
             kwargs["thinking"] = state.thinking
         try:
-            return await asyncio.wait_for(
-                state.client.messages.create(**kwargs), timeout=acc.idle_timeout
-            )
+            async with asyncio.timeout(acc.idle_timeout):
+                return await state.client.messages.create(**kwargs)
         except asyncio.TimeoutError:
             log.warning(
                 f"{acc.model_id} did not start responding within "
@@ -455,6 +453,13 @@ class _RequestState:
         self.client = client
         self.thinking = thinking
         self.tools = tools
+
+    def offer(self, *tools: Callable | None) -> None:
+        """Add tools the model turned on, or called without having been shown them."""
+        shown = {t.get("name") for t in self.tools or []}
+        for tool in tools:
+            if tool is not None and getattr(tool, "__name__", "tool") not in shown:
+                self.tools = [*(self.tools or []), func_to_anthropic_tool(tool)]
 
 
 class _BlockTracker:
@@ -509,7 +514,7 @@ class _BlockTracker:
                         "type": "tool_use",
                         "id": block["id"],
                         "name": block["name"],
-                        "input": _safe_json(block["json"]),
+                        "input": parse_arguments(block["json"]),
                     }
                 )
         return content
@@ -519,29 +524,11 @@ class _BlockTracker:
             {
                 "id": block["id"],
                 "name": block["name"] or "unknown",
-                "args": _safe_json(block["json"]),
+                "args": parse_arguments(block["json"]),
             }
             for _, block in sorted(self._blocks.items())
             if block["type"] == "tool_use"
         ]
-
-
-def _safe_json(raw: str) -> dict[str, Any]:
-    """Parse a streamed tool input, tolerating a truncated blob.
-
-    A tool called with `{}` reports its own missing-argument error back to
-    the model, which it can react to; a raised JSONDecodeError just kills the
-    generation.
-    """
-    import json
-
-    if not raw:
-        return {}
-    try:
-        parsed = json.loads(raw)
-    except Exception:
-        return {}
-    return parsed if isinstance(parsed, dict) else {}
 
 
 async def _consume_event(event: Any, acc: StreamAccumulator, blocks: "_BlockTracker") -> None:

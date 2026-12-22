@@ -12,7 +12,7 @@ A filename is still accepted, because models do pass one — but only when it
 names exactly one attachment in reach. Otherwise the error lists the
 candidates with their ids, posters and times, so the next call can be exact.
 
-recall_attachment, ocr_image, sandbox_load_discord_file and remember all
+recall_attachment, ocr_image, load_attachment and remember all
 used to carry their own copy of this search, with different depths and
 different matching rules, so one name could resolve to different files
 depending on which tool asked.

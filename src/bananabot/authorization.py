@@ -95,8 +95,9 @@ class AuthorizationPolicy(ABC):
         pass
 
     @abstractmethod
-    def clear_request_authorizations(self) -> None:
-        """Reset request-scoped authorizations at the end of a response."""
+    def clear_request_authorizations(self, conversation: str | None = None) -> None:
+        """Reset what was granted in `conversation` (None: everywhere) at the
+        end of a response."""
         pass
 
 
@@ -163,8 +164,9 @@ class SandboxNetworkPolicy(AuthorizationPolicy):
         self.common_hosts: set[str] = set(self.DEFAULT_COMMON_HOSTS)
         if extra_common_hosts:
             self.common_hosts.update(extra_common_hosts)
-        # Request-scoped authorized hosts
-        self.request_authorized_hosts: set[str] = set()
+        # Hosts approved for the response being written, by conversation: a yes
+        # in one chat says nothing about the others.
+        self.request_authorized_hosts: dict[str, set[str]] = {}
 
     @property
     def category(self) -> str:
@@ -184,7 +186,7 @@ class SandboxNetworkPolicy(AuthorizationPolicy):
         if not host:
             return True
 
-        if host in self.request_authorized_hosts:
+        if host in self.request_authorized_hosts.get(details.get("conversation", ""), ()):
             return True
 
         for pattern in self.common_hosts:
@@ -196,13 +198,14 @@ class SandboxNetworkPolicy(AuthorizationPolicy):
     def on_authorized(self, target: str, details: dict[str, Any]) -> None:
         host = self.normalize_host(target)
         if host:
-            self.request_authorized_hosts.add(host)
+            self.request_authorized_hosts.setdefault(details.get("conversation", ""), set()).add(host)
             log.info(f"Sandbox network host authorized for current response: '{host}'")
 
-    def clear_request_authorizations(self) -> None:
-        if self.request_authorized_hosts:
-            log.debug(f"Clearing request-scoped authorized hosts: {self.request_authorized_hosts}")
+    def clear_request_authorizations(self, conversation: str | None = None) -> None:
+        if conversation is None:
             self.request_authorized_hosts.clear()
+        else:
+            self.request_authorized_hosts.pop(conversation, None)
 
 
 async def _approval_channel(adapter: Any, conversation: Conversation) -> ApprovalChannel:
@@ -248,15 +251,15 @@ class AuthorizationManager:
             return False
         return policy.is_automatically_allowed(target, details or {})
 
-    def get_authorized_hosts(self) -> list[str]:
+    def get_authorized_hosts(self, conversation: str) -> list[str]:
         policy = self._policies.get("sandbox_network")
         if isinstance(policy, SandboxNetworkPolicy):
-            return sorted(list(policy.request_authorized_hosts))
+            return sorted(policy.request_authorized_hosts.get(conversation, ()))
         return []
 
-    def clear_request_authorizations(self) -> None:
+    def clear_request_authorizations(self, conversation: str | None = None) -> None:
         for policy in self._policies.values():
-            policy.clear_request_authorizations()
+            policy.clear_request_authorizations(conversation)
 
     def has_pending_request(self, message_id: int | str) -> bool:
         return message_id in self._pending
@@ -301,7 +304,8 @@ class AuthorizationManager:
         assert action is not None, "authorize_action requires an action"
         # 1. Check if policy permits automatically
         policy = self._policies.get(action.category)
-        if policy and policy.is_automatically_allowed(action.target, action.details):
+        details = {"conversation": action.conversation_key, **action.details}
+        if policy and policy.is_automatically_allowed(action.target, details):
             return True
 
         if adapter is None:
@@ -353,7 +357,7 @@ class AuthorizationManager:
         try:
             approved = await asyncio.wait_for(future, timeout=timeout)
             if approved and policy:
-                policy.on_authorized(action.target, action.details)
+                policy.on_authorized(action.target, details)
             return approved
         except asyncio.TimeoutError:
             log.info(f"Authorization for '{action.target}' timed out after {timeout}s.")

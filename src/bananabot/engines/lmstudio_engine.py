@@ -36,6 +36,7 @@ from typing import Any, Callable, Optional, get_type_hints
 import lmstudio as lms
 from lmstudio import Chat
 
+from bananabot import model_profiles
 from bananabot.config import config
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
 from bananabot.log import get_logger
@@ -106,6 +107,11 @@ def _merge_messages(messages: list[Any]) -> list[dict[str, Any]]:
     return merged
 
 
+def _sampling(model_id: str) -> dict[str, Any]:
+    temperature = model_profiles.get(model_id).temperature
+    return {} if temperature is None else {"temperature": temperature}
+
+
 def _wrap_tool(
     tool: Callable, acc: Any = None, guard: ToolGuard | None = None,
 ) -> Callable | None:
@@ -126,7 +132,7 @@ def _wrap_tool(
     name = getattr(tool, "__name__", "tool")
 
     async def invoke(**kwargs: Any) -> str:
-        if guard is not None and (notice := guard.notice(name)) is not None:
+        if guard is not None and (notice := guard.refuse(name)) is not None:
             return notice
         res = await run_tool(tool, name, kwargs)
         from bananabot.tools.file_collector import drain_all_pending_files
@@ -364,8 +370,8 @@ class LMStudioEngine(InferenceEngine):
         # contextLength belongs to the *load* config — this is the only place
         # it has any effect (see the module docstring).
         load_cfg: dict[str, Any] = {}
-        if config.context_length is not None:
-            load_cfg["contextLength"] = config.context_length
+        if (length := model_profiles.context_length(model)) is not None:
+            load_cfg["contextLength"] = length
         await client.llm.model(model, config=load_cfg)
 
     async def unload_model(self, client: Any, model: str) -> Optional[str]:
@@ -453,7 +459,8 @@ class LMStudioEngine(InferenceEngine):
     ) -> None:
         """Single-turn prediction with no tools."""
         stream = await model.respond_stream(
-            chat, response_format=_structured_setting(request.response_format)
+            chat, response_format=_structured_setting(request.response_format),
+            config=_sampling(request.model_id) or None,
         )
 
         # Publishing the handle lets /ftg cancel server-side instead of just
@@ -468,9 +475,8 @@ class LMStudioEngine(InferenceEngine):
         try:
             while True:
                 try:
-                    fragment = await asyncio.wait_for(
-                        iterator.__anext__(), timeout=acc.idle_timeout
-                    )
+                    async with asyncio.timeout(acc.idle_timeout):
+                        fragment = await iterator.__anext__()
                 except asyncio.TimeoutError:
                     log.warning(
                         f"{acc.model_id} produced nothing for {acc.idle_timeout:.0f}s "
@@ -506,7 +512,7 @@ class LMStudioEngine(InferenceEngine):
 
         # act() has no response_format parameter; structured output rides on
         # the prediction config instead.
-        prediction_config: dict[str, Any] = {}
+        prediction_config: dict[str, Any] = _sampling(request.model_id)
         structured = _structured_setting(request.response_format)
         if structured:
             prediction_config["structured"] = structured
@@ -550,9 +556,8 @@ class LMStudioEngine(InferenceEngine):
         """Replay act()'s callback events in order, on this task."""
         while True:
             try:
-                event = await asyncio.wait_for(
-                    bridge.queue.get(), timeout=acc.idle_timeout
-                )
+                async with asyncio.timeout(acc.idle_timeout):
+                    event = await bridge.queue.get()
             except asyncio.TimeoutError:
                 log.warning(
                     f"{acc.model_id} produced nothing for {acc.idle_timeout:.0f}s "

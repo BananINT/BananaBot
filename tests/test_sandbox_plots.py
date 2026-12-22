@@ -1,5 +1,5 @@
 """
-Tests for Sandbox Plot Auto-Attachment in sandbox_run_bash.
+Tests for Sandbox Plot Auto-Attachment in Bash.
 """
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ import pytest
 
 os.environ.setdefault("DISCORD_TOKEN", "x")
 
-from bananabot.tools.sandbox_tools import sandbox_run_bash, start_collecting, take_pending
+from bananabot.tools.sandbox_tools import Bash, start_collecting, take_pending
 
 
 @pytest.fixture(autouse=True)
@@ -21,7 +21,7 @@ def sandbox_collector():
 
 
 @pytest.mark.asyncio
-async def test_sandbox_run_bash_auto_attaches_new_plot():
+async def test_bash_auto_attaches_new_plot():
     pre_entries = {
         "entries": [
             {"name": "script.py", "path": "script.py", "type": "file", "size": 120},
@@ -48,21 +48,21 @@ async def test_sandbox_run_bash_auto_attaches_new_plot():
         }
         mock_dl.return_value = fake_png_data
 
-        output = await sandbox_run_bash("python3 script.py", workspace="test-ws")
+        output = await Bash("python3 script.py")
 
         assert "Auto-attached plot(s): `chart.png`" in output
         assert mock_dl.called
-        mock_dl.assert_called_once_with(path="chart.png", workspace="test-ws")
+        mock_dl.assert_called_once_with(path="chart.png", workspace="default")
 
         pending = take_pending()
         assert len(pending) == 1
         assert pending[0].filename == "chart.png"
         assert pending[0].data == fake_png_data
-        assert pending[0].workspace == "test-ws"
+        assert pending[0].workspace == "default"
 
 
 @pytest.mark.asyncio
-async def test_sandbox_run_bash_no_plots_attached_when_no_images():
+async def test_bash_no_plots_attached_when_no_images():
     entries = {
         "entries": [
             {"name": "output.txt", "path": "output.txt", "type": "file", "size": 50},
@@ -80,6 +80,6 @@ async def test_sandbox_run_bash_no_plots_attached_when_no_images():
             "timed_out": False,
         }
 
-        output = await sandbox_run_bash("echo hi")
+        output = await Bash("echo hi")
         assert "Auto-attached" not in output
         assert take_pending() == []

@@ -45,7 +45,6 @@ WORKSPACES_ROOT = Path(os.getenv("WORKSPACES_ROOT", "/workspaces")).resolve()
 MAX_EXECUTION_TIMEOUT = int(os.getenv("MAX_EXECUTION_TIMEOUT", "120"))
 DEFAULT_TIMEOUT = int(os.getenv("DEFAULT_TIMEOUT", "30"))
 MAX_OUTPUT_BYTES = int(os.getenv("MAX_OUTPUT_BYTES", "51200"))  # 50 KB
-MAX_FILE_READ_BYTES = int(os.getenv("MAX_FILE_READ_BYTES", "1048576"))  # file-size safety check
 MAX_FILE_RESULT_CHARS = 30_000
 PROXY_PORT = int(os.getenv("PROXY_PORT", "8888"))
 
@@ -555,6 +554,9 @@ async def handle_network_resolve(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok", "auth_id": auth_id, "resolved": resolved, "approved": approved})
 
 
+_execution_lock = asyncio.Lock()
+
+
 async def handle_execute(request: web.Request) -> web.Response:
     try:
         data = await request.json()
@@ -577,6 +579,18 @@ async def handle_execute(request: web.Request) -> web.Response:
     if timeout <= 0:
         timeout = DEFAULT_TIMEOUT
 
+    # One command at a time: approvals live in the one proxy every command goes
+    # through, so two at once would share (or cancel) each other's.
+    async with _execution_lock:
+        if request.transport is None or request.transport.is_closing():
+            # The bot gave up while this waited its turn: don't run it unseen.
+            return web.json_response({"error": "Cancelled while waiting"}, status=499)
+        return await _execute(request, data, command, workspace, timeout, apt_packages)
+
+
+async def _execute(
+    request: web.Request, data: dict[str, Any], command: str, workspace: str, timeout: int, apt_packages: list[str],
+) -> web.StreamResponse:
     # Authorizations belong to exactly one execution. Starting a command
     # clears the previous command's approvals before applying the bot's
     # current approved list.
@@ -756,28 +770,44 @@ async def handle_read_file(request: web.Request) -> web.Response:
     if not target.is_file():
         return web.json_response({"error": f"Path '{path_str}' is a directory, not a file"}, status=400)
 
-    file_size = target.stat().st_size
-    if file_size > MAX_FILE_READ_BYTES:
-        return web.json_response({
-            "error": f"File size ({file_size} bytes) exceeds maximum limit ({MAX_FILE_READ_BYTES} bytes)"
-        }, status=413)
-
     try:
-        offset = max(0, int(data.get("offset", 0)))
-        max_chars = min(MAX_FILE_RESULT_CHARS, max(100, int(data.get("max_chars", 12_000))))
-        with open(target, "r", encoding="utf-8", errors="replace") as f:
-            f.seek(offset)
-            content = f.read(max_chars)
-        next_offset = offset + len(content)
-        return web.json_response({
-            "path": path_str,
-            "workspace": workspace,
-            "size": file_size,
-            "content": content,
-            "next_offset": next_offset if next_offset < file_size else None,
-        })
+        offset = max(1, int(data.get("offset", 1)))
+        limit = max(1, int(data.get("limit", 2_000)))
+        max_chars = min(MAX_FILE_RESULT_CHARS, max(100, int(data.get("max_chars", MAX_FILE_RESULT_CHARS))))
+        part = await asyncio.to_thread(_read_lines, target, offset, limit, max_chars)
+        return web.json_response({"path": path_str, "workspace": workspace, "size": target.stat().st_size, **part})
     except Exception as exc:
         return web.json_response({"error": f"Failed to read file: {exc}"}, status=500)
+
+
+def _read_lines(target: Path, offset: int, limit: int, max_chars: int) -> dict[str, Any]:
+    """Whole lines from line `offset` on, within `limit` lines and `max_chars`.
+
+    Never holds more than `max_chars` of the file at once, so its size doesn't
+    matter. A single line longer than that is `cut`.
+    """
+    lines: list[str] = []
+    used, number, next_offset, cut = 0, 0, None, False
+    with open(target, "r", encoding="utf-8", errors="replace", newline="") as f:
+        while piece := f.readline(max_chars + 1):
+            number += 1
+            whole = piece.endswith(("\n", "\r")) or len(piece) <= max_chars
+            rest = piece
+            while not whole and rest and not rest.endswith(("\n", "\r")):
+                rest = f.readline(max_chars + 1)
+            if number < offset:
+                continue
+            if len(lines) >= limit or (lines and used + len(piece) > max_chars):
+                next_offset = number
+                break
+            if len(piece) > max_chars:
+                piece, cut = piece[:max_chars], True
+            lines.append(piece)
+            used += len(piece)
+            if cut:
+                next_offset = number + 1 if f.read(1) else None
+                break
+    return {"content": "".join(lines), "next_offset": next_offset, "cut": cut}
 
 
 async def handle_download_file(request: web.Request) -> web.Response:

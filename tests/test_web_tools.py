@@ -1,5 +1,5 @@
 """
-tests/test_web_tools.py — Automated tests for web_search and fetch_webpage.
+tests/test_web_tools.py — Automated tests for WebSearch and WebFetch.
 """
 from __future__ import annotations
 
@@ -21,9 +21,9 @@ from bananabot.tools.web_tools import (
     _score_section,
     _segment_by_headings,
     _structure_document,
-    fetch_webpage,
+    WebFetch,
     normalize_url,
-    web_search,
+    WebSearch,
 )
 
 
@@ -64,7 +64,7 @@ def test_format_search_hits_empty():
 
 @pytest.mark.asyncio
 async def test_web_search_empty_query():
-    res = await web_search("")
+    res = await WebSearch("")
     assert "Error: query cannot be empty." in res
 
 
@@ -97,7 +97,7 @@ async def test_web_search_searxng_success():
     mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=None)
 
     with patch("aiohttp.ClientSession", mock_session_cls):
-        result = await web_search("python 3.12", category="it", time_range="month")
+        result = await WebSearch("python 3.12", category="it", time_range="month")
 
     assert 'backend="searxng"' in result
     assert "Python 3.12 Release Highlights" in result
@@ -121,7 +121,7 @@ async def test_web_search_fallback_to_ddg():
             }
         ]
         with patch("bananabot.tools.web_tools._search_ddg_sync", MagicMock(return_value=mock_ddg_hits)):
-            result = await web_search("python tutorial")
+            result = await WebSearch("python tutorial")
 
     assert 'backend="duckduckgo"' in result
     assert "DuckDuckGo Python Result" in result
@@ -182,7 +182,7 @@ def test_structure_document_with_focus():
 
 @pytest.mark.asyncio
 async def test_fetch_webpage_invalid_url():
-    res = await fetch_webpage("ftp://invalid.url")
+    res = await WebFetch("ftp://invalid.url")
     assert "Error: Invalid URL" in res
 
 
@@ -222,7 +222,7 @@ async def test_fetch_webpage_mocked_html():
     mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=None)
 
     with patch("aiohttp.ClientSession", mock_session_cls):
-        result = await fetch_webpage("https://example.com/asyncio-guide")
+        result = await WebFetch("https://example.com/asyncio-guide")
 
     assert '<WEB url="https://example.com/asyncio-guide"' in result
     assert "Title: Asyncio Guide" in result or "Title: Asyncio in Depth" in result
@@ -233,8 +233,8 @@ async def test_fetch_webpage_mocked_html():
 # ── Tool Schema Derivation (describe_tool) ────────────────────────────────────
 
 def test_web_search_schema():
-    schema = describe_tool(web_search)
-    assert schema.name == "web_search"
+    schema = describe_tool(WebSearch)
+    assert schema.name == "WebSearch"
     assert "Args:" not in schema.description
     assert "Search the web" in schema.description
     assert schema.parameters["required"] == ["query"]
@@ -244,12 +244,12 @@ def test_web_search_schema():
 
 
 def test_fetch_webpage_schema():
-    schema = describe_tool(fetch_webpage)
-    assert schema.name == "fetch_webpage"
+    schema = describe_tool(WebFetch)
+    assert schema.name == "WebFetch"
     assert "Args:" not in schema.description
     assert schema.parameters["required"] == ["url"]
     assert "url" in schema.parameters["properties"]
-    assert "focus" in schema.parameters["properties"]
+    assert "prompt" in schema.parameters["properties"]
     assert "force_js_fallback" in schema.parameters["properties"]
 
 
@@ -273,7 +273,7 @@ async def test_fetch_webpage_json_api():
     mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=None)
 
     with patch("aiohttp.ClientSession", mock_session_cls):
-        result = await fetch_webpage("https://dog.ceo/api/breeds/image/random")
+        result = await WebFetch("https://dog.ceo/api/breeds/image/random")
 
     assert '<WEB url="https://dog.ceo/api/breeds/image/random" type="json">' in result
     assert "Type: JSON API Response" in result
@@ -303,7 +303,7 @@ async def test_fetch_webpage_plain_text():
     mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=None)
 
     with patch("aiohttp.ClientSession", mock_session_cls):
-        result = await fetch_webpage("https://example.com/data.txt")
+        result = await WebFetch("https://example.com/data.txt")
 
     assert '<WEB url="https://example.com/data.txt"' in result
     assert "This is a raw text file from an endpoint." in result
@@ -327,7 +327,7 @@ async def test_fetch_webpage_unsupported_type():
     mock_session_cls.return_value.__aexit__ = AsyncMock(return_value=None)
 
     with patch("aiohttp.ClientSession", mock_session_cls):
-        result = await fetch_webpage("https://example.com/binary.bin")
+        result = await WebFetch("https://example.com/binary.bin")
 
     assert "Error: Cannot read this type of file (application/octet-stream)" in result
 
@@ -364,7 +364,7 @@ async def test_fetch_webpage_pdf(monkeypatch):
     monkeypatch.setattr("bananabot.tools.web_tools._extract_pdf_text", mock_extract)
 
     with patch("aiohttp.ClientSession", mock_session_cls):
-        result = await fetch_webpage("https://example.com/report.pdf")
+        result = await WebFetch("https://example.com/report.pdf")
 
     assert '<WEB url="https://example.com/report.pdf" type="pdf"' in result
     assert "Important Research Results" in result
@@ -395,7 +395,7 @@ async def test_fetch_webpage_403_fallback(monkeypatch):
     with patch("aiohttp.ClientSession", mock_session_cls), \
          patch("bananabot.network_safety.validate_public_url", new=AsyncMock(side_effect=lambda u: u)), \
          patch("bananabot.tools.web_tools.validate_public_url", new=AsyncMock(side_effect=lambda u: u)):
-        result = await fetch_webpage("https://cloudflare-protected.com/")
+        result = await WebFetch("https://cloudflare-protected.com/")
 
     assert "Cloudflare bypassed text content" in result
 
@@ -420,7 +420,7 @@ async def test_fetch_webpage_offset_pagination():
 
     with patch("aiohttp.ClientSession", mock_session_cls):
         # Read second page
-        result = await fetch_webpage("https://example.com/long.txt", offset=3000, max_chars=2000)
+        result = await WebFetch("https://example.com/long.txt", offset=3000, max_chars=2000)
 
     assert "Showing characters 3,000 to" in result
 
@@ -468,10 +468,33 @@ def test_structure_document_missed_focus_stays_within_budget():
         structured = _structure_document(
             clean_text=page, meta_header="Title: Long", focus="nowhere-to-be-found", max_chars=budget
         )
-        plain = _structure_document(clean_text=page, meta_header="Title: Long", max_chars=budget)
         assert "No section or line contains 'nowhere-to-be-found'" in structured
-        # No longer than an ordinary read of the same page at the same budget.
-        assert len(structured) <= len(plain)
+        assert len(structured) <= budget
+
+
+def test_reading_on_from_the_offset_skips_nothing():
+    """Following each page's own offset gives back the whole document."""
+    import re
+
+    page = "\n\n".join(f"## Part {n}\n" + f"line {n} " * (40 + 300 * (n % 3 == 0)) for n in range(12))
+    offset, read = 0, ""
+    for _ in range(100):
+        shown = _structure_document(clean_text=page, meta_header="Title: Long", max_chars=1500, offset=offset)
+        body = re.sub(r"^Title: Long\n\n(?:Table of Contents:\n(?:•.*\n)*\n)?", "", shown)
+        body = re.sub(r"\n\n\n?\[(?:Showing|Characters).*\]$", "", body)
+        read += body
+        more = re.search(r"offset (\d+) to continue", shown)
+        if not more:
+            break
+        assert int(more[1]) > offset
+        offset = int(more[1])
+    assert "".join(read.split()) == "".join(page.split())
+
+
+def test_a_question_looks_for_its_own_words_only():
+    page = "## Intro\nWhat the project is and what it does.\n\n## Installation\nRun pip install banana.\n\n" + "## Other\n" + "the and is " * 400
+    shown = _structure_document(clean_text=page, meta_header="", focus="What are the installation steps?", max_chars=1000)
+    assert "pip install banana" in shown and "the and is the and is" not in shown
 
 
 def test_normalize_url_github_repo_root_reads_readme():

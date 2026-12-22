@@ -8,6 +8,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
+from bananabot.command_gate import refused
 from bananabot.log import get_logger
 from bananabot.tools.speech_tools import MAX_SPEECH_CHARS, VOICES, resolve_voice, synthesize_speech
 
@@ -53,6 +54,8 @@ class SpeechCog(commands.Cog):
             )
             return
 
+        if await refused(interaction):
+            return
         await interaction.response.defer(ephemeral=private)
 
         try:

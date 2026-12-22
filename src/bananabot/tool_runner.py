@@ -4,7 +4,7 @@ tool_runner.py — the one place a model's tool call actually gets executed.
 Tools reach us in three shapes and every one of them has to behave the same
 way from the caller's point of view:
 
-  - **async functions** (`web_search`, `fetch_webpage`, the knowledge tools) — awaited.
+  - **async functions** (`WebSearch`, `WebFetch`, the knowledge tools) — awaited.
   - **sync functions** (`calculate`, the funny tools) — run in
     a worker thread. Sync tools doing blocking work run off the event loop
     so they never freeze Discord heartbeats or live message streaming.
@@ -30,12 +30,39 @@ from __future__ import annotations
 import asyncio
 import re
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Iterable
 
 from bananabot.config import config
 from bananabot.log import get_logger
+from bananabot.tool_calls import repair_args, unknown_tool
 
 log = get_logger(__name__)
+
+
+MAX_RESULT_CHARS = 30_000
+
+
+def result_limit() -> int:
+    """The most characters one tool result may hold: a quarter of the context
+    window when its size is known (about 4 characters a token), so one long
+    file or log can't push the conversation out of a small model's window."""
+    from bananabot.model_profiles import context_length
+
+    window = context_length()
+    return min(MAX_RESULT_CHARS, max(2_000, window)) if window else MAX_RESULT_CHARS
+
+
+def clip(text: str, limit: int) -> str:
+    """`text` within `limit`, keeping its start and its end (where a log says
+    what went wrong and a page says how to continue)."""
+    if len(text) <= limit:
+        return text
+    tail = limit // 3
+    head = limit - tail
+    return (
+        f"{text[:head]}\n[… {len(text) - limit:,} characters left out here: too long to show whole. "
+        f"Ask for a smaller part …]\n{text[-tail:]}"
+    )
 
 
 def format_tool_error(name: str, exc: Exception) -> str:
@@ -132,7 +159,7 @@ def is_tool_failure(tool_name: str, result: str) -> bool:
         return True
 
     # 3. Sandbox failures
-    if tool_name.startswith("sandbox_") or "[Workspace:" in res_stripped:
+    if tool_name in ("Bash", "install_packages") or res_stripped.startswith("[Workspace:"):
         if "[timed out]" in res_lower:
             return True
         if "not authorized" in res_lower:
@@ -160,8 +187,11 @@ async def run_tool(
     args: dict[str, Any],
     *,
     timeout: float | None = None,
+    offered: Iterable[str] = (),
 ) -> str:
-    """Execute one tool call and return its result as a string.
+    """Execute one tool call and return its result as a string, no longer than
+    `result_limit`. Arguments that nearly fit are made to (tool_calls.py);
+    `offered` names the tools there are, for a call to one there isn't.
 
     Raises only `asyncio.CancelledError`; every other failure is reported
     back to the model as text.
@@ -172,7 +202,7 @@ async def run_tool(
     loop and lets /ftg finish promptly, which is the part that matters.
     """
     if tool is None:
-        return f"Tool '{name}' not found. Formulate your response without calling this tool."
+        return unknown_tool(name, offered)
 
     # TOOL_TIMEOUT_SECONDS is sized for a web fetch, which is what nearly
     # every tool is. A tool that is honestly slower says so by carrying
@@ -189,14 +219,23 @@ async def run_tool(
     started = time.monotonic()
 
     try:
+        args, note, problem = repair_args(tool, args)
+        if problem:
+            return problem
         if asyncio.iscoroutinefunction(tool):
             call = tool(**args)
         else:
             call = asyncio.to_thread(tool, **args)
 
-        result = await asyncio.wait_for(call, timeout=budget)
+        # Its own task, so a tool's context variables stay its own. Not
+        # wait_for: on Python 3.11 that drops a cancellation arriving just as
+        # the call finishes, and /ftg would then do nothing.
+        task = asyncio.ensure_future(call)
+        async with asyncio.timeout(budget):
+            result = await task
         log.debug(f"Tool {name} completed in {time.monotonic() - started:.1f}s")
-        return str(result)
+        text = clip(str(result), result_limit())
+        return f"{text}\n{note}" if note else text
 
     except asyncio.CancelledError:
         log.info(f"Tool {name} cancelled after {time.monotonic() - started:.1f}s")

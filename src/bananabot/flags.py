@@ -6,7 +6,7 @@ them than a boolean keep their own module (audio_state, thinking_state).
 """
 from __future__ import annotations
 
-from bananabot.persisted_state import create_persisted_flag as _flag
+from bananabot.persisted_state import config_unreadable, create_persisted_flag as _flag
 
 # Model, speed and tools under each reply.
 is_footer_enabled, set_footer_enabled = _flag("footer_enabled", label="Attribution footer")
@@ -30,9 +30,10 @@ is_external_web_fallback_enabled, set_external_web_fallback_enabled = _flag(
 )
 
 # The kill switch. Engage it through admin.registry.engage_lockdown, which also
-# cancels what is in flight.
+# cancels what is in flight. Stays on when config.json can't be read: it may
+# have been on in there.
 is_locked, set_locked = _flag(
-    "lockdown_engaged", default=False,
+    "lockdown_engaged", default=config_unreadable(),
     on_log="Lockdown engaged by admin.", off_log="Lockdown lifted by admin.",
 )
 

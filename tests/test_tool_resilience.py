@@ -28,8 +28,8 @@ def test_format_tool_error_http_forbidden():
     resp = httpx.Response(403, request=req)
     exc = httpx.HTTPStatusError("Forbidden", request=req, response=resp)
 
-    formatted = format_tool_error("web_search", exc)
-    assert "Tool 'web_search' failed: Authentication or permission denied" in formatted
+    formatted = format_tool_error("WebSearch", exc)
+    assert "Tool 'WebSearch' failed: Authentication or permission denied" in formatted
     assert "Do NOT retry" in formatted
 
 
@@ -48,8 +48,8 @@ def test_format_tool_error_http_rate_limit():
     resp = httpx.Response(429, request=req)
     exc = httpx.HTTPStatusError("Too Many Requests", request=req, response=resp)
 
-    formatted = format_tool_error("web_search", exc)
-    assert "Tool 'web_search' failed: Rate limit exceeded" in formatted
+    formatted = format_tool_error("WebSearch", exc)
+    assert "Tool 'WebSearch' failed: Rate limit exceeded" in formatted
     assert "Do NOT retry" in formatted
 
 
@@ -58,8 +58,8 @@ def test_format_tool_error_http_500_server_error():
     resp = httpx.Response(500, request=req)
     exc = httpx.HTTPStatusError("Internal Server Error", request=req, response=resp)
 
-    formatted = format_tool_error("web_search", exc)
-    assert "Tool 'web_search' failed: Upstream service error" in formatted
+    formatted = format_tool_error("WebSearch", exc)
+    assert "Tool 'WebSearch' failed: Upstream service error" in formatted
     assert "Do NOT retry" in formatted
 
 
@@ -174,18 +174,18 @@ def test_is_tool_failure_classification():
     from bananabot.tool_runner import is_tool_failure
 
     # Sandbox successes
-    assert is_tool_failure("sandbox_run_bash", "[Workspace: 'default' | Exit Code: 0 | Duration: 0.10s]\n\nSTDOUT:\nall good") is False
+    assert is_tool_failure("Bash", "[Workspace: 'default' | Exit Code: 0 | Duration: 0.10s]\n\nSTDOUT:\nall good") is False
     assert is_tool_failure("sandbox_exec", "[Workspace: 'default' | Exit Code: 0 | Duration: 1.20s]") is False
 
     # Sandbox failures
-    assert is_tool_failure("sandbox_run_bash", "[Workspace: 'default' | Exit Code: 1 | Duration: 0.20s]\n\nSTDERR:\nerror") is True
-    assert is_tool_failure("sandbox_run_bash", "[Workspace: 'default' | Exit Code: 127 | Duration: 0.05s]\n\nSTDERR:\ncommand not found") is True
-    assert is_tool_failure("sandbox_run_bash", "[Workspace: 'default' | Exit Code: 1 | Duration: 60.00s] [TIMED OUT]") is True
-    assert is_tool_failure("sandbox_run_bash", "[Workspace: 'default' | Exit Code: 1 | Duration: 0.20s]\n\nSTDERR:\nNetwork host 'wiki-masters.com' not authorized") is True
+    assert is_tool_failure("Bash", "[Workspace: 'default' | Exit Code: 1 | Duration: 0.20s]\n\nSTDERR:\nerror") is True
+    assert is_tool_failure("Bash", "[Workspace: 'default' | Exit Code: 127 | Duration: 0.05s]\n\nSTDERR:\ncommand not found") is True
+    assert is_tool_failure("Bash", "[Workspace: 'default' | Exit Code: 1 | Duration: 60.00s] [TIMED OUT]") is True
+    assert is_tool_failure("Bash", "[Workspace: 'default' | Exit Code: 1 | Duration: 0.20s]\n\nSTDERR:\nNetwork host 'wiki-masters.com' not authorized") is True
 
     # Generic error returns
     assert is_tool_failure("recall_attachment", "Error: PDF could not be read") is True
-    assert is_tool_failure("web_search", "[Error] Upstream server error") is True
+    assert is_tool_failure("WebSearch", "[Error] Upstream server error") is True
     assert is_tool_failure("web_fetch", "Failed: Connection timeout") is True
 
     # Harness failures
@@ -193,19 +193,19 @@ def test_is_tool_failure_classification():
     assert is_tool_failure("my_tool", "Tool 'my_tool' unavailable") is True
 
     # Normal non-failing results
-    assert is_tool_failure("web_search", "Here are 5 search results for python") is False
+    assert is_tool_failure("WebSearch", "Here are 5 search results for python") is False
     assert is_tool_failure("calculate", "42") is False
 
 
 @pytest.mark.asyncio
 async def test_circuit_breaker_trips_on_sandbox_exit_code_failure():
-    """Verify that OpenAIEngine's circuit breaker trips when sandbox_run_bash fails with non-zero exit codes."""
+    """Verify that OpenAIEngine's circuit breaker trips when Bash fails with non-zero exit codes."""
     from bananabot.engines.openai_engine import OpenAIEngine
     from bananabot.engines import GenerationRequest, StreamAccumulator
 
     engine = OpenAIEngine()
     failing_sandbox = AsyncMock(return_value="[Workspace: 'default' | Exit Code: 1 | Duration: 0.50s]\n\nSTDERR:\nerror")
-    failing_sandbox.__name__ = "sandbox_run_bash"
+    failing_sandbox.__name__ = "Bash"
     failing_sandbox.__doc__ = "Run bash."
 
     req = GenerationRequest(
@@ -219,8 +219,8 @@ async def test_circuit_breaker_trips_on_sandbox_exit_code_failure():
     acc = StreamAccumulator(model_id="test-model", on_update=None)
 
     round_calls = [
-        [{"id": "call_1", "name": "sandbox_run_bash", "args": {"command": "curl bad"}}],
-        [{"id": "call_2", "name": "sandbox_run_bash", "args": {"command": "curl bad"}}],
+        [{"id": "call_1", "name": "Bash", "args": {"command": "curl bad"}}],
+        [{"id": "call_2", "name": "Bash", "args": {"command": "curl bad"}}],
         [],
     ]
     current_round = [0]

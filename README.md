@@ -57,13 +57,13 @@ docker compose up -d
 
 This starts:
 - **BananaBot** — The Discord bot service
-- **OmniRoute Gateway** — Multi-provider inference proxy (dashboard at `http://localhost:20128`)
+- **OmniRoute Gateway** — Multi-provider inference proxy (dashboard at `http://localhost:20128`, from this machine only)
 - **Llama.cpp** — Embeddings service for RAG memory
 - **SearXNG** — Privacy-first metasearch engine
 - **Sandbox** — Isolated workspace and code execution environment
 - **Workers** — the heavy parts, each in its own image so the bot rebuilds in seconds without them:
   - **OCR** — PaddleOCR, for images (when the chat model can't see them) and scanned PDFs; no internet access
-  - **Browser** — Chromium behind a Playwright server, for charts, diagrams, LaTeX, memes and JS-heavy pages; it can reach the bot but none of the other services
+  - **Browser** — Chromium behind a Playwright server, for charts, diagrams, LaTeX, memes and JS-heavy pages; it can reach the bot but none of the other services, nor your local network
   - **Piper** — local text-to-speech; voices download on first use into a volume
 
 None of the workers publishes a port. Their addresses are set on the admin page, under Settings.
@@ -83,6 +83,17 @@ last message.
 Everything (engines, models, providers, tools, personas, MCP servers, limits) is configured on the web admin page. In Discord, `/admin panel` keeps the emergency controls (lockdown, abort all replies, leave voice) and `/admin load` and `/admin unload` switch models.
 
 The admin is asked to approve only what is security sensitive (today, the sandbox contacting an uncommon host) or posted publicly as the bot's account. Requests show up on the Overview and in the conversation, where a linked chat can answer them.
+
+### Small models
+
+Under **Models → Chat**, each model has its own context length, temperature and starting set of tools. "Everyday ones,
+others when needed" shows a small model a shorter list; it loads the rest itself. To see what suits a model, run:
+
+```bash
+docker compose exec -u bananabot bananabot python -m bananabot.tool_eval --tools both
+```
+
+It sends about 30 everyday requests to the chat model and counts how often it picks the right tool. Nothing is run or posted.
 
 ### Messages between platforms
 

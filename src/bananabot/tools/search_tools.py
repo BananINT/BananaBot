@@ -14,11 +14,11 @@ channels and summarise #announcements". These tools go and get it:
     turn into minutes of paging. With no filters at all it simply reads the
     channel further back, which is what recall_history used to do.
   - read_message: one message by link or id, with what it replied to.
-  - find_member / find_channel / find_role: resolve a name, id or mention
+  - find_in_server: resolve a member's, channel's or role's name, id or mention
     to the thing it means — or, with an empty query, list what there is.
 
-The outputs of one are valid inputs to the next: find_channel's `<#id>` is
-a channel= for search_discord, find_member's `<@id>` an author=, and every
+The outputs of one are valid inputs to the next: find_in_server's `<#id>` is
+a channel= for search_discord, its `<@id>` an author=, and every
 search hit carries the link read_message takes. A chain like "find the
 channel, then read what was said in it" depends on that.
 
@@ -53,7 +53,7 @@ MESSAGE_SCAN_LIMIT = 1000
 ALL_CHANNELS_LIMIT = 15
 ALL_CHANNELS_DEPTH = 200
 
-# Matches returned to the model, and members returned by find_member. A
+# Matches returned to the model, and members returned by a lookup. A
 # result meant to be skimmed and relayed, not pasted.
 MAX_RESULTS = 20
 MAX_LISTED = 50
@@ -302,7 +302,7 @@ async def search_discord(
                 return "Error: this isn't happening in a server, so there's no other channel to search."
             target = _resolve_channel(guild, spec)
             if target is None:
-                return f"No channel matching '{channel}' in {guild.name}. Call find_channel with an empty query to list them."
+                return f"No channel matching '{channel}' in {guild.name}. Call find_in_server with kind 'channel' and no query to list them."
         if not await requester_can_read(target, history=True):
             return "Error: the requester cannot read messages in that channel."
         targets = [target]
@@ -473,9 +473,9 @@ CATCH_UP_SERVER_DEPTH = 200  # per channel, for channel="all"
 
 
 def _catch_up_budget() -> int:
-    from bananabot.config import config
+    from bananabot.model_profiles import context_length
 
-    length = config.context_length
+    length = context_length()
     if length and length > 0:
         return max(8_000, int(length * CATCH_UP_CONTEXT_SHARE) * 4)
     return CATCH_UP_DEFAULT_CHARS
@@ -582,7 +582,7 @@ async def catch_up(channel: str = "", since: str = "", count: int = 0) -> str:
             return "Error: this isn't happening in a server, so there's no other channel to read."
         target = _resolve_channel(guild, spec)
         if target is None:
-            return f"No channel matching '{channel}' in {guild.name}. Call find_channel with an empty query to list them."
+            return f"No channel matching '{channel}' in {guild.name}. Call find_in_server with kind 'channel' and no query to list them."
     if not await requester_can_read(target, history=True):
         return "Error: the requester cannot read messages in that channel."
 
@@ -694,6 +694,25 @@ def _describe_member(member: discord.abc.User) -> str:
 
 @only_on("discord")
 @requires("Directory")
+async def find_in_server(kind: Literal["member", "channel", "role"], query: str = "") -> str:
+    """
+    Look up a member, channel or role of this server by name, id or mention, to get
+    its tag: <@USER_ID>, <#CHANNEL_ID> or <@&ROLE_ID>. A role also says who has it
+    ("who are the mods?"). An empty query lists them all.
+
+    Pass a member to search_discord as author, or a channel as channel, to read
+    what they said or what is in it.
+
+    Args:
+        kind: What to look for.
+        query: Its name (with or without @ or #), id or mention tag. Empty to list all.
+    """
+    look = {"member": find_member, "channel": find_channel, "role": find_role}.get(kind)
+    if look is None:
+        return "Error: kind must be member, channel or role."
+    return await look(query)
+
+
 async def find_member(query: str = "") -> str:
     """
     Look up server members by display name, nickname, username, id or <@mention>,
@@ -771,8 +790,6 @@ def _format_channel(c: Any) -> str:
     return f"#{getattr(c, 'name', '')}{type_label} (<#{getattr(c, 'id', '')}>){under}{about}"
 
 
-@only_on("discord")
-@requires("Directory")
 async def find_channel(query: str = "") -> str:
     """
     Resolve a channel or thread in this server by name, id or <#id> — to get its
@@ -808,14 +825,12 @@ async def find_channel(query: str = "") -> str:
     needle = _fold(query.lstrip("#"))
     matches = [c for c in pool if needle in _fold(getattr(c, "name", ""))]
     if not matches:
-        return f"No channel matching '{query}' in {guild.name}. Call find_channel with an empty query to list them."
+        return f"No channel matching '{query}' in {guild.name}. Call find_in_server with kind 'channel' and no query to list them."
 
     results = [_format_channel(c) for c in matches[:MAX_RESULTS]]
     return tag("CHANNELS", "\n".join(results))
 
 
-@only_on("discord")
-@requires("Directory")
 async def find_role(query: str = "") -> str:
     """
     Resolve a role in this server by name, id or <@&id> — its mention tag

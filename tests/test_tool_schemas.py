@@ -194,9 +194,9 @@ def test_literal_and_enum_produce_enum_json_schema():
 
 def test_real_tools_have_enum_schemas():
     from bananabot.tools.time_tools import get_timestamp
-    from bananabot.tools.web_tools import web_search
+    from bananabot.tools.web_tools import WebSearch
 
-    ws_schema = describe_tool(web_search)
+    ws_schema = describe_tool(WebSearch)
     category_prop = ws_schema.parameters["properties"]["category"]
     assert category_prop["type"] == "string"
     assert category_prop["enum"] == ["general", "it", "news", "science"]

@@ -20,13 +20,13 @@ from bananabot.tools.chart_tools import render_chart
 from bananabot.tools.speech_tools import speak
 from bananabot.tools.knowledge_tools import (
     create_knowledge_collection,
-    edit,
+    edit_memory,
     forget,
     list_knowledge_collections,
     recall,
     remember,
 )
-from bananabot.tools.web_tools import fetch_webpage, web_search
+from bananabot.tools.web_tools import WebFetch, WebSearch
 
 
 def test_tool_families_structure():
@@ -47,16 +47,16 @@ def test_tool_families_structure():
     assert TOOL_FAMILIES["speech"] == [speak]
 
     assert "web_search" in TOOL_FAMILIES
-    assert TOOL_FAMILIES["web_search"] == [web_search]
+    assert TOOL_FAMILIES["web_search"] == [WebSearch]
 
     assert "web_fetch" in TOOL_FAMILIES
-    assert TOOL_FAMILIES["web_fetch"] == [fetch_webpage]
+    assert TOOL_FAMILIES["web_fetch"] == [WebFetch]
 
     assert "knowledge_recall" in TOOL_FAMILIES
     assert set(TOOL_FAMILIES["knowledge_recall"]) == {list_knowledge_collections, recall}
 
     assert "knowledge_manage" in TOOL_FAMILIES
-    assert set(TOOL_FAMILIES["knowledge_manage"]) == {remember, edit, forget, create_knowledge_collection}
+    assert set(TOOL_FAMILIES["knowledge_manage"]) == {remember, edit_memory, forget, create_knowledge_collection}
 
 
 def test_legacy_family_aliases_migration():

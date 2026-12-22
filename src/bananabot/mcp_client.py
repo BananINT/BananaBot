@@ -4,6 +4,7 @@ Handles connecting to MCP servers, discovering tools, and executing them.
 """
 from __future__ import annotations
 
+import keyword
 import asyncio
 import logging
 import os
@@ -329,6 +330,13 @@ class McpManager:
         for item in result.content:
             if hasattr(item, "text"):
                 text_parts.append(item.text)
+            elif (resource := getattr(item, "resource", None)) is not None:
+                # An embedded file: its text, or that there is one we can't read.
+                uri = getattr(resource, "uri", "")
+                if (text := getattr(resource, "text", None)) is not None:
+                    text_parts.append(f"[Resource: {uri}]\n{text}")
+                else:
+                    text_parts.append(f"[Resource: {uri} ({getattr(resource, 'mimeType', None) or 'binary'}), not text]")
             elif hasattr(item, "data"):
                 text_parts.append(f"[Binary Data ({getattr(item, 'mimeType', 'unknown')})]")
             elif hasattr(item, "uri"):
@@ -465,14 +473,19 @@ def wrap_mcp_tool(
     schema_obj = getattr(mcp_tool_obj, "inputSchema", None)
     required_params = set(schema_obj.get("required", [])) if isinstance(schema_obj, dict) else set()
 
+    # Python name → the server's, for a parameter Python can't have ("max-results", "from").
+    original_names: dict[str, str] = {}
+
     async def wrapper(**kwargs):
         # An optional parameter is given a None default below, and models often
         # send an explicit null for "not given". Most servers declare these as
         # plain `string`/`integer` and reject null, so leave it out instead and
         # let the server apply its own default.
-        arguments = {
-            k: v for k, v in kwargs.items() if v is not None or k in required_params
-        }
+        arguments = {}
+        for key, value in kwargs.items():
+            name = original_names.get(key, key)
+            if value is not None or name in required_params:
+                arguments[name] = value
         return await mcp_manager.call_tool(unique_name, arguments)
 
     description = mcp_tool_obj.description or f"MCP tool: {unique_name}"
@@ -482,6 +495,7 @@ def wrap_mcp_tool(
     # Set metadata for the LLM
     wrapper.__name__ = unique_name
     wrapper.__doc__ = description
+    wrapper.__mcp_server__ = server
 
     # Reconstruct signature from inputSchema
     try:
@@ -521,9 +535,14 @@ def wrap_mcp_tool(
 
                 default = Parameter.empty if param_name in required else None
 
+                python_name = param_name
+                if not param_name.isidentifier() or keyword.iskeyword(param_name):
+                    python_name = "p_" + re.sub(r"\W", "_", param_name)
+                    original_names[python_name] = param_name
+
                 parameters.append(
                     Parameter(
-                        name=param_name,
+                        name=python_name,
                         kind=Parameter.KEYWORD_ONLY, # MCP tools usually expect named args
                         default=default,
                         annotation=annotation

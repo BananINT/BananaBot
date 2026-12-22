@@ -16,10 +16,9 @@ for the setup code that `python -m bananabot.admin` prints), and on not leaking 
   - every state change is a POST carrying a per-session CSRF token, and an
     Origin/Referer, when the browser sends one, must match the Host;
   - the only script is the served /static/admin.js (a module, no inline script
-    at all); Roboto from Google Fonts is the one outside resource the CSP allows.
-    Icons are inline SVG (admin.icons) and every control is native, so every page
-    works without the script or the font, and a LAN with no internet still gets
-    a usable page. A strict CSP, no-store caching and
+    at all), and nothing is loaded from another site. Icons are inline SVG
+    (admin.icons), text uses the device's own font and every control is native,
+    so every page works without the script. A strict CSP, no-store caching and
     anti-framing headers go on every response;
   - everything rendered is HTML-escaped; GETs never change anything.
 The password and setup code are never rendered, logged or placed in a URL.

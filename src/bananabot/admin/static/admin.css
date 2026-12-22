@@ -33,10 +33,7 @@
  * filter) and never swaps controls, so nothing moves when it loads.
  */
 :root {
-  /* Roboto loads with display=swap; font-size-adjust keeps the fallback's x-height
-     equal to Roboto's so the swap does not move the layout. */
-  --font: Roboto, system-ui, "Segoe UI", Arial, sans-serif;
-  font-size-adjust: from-font;
+  --font: system-ui, Roboto, "Segoe UI", Arial, sans-serif;
   --rail-width: 5.5rem;
   --bar-height: 4rem;
   accent-color: var(--md-sys-color-primary);
@@ -329,8 +326,6 @@ dialog form { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5
   .toggle[aria-checked=true] .thumb { background: HighlightText; }
 }
 main > form { margin: 0 0 1rem; }
-.inline-form { display: flex; flex-wrap: wrap; align-items: flex-end; gap: .75rem; }
-.inline-form .field { margin: 0; flex: 1 1 18rem; }
 .login main { max-width: 26rem; padding: 0; }
 @media (max-width: 47.99rem) {
   /* The bar's height varies when it wraps, so it scrolls away; the navigation is below. */
@@ -403,8 +398,9 @@ main > form { margin: 0 0 1rem; }
 .now { display: block; font: 500 .9375rem/1.5rem var(--font); overflow-wrap: anywhere; }
 .model-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem 1.5rem; align-items: start; padding-block: .75rem .5rem; }
 .model-grid .field { max-width: none; width: 100%; margin: 0; }
+.actions + .model-form { border-block-start: 1px solid var(--md-sys-color-outline-variant); margin-block: .75rem .5rem; padding-block-start: 1rem; }
+.actions + .model-form .field { width: 100%; }
 .model-form { display: flex; flex-direction: column; align-items: flex-start; gap: .75rem; }
-.model-grid .inline-form { margin-block-start: 1rem; }
 details.typed { margin: 0; width: 100%; }
 details.typed > summary { cursor: pointer; min-height: 1.5rem; font: 500 .875rem/1.5rem var(--font); color: var(--md-sys-color-primary); }
 details.typed .field { margin-top: .5rem; }

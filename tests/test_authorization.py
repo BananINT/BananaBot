@@ -96,7 +96,16 @@ async def test_only_the_admin_approves_not_the_person_asking(link_admin) -> None
     await react_task
 
     assert approved is True
-    assert manager.is_allowed("sandbox_network", "example.com") is True
+    here, elsewhere = {"conversation": "discord:777"}, {"conversation": "discord:778"}
+    assert manager.is_allowed("sandbox_network", "example.com", here) is True
+    # Approved for the chat that asked, and nobody else's.
+    assert manager.is_allowed("sandbox_network", "example.com", elsewhere) is False
+    assert manager.get_authorized_hosts("discord:777") == ["example.com"]
+    assert manager.get_authorized_hosts("discord:778") == []
+    manager.clear_request_authorizations("discord:778")
+    assert manager.get_authorized_hosts("discord:777") == ["example.com"]
+    manager.clear_request_authorizations("discord:777")
+    assert manager.get_authorized_hosts("discord:777") == []
     mock_message.add_reaction.assert_any_await("✅")
     mock_message.add_reaction.assert_any_await("❌")
     mock_message.edit.assert_awaited()

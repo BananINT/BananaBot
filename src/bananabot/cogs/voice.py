@@ -16,6 +16,7 @@ from discord.ext import commands
 from bananabot import voice_player
 from bananabot.attachments import download_attachment_bytes
 from bananabot.audio import EFFECTS, AudioError, apply_effects
+from bananabot.command_gate import refused
 from bananabot.config import config
 from bananabot.log import get_logger
 from bananabot.tools.music_tools import download_track, resolve_track
@@ -101,6 +102,8 @@ class VoiceCog(commands.Cog):
 
     @voice.command(name="join", description="Join your voice channel")
     async def join_cmd(self, interaction: discord.Interaction) -> None:
+        if await refused(interaction):
+            return
         await interaction.response.defer(ephemeral=True)
         vc = await self._connected(interaction)
         if vc is not None:
@@ -112,16 +115,13 @@ class VoiceCog(commands.Cog):
     async def live_cmd(self, interaction: discord.Interaction, language: str | None = None) -> None:
         from bananabot import live_session
         from bananabot.audio_state import is_transcription_enabled
-        from bananabot.flags import is_locked
-        from bananabot.permissions import is_admin
         from bananabot.voice_receive import ReceivingVoiceClient
 
         if live_session.session_for(interaction.guild) is not None:
             await live_session.stop(interaction.guild)
             await interaction.response.send_message("🎙️ Stopped listening.")
             return
-        if is_locked() and not is_admin(interaction.user.id):
-            await interaction.response.send_message("🔒 The bot is locked down by an admin.", ephemeral=True)
+        if await refused(interaction):
             return
         if not is_transcription_enabled():
             await interaction.response.send_message(
@@ -169,6 +169,8 @@ class VoiceCog(commands.Cog):
                 f"⚠️ Text must be 1–{MAX_SPEECH_CHARS} characters.", ephemeral=True
             )
             return
+        if await refused(interaction):
+            return
         await interaction.response.defer()
         vc = await self._connected(interaction)
         if vc is None:
@@ -206,6 +208,8 @@ class VoiceCog(commands.Cog):
             await interaction.response.send_message(
                 "⚠️ Give a `track` title or attach a `file`.", ephemeral=True
             )
+            return
+        if await refused(interaction):
             return
         await interaction.response.defer()
         vc = await self._connected(interaction)

@@ -42,8 +42,8 @@ COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 
 # Setup unprivileged user and persistence directories
 RUN useradd -m -u 1000 bananabot && \
-    mkdir -p /data/rag /data/reminders /app/data/rag /app/data/reminders /app/data/music /app/config && \
-    chown -R bananabot:bananabot /app /data
+    mkdir -p /app/data/rag /app/data/reminders /app/data/music /app/data/personas /app/config && \
+    chown -R bananabot:bananabot /app
 
 # Changes only when pyproject.toml or uv.lock do
 COPY --from=builder /app/.venv /app/.venv
@@ -54,9 +54,11 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 COPY src /app/src
 COPY README.md /app/
 
-VOLUME ["/data"]
+# Shown on the Overview page. Runs again only when the code above changed, so
+# it is the date of the code rather than of the last `docker compose build`.
+RUN date -u +%Y-%m-%dT%H:%MZ > /app/build-date
 
-# Web admin page (port is editable in the Discord admin panel; keep compose in step).
+# Web admin page.
 EXPOSE 8090
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

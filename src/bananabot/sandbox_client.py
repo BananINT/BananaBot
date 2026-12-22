@@ -60,7 +60,8 @@ class SandboxClient:
         if apt_packages:
             payload["apt_packages"] = list(apt_packages)
         # Client-side timeout has generous buffer for user reaction wait time
-        client_timeout = aiohttp.ClientTimeout(total=timeout + 75)
+        # and for a command from another chat to finish first.
+        client_timeout = aiohttp.ClientTimeout(total=timeout + 75 + 120)
         headers = {"Accept": "application/x-ndjson"}
 
         try:
@@ -96,6 +97,13 @@ class SandboxClient:
                                     result_data = event
                             if result_data is not None:
                                 return result_data
+                            return {
+                                "exit_code": -1,
+                                "stdout": "",
+                                "stderr": "The sandbox disconnected before the command finished, so it may have run only partly.",
+                                "duration": 0.0,
+                                "timed_out": False,
+                            }
 
                         return await resp.json()
 
@@ -146,10 +154,13 @@ class SandboxClient:
             log.debug(f"Failed to resolve auth {auth_id}: {exc}")
             return {"error": str(exc)}
 
-    async def read_file(self, path: str, workspace: str = "default", offset: int = 0, max_chars: int = 12_000) -> dict[str, Any]:
-        """Read text content from a file in the workspace."""
+    async def read_file(
+        self, path: str, workspace: str = "default", offset: int = 1, limit: int = 2_000, max_chars: int = 30_000
+    ) -> dict[str, Any]:
+        """Read `limit` lines of a text file, from line `offset` (the first is 1).
+        `next_offset` in the answer is the line to go on from, if there is one."""
         url = f"{self.base_url}/files/read"
-        payload = {"path": path, "workspace": workspace, "offset": offset, "max_chars": max_chars}
+        payload = {"path": path, "workspace": workspace, "offset": offset, "limit": limit, "max_chars": max_chars}
         try:
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=10.0)) as session:
                 async with session.post(url, json=payload) as resp:
@@ -198,7 +209,7 @@ class SandboxClient:
             "append": False,
         }
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20.0)) as session:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120.0)) as session:
                 async with session.post(url, json=payload) as resp:
                     if resp.status >= 400:
                         detail = (await resp.text())[:500]
@@ -270,19 +281,23 @@ class SandboxClient:
         url = f"{self.base_url}/files/download"
         payload = {"path": path, "workspace": workspace}
         try:
-            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=15.0)) as session:
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120.0)) as session:
                 async with session.post(url, json=payload) as resp:
                     if resp.status == 200:
                         return await resp.read()
         except Exception as exc:
             log.debug(f"POST /files/download failed for '{path}' ({exc}), trying /files/read fallback.")
 
-        # Fallback to /files/read
+        # Fallback to /files/read, for whole text files only: a part of one, or
+        # what is left of a picture read as text, would pass for the real file.
         res = await self.read_file(path=path, workspace=workspace)
-        if "content" in res and "error" not in res:
-            content = res["content"]
-            return content.encode("utf-8") if isinstance(content, str) else None
-        return None
+        content = res.get("content")
+        if "error" in res or not isinstance(content, str):
+            return None
+        if res.get("next_offset") is not None or res.get("cut") or "\ufffd" in content:
+            log.warning(f"Sandbox file '{path}' could not be downloaded whole; not using the part that was read.")
+            return None
+        return content.encode("utf-8")
 
     async def archive_workspace(self, workspace: str = "default") -> bytes | None:
         """Download workspace as a zip archive."""

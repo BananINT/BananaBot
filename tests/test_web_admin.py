@@ -183,7 +183,7 @@ async def test_security_headers_on_every_response(client):
     pages.append(await client.get("/static/admin.js"))
     expected_csp = (
         "default-src 'none'; script-src 'self'; "
-        "connect-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; "
+        "connect-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' data:; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'"
     )
     for resp in pages:

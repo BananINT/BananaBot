@@ -27,6 +27,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     less \
     file \
     poppler-utils \
+    ripgrep \
     && rm -rf /var/lib/apt/lists/*
 
 # Server dependency, plus the libraries models reach for most, so a quick

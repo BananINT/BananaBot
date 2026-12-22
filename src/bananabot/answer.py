@@ -100,7 +100,7 @@ _CAPABILITY_HINTS: list[tuple[frozenset[str], str]] = [
         "remember something, save it.",
     ),
     (
-        frozenset({"search_discord", "find_channel", "find_member"}),
+        frozenset({"search_discord", "find_in_server"}),
         "Discord: questions about who said what, what's in a channel, pins, links, "
         "members or roles are answered by looking them up in the server, never by "
         "saying you can't see it. Chain lookups: resolve the channel, member or role "
@@ -109,9 +109,14 @@ _CAPABILITY_HINTS: list[tuple[frozenset[str], str]] = [
         "can be opened by their id, wherever they were posted.",
     ),
     (
-        frozenset({"web_search"}),
+        frozenset({"WebSearch"}),
         "News, prices, versions, recent events or anything you're unsure of: search the "
         "web rather than answer from memory.",
+    ),
+    (
+        frozenset({"TodoWrite"}),
+        "Tasks of three steps or more: write the steps down with TodoWrite first, and "
+        "tick each off as you finish it.",
     ),
 ]
 

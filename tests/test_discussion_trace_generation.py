@@ -22,7 +22,7 @@ def test_format_thinking_trace_generation_order():
     events = [
         {"type": "thinking", "content": "I need to check the current system state."},
         {"type": "artifact", "content": "Le moteur d'embedding est HS, je vais scraper bananint.fr."},
-        {"type": "call", "id": "call_1", "name": "sandbox_run_bash", "args": {"command": "curl bananint.fr"}},
+        {"type": "call", "id": "call_1", "name": "Bash", "args": {"command": "curl bananint.fr"}},
         {"type": "result", "id": "call_1", "content": "HTTP 200 OK"},
         {"type": "artifact", "content": "Le site répond correctement, analyse en cours."},
     ]
@@ -32,14 +32,14 @@ def test_format_thinking_trace_generation_order():
     # All items must be present
     assert "💭 I need to check the current system state." in formatted
     assert "💬 **Artifact:**\n> *Le moteur d'embedding est HS, je vais scraper bananint.fr.*" in formatted
-    assert "🔧 **sandbox_run_bash**(command=curl bananint.fr)" in formatted
+    assert "🔧 **Bash**(command=curl bananint.fr)" in formatted
     assert "HTTP 200 OK" in formatted
     assert "💬 **Artifact:**\n> *Le site répond correctement, analyse en cours.*" in formatted
 
     # Generation order check
     pos_thinking = formatted.find("I need to check")
     pos_artifact1 = formatted.find("Le moteur d'embedding")
-    pos_call = formatted.find("sandbox_run_bash")
+    pos_call = formatted.find("Bash")
     pos_result = formatted.find("HTTP 200 OK")
     pos_artifact2 = formatted.find("Le site répond")
 

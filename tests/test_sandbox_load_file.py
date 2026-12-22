@@ -1,5 +1,5 @@
 """
-Tests for sandbox_load_discord_file tool.
+Tests for load_attachment tool.
 """
 from __future__ import annotations
 
@@ -12,7 +12,7 @@ import pytest
 os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.tools.discord_context import bind
-from bananabot.tools.sandbox_tools import sandbox_load_discord_file
+from bananabot.tools.sandbox_tools import load_attachment
 
 
 def _att(filename: str, att_id: int) -> MagicMock:
@@ -44,14 +44,14 @@ def _msg(*attachments, msg_id: int = 1) -> MagicMock:
 
 @pytest.mark.asyncio
 async def test_sandbox_load_discord_file_no_context():
-    res = await sandbox_load_discord_file("1300000000000000001")
+    res = await load_attachment("1300000000000000001")
     assert "Error: no channel" in res
 
 
 @pytest.mark.asyncio
 async def test_sandbox_load_discord_file_empty_id():
     with bind(bot=None, channel=_channel()):
-        res = await sandbox_load_discord_file("   ")
+        res = await load_attachment("   ")
         assert "Error: no attachment given" in res
 
 
@@ -67,12 +67,12 @@ async def test_sandbox_load_discord_file_by_id():
         mock_dl.return_value = fake_bytes
         mock_upload.return_value = {"status": "ok", "bytes_written": len(fake_bytes)}
 
-        res = await sandbox_load_discord_file(str(att.id), workspace="analysis")
+        res = await load_attachment(str(att.id))
 
         assert "[File 'dataset.csv'" in res
-        assert "loaded successfully into sandbox workspace 'analysis' at 'dataset.csv'" in res
+        assert "loaded successfully into sandbox workspace 'default' at 'dataset.csv'" in res
         mock_dl.assert_called_once_with(att, raise_errors=True)
-        mock_upload.assert_called_once_with(path="dataset.csv", data=fake_bytes, workspace="analysis")
+        mock_upload.assert_called_once_with(path="dataset.csv", data=fake_bytes, workspace="default")
 
 
 @pytest.mark.asyncio
@@ -88,12 +88,12 @@ async def test_sandbox_load_discord_file_unique_name_with_destination():
         mock_dl.return_value = fake_py_code
         mock_upload.return_value = {"status": "ok"}
 
-        res = await sandbox_load_discord_file("my_model", destination_path="scripts/runner.py", workspace="ml")
+        res = await load_attachment("my_model", file_path="/workspaces/default/scripts/runner.py")
 
         assert "my_model.py" in res
-        assert "loaded successfully into sandbox workspace 'ml' at 'scripts/runner.py'" in res
+        assert "loaded successfully into sandbox workspace 'default' at 'scripts/runner.py'" in res
         mock_dl.assert_called_once_with(att2, raise_errors=True)
-        mock_upload.assert_called_once_with(path="scripts/runner.py", data=fake_py_code, workspace="ml")
+        mock_upload.assert_called_once_with(path="scripts/runner.py", data=fake_py_code, workspace="default")
 
 
 @pytest.mark.asyncio
@@ -102,7 +102,7 @@ async def test_sandbox_load_discord_file_ambiguous_name_uploads_nothing():
     b = _att("data.csv", 1300000000000000002)
     with bind(bot=None, channel=_channel(_msg(a), _msg(b, msg_id=2))), \
          patch("bananabot.tools.sandbox_tools.sandbox_client.upload_file", new_callable=AsyncMock) as upload:
-        res = await sandbox_load_discord_file("data.csv")
+        res = await load_attachment("data.csv")
     assert res.startswith("Error: 2 attachments match 'data.csv'")
     assert f"id={a.id}" in res and f"id={b.id}" in res
     upload.assert_not_awaited()
@@ -112,7 +112,7 @@ async def test_sandbox_load_discord_file_ambiguous_name_uploads_nothing():
 async def test_sandbox_load_discord_file_not_found():
     att = _att("photo.jpg", 1300000000000000001)
     with bind(bot=None, channel=_channel(_msg(att))):
-        res = await sandbox_load_discord_file("missing_archive.zip")
+        res = await load_attachment("missing_archive.zip")
         assert "Error: no attachment matching 'missing_archive.zip'" in res
         assert f"id={att.id} photo.jpg" in res
 
@@ -129,7 +129,7 @@ async def test_import_preserves_download_failure_without_uploading(reason):
     with bind(bot=None, channel=_channel(_msg(att))), \
          patch("bananabot.attachments.download_attachment_bytes", side_effect=AttachmentError(reason)), \
          patch("bananabot.tools.sandbox_tools.sandbox_client.upload_file", new_callable=AsyncMock) as upload:
-        result = await sandbox_load_discord_file(str(att.id))
+        result = await load_attachment(str(att.id))
 
     assert reason in result
     assert "No file was uploaded" in result

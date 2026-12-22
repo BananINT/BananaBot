@@ -39,6 +39,7 @@ for the source on a stored entry.
 """
 from __future__ import annotations
 
+import math
 import time
 from datetime import datetime, timezone
 from contextlib import contextmanager
@@ -144,6 +145,8 @@ def set_reminder(note: str, in_minutes: float, repeat_every_minutes: float = 0) 
     except (TypeError, ValueError):
         return f"Error: '{in_minutes}' isn't a number of minutes."
 
+    if not math.isfinite(delay):
+        return f"Error: '{in_minutes}' isn't a number of minutes."
     if delay < reminders.MIN_DELAY_SECONDS:
         return (
             f"Error: {in_minutes} minutes is too soon to be worth a reminder — "
@@ -157,6 +160,8 @@ def set_reminder(note: str, in_minutes: float, repeat_every_minutes: float = 0) 
     except (TypeError, ValueError):
         return f"Error: '{repeat_every_minutes}' isn't a number of minutes."
 
+    if not math.isfinite(cycle):
+        return f"Error: '{repeat_every_minutes}' isn't a number of minutes."
     if cycle and cycle < reminders.MIN_REPEAT_SECONDS:
         # Stated as the floor rather than as a refusal, so the model can come
         # back with a rate that works instead of dropping the request.

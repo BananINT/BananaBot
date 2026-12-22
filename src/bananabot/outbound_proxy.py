@@ -7,7 +7,7 @@ configured (admin panel → Tools → Outbound proxies), each of those requests
 goes out through one picked at random, so no single site sees the same
 address every time — and none sees the host's.
 
-Covers what the bot itself fetches on a model's behalf: fetch_webpage
+Covers what the bot itself fetches on a model's behalf: WebFetch
 (direct and rendered in the browser worker), the DuckDuckGo search fallback,
 the remote reader fallback and watch_video. It does not cover SearXNG's own
 egress (configure `outgoing.proxies` in data/searxng/settings.yml), the
