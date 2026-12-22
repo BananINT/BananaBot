@@ -40,10 +40,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # (watch_video); without one most YouTube formats come back unavailable.
 COPY --from=denoland/deno:bin /deno /usr/local/bin/deno
 
+# uvx, which starts the MCP servers published as Python packages.
+COPY --from=builder /usr/local/bin/uv /usr/local/bin/uvx /usr/local/bin/
+
 # Setup unprivileged user and persistence directories
 RUN useradd -m -u 1000 bananabot && \
-    mkdir -p /app/data/rag /app/data/reminders /app/data/music /app/data/personas /app/config && \
-    chown -R bananabot:bananabot /app
+    mkdir -p /app/data/rag /app/data/reminders /app/data/music /app/data/personas /app/config /home/bananabot/.cache/uv && \
+    chown -R bananabot:bananabot /app /home/bananabot/.cache
 
 # Changes only when pyproject.toml or uv.lock do
 COPY --from=builder /app/.venv /app/.venv

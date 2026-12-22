@@ -63,6 +63,8 @@ MAX_SERVER_GUIDANCE_CHARS = 400
 # No caller waits on an MCP server for longer than this for discovery or for a
 # connection to close; a server that stalls is abandoned, not waited for.
 MCP_OP_TIMEOUT_SECONDS = 15.0
+# A command's first start may download its package (uvx) before it answers.
+MCP_COMMAND_START_TIMEOUT_SECONDS = 120.0
 
 
 @dataclass
@@ -203,7 +205,11 @@ class McpManager:
             await stack.enter_async_context(session)
 
             log.info(f"Initializing MCP session for {name}...")
-            await asyncio.wait_for(session.initialize(), timeout=15.0)
+            limit = MCP_OP_TIMEOUT_SECONDS if config.url else MCP_COMMAND_START_TIMEOUT_SECONDS
+            try:
+                await asyncio.wait_for(session.initialize(), timeout=limit)
+            except TimeoutError:
+                raise TimeoutError(f"it did not answer within {limit:.0f} seconds") from None
             log.info(f"MCP session for {name} initialized successfully.")
             ready.set_result(session)
             await stop.wait()

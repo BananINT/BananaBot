@@ -35,6 +35,10 @@ services:
       - type: volume
         source: bananabot_config
         target: /app/config
+      # Packages uvx downloaded for MCP servers, kept across rebuilds.
+      - type: volume
+        source: uv_cache
+        target: /home/bananabot/.cache/uv
       - type: bind
         source: ./data/rag
         target: /app/data/rag
@@ -239,5 +243,6 @@ networks:
 volumes:
   omniroute_data:
   bananabot_config:
+  uv_cache:
   llamacpp_cache:
   piper_voices:

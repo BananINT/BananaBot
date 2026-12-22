@@ -248,3 +248,17 @@ async def test_shutdown_cancels_a_holder_that_will_not_exit(monkeypatch):
     await manager.shutdown(timeout=0.1)
     assert asyncio.get_running_loop().time() - start < 1.5
     assert manager.sessions == {} and manager._holders == {}
+
+
+async def test_a_command_gets_longer_to_start_and_says_when_it_ran_out(monkeypatch):
+    """uvx downloads a package on its first start, so a command isn't held to
+    the limit for a server that is already running."""
+    import sys
+
+    monkeypatch.setattr(mcp_client, "MCP_OP_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(mcp_client, "MCP_COMMAND_START_TIMEOUT_SECONDS", 1.0)
+    manager = McpManager()
+    silent = mcp_client.McpServerConfig(command=sys.executable, args=["-c", "import time; time.sleep(60)"])
+    await asyncio.wait_for(manager.connect_to_server("silent", silent), 20)
+    assert manager.last_errors["silent"] == "it did not answer within 1 seconds"
+    await asyncio.wait_for(manager.shutdown(timeout=3), 10)
