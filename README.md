@@ -97,7 +97,7 @@ Ask the bot to tell someone something ("tell carol on Instagram I'm late") and i
 
 ### Audio
 
-Audio is set up on the admin page: the voice, the persona in calls, transcription, spoken replies and limits under Voice, the speech models under Models, and the tools allowed in calls and the music library under Tools.
+Audio is set up on the admin page: the voice, transcription, spoken replies and limits under Voice, the persona in calls under Personas, the speech models under Models, and the tools allowed in calls and the music library under Tools.
 
 - **Live voice** (`/voice live [language]`): talk with the bot in your voice channel. Each turn is transcribed when you pause and goes into the conversation; the model decides whether to speak and answers sentence by sentence as the reply streams in. Talk over it and it stops, like a person would. Giving the language stops the speech model from mishearing hesitations as another language; fillers and stray noises are dropped either way. Each exchange is written into the voice channel's text chat, and every turn logs its timings.
 - **Hearing**: voice messages, audio files and video soundtracks reach the model as transcripts, through the **🎧 Transcription** provider target (any OpenAI-compatible `/v1/audio/transcriptions`, e.g. Unsloth, speaches, whisper.cpp, OpenAI). It inherits Chat until you point it elsewhere. Reply to the bot with a voice message and it answers out loud as well.

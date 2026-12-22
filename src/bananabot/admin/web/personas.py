@@ -14,6 +14,21 @@ from bananabot.admin.web.layout import (
 MAX_PERSONA_PROMPT = 20_000
 
 
+def _calls_row(session: Session) -> str:
+    from bananabot import persona_manager as pm
+
+    current = pm.get_voice_persona_id()
+    options = f'<option value=""{"" if current else " selected"}>Same as in chat</option>' + "".join(
+        f'<option value="{e(p.id)}"{" selected" if p.id == current else ""}>{e(p.name)}</option>' for p in pm.list_personas()
+    )
+    return _row(
+        "Persona in calls", "Who the bot is when it talks in a call.",
+        _post_form(session, "/personas/calls", (
+            f"<select id=voice-persona name=id>{options}</select>" + _button("Save", "tonal", about="Persona in calls")
+        )), icon="call", label_for="voice-persona",
+    )
+
+
 async def personas_page(request: web.Request) -> web.Response:
     from bananabot import persona_manager as pm
 
@@ -21,8 +36,8 @@ async def personas_page(request: web.Request) -> web.Response:
     default_id = pm.get_global_default_persona_id()
     voice_id = pm.get_voice_persona_id()
     parts = [
-        f'<div class=actions>{_link_button("New persona", "/personas/edit", "filled", icon="add")}'
-        f'{_link_button("Persona in calls", "/voice", icon="call")}</div>'
+        f'<div class=actions>{_link_button("New persona", "/personas/edit", "filled", icon="add")}</div>',
+        _card("", _calls_row(session)),
     ]
     rows = []
     for p in pm.list_personas():
@@ -137,10 +152,22 @@ async def persona_default(request: web.Request) -> web.Response:
     raise _redirect("/personas")
 
 
+async def persona_calls(request: web.Request) -> web.Response:
+    from bananabot import persona_manager as pm
+
+    try:
+        pm.set_voice_persona(_field(await request.post(), "id") or None)
+        _flash(request, "ok", "Persona in calls saved.")
+    except ValueError as exc:
+        _flash(request, "error", str(exc))
+    raise _redirect("/personas")
+
+
 ROUTES = [
     web.get("/personas", personas_page),
     web.get("/personas/edit", persona_edit),
     web.post("/personas/save", persona_save),
     web.post("/personas/delete", persona_delete),
     web.post("/personas/default", persona_default),
+    web.post("/personas/calls", persona_calls),
 ]

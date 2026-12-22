@@ -52,19 +52,12 @@ def _engine_row(kind: str, label: str) -> str:
     return _row(label, e(now), _link_button("Change", f"/models?open={kind}"), icon="psychology")
 
 
-def _persona_row(session: Session) -> str:
+def _persona_row() -> str:
     from bananabot import persona_manager as pm
 
-    current = pm.get_voice_persona_id()
-    options = f'<option value=""{"" if current else " selected"}>Same as in chat</option>' + "".join(
-        f'<option value="{e(p.id)}"{" selected" if p.id == current else ""}>{e(p.name)}</option>' for p in pm.list_personas()
-    )
-    return _row(
-        "Persona in calls", "Who the bot is when it talks in a call.",
-        _post_form(session, "/voice/persona", (
-            f"<select id=voice-persona name=id>{options}</select>" + _button("Save", "tonal", about="Persona in calls")
-        )), icon="theater_comedy", label_for="voice-persona",
-    )
+    chosen = pm.get_persona(pm.get_voice_persona_id())
+    return _row("Persona in calls", e(chosen.name) if chosen else "Same as in chat", _link_button("Change", "/personas"),
+                icon="theater_comedy")
 
 
 def _switches(session: Session, keys: tuple[str, ...], platforms: list[Any]) -> str:
@@ -91,7 +84,7 @@ async def voice_page(request: web.Request) -> web.Response:
             + _settings(session, "Voice messages", registry.VOICE_MESSAGE_SETTING_KEYS, draft)
         ), icon="mic"),
         _card("Voice calls", (
-            _persona_row(session) + _row(
+            _persona_row() + _row(
                 "Tools in calls", "Fewer tools make spoken answers faster.",
                 _link_button("Choose", "/tools"), icon="build",
             )
@@ -121,20 +114,8 @@ async def provider_voice_post(request: web.Request) -> web.Response:
     raise _redirect("/voice")
 
 
-async def persona_post(request: web.Request) -> web.Response:
-    from bananabot import persona_manager as pm
-
-    try:
-        pm.set_voice_persona(_field(await request.post(), "id") or None)
-        _flash(request, "ok", "Persona in calls saved.")
-    except ValueError as exc:
-        _flash(request, "error", str(exc))
-    raise _redirect("/voice")
-
-
 ROUTES = [
     web.get("/voice", voice_page),
     web.post("/voice/voice", voice_post),
     web.post("/voice/provider_voice", provider_voice_post),
-    web.post("/voice/persona", persona_post),
 ]

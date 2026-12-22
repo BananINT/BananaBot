@@ -646,6 +646,7 @@ async def test_speech_voice_routes(client, fresh_targets):
     await _post(client, "/voice/provider_voice", csrf, voice="")
     assert audio_state.get_provider_voice() == audio_state.DEFAULT_PROVIDER_VOICE
     audio_state.set_speech_backend("piper")
+    audio_state.set_default_voice("")
 
 
 # ── Registry parity with the Discord panel ────────────────────────────────────
@@ -935,7 +936,7 @@ async def test_no_duplicated_headings_or_emoji_avatars(client, fresh_targets):
     assert "<h2>Connections</h2>" in pages["/"] and "<h2>Services</h2>" in pages["/"]
     for path in ("/personas/edit", "/personas/edit?id=pg1", "/providers/edit", "/providers/edit?id=pg_box"):
         assert "<h2>" not in pages[path], path
-    assert pages["/personas"].count(">Pg<") == 1  # name once; the emoji is not repeated
+    assert pages["/personas"].count("class=label>Pg<") == 1  # name once; the emoji is not repeated
     assert "💬" not in pages["/models"] and "<h2 class=with-icon>" in pages["/models"]
 
 
@@ -1415,19 +1416,21 @@ async def test_the_account_form_says_what_happened(client):
 
 # ── Voice page, tool groups, restart ──────────────────────────────────────────
 
-async def test_voice_persona_is_chosen_on_the_voice_page(client):
+async def test_the_persona_in_calls_is_chosen_on_the_personas_page(client):
     from bananabot import persona_manager as pm
 
     csrf = await _login(client)
     try:
-        await _post(client, "/voice/persona", csrf, id="serious")
+        await _post(client, "/personas/calls", csrf, id="serious")
         assert pm.get_voice_persona_id() == "serious"
-        assert '<option value="serious" selected>' in await (await client.get("/voice")).text()
-        assert "in calls" in await (await client.get("/personas")).text()
-        await _post(client, "/voice/persona", csrf, id="no-such")
+        page = await (await client.get("/personas")).text()
+        assert '<option value="serious" selected>' in page and ">in calls<" in page
+        voice = await (await client.get("/voice")).text()
+        assert pm.get_persona("serious").name in voice and "voice-persona" not in voice  # shown there, changed here
+        await _post(client, "/personas/calls", csrf, id="no-such")
         assert pm.get_voice_persona_id() == "serious"
     finally:
-        await _post(client, "/voice/persona", csrf, id="")
+        await _post(client, "/personas/calls", csrf, id="")
     assert pm.get_voice_persona_id() is None
 
 
