@@ -45,6 +45,25 @@ def _isolated_platform_registry():
 
 
 @pytest.fixture(autouse=True)
+def _mcp_commands_run_here(request, monkeypatch):
+    """The tests' own MCP servers are started directly: there is no worker."""
+    if request.module.__name__.endswith("test_mcp_worker"):
+        return
+    from bananabot import mcp_client
+
+    def start(name, config, stopped):
+        from mcp.client import stdio
+
+        return stdio.stdio_client(stdio.StdioServerParameters(command=config.command, args=config.args, env=config.env))
+
+    async def forget(name):
+        pass
+
+    monkeypatch.setattr(mcp_client, "run_in_worker", start)
+    monkeypatch.setattr(mcp_client, "forget_server", forget)
+
+
+@pytest.fixture(autouse=True)
 def _isolated_message_record(tmp_path, monkeypatch):
     """The message record lives beside the config; give every test its own, so
     anything the core records for a platform without history stays in the test."""

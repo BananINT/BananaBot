@@ -35,6 +35,7 @@ This starts:
   - **OCR** — PaddleOCR, for images (when the chat model can't see them) and scanned PDFs; no internet access
   - **Browser** — Chromium behind a Playwright server, for charts, diagrams, LaTeX, memes and JS-heavy pages; it can reach the bot but none of the other services, nor your local network
   - **Piper** — local text-to-speech; voices download on first use into a volume
+  - **MCP** — runs the MCP servers that are started by a command (`uvx`, `npx`…), each as its own user; they reach the internet but none of the other services, the bot's data, nor your local network
 
 None of the workers publishes a port. Their addresses are set on the admin page, under Settings.
 

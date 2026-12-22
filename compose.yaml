@@ -35,10 +35,6 @@ services:
       - type: volume
         source: bananabot_config
         target: /app/config
-      # Packages uvx downloaded for MCP servers, kept across rebuilds.
-      - type: volume
-        source: uv_cache
-        target: /home/bananabot/.cache/uv
       - type: bind
         source: ./data/rag
         target: /app/data/rag
@@ -60,6 +56,7 @@ services:
       - bananabot_net
       - browser_net
       - ocr_net
+      - mcp_net
     depends_on:
       omniroute:
         condition: service_started
@@ -74,6 +71,8 @@ services:
       browser:
         condition: service_started
       piper:
+        condition: service_started
+      mcp:
         condition: service_started
 
   llamacpp:
@@ -233,16 +232,58 @@ services:
     networks:
       - bananabot_net
 
+  # MCP servers started by a command: third-party code, so it shares a network
+  # with the bot alone, reaches nothing but the internet, and each server runs
+  # as its own user. Root and these capabilities are for the firewall and for
+  # switching to those users; the servers get neither.
+  mcp:
+    build:
+      context: ./docker/mcp
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    init: true
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /run
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - SETUID
+      - SETGID
+      - CHOWN
+      - KILL
+    security_opt:
+      - no-new-privileges:true
+    sysctls:
+      # The firewall covers IPv4 only.
+      net.ipv6.conf.all.disable_ipv6: 1
+    deploy:
+      resources:
+        limits:
+          cpus: '2.0'
+          memory: 1536M
+          pids: 512
+    volumes:
+      - type: volume
+        source: mcp_servers
+        target: /servers
+    networks:
+      - mcp_net
+
 networks:
   bananabot_net:
     name: bananabot_network
   browser_net:
+  mcp_net:
   ocr_net:
     internal: true
 
 volumes:
   omniroute_data:
   bananabot_config:
-  uv_cache:
+  mcp_servers:
   llamacpp_cache:
   piper_voices:

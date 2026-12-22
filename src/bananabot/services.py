@@ -6,6 +6,7 @@ none of their weight and updating the bot never means rebuilding them:
   - ocr      PaddleOCR, for images and scanned PDFs     (docker/ocr)
   - browser  a Playwright server with Chromium          (docker/browser)
   - piper    Piper text-to-speech                       (docker/piper)
+  - mcp      MCP servers started by a command           (docker/mcp)
 
 Each address persists in data/config.json under one key and is set from
 the web admin's Settings page. The defaults are the compose services;
@@ -39,6 +40,7 @@ SERVICES: dict[str, Service] = {
     "ocr": Service("ocr", "OCR worker", "http://ocr:8000", ("http", "https")),
     "browser": Service("browser", "Browser worker", "ws://browser:3000/", ("ws", "wss")),
     "piper": Service("piper", "Piper worker", "http://piper:8000", ("http", "https")),
+    "mcp": Service("mcp", "MCP worker", "http://mcp:8000", ("http", "https")),
 }
 
 

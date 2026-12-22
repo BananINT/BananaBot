@@ -1238,7 +1238,7 @@ async def test_diagnostics_with_fake_bot(workers, monkeypatch):
         settings = await (await c.get("/settings")).text()
     assert "1h 1m" in page and "42 ms" in page and "2 requests in progress" in page
     assert "OCR worker" in page and "http://ocr:8000" in page
-    assert page.count(">unreachable<") == 1 and page.count(">reachable<") == 2
+    assert page.count(">unreachable<") == 1 and page.count(">reachable<") == 3
     assert 'data-confirm="confirm-abort"' in page and "Leave all voice channels" not in page  # not in a call
     assert 'name=worker_ocr value="http://ocr:8000"' in settings
 

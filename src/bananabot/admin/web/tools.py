@@ -188,10 +188,10 @@ async def mcp_edit(request: web.Request) -> web.Response:
         _id_input(name, draft, 50, name="name", label="Name")
         + f'<fieldset class=field><legend>How to reach it</legend>{radio("command", "Run a command (stdio)")}{radio("url", "Open a URL (HTTP or SSE)")}</fieldset>'
         + _text_input(
-            "command", "Command", (cfg.command or "") if cfg else "", hint="For a command, such as uvx.", draft=draft,
+            "command", "Command", (cfg.command or "") if cfg else "", hint="For a command: uvx, npx, python or node. It runs in a container of its own, away from the bot's data, the other services and your network.", draft=draft,
             extra="maxlength=200 autocapitalize=none spellcheck=false",
         )
-        + _text_area("args", "Arguments", "\n".join(cfg.args) if cfg else "", hint="For a command. One argument per line.",
+        + _text_area("args", "Arguments", "\n".join(cfg.args) if cfg else "", hint="For a command. One per line, or as copied from its README.",
                      extra="class=short maxlength=2000 autocapitalize=none spellcheck=false", draft=draft)
         + _secret_field("env", "Environment variables", "variables", dict(cfg.env) if cfg else {},
                         "For a command. One KEY=value per line; blank keeps what is saved.", draft)

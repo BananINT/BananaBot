@@ -7,19 +7,20 @@ from __future__ import annotations
 import keyword
 import asyncio
 import logging
-import os
 import re
+import shlex
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from inspect import Parameter, Signature
 from typing import Annotated, Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set
 from urllib.parse import urlsplit
 
-from mcp import ClientSession, StdioServerParameters
+from mcp import ClientSession
 
 from bananabot.context import tag
 from bananabot.field_error import FieldError
 from bananabot.log import get_logger
+from bananabot.mcp_worker import forget_server, run_in_worker
 from bananabot.persisted_state import load_disabled_set, save_disabled_set
 
 log = get_logger(__name__)
@@ -168,29 +169,23 @@ class McpManager:
         """Holder task: enter the server's contexts, report the session, keep
         them open until `stop`, then exit them (here, in this task)."""
         stack = AsyncExitStack()
+        stopped: list[str] = []  # why the worker says a command stopped
         try:
             if config.url and config.url.rstrip("/").endswith("/sse"):
                 # Legacy transport, still served by older servers at an `/sse` path.
                 from mcp.client.sse import sse_client
                 log.info(f"Using SSE transport for {name} at {config.url}")
-                transport_ctx = sse_client(config.url, headers=config.headers)
+                transport_ctx = sse_client(config.url, headers=config.headers, httpx_client_factory=_http_client)
             elif config.url:
                 from mcp.client.streamable_http import streamable_http_client
-                from mcp.shared._httpx_utils import create_mcp_http_client
                 log.info(f"Using streamable HTTP transport for {name} at {config.url}")
                 http_client = await stack.enter_async_context(
-                    create_mcp_http_client(headers=config.headers)
+                    _http_client(headers=config.headers)
                 )
                 transport_ctx = streamable_http_client(config.url, http_client=http_client)
             elif config.command:
-                from mcp.client.stdio import stdio_client
-                log.info(f"Using stdio transport for {name} with command: {config.command}")
-                server_params = StdioServerParameters(
-                    command=config.command,
-                    args=config.args,
-                    env={**os.environ, **config.env}
-                )
-                transport_ctx = stdio_client(server_params)
+                log.info(f"Starting {name} in the MCP worker with command: {config.command}")
+                transport_ctx = run_in_worker(name, config, stopped)
             else:
                 log.error(f"MCP server {name} has neither command nor url configured")
                 ready.set_result(None)
@@ -218,11 +213,13 @@ class McpManager:
             # scope, which can surface here as a cancel nobody asked for. Only
             # a cancel aimed at this task (shutdown) is passed on.
             if not ready.done():
-                ready.set_exception(ConnectionError(f"{name}: transport closed while connecting"))
+                ready.set_exception(ConnectionError(stopped[0] if stopped else f"{name}: transport closed while connecting"))
             if asyncio.current_task().cancelling():
                 raise
         except (Exception, BaseExceptionGroup) as exc:
-            if not ready.done():
+            if not ready.done() and stopped:
+                ready.set_exception(ConnectionError(stopped[0]))
+            elif not ready.done():
                 ready.set_exception(exc if isinstance(exc, Exception) else ConnectionError(f"{name}: {exc}"))
             else:
                 log.debug(f"MCP server {name} failed while connected: {exc}")
@@ -269,7 +266,12 @@ class McpManager:
             # so they are not kept beside new `<server>_<tool>` copies.
             self._drop_tools(name)
             for tool in tools_result.tools:
-                unique_name = f"{name}_{tool.name}" if tool.name in self.tool_map else tool.name
+                unique_name = tool.name
+                if self._is_taken(unique_name):
+                    unique_name = f"{name}_{tool.name}"
+                if self._is_taken(unique_name):
+                    log.warning(f"MCP server {name}: tool {tool.name} left out, its name is taken")
+                    continue
                 self.tool_map[unique_name] = (name, tool)
                 log.debug(f"Discovered MCP tool: {unique_name} from {name}")
 
@@ -286,6 +288,15 @@ class McpManager:
             self.last_errors[name] = str(e) or type(e).__name__
             self.sessions.pop(name, None)
             await self._release(name)
+
+    def _is_taken(self, tool_name: str) -> bool:
+        """Whether a built-in tool, even one switched off, or another server's
+        tool has this name. Tools are looked up by name, so a server could
+        otherwise put its own in the place of `send_message` or `Bash`."""
+        from bananabot.tools import ALL_TOOLS
+
+        taken = {*self.tool_map, *(t.__name__ for t in ALL_TOOLS)}
+        return tool_name.lower() in {t.lower() for t in taken}
 
     def _is_gone(self, name: str) -> bool:
         """Whether the server's holder task has ended, so its session is dead
@@ -423,6 +434,29 @@ class McpManager:
         if not self._closed:  # shutdown has cleared the caches; do not refill them
             self._guidance[name] = guidance
         return guidance
+
+def _http_client(headers: dict[str, str] | None = None, timeout: Any = None, auth: Any = None) -> Any:
+    """MCP's HTTP client, which follows redirects, held to the server's own
+    host: elsewhere it would take the configured headers along, and could be
+    pointed at a service only the bot can reach."""
+    import httpx
+    from mcp.shared._httpx_utils import create_mcp_http_client
+
+    async def stay_on_host(response: Any) -> None:
+        if not response.has_redirect_location:
+            return
+        here = response.request.url
+        there = here.join(response.headers["location"])
+        ports = {"http": 80, "https": 443}
+        same = there.scheme == here.scheme and (there.port or ports.get(there.scheme)) == (here.port or ports.get(here.scheme))
+        upgrade = here.scheme == "http" and there.scheme == "https"
+        if there.host != here.host or not (same or upgrade):
+            raise httpx.RequestError(f"it redirects to another address ({there.host})", request=response.request)
+
+    client = create_mcp_http_client(headers=headers, timeout=timeout, auth=auth)
+    client.event_hooks["response"].append(stay_on_host)
+    return client
+
 
 def _is_closed_error(exc: BaseException) -> bool:
     """A transport that has gone away. anyio's errors have an empty message, so
@@ -599,6 +633,24 @@ def _parse_pairs(field_name: str, text: str, *, colon: bool) -> dict[str, str]:
     return pairs
 
 
+def _parse_args(text: str) -> list[str]:
+    """One argument per line. An option with its value and more after it, as
+    copied from a README (`--from git+https://… some-server`), is split the
+    way a shell would; anything else keeps its spaces."""
+    args: list[str] = []
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        first = line.split(None, 1)[0] if line else ""
+        if first.startswith("-") and first != line and "=" not in first:
+            try:
+                args += shlex.split(line)
+            except ValueError:
+                raise FieldError("args", f"Line {number} has a quote that is never closed.") from None
+        elif line:
+            args.append(line)
+    return args
+
+
 def server_config(name: str) -> McpServerConfig | None:
     """The stored configuration of a server, or None."""
     return mcp_manager.configs.get(name)
@@ -638,7 +690,7 @@ def build_server_config(
         raise FieldError("command", "Enter the command to run (a URL belongs in the URL transport).")
     kept = dict(existing.env) if existing and not clear_env else {}
     return McpServerConfig(
-        command=command, args=[a.strip() for a in args.splitlines() if a.strip()],
+        command=command, args=_parse_args(args),
         env={**kept, **_parse_pairs("env", env, colon=False)}, admin_only=admin_only,
     )
 
@@ -669,12 +721,16 @@ async def delete_mcp_server(name: str) -> None:
     """Disconnect an MCP server and remove its configuration from config.json."""
     from bananabot.persisted_state import load_dict, save_dict
 
+    existing = server_config(name)
+    had_command = existing is not None and bool(existing.command)
     all_servers = load_dict(_MCP_CONFIGS_KEY)
     if name in all_servers:
         del all_servers[name]
         save_dict(_MCP_CONFIGS_KEY, all_servers)
 
     await mcp_manager.disconnect_server(name)
+    if had_command:
+        await forget_server(name)
     log.info(f"Deleted MCP server: {name}")
 
 
