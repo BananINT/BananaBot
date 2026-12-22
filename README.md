@@ -39,6 +39,17 @@ This starts:
 
 None of the workers publishes a port. Their addresses are set on the admin page, under Settings.
 
+#### Deploy on every push (optional)
+
+The systemd service in [`deploy/`](deploy) puts what is pushed to `main` online. The server asks GitHub for news every minute, so it needs no open port and no secret. On the server, in this folder, on `main`:
+
+```bash
+for f in deploy/bananabot-deploy.*; do sed "s|USER_NAME|$USER|; s|BOT_FOLDER|$PWD|" "$f" | sudo tee "/etc/systemd/system/$(basename "$f")" > /dev/null; done
+sudo systemctl daemon-reload && sudo systemctl enable --now bananabot-deploy.timer
+```
+
+`journalctl -u bananabot-deploy -f` shows the deployments. A build that fails leaves the running version up; `docker compose up -d --build` tries it again. To stop deploying: `sudo systemctl disable --now bananabot-deploy.timer`.
+
 ### 2. Set It Up in the Dashboard
 
 Everything is set up in the dashboard, starting with your admin account:
