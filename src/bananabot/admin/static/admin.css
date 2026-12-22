@@ -125,7 +125,7 @@ p { margin: 0 0 1rem; }
 
 main { padding: 1.5rem 1rem 3rem; max-width: 60rem; width: 100%; }
 
-/* Phones: a bottom bar. Material stops at five destinations; six fit, and
+/* Phones: a bottom bar. Material stops at five destinations; seven fit, and
    none of them is worth hiding. */
 @media (max-width: 47.99rem) {
   :root { --nav-height: calc(4rem + env(safe-area-inset-bottom, 0px)); scroll-padding-block-end: calc(var(--nav-height) + 1rem); }
@@ -171,6 +171,7 @@ main { padding: 1.5rem 1rem 3rem; max-width: 60rem; width: 100%; }
 .support, .hint { font: 400 .875rem/1.25rem var(--font); letter-spacing: .015625rem; color: var(--md-sys-color-on-surface-variant); }
 .support { margin: 0; overflow-wrap: anywhere; }
 .hint { margin: .25rem 0 0; }
+.field-error { margin: 0; font: 500 .875rem/1.25rem var(--font); color: var(--md-sys-color-error); }
 .tags { display: inline-flex; flex-wrap: wrap; gap: .375rem; }
 .actions { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; margin: .5rem 0 1rem; }
 .actions form { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
@@ -237,7 +238,8 @@ input:not([type=checkbox], [type=hidden], [type=radio]):focus-visible, select:fo
 input:not([type=checkbox], [type=hidden], [type=radio]):focus, textarea:focus {
   outline: 2px solid var(--md-sys-color-primary); outline-offset: -2px; border-color: var(--md-sys-color-primary);
 }
-input:user-invalid, textarea:user-invalid { border-color: var(--md-sys-color-error); outline-color: var(--md-sys-color-error); }
+input:user-invalid, textarea:user-invalid, [aria-invalid=true]:is(input, textarea, select) { border-color: var(--md-sys-color-error); outline-color: var(--md-sys-color-error); }
+[aria-invalid=true]:is(input:not([type=checkbox], [type=hidden], [type=radio]), textarea, select):is(:focus, :hover) { border-color: var(--md-sys-color-error); outline-color: var(--md-sys-color-error); }
 input::placeholder, textarea::placeholder { color: var(--md-sys-color-on-surface-variant); opacity: 1; }
 .field input:not([type=checkbox], [type=radio]), .field select, .field textarea { width: 100%; }
 textarea { width: 100%; height: auto; min-height: 14rem; padding: .75rem 1rem; resize: vertical; line-height: 1.5; }
@@ -250,7 +252,7 @@ label:has(> input[type=checkbox]) { display: inline-flex; align-items: center; g
 .settings + .support { margin-block-end: .5rem; }
 .card > .row + .settings > .row:first-of-type { border-block-start: 1px solid var(--md-sys-color-outline-variant); }
 /* Server-rendered with its text, so the line is there before admin.js runs. */
-.counter { align-self: flex-end; min-height: 1rem; font: 400 .75rem/1rem var(--font); color: var(--md-sys-color-on-surface-variant); }
+.counter { max-width: 40rem; margin: -1rem 0 1.25rem; text-align: end; min-height: 1rem; font: 400 .75rem/1rem var(--font); color: var(--md-sys-color-on-surface-variant); }
 .search { display: block; margin: 0 0 1rem; max-width: 24rem; }
 .search label { display: block; font: 500 .875rem/1.25rem var(--font); color: var(--md-sys-color-on-surface-variant); margin-block-end: .25rem; }
 .search input { width: 100%; }
@@ -297,7 +299,7 @@ select option { color: var(--md-sys-color-on-surface); background: var(--md-sys-
   background: var(--md-sys-color-inverse-surface); color: var(--md-sys-color-inverse-on-surface); }
 .banner.err { background: var(--md-sys-color-error-container); color: var(--md-sys-color-on-error-container); }
 .banner.err [role=alert]::before { content: "Error: "; font-weight: 500; }
-.banner span { padding-block: .5rem; overflow-wrap: anywhere; min-width: 0; }
+.banner span { white-space: pre-line; padding-block: .5rem; overflow-wrap: anywhere; min-width: 0; }
 .banner .btn { flex: none; color: inherit; }
 @media (scripting: none) { .banner .btn { display: none; } }
 
@@ -308,7 +310,7 @@ dialog {
 }
 dialog:modal { overscroll-behavior: contain; }
 dialog::backdrop { background: color-mix(in srgb, var(--md-sys-color-scrim) 32%, transparent); overflow: hidden; overscroll-behavior: contain; }
-dialog h1 { font: 400 1.5rem/2rem var(--font); margin: 0 0 1rem; }
+dialog h2 { font: 400 1.5rem/2rem var(--font); margin: 0 0 1rem; }
 dialog p { color: var(--md-sys-color-on-surface-variant); }
 dialog form { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .5rem; margin: 1.5rem 0 0; }
 
@@ -336,6 +338,10 @@ main > form { margin: 0 0 1rem; }
   .app-bar .brand { font-size: 1.125rem; white-space: nowrap; }
   .banners { top: .5rem; }
 }
+
+/* Seven labels side by side: "Personas" must not be cut. */
+@media (max-width: 26rem) { .nav a { font-size: .6875rem; } }
+@media (max-width: 22.5rem) { .nav a { font-size: .625rem; } }
 
 /* The narrowest phones: the header wraps instead of widening the page. */
 @media (max-width: 23rem) { .app-bar { flex-wrap: wrap; } }
@@ -403,8 +409,26 @@ details.typed { margin: 0; width: 100%; }
 details.typed > summary { cursor: pointer; min-height: 1.5rem; font: 500 .875rem/1.5rem var(--font); color: var(--md-sys-color-primary); }
 details.typed .field { margin-top: .5rem; }
 
+/* ── Settings: the technical ones, folded away ───────────────────────────── */
+.advanced > summary {
+  display: flex; align-items: center; gap: 1rem; min-height: 3.5rem; margin-block-end: 1rem; padding: .5rem 1rem;
+  border-radius: 1rem; cursor: pointer; list-style: none;
+}
+.advanced > summary::-webkit-details-marker { display: none; }
+.advanced > summary:hover { background: var(--md-sys-color-surface-container); }
+.advanced > summary .label { display: block; font: 500 1.125rem/1.5rem var(--font); }
+.advanced > summary .icon { transition: rotate .15s; }
+.advanced[open] > summary .icon { rotate: 180deg; }
+
 /* ── Tools & MCP ──────────────────────────────────────────────────────────── */
-.checks { display: grid; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); gap: 0 1rem; margin: 0 0 .5rem; }
+/* Cards of unequal height, packed into as many columns as fit. */
+.tool-groups { columns: 24rem; column-gap: 1rem; margin-block-end: 1rem; }
+.tool-groups .card { break-inside: avoid; }
+.tool-groups .card:last-child { margin-block-end: 0; } /* a column drops the margin at its end */
+/* Two switches per row, in line from row to row; each has its name above it. */
+.families .row { flex-wrap: nowrap; align-items: center; }
+.families .control { flex: none; flex-wrap: nowrap; gap: .75rem; }
+.named-switch { display: grid; justify-items: center; gap: .125rem; font: 500 .75rem/1rem var(--font); color: var(--md-sys-color-on-surface-variant); }
 .field textarea.short, textarea.short { min-height: 7rem; }
 fieldset.field { border: 0; padding: 0; margin-inline: 0; min-width: 0; flex-direction: row; flex-wrap: wrap; align-items: center; }
 fieldset.field legend { flex-basis: 100%; }

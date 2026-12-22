@@ -39,10 +39,10 @@ def make_switch(
 
 # Display order and heading of each switch group on the web page.
 SWITCH_GROUP_TITLES: dict[str, str] = {
-    "formatting": "Rendering & formatting",
-    "traces": "Traces & thinking",
+    "formatting": "How replies look",
+    "traces": "Thinking & tool use",
     "moderation": "Memory & fallbacks",
-    "audio": "Audio & voice",
+    "audio": "Voice",
 }
 
 
@@ -160,25 +160,27 @@ def set_thinking_mode(mode: str) -> None:
 class SettingsSection(NamedTuple):
     label: str
     keys: tuple[str, ...]
+    advanced: bool = False  # rarely worth changing: the Settings page folds these away
 
 
 # The runtime settings, grouped as the Settings page shows them.
-# `web_admin_port` is deliberately absent: it is edited from the Discord panel
-# only, since changing it from the page being served would cut the session.
+# `web_admin_port` is deliberately absent: changing it from the page being served
+# would cut the admin off, so only the command line does (`bananabot.admin --port`).
 SETTINGS_SECTIONS: tuple[SettingsSection, ...] = (
     SettingsSection("Context & limits", (
         "default_context_messages", "context_length", "scrollback_blob_messages", "max_attachment_bytes",
+        "max_tool_calls",
     )),
     SettingsSection("Timeouts", (
         "stream_idle_timeout_seconds", "tool_timeout_seconds", "image_timeout_seconds",
         "music_timeout_seconds", "stream_retry_attempts",
-    )),
+    ), advanced=True),
     SettingsSection("Rate limits", ("rate_limit_requests", "rate_limit_window_seconds")),
-    SettingsSection("Behaviour", (
-        "max_tool_calls", "squeeze_code_chars", "banter_chance", "banter_min_messages", "banter_cooldown_seconds",
-    )),
-    SettingsSection("Audio & voice", (
-        "max_transcription_seconds", "max_voice_playback_seconds", "voice_volume_percent",
+    SettingsSection("How replies look", ("squeeze_code_chars",)),  # shares its card with the switches of that name
+    SettingsSection("Banter", ("banter_chance", "banter_min_messages", "banter_cooldown_seconds")),
+    SettingsSection("Voice messages", ("max_transcription_seconds",)),
+    SettingsSection("Voice calls", (
+        "max_voice_playback_seconds", "voice_volume_percent",
         "voice_idle_disconnect_seconds", "live_silence_ms",
     )),
     SettingsSection("Message record", ("message_record_per_conversation", "message_record_retention_days")),
@@ -188,6 +190,7 @@ SETTINGS_SECTIONS: tuple[SettingsSection, ...] = (
 class SettingView(NamedTuple):
     key: str
     label: str
+    help: str
     minimum: float
     maximum: float
     current: Any  # None when unset (context_length's "auto")
@@ -199,6 +202,7 @@ def describe_setting(key: str) -> SettingView:
     return SettingView(
         key=key,
         label=setting.label,
+        help=setting.help,
         minimum=setting.minimum,
         maximum=setting.maximum,
         current=runtime_settings.current(key),
@@ -219,14 +223,24 @@ def clear_setting(key: str) -> None:
     runtime_settings.clear_setting(key)
 
 
-# ── Social settings ───────────────────────────────────────────────────────────
+# ── Which page owns what ──────────────────────────────────────────────────────
 
-# What the web admin's Social page owns. The web Overview and Settings pages
-# skip these so nothing shows twice.
-SOCIAL_SWITCH_KEYS: tuple[str, ...] = ("bot_replies", "banter", "show_thinking", "voice_replies", "live_transcript")
+# The Social and Voice pages own these; the Settings page shows the rest, so
+# nothing shows twice.
+SOCIAL_SWITCH_KEYS: tuple[str, ...] = ("bot_replies", "banter", "show_thinking")
 SOCIAL_SETTING_KEYS: tuple[str, ...] = (
     "banter_chance", "banter_min_messages", "banter_cooldown_seconds",
     "message_record_per_conversation", "message_record_retention_days",
+)
+VOICE_MESSAGE_SWITCH_KEYS: tuple[str, ...] = ("transcription", "voice_replies")
+VOICE_MESSAGE_SETTING_KEYS: tuple[str, ...] = ("max_transcription_seconds",)
+VOICE_CALL_SWITCH_KEYS: tuple[str, ...] = ("live_transcript",)
+VOICE_CALL_SETTING_KEYS: tuple[str, ...] = (
+    "voice_volume_percent", "live_silence_ms", "voice_idle_disconnect_seconds", "max_voice_playback_seconds",
+)
+OWNED_ELSEWHERE: frozenset[str] = frozenset(
+    SOCIAL_SWITCH_KEYS + SOCIAL_SETTING_KEYS + VOICE_MESSAGE_SWITCH_KEYS + VOICE_MESSAGE_SETTING_KEYS
+    + VOICE_CALL_SWITCH_KEYS + VOICE_CALL_SETTING_KEYS
 )
 
 
@@ -258,7 +272,7 @@ CAPABILITY_INFO: dict[str, CapabilityInfo] = {
     "History": CapabilityInfo("History", "history", "Search and recall tools read past messages from the platform.",
                               "Tools use the bot's own message record instead."),
     "Directory": CapabilityInfo("Directory", "group", "Look up members, channels and roles by name.", ""),
-    "Commands": CapabilityInfo("Slash commands", "terminal", "Commands registered with the platform.", "Text commands work instead."),
+    "Commands": CapabilityInfo("Commands", "terminal", "Commands listed in the platform's own menu.", "Text commands work instead."),
 }
 
 

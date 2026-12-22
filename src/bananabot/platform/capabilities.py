@@ -201,6 +201,21 @@ def sends_files(fn):
     return fn
 
 
+def _supports(tool, have: frozenset, platform: str | None, takes_files: bool) -> bool:
+    if not takes_files and getattr(tool, "__sends_files__", False):
+        return False
+    platforms = getattr(tool, "__platforms__", None)
+    if platforms and platform not in platforms:
+        return False
+    return getattr(tool, "__requires__", frozenset()) <= have
+
+
+def supported_by(tools, status) -> bool:
+    """Whether a platform, described by a `running.PlatformStatus`, can use at
+    least one of `tools` (the rule of `supported_tools`)."""
+    return any(_supports(t, status.capabilities, status.name, status.limits.max_upload_bytes > 0) for t in tools)
+
+
 def supported_tools(tools, adapter: PlatformAdapter | object | None):
     """`tools` minus those needing a capability or platform `adapter` lacks,
     order kept.
@@ -214,13 +229,4 @@ def supported_tools(tools, adapter: PlatformAdapter | object | None):
     have = capabilities_of(adapter)
     name = getattr(adapter, "name", None)
     takes_files = getattr(getattr(adapter, "limits", None), "max_upload_bytes", 1) > 0
-
-    def offered(tool) -> bool:
-        if not takes_files and getattr(tool, "__sends_files__", False):
-            return False
-        platforms = getattr(tool, "__platforms__", None)
-        if platforms and name not in platforms:
-            return False
-        return getattr(tool, "__requires__", frozenset()) <= have
-
-    return [t for t in tools if offered(t)]
+    return [t for t in tools if _supports(t, have, name, takes_files)]

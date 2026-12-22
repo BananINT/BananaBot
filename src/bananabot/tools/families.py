@@ -51,6 +51,46 @@ def _migrate_disabled(raw_disabled: set[str]) -> set[str]:
 _disabled_families: set[str] = _migrate_disabled(load_disabled_set(_KEY))
 
 
+class FamilyText(NamedTuple):
+    label: str
+    does: str
+    group: str
+
+
+# What each family is to someone choosing whether the bot may use it, in the
+# order the dashboard shows them. Every family of TOOL_FAMILIES is here (tested).
+FAMILY_TEXT: dict[str, FamilyText] = {
+    "knowledge_recall": FamilyText("Recall memories", "Looks up saved notes and documents", "Memory & messages"),
+    "knowledge_manage": FamilyText("Save memories", "Adds, edits and deletes saved notes", "Memory & messages"),
+    "search": FamilyText("Search messages", "Finds messages, people, channels and roles", "Memory & messages"),
+    "history": FamilyText("Reopen attachments", "Reads a file sent earlier again", "Memory & messages"),
+    "messaging": FamilyText("Send messages", "Writes to another chat when asked", "Memory & messages"),
+    "polls": FamilyText("Polls", "Creates a poll", "Memory & messages"),
+    "web_search": FamilyText("Web search", "Searches the internet", "Web"),
+    "web_fetch": FamilyText("Read web pages", "Opens a link and reads it", "Web"),
+    "video": FamilyText("Watch videos", "Follows an online video", "Web"),
+    "image_generation": FamilyText("Create images", "Draws and edits pictures", "Pictures"),
+    "media": FamilyText("Send images", "Attaches a picture from the web", "Pictures"),
+    "memes": FamilyText("Memes", "Finds and makes memes, captions GIFs", "Pictures"),
+    "charts": FamilyText("Charts", "Turns numbers into a chart", "Pictures"),
+    "ocr": FamilyText("Read text in images", "Reads scans and screenshots", "Pictures"),
+    "music": FamilyText("Music library", "Lists and sends tracks", "Sound"),
+    "music_generation": FamilyText("Compose music", "Writes a new song", "Sound"),
+    "speech": FamilyText("Speak", "Sends a reply as audio", "Sound"),
+    "audio": FamilyText("Transcribe audio", "Writes down what is said in a file", "Sound"),
+    "voice_channel": FamilyText("Voice channel", "Speaks and plays music in a call", "Sound"),
+    "math": FamilyText("Maths", "Calculates exactly", "Everyday"),
+    "time": FamilyText("Date and time", "Knows what time it is", "Everyday"),
+    "reminders": FamilyText("Reminders", "Sets, lists and cancels reminders", "Everyday"),
+    "sandbox": FamilyText("Run code", "Works with code and files in an isolated computer", "Everyday"),
+    "chaos": FamilyText("Jokes", "Silly tools for fun", "Everyday"),
+}
+
+
+def family_label(name: str) -> str:
+    return FAMILY_TEXT[name].label if name in FAMILY_TEXT else name
+
+
 class FamilyInfo(NamedTuple):
     name: str
     enabled: bool
@@ -73,7 +113,7 @@ def list_families(families: dict[str, list[Callable]]) -> list[FamilyInfo]:
         status_note = ""
         if (name == "image_generation" and not can_draw) or (name == "music_generation" and not can_compose):
             is_avail = False
-            status_note = "unsupported by backend"
+            status_note = "the model chosen for it cannot do this"
         infos.append(FamilyInfo(name, is_enabled, len(tools), is_avail, status_note))
     return infos
 
@@ -131,6 +171,11 @@ def voice_families() -> set[str]:
     stored = load_dict(_VOICE_KEY)
     names = stored.get("enabled") if isinstance(stored, dict) else None
     return set(names) if isinstance(names, list) else set(DEFAULT_VOICE_FAMILIES)
+
+
+def set_voice_family(name: str, enabled: bool) -> None:
+    chosen = voice_families()
+    set_voice_families(chosen | {name} if enabled else chosen - {name})
 
 
 def set_voice_families(names: set[str]) -> None:

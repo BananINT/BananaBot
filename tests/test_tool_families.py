@@ -109,7 +109,7 @@ def test_smart_capability_gating_omits_image_generation_when_unsupported():
             infos = list_families(TOOL_FAMILIES)
             gen_info = next(f for f in infos if f.name == "image_generation")
             assert gen_info.available is False
-            assert "unsupported" in gen_info.status_note
+            assert "cannot do this" in gen_info.status_note
 
 
 def test_smart_capability_gating_includes_image_generation_when_supported():

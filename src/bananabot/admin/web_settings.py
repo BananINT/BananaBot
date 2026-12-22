@@ -10,7 +10,7 @@ stops the server to match.
 from __future__ import annotations
 
 from bananabot.config import _is_container, config
-from bananabot.persisted_state import config_signature, load_flag
+from bananabot.persisted_state import config_signature, load_flag, save_checked
 
 _ENABLED_KEY = "web_admin_enabled"
 
@@ -24,6 +24,11 @@ def is_enabled() -> bool:
     if _cache is None or _cache[0] != signature:
         _cache = (signature, load_flag(_ENABLED_KEY))
     return _cache[1]
+
+
+def set_enabled(enabled: bool) -> None:
+    """Raises SaveFailed when config.json cannot be written."""
+    save_checked(_ENABLED_KEY, enabled)
 
 
 def port() -> int:

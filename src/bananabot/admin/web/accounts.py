@@ -93,9 +93,9 @@ def _people_card(session: Session, spec: catalog.PlatformSpec, people: list[str]
         '<textarea id=account-people name=people class=short autocapitalize=none spellcheck=false '
         f'aria-describedby=account-people-hint>{e(chr(10).join(people))}</textarea>'
         "<p class=hint id=account-people-hint>Anyone can message the account, but only these people get an answer. "
-        "They can use the bot's tools and saved memories like members of your server, so list people you trust. "
+        "They can use the bot's tools and saved memories, so list people you trust. "
         "Applies at once.</p></div>"
-        + _button("Save", "filled"),
+        + _button("Save", "tonal", about="Who gets an answer"),
     )
     state = "" if people else "<p class=support>Nobody is listed, so the bot answers nobody.</p>"
     return _card("Who gets an answer", state + form, icon="lock")

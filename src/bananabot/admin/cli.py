@@ -89,7 +89,7 @@ def main(argv: list[str] | None = None) -> int:
             persisted_state.save_checked("runtime_settings", persisted_state.load_dict("runtime_settings"))
             print(f"Web admin port set to {web_settings.port()}. Restart the bot to apply it.")
         elif args.enable or args.disable:
-            persisted_state.save_checked("web_admin_enabled", bool(args.enable))
+            web_settings.set_enabled(bool(args.enable))
             print(f"Web admin {'enabled' if args.enable else 'disabled'}.")
         else:
             _print_status()

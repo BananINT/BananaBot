@@ -13,7 +13,7 @@ One session per guild, on top of voice_receive (hearing) and voice_player
                    model decides whether to speak; an empty reply is silence.
                    Lines said while it was busy are taken together, once.
   4. answer        the chat model streams with thinking off and only the voice
-                   tool families (Tools & MCP; never MCP), and each sentence is
+                   tool families (Tools page; never MCP), and each sentence is
                    spoken as soon as it is complete. Files a tool makes are
                    posted in the voice channel's text chat.
 

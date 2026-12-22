@@ -32,6 +32,7 @@ _NAV = (
     ("/", "Overview", "dashboard"),
     ("/social", "Social", "forum"),
     ("/models", "Models", "psychology"),
+    ("/voice", "Voice", "record_voice_over"),
     ("/tools", "Tools", "build"),
     ("/personas", "Personas", "theater_comedy"),
     ("/settings", "Settings", "tune"),
@@ -89,7 +90,7 @@ _KIND_ICONS = {
 
 # Pages a form may send the admin back to after a POST. Fixed list, compared
 # exactly: nothing from the request is ever used as a redirect target.
-_RETURN_PATHS = frozenset({"/", "/settings", "/social"})
+_RETURN_PATHS = frozenset({"/", "/settings", "/social", "/voice"})
 
 
 def _icon(name: str) -> str:
@@ -165,32 +166,91 @@ def _field(data: Any, name: str) -> str:
     return value if isinstance(value, str) else ""
 
 
+class Draft:
+    """What a refused form held, so the page can show it again: its values and
+    a message per wrong field. An empty one is a form nobody submitted."""
+
+    def __init__(self, values: dict[str, str] | None = None, errors: dict[str, str] | None = None) -> None:
+        self.values = values
+        self.errors = errors or {}
+
+    def value(self, name: str, stored: str = "") -> str:
+        return stored if self.values is None else self.values.get(name, stored)
+
+    def checked(self, name: str, stored: bool = False) -> bool:
+        return stored if self.values is None else name in self.values
+
+    def attrs(self, name: str, field_id: str, hint_id: str = "") -> str:
+        """The field's description, and its error state (which takes the focus)."""
+        wrong = name in self.errors
+        ids = " ".join(i for i in (f"{field_id}-error" if wrong else "", hint_id) if i)
+        return (f' aria-describedby="{e(ids)}"' if ids else "") + (" aria-invalid=true autofocus" if wrong else "")
+
+    def message(self, name: str, field_id: str) -> str:
+        return f'<p class=field-error id="{e(field_id)}-error">{e(self.errors[name])}</p>' if name in self.errors else ""
+
+
+_NO_DRAFT = Draft()
+
+
+def _field_box(name: str, label: str, control: str, hint: str, draft: Draft) -> str:
+    return (
+        f'<div class=field><label for="f-{name}">{e(label)}</label>{control}{draft.message(name, f"f-{name}")}'
+        + (f'<p class=hint id="f-{name}-hint">{e(hint)}</p>' if hint else "") + "</div>"
+    )
+
+
 def _text_input(
     name: str, label: str, value: str = "", *, hint: str = "", type: str = "text", extra: str = "",
+    draft: Draft = _NO_DRAFT,
 ) -> str:
     """A labelled outlined field: <label for> above a native input. `label`,
-    `value` and `hint` are escaped here; `extra` is code-controlled attributes."""
-    hint_id = f"f-{name}-hint"
-    hint_html = f'<p class=hint id="{hint_id}">{e(hint)}</p>' if hint else ""
-    described = f' aria-describedby="{hint_id}"' if hint else ""
-    return (
-        f'<div class=field><label for="f-{name}">{e(label)}</label>'
-        f'<input type={type} id="f-{name}" name={name} value="{e(value)}"{described} {extra}>'
-        f"{hint_html}</div>"
+    `value` and `hint` are escaped here; `extra` is code-controlled attributes.
+    With a `draft`, what was typed replaces `value` and its error is shown."""
+    described = draft.attrs(name, f"f-{name}", f"f-{name}-hint" if hint else "")
+    shown = "" if type == "password" else draft.value(name, value)
+    return _field_box(
+        name, label, f'<input type={type} id="f-{name}" name={name} value="{e(shown)}"{described} {extra}>', hint, draft,
     )
 
 
-def _password_input(name: str, label: str, autocomplete: str, *, hint: str = "", required: bool = True) -> str:
+def _text_area(
+    name: str, label: str, value: str = "", *, hint: str = "", extra: str = "", draft: Draft = _NO_DRAFT,
+    counter: str = "",
+) -> str:
+    """`_text_input` for several lines. `counter` is the id of a line that counts its characters."""
+    described = draft.attrs(name, f"f-{name}", f"f-{name}-hint" if hint else counter)
+    # The newline after the tag is dropped by the parser: it keeps one that starts the value.
+    return _field_box(
+        name, label, f'<textarea id="f-{name}" name={name}{described} {extra}>\n{e(draft.value(name, value))}</textarea>',
+        hint, draft,
+    )
+
+
+def _id_input(stored: str, draft: Draft, max_length: int, *, name: str = "id", label: str = "ID") -> str:
+    """The name something is stored under: chosen once, then fixed."""
+    if stored:
+        return (
+            f'<div class=field><span class=label>{e(label)}</span><input type=hidden name={name} value="{e(stored)}">'
+            f"<input type=hidden name=editing value=1><code>{e(stored)}</code></div>"
+        )
+    return _text_input(
+        name, label, hint="Letters, digits, - and _ only.", draft=draft,
+        extra=f'required maxlength={max_length} pattern="[A-Za-z0-9_\\-]+" autocapitalize=none spellcheck=false',
+    )
+
+
+def _password_input(
+    name: str, label: str, autocomplete: str, *, hint: str = "", required: bool = True, draft: Draft = _NO_DRAFT,
+) -> str:
     """A labelled password field with a "Show" button, which CSS hides without
     scripting. `autocomplete` tells a password manager which password it is."""
-    from bananabot.account import PASSWORD_MIN_LENGTH
-
     new = autocomplete == "new-password"
-    hint = hint or (f"At least {PASSWORD_MIN_LENGTH} characters." if new else "")
+    hint = hint or (f"At least {account.PASSWORD_MIN_LENGTH} characters." if new else "")
     extra = f"autocomplete={autocomplete}" + (" required" if required else "") + (
-        f" minlength={PASSWORD_MIN_LENGTH}" if new else ""
+        f" minlength={account.PASSWORD_MIN_LENGTH}" if new else ""
     )
-    field = _text_input(name, label, type="password", hint=hint, extra=extra)
+    field = _text_input(name, label, type="password", hint=hint, extra=extra, draft=draft)
     show = (
         f'<button type=button class="btn text show-password" data-shows="f-{e(name)}" aria-pressed=false>Show password</button>'
     )
@@ -207,7 +267,7 @@ def _confirm_dialog(dialog_id: str, title: str, body: str, confirm_label: str) -
     data-confirm names it. Without JS the guarded form simply posts directly."""
     return (
         f'<dialog id="{e(dialog_id)}" aria-labelledby="{e(dialog_id)}-title">'
-        f'<h1 id="{e(dialog_id)}-title">{e(title)}</h1><p>{e(body)}</p>'
+        f'<h2 id="{e(dialog_id)}-title">{e(title)}</h2><p>{e(body)}</p>'
         '<form method=dialog>'
         '<button class="btn text" value=cancel autofocus>Cancel</button>'
         f'<button class="btn filled danger" value=confirm>{e(confirm_label)}</button>'
@@ -250,25 +310,49 @@ def _redirect(location: str) -> web.HTTPSeeOther:
 
 
 def _toggle_form(
-    session: Session, action: str, hidden: dict[str, str], on: bool, cid: str, *, confirm: str = ""
+    session: Session, action: str, hidden: dict[str, str], on: bool, cid: str, *, confirm: str = "",
+    name: str = "", disabled: bool = False,
 ) -> str:
     """A switch as a native form: a role=switch button that posts the *next*
-    state in the hidden `value`. Native, drawn by admin.css."""
+    state in the hidden `value`. Native, drawn by admin.css. `name` is what it
+    switches, where no <label> beside it says so in full."""
     fields = "".join(f'<input type=hidden name="{e(k)}" value="{e(v)}">' for k, v in hidden.items())
     nxt = "off" if on else "on"
     button = (
-        f'<button type=submit class=toggle id="{e(cid)}" role=switch aria-checked={"true" if on else "false"}>'
+        f'<button type=submit class=toggle id="{e(cid)}" role=switch aria-checked={"true" if on else "false"}'
+        + (f' aria-label="{e(name)}"' if name else "") + (" disabled" if disabled else "") + ">"
         f'<span class=thumb></span><span class=sr-only>Turn {nxt}</span></button>'
     )
     return _post_form(session, action, f"{fields}<input type=hidden name=value value={nxt}>{button}", confirm=confirm)
 
 
+def _reach(sw: registry.Switch, platforms: Sequence[Any]) -> str:
+    """Where a switch has no effect, for one that needs a platform capability."""
+    without = [p.label for p in platforms if not sw.requires <= p.capabilities]
+    if not without:
+        return ""
+    if len(without) == len(platforms):
+        return "No connected platform supports this; the setting is kept for when one does."
+    return f"Not on {', '.join(without)}."
+
+
+def _restart_form(session: Session) -> str:
+    """The Restart button and the dialog it asks through."""
+    return _post_form(session, "/restart", _button("Restart the bot", "outlined", icon="restart_alt"), confirm="confirm-restart") + (
+        _confirm_dialog(
+            "confirm-restart", "Restart the bot?",
+            "Replies in progress stop, and it is away for a few seconds. You sign in again afterwards.", "Restart",
+        )
+    )
+
+
 def _switch_row(
-    session: Session, sw: registry.Switch, group: str, *, return_to: str = "", filter_text: str = "", note: str = "",
+    session: Session, sw: registry.Switch, group: str, *, return_to: str = "", filter_text: str = "",
+    platforms: Sequence[Any] = (),
 ) -> str:
     on = bool(sw.getter())
     cid = f"sw-{sw.key}"
-    label = _plain(sw.label)
+    label, note = _plain(sw.label), _reach(sw, platforms)
     hidden = {"key": sw.key, "group": group}
     if return_to:
         hidden["return_to"] = return_to
@@ -289,13 +373,13 @@ def _shown(key: str, value: Any) -> str:
     return f"{value / _SHOWN_UNITS[key][0]:g}" if key in _SHOWN_UNITS else str(value)
 
 
-def _setting_row(key: str, filter_text: str) -> str:
+def _setting_row(key: str, filter_text: str, draft: Draft) -> str:
     v = registry.describe_setting(key)
     scale, unit = _SHOWN_UNITS.get(key, (1, ""))
     low, high = v.minimum / scale if scale > 1 else v.minimum, v.maximum / scale if scale > 1 else v.maximum
     whole = runtime_settings.SETTINGS[key].kind is int and scale == 1
     bounded = high < 2**40  # some limits only stop an overflow
-    default = f"{_shown(key, v.default)} {unit}".strip() if v.default is not None else "unset"
+    default = f"{_shown(key, v.default)} {unit}".strip() if v.default is not None else "automatic"
     allowed = f"{low:,g} to {high:,.10g}" if bounded else ""
     upper = f' max="{high:.10g}"' if bounded else ""
     cid = f"setting-{key}"
@@ -304,23 +388,26 @@ def _setting_row(key: str, filter_text: str) -> str:
         if v.current != v.default else ""
     )
     field = (
-        f'<input type=number id="{e(cid)}" name="{e(cid)}" value="{e(_shown(key, v.current))}" class=num '
+        f'<input type=number id="{e(cid)}" name="{e(cid)}" value="{e(draft.value(cid, _shown(key, v.current)))}" class=num '
         f'min="{low:g}"{upper} step={1 if whole else "any"} '
-        f'inputmode={"numeric" if whole else "decimal"} autocomplete=off aria-describedby="{e(cid)}-hint">'
+        f'inputmode={"numeric" if whole else "decimal"} autocomplete=off{draft.attrs(cid, cid, f"{cid}-hint")}>'
     )
     return _row(
         v.label,
-        f'<span id="{e(cid)}-hint">Default {e(default)}{f" · {allowed}" if allowed else ""}</span>',
-        reset + field, label_for=cid, filter_text=f"{v.label} {key} {filter_text}" if filter_text else "",
+        f'<span id="{e(cid)}-hint">{e(v.help)} Default {e(default)}{f" ({allowed})" if allowed else ""}.</span>{draft.message(cid, cid)}',
+        reset + field, label_for=cid, filter_text=f"{v.label} {v.help} {key} {filter_text}" if filter_text else "",
     )
 
 
-def _settings_form(session: Session, name: str, keys: Sequence[str], *, return_to: str = "", filter_text: str = "") -> str:
+def _settings_form(
+    session: Session, name: str, keys: Sequence[str], *, return_to: str = "", filter_text: str = "",
+    draft: Draft = _NO_DRAFT,
+) -> str:
     """The runtime settings of one card with a single Save. The page must also
     carry `_reset_form`, which the Reset buttons post."""
     save = _button("Save", "tonal", extra=f" id=save-{e(keys[0])}", about=name)
     return _post_form(session, "/settings", (
-        _return_field(return_to) + "".join(_setting_row(key, filter_text) for key in keys)
+        _return_field(return_to) + "".join(_setting_row(key, filter_text, draft) for key in keys)
         + f'<div class=actions>{save}</div>'
     ), cls="settings")
 

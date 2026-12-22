@@ -4,7 +4,7 @@ icons.py: the Material Symbols (outlined, weight 400) the web admin draws.
 Source: npm package @material-symbols/svg-400 @ 0.51.0, outlined/<name>.svg
 (Google Material Symbols, Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0).
 Each value is the `d` attribute of the icon's single <path>; every icon shares
-the viewBox "0 -960 960 960" (see web._icon). No icon font is loaded.
+the viewBox "0 -960 960 960" (see web/layout.py). No icon font is loaded.
 
 To regenerate, for each name in ICON:
     curl -sfL https://cdn.jsdelivr.net/npm/@material-symbols/svg-400@0.51.0/outlined/<name>.svg
@@ -153,6 +153,9 @@ ICON: dict[str, str] = {
     ),
     "ballot": (
         "M453-565h228v-60H453v60Zm0 230h228v-60H453v60Zm-68.5-223.5Q400-574 400-595t-15.5-36.5Q369-647 348-647t-36.5 15.5Q296-616 296-595t15.5 36.5Q327-543 348-543t36.5-15.5Zm0 230Q400-344 400-365t-15.5-36.5Q369-417 348-417t-36.5 15.5Q296-386 296-365t15.5 36.5Q327-313 348-313t36.5-15.5ZM180-120q-24 0-42-18t-18-42v-600q0-24 18-42t42-18h600q24 0 42 18t18 42v600q0 24-18 42t-42 18H180Zm0-60h600v-600H180v600Zm0-600v600-600Z"
+    ),
+    "restart_alt": (
+        "M440-122q-121-15-200.500-105.500T160-440q0-66 26-126.500T260-672l57 57q-38 34-57.500 79T240-440q0 88 56 155.500T440-202v80Zm80 0v-80q87-16 143.500-83T720-440q0-100-70-170t-170-70h-3l44 44-56 56-140-140 140-140 56 56-44 44h3q134 0 227 93t93 227q0 121-79.500 211.500T520-122Z"
     ),
     "remove": (
         "M200-440v-80h560v80H200Z"

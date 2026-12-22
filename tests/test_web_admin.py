@@ -418,16 +418,16 @@ async def test_provider_blank_api_key_keeps_old_and_never_rendered(client, fresh
     for path in ("/providers", "/providers/edit?id=lan_box"):
         assert secret not in await (await client.get(path)).text()
 
-    await _post(client, "/providers/save", csrf, id="lan_box", name="LAN 2", engine="openai",
+    await _post(client, "/providers/save", csrf, id="lan_box", editing="1", name="LAN 2", engine="openai",
                 host="http://10.0.0.6:1234", api_key="", icon="🔌")
     saved = get_provider("lan_box")
     assert saved.name == "LAN 2" and saved.host == "10.0.0.6:1234" and saved.api_key == secret
 
-    await _post(client, "/providers/save", csrf, id="lan_box", name="LAN 2", engine="openai",
+    await _post(client, "/providers/save", csrf, id="lan_box", editing="1", name="LAN 2", engine="openai",
                 host="http://10.0.0.6:1234", api_key="new-key", icon="🔌")
     assert get_provider("lan_box").api_key == "new-key"
 
-    await _post(client, "/providers/save", csrf, id="lan_box", name="LAN 2", engine="openai",
+    await _post(client, "/providers/save", csrf, id="lan_box", editing="1", name="LAN 2", engine="openai",
                 host="http://10.0.0.6:1234", api_key="", clear_api_key="1", icon="🔌")
     assert get_provider("lan_box").api_key == ""
 
@@ -448,7 +448,7 @@ async def test_nav_order_and_providers_redirects_to_models(client):
     page = await (await client.get("/models")).text()
     nav = re.search(r"<nav.*?</nav>", page, re.S).group(0)
     labels = re.findall(r"<span class=label>([^<]*)</span>", nav)
-    assert labels == ["Overview", "Social", "Models", "Tools", "Personas", "Settings"]
+    assert labels == ["Overview", "Social", "Models", "Voice", "Tools", "Personas", "Settings"]
     resp = await client.get("/providers", allow_redirects=False)
     assert resp.status == 303 and resp.headers["Location"] == "/models#providers"
     assert "<title>Models" in page and 'id=providers' in page
@@ -555,7 +555,7 @@ async def test_test_connection_flashes_result(client, fresh_targets, monkeypatch
     await _post(client, "/models/test", csrf, kind="music")
     assert 'class="banner err"><span role=alert>music says hi' in await (await client.get("/models")).text()
     await _post(client, "/models/test", csrf, kind="bogus")
-    assert "Unknown model target" in await (await client.get("/models")).text()
+    assert "Unknown job" in await (await client.get("/models")).text()
 
 
 async def test_provider_save_keeps_old_provider_when_save_fails(client, fresh_targets, monkeypatch):
@@ -570,25 +570,26 @@ async def test_provider_save_keeps_old_provider_when_save_fails(client, fresh_ta
 
     with monkeypatch.context() as patch:
         patch.setattr(provider_manager, "save_custom_provider", boom)
-        resp = await _post(client, "/providers/save", csrf, id="keep_me", name="New", engine="openai", host="h:1")
-        assert resp.headers["Location"] == "/models"
-        assert "disk on fire" in await (await client.get("/models")).text()
+        resp = await _post(client, "/providers/save", csrf, id="keep_me", editing="1", name="New", engine="openai", host="h:1")
+        assert resp.headers["Location"] == "/providers/edit?id=keep_me"
+        page = await (await client.get("/providers/edit?id=keep_me")).text()
+        assert "disk on fire" in page and 'value="New"' in page
         assert get_provider("keep_me").name == "Keep"
     # default_model: absent keeps, present replaces, blank clears.
-    await _post(client, "/providers/save", csrf, id="keep_me", name="Keep", engine="openai", host="h:1")
+    await _post(client, "/providers/save", csrf, id="keep_me", editing="1", name="Keep", engine="openai", host="h:1")
     assert get_provider("keep_me").default_model == "m1"
-    await _post(client, "/providers/save", csrf, id="keep_me", name="Keep", engine="openai", host="h:1", default_model="m2")
+    await _post(client, "/providers/save", csrf, id="keep_me", editing="1", name="Keep", engine="openai", host="h:1", default_model="m2")
     assert get_provider("keep_me").default_model == "m2"
-    await _post(client, "/providers/save", csrf, id="keep_me", name="Keep", engine="openai", host="h:1", default_model="")
+    await _post(client, "/providers/save", csrf, id="keep_me", editing="1", name="Keep", engine="openai", host="h:1", default_model="")
     assert get_provider("keep_me").default_model is None
-    assert (await _post(client, "/providers/delete", csrf, id="keep_me")).headers["Location"] == "/models"
+    assert (await _post(client, "/providers/delete", csrf, id="keep_me")).headers["Location"] == "/models#providers"
 
 
 async def test_each_job_is_one_row_and_the_one_just_used_stays_open(client, fresh_targets, monkeypatch):
     from bananabot import model_targets
 
     async def fake_test(kind):
-        return (True, "✅ **Works** at `http://x`")
+        return (True, "Works at http://x")
 
     monkeypatch.setattr(model_targets, "test_target", fake_test)
     csrf = await _login(client)
@@ -602,10 +603,8 @@ async def test_each_job_is_one_row_and_the_one_just_used_stays_open(client, fres
     resp = await _post(client, "/models/test", csrf, kind="image")
     page = await (await client.get(resp.headers["Location"])).text()
     assert opened(page) == ["image"]
-    assert ">Works at http://x<" in page  # Discord markdown and emoji are not shown
+    assert ">Works at http://x<" in page
     assert opened(await (await client.get("/models?open=<b>nope")).text()) == []
-    resp = await _post(client, "/models/voice", csrf, voice="ryan")
-    assert resp.headers["Location"] == "/models?open=speech"
     assert (await _post(client, "/models/clear", csrf, kind="bogus")).headers["Location"] == "/models"
 
 
@@ -632,19 +631,19 @@ async def test_speech_voice_routes(client, fresh_targets):
 
     csrf = await _login(client)
     audio_state.set_speech_backend("piper")
-    page = await (await client.get("/models")).text()
-    assert 'id=default-voice name=voice' in page and 'id=provider-voice' not in page
-    await _post(client, "/models/voice", csrf, voice="ryan")
+    page = await (await client.get("/voice")).text()
+    assert 'id=default-voice name=voice' in page and 'href="/models?open=speech"' in page and 'id=provider-voice' not in page
+    await _post(client, "/voice/voice", csrf, voice="ryan")
     assert audio_state.get_default_voice() == "ryan"
-    await _post(client, "/models/voice", csrf, voice="not-a-voice")
+    await _post(client, "/voice/voice", csrf, voice="not-a-voice")
     assert audio_state.get_default_voice() == "ryan"
-    assert "Unknown voice" in await (await client.get("/models")).text()
+    assert "Unknown voice" in await (await client.get("/voice")).text()
     audio_state.set_speech_backend("provider")
-    page = await (await client.get("/models")).text()
+    page = await (await client.get("/voice")).text()
     assert 'id=provider-voice' in page and 'id=default-voice' not in page
-    await _post(client, "/models/provider_voice", csrf, voice=" nova ")
+    await _post(client, "/voice/provider_voice", csrf, voice=" nova ")
     assert audio_state.get_provider_voice() == "nova"
-    await _post(client, "/models/provider_voice", csrf, voice="")
+    await _post(client, "/voice/provider_voice", csrf, voice="")
     assert audio_state.get_provider_voice() == audio_state.DEFAULT_PROVIDER_VOICE
     audio_state.set_speech_backend("piper")
 
@@ -666,11 +665,15 @@ def test_switch_groups(group):
     assert all(s.label and s.description for s in switches)
 
 
-def test_settings_sections_cover_the_old_panel_buttons():
+def test_every_setting_has_a_section_and_an_explanation():
     labels = [s.label for s in registry.SETTINGS_SECTIONS]
-    assert labels == ["Context & limits", "Timeouts", "Rate limits", "Behaviour", "Audio & voice", "Message record"]
+    assert labels == ["Context & limits", "Timeouts", "Rate limits", "How replies look", "Banter", "Voice messages",
+                      "Voice calls", "Message record"]
     for section in registry.SETTINGS_SECTIONS:
         assert all(k in runtime_settings.SETTINGS for k in section.keys)
+    shown = [k for section in registry.SETTINGS_SECTIONS for k in section.keys]
+    assert sorted(shown) == sorted(set(runtime_settings.SETTINGS) - {"web_admin_port"})
+    assert all(registry.describe_setting(k).help for k in shown)
 
 
 # ── Web admin settings & server lifecycle ─────────────────────────────────────
@@ -753,10 +756,11 @@ async def test_social_page_lists_what_works_on_the_platform(client, monkeypatch)
 
 async def test_each_switch_is_on_one_page_and_overview_keeps_only_lockdown(client):
     await _login(client)
-    pages = {path: await (await client.get(path)).text() for path in ("/", "/social", "/settings")}
+    pages = {path: await (await client.get(path)).text() for path in ("/", "/social", "/voice", "/settings")}
+    voice = registry.VOICE_MESSAGE_SWITCH_KEYS + registry.VOICE_CALL_SWITCH_KEYS
     for group in registry.SWITCH_GROUP_TITLES:
         for sw in registry.switches(group):
-            home = "/social" if sw.key in registry.SOCIAL_SWITCH_KEYS else "/settings"
+            home = "/social" if sw.key in registry.SOCIAL_SWITCH_KEYS else "/voice" if sw.key in voice else "/settings"
             assert [p for p, page in pages.items() if f'id="sw-{sw.key}"' in page] == [home], sw.key
     assert 'id="sw-lockdown"' in pages["/"] and "id=thinking-mode" in pages["/settings"]
 
@@ -819,9 +823,10 @@ async def test_unsupported_capability_says_so_and_its_switch_still_posts(client,
     page = await (await client.get("/social")).text()
     assert "Not available. Replies are text only." in page
     assert "No connected platform supports this" in page
-    assert 'id="sw-voice_replies"' in page
-    resp = await _post(client, "/switch", csrf, key="voice_replies", group="audio", value="on", return_to="/social")
-    assert resp.status == 303 and resp.headers["Location"] == "/social"
+    page = await (await client.get("/voice")).text()
+    assert "No connected platform supports this" in page and 'id="sw-voice_replies"' in page
+    resp = await _post(client, "/switch", csrf, key="voice_replies", group="audio", value="on", return_to="/voice")
+    assert resp.status == 303 and resp.headers["Location"] == "/voice"
 
 
 async def test_a_switch_says_which_platforms_it_does_not_reach(client, monkeypatch):
@@ -833,13 +838,16 @@ async def test_a_switch_says_which_platforms_it_does_not_reach(client, monkeypat
     bare = replace(real, name="plain", label="Plain", capabilities=frozenset())
     monkeypatch.setattr("bananabot.platform.running.running_platforms", lambda: [real, bare])
     await _login(client)
-    page = await (await client.get("/social")).text()
+    page = await (await client.get("/social")).text() + await (await client.get("/voice")).text()
     assert page.count("Not on Plain.") == 3 and "No connected platform supports this" not in page
 
 
-def test_social_switch_keys_are_the_capability_switches_plus_conversation():
+def test_what_depends_on_a_platform_is_on_social_or_voice():
     dependent = {sw.key for g in registry.SWITCH_GROUP_TITLES for sw in registry.switches(g) if sw.requires}
-    assert set(registry.SOCIAL_SWITCH_KEYS) == dependent | {"bot_replies", "banter"}
+    assert dependent <= registry.OWNED_ELSEWHERE
+    owners = (registry.SOCIAL_SWITCH_KEYS, registry.VOICE_MESSAGE_SWITCH_KEYS, registry.VOICE_CALL_SWITCH_KEYS,
+              registry.SOCIAL_SETTING_KEYS, registry.VOICE_MESSAGE_SETTING_KEYS, registry.VOICE_CALL_SETTING_KEYS)
+    assert sum(map(len, owners)) == len(registry.OWNED_ELSEWHERE)  # one owner each
 
 
 def test_make_switch_rejects_unknown_capability():
@@ -940,7 +948,7 @@ async def test_native_controls_and_reserved_space(client, fresh_targets):
     assert re.search(r"<search[^>]* hidden", pages["/settings"]) is None
     edit = pages["/personas/edit?id=pg1"]
     assert re.search(r'<div class=counter id=counter-system_prompt data-counter-for=f-system_prompt[^>]*>Up to 20,000', edit)
-    assert "aria-describedby=counter-system_prompt" in edit
+    assert 'aria-describedby="counter-system_prompt"' in edit
 
 
 def test_icon_helper_never_crashes_and_every_used_icon_exists():
@@ -1044,7 +1052,8 @@ async def test_mcp_new_server_cannot_overwrite_existing(client, mcp):
     await _post(client, "/tools/mcp/save", csrf, name="srv", transport="command", command="a", env="K=v")
     await _post(client, "/tools/mcp/save", csrf, name="srv", transport="command", command="b")
     assert _stored("srv")["command"] == "a"
-    assert "already exists" in await _flash_text(client)
+    page = await _flash_text(client, "/tools/mcp/edit")
+    assert "already exists" in page and "aria-invalid=true" in page and 'value="b"' in page
 
 
 @pytest.mark.parametrize("fields", [
@@ -1067,8 +1076,8 @@ async def test_mcp_validation_errors_save_nothing(client, mcp, fields):
 async def test_mcp_delete_and_unknown(client, mcp):
     csrf = await _login(client)
     await _post(client, "/tools/mcp/save", csrf, name="gone", transport="command", command="x")
-    page = await _flash_text(client)
-    assert 'data-confirm="confirm-mcp-delete"' in page and '<dialog id="confirm-mcp-delete"' in page
+    page = await _flash_text(client, "/tools/mcp/edit?name=gone")
+    assert 'data-confirm="confirm-delete"' in page and '<dialog id="confirm-delete"' in page
     await _post(client, "/tools/mcp/delete", csrf, name="nope")
     assert "Unknown MCP server" in await _flash_text(client)
     await _post(client, "/tools/mcp/delete", csrf, name="gone")
@@ -1094,61 +1103,64 @@ async def test_mcp_edit_unknown_server_redirects(client, mcp):
     assert 'name=name' in await (await client.get("/tools/mcp/edit")).text()
 
 
-async def test_voice_families_save(client, mcp):
+async def test_a_tool_group_is_switched_for_chat_and_for_calls(client, mcp):
     from bananabot.tools import TOOL_FAMILIES
-    from bananabot.tools.families import voice_families
+    from bananabot.tools.families import is_family_enabled, set_family_enabled, set_voice_families, voice_families
 
+    before = voice_families()
     csrf = await _login(client)
-    names = list(TOOL_FAMILIES)[:2]
-    resp = await client.post("/tools/voice", data={"csrf": csrf, "family": [*names, "bogus"]},
-                             headers=_origin(client), allow_redirects=False)
-    assert resp.status == 303
-    assert voice_families() == set(names)
     page = await _flash_text(client)
-    assert len(re.findall(r"<input type=checkbox name=family[^>]* checked>", page)) == 2
-    await _post(client, "/tools/voice", csrf)
-    assert voice_families() == set()
-
-
-async def test_tool_families_save_as_a_checkbox_grid(client, mcp):
-    from bananabot.tools import TOOL_FAMILIES
-    from bananabot.tools.families import is_family_enabled
-
-    csrf = await _login(client)
-    names = list(TOOL_FAMILIES)
-    keep, drop = names[0], names[1:]
+    for name in TOOL_FAMILIES:
+        assert page.count(f'id="chat-{name}"') == 1 and page.count(f'id="voice-{name}"') == 1, name
     try:
-        resp = await client.post("/tools/families", data={"csrf": csrf, "enabled": [keep, "bogus"]},
-                                 headers=_origin(client), allow_redirects=False)
+        resp = await _post(client, "/tools/family", csrf, name="polls", where="voice", value="on")
         assert resp.status == 303 and resp.headers["Location"] == "/tools"
-        assert is_family_enabled(keep) and not any(is_family_enabled(n) for n in drop)
+        assert voice_families() == before | {"polls"} and is_family_enabled("polls")
+        assert "Polls turned on in voice calls." in await _flash_text(client)
+        await _post(client, "/tools/family", csrf, name="polls", where="chat", value="off")
+        assert not is_family_enabled("polls") and "polls" in voice_families()  # the choice for calls is kept
         page = await _flash_text(client)
-        assert f"1 of {len(names)} on" in page
-        assert len(re.findall(r"<input type=checkbox name=enabled[^>]* checked>", page)) == 1
+        assert "Polls turned off." in page
+        assert re.search(r'id="voice-polls" role=switch aria-checked=false aria-label="Voice: Polls" disabled', page)
+        for bad in ({"name": "bogus", "where": "chat"}, {"name": "polls", "where": "moon"}):
+            await _post(client, "/tools/family", csrf, value="on", **bad)
+            assert "Unknown tool group." in await _flash_text(client)
     finally:
-        await client.post("/tools/families", data={"csrf": csrf, "enabled": names},
-                          headers=_origin(client), allow_redirects=False)
-    assert all(is_family_enabled(n) for n in names)
+        set_family_enabled("polls", True)
+        set_voice_families(before)
+
+
+async def test_a_tool_group_says_where_it_cannot_work(client, mcp, monkeypatch):
+    from dataclasses import replace
+
+    from bananabot.platform import running
+
+    real = running.running_platforms()[0]
+    bare = replace(real, name="plain", label="Plain", capabilities=frozenset())
+    monkeypatch.setattr("bananabot.platform.running.running_platforms", lambda: [real, bare])
+    await _login(client)
+    page = await _flash_text(client)
+    assert "Creates a poll. Not on Plain" in page and "Calculates exactly</p>" in page
 
 
 async def test_proxies_save_error_and_masking(client, mcp):
     from bananabot.outbound_proxy import proxies
 
     csrf = await _login(client)
-    await _post(client, "/tools/proxies", csrf, proxies="not a proxy")
-    page = await _flash_text(client)
+    await _post(client, "/settings/proxies", csrf, proxies="not a proxy")
+    page = await _flash_text(client, "/settings")
     assert "Not a proxy URL" in page and proxies() == []
-    await _post(client, "/tools/proxies", csrf, proxies="http://bob:hunter2@proxy.example:8080\nsocks5://10.0.0.2:1080")
+    await _post(client, "/settings/proxies", csrf, proxies="http://bob:hunter2@proxy.example:8080\nsocks5://10.0.0.2:1080")
     assert proxies() == ["http://bob:hunter2@proxy.example:8080", "socks5://10.0.0.2:1080"]
-    page = await _flash_text(client)
+    page = await _flash_text(client, "/settings")
     assert "hunter2" not in page and "http://bob:***@proxy.example:8080" in page
     # Re-saving the masked text keeps the real password; an unknown masked line is refused.
-    await _post(client, "/tools/proxies", csrf, proxies="http://bob:***@proxy.example:8080")
+    await _post(client, "/settings/proxies", csrf, proxies="http://bob:***@proxy.example:8080")
     assert proxies() == ["http://bob:hunter2@proxy.example:8080"]
-    await _post(client, "/tools/proxies", csrf, proxies="http://eve:***@other.example:8080")
+    await _post(client, "/settings/proxies", csrf, proxies="http://eve:***@other.example:8080")
     assert proxies() == ["http://bob:hunter2@proxy.example:8080"]
-    assert "masked password" in await _flash_text(client)
-    await _post(client, "/tools/proxies", csrf, proxies="")
+    assert "masked password" in await _flash_text(client, "/settings")
+    await _post(client, "/settings/proxies", csrf, proxies="")
     assert proxies() == []
 
 
@@ -1167,7 +1179,7 @@ async def test_music_library_choices(client, mcp):
     await _post(client, "/tools/music", csrf, choice="custom", music_url="ftp://bad")
     assert get_music_library() == "https://x.example/m.json" and "http(s) URL" in await _flash_text(client)
     await _post(client, "/tools/music", csrf, choice="custom", music_url="")
-    assert "Enter the manifest URL" in await _flash_text(client)
+    assert "Enter the address of the list" in await _flash_text(client)
     await _post(client, "/tools/music", csrf, choice="default")
     assert get_music_library() == DEFAULT_MUSIC_MANIFEST_URL
 
@@ -1187,7 +1199,8 @@ class FakeHost:
 
     def __init__(self, start_time=None, latency=None, left=0):
         self.start_time, self._latency, self._left = start_time, latency, left
-        self.left_voice = 0
+        self.left_voice = self.restarts = 0
+        self.supervised = False
 
     def llm_client(self):
         return None
@@ -1202,6 +1215,12 @@ class FakeHost:
 
     def voice_sessions(self):
         return []
+
+    def can_restart(self):
+        return self.supervised
+
+    def restart(self):
+        self.restarts += 1
 
     async def leave_all_voice(self):
         self.left_voice += 1
@@ -1282,7 +1301,7 @@ async def test_admin_app_works_with_no_platform_and_no_discord(monkeypatch):
     """A fake host with nothing registered: every page renders."""
     async with TestClient(TestServer(web.create_app(FakeHost()))) as c:
         await _login(c)
-        for path in ("/", "/social", "/settings", "/models", "/tools", "/personas"):
+        for path in ("/", "/social", "/settings", "/models", "/voice", "/tools", "/personas"):
             resp = await c.get(path)
             assert resp.status == 200, path
 
@@ -1314,3 +1333,137 @@ async def test_new_pages_and_icons_are_covered(client, mcp):
 
 async def _csrf_of(client):
     return re.search(r'name=csrf value="([^"]+)"', await (await client.get("/")).text()).group(1)
+
+
+# ── Refused forms keep what was typed ─────────────────────────────────────────
+
+async def _refused(client, csrf, path, form, **fields):
+    """Post `fields`; the page the admin lands on, which must be `form`."""
+    resp = await _post(client, path, csrf, **fields)
+    assert resp.status == 303 and resp.headers["Location"] == form
+    return await (await client.get(form)).text()
+
+
+async def test_a_refused_persona_comes_back_with_its_text(client):
+    from bananabot import persona_manager as pm
+
+    csrf = await _login(client)
+    page = await _refused(client, csrf, "/personas/save", "/personas/edit",
+                          id="draft_1", name=" ", description="mine <3", system_prompt="a long prompt")
+    assert "a long prompt</textarea>" in page and 'value="mine &lt;3"' in page and 'value="draft_1"' in page
+    assert re.search(r'id="f-name" name=name value=" " aria-describedby="f-name-error" aria-invalid=true autofocus', page)
+    assert '<p class=field-error id="f-name-error">Enter a name.</p>' in page and "Not saved." in page
+    assert pm.get_persona("draft_1") is None
+    # Shown once: the next visit is a fresh form.
+    assert "a long prompt" not in await (await client.get("/personas/edit")).text()
+
+
+async def test_a_new_persona_or_provider_cannot_replace_one_with_its_id(client, fresh_targets):
+    from bananabot import persona_manager as pm
+    from bananabot.provider_manager import get_provider, save_custom_provider
+
+    pm.save_custom_persona("taken", "Old", "d", "old prompt", "🎭")
+    save_custom_provider(id="taken", name="Old", engine="openai", host="http://10.0.0.5:1")
+    csrf = await _login(client)
+    page = await _refused(client, csrf, "/personas/save", "/personas/edit", id="taken", name="New", system_prompt="new")
+    assert "already exists" in page and pm.get_persona("taken").system_prompt == "old prompt"
+    page = await _refused(client, csrf, "/providers/save", "/providers/edit", id="taken", name="New", engine="openai", host="h:1")
+    assert "already exists" in page and get_provider("taken").name == "Old"
+    await _post(client, "/personas/save", csrf, id="taken", editing="1", name="Old", system_prompt="newer")
+    assert pm.get_persona("taken").system_prompt == "newer"
+
+
+async def test_a_refused_provider_says_which_field_and_never_returns_the_key(client, fresh_targets):
+    from bananabot.provider_manager import get_provider
+
+    csrf = await _login(client)
+    page = await _refused(client, csrf, "/providers/save", "/providers/edit",
+                          id="box", name="Box", engine="ollama", host="not a url", api_key="sk-typed-once")
+    assert 'value="not a url"' in page and 'id="f-host-error">Enter an address like' in page
+    assert '<option value="ollama" selected>' in page and "Enter the key again" in page
+    assert "sk-typed-once" not in page and get_provider("box") is None
+
+
+async def test_a_refused_mcp_server_and_setting_say_which_field(client, mcp):
+    csrf = await _login(client)
+    page = await _refused(client, csrf, "/tools/mcp/save", "/tools/mcp/edit",
+                          name="srv", transport="command", command="npx", args="-y\nthing", env="broken line")
+    assert 'id="f-env-error"' in page and "-y\nthing</textarea>" in page and "broken line</textarea>" in page
+    page = await _refused(client, csrf, "/settings", "/settings",
+                          **{"setting-rate_limit_requests": "-5", "setting-tool_timeout_seconds": "77"})
+    assert 'id="setting-rate_limit_requests-error"' in page and 'value="-5"' in page
+    assert runtime_settings.current("tool_timeout_seconds") == 77  # the valid field is saved
+    assert "Saved: Tool timeout" in page and "data-filter-fold>" in page
+    page = await _refused(client, csrf, "/settings/proxies", "/settings", proxies="nope")
+    assert "data-filter-fold open>" in page and "nope</textarea>" in page
+
+
+async def test_a_draft_is_only_for_the_page_of_its_form(client):
+    csrf = await _login(client)
+    await _post(client, "/personas/save", csrf, id="other", name="", system_prompt="kept nowhere")
+    assert "aria-invalid" not in await (await client.get("/settings")).text()
+    assert "kept nowhere" not in await (await client.get("/personas/edit")).text()
+
+
+async def test_the_account_form_says_what_happened(client):
+    csrf = await _login(client)
+    page = await _refused(client, csrf, "/account", "/account", name="Someone", password="wrong", new_password="")
+    assert 'value="Someone"' in page and 'id="f-password-error">The current password is wrong.' in page
+    resp = await _post(client, "/account", csrf, name="Someone", password=TOKEN, new_password="")
+    assert resp.status == 303 and "Name saved." in await (await client.get("/account")).text()
+
+
+# ── Voice page, tool groups, restart ──────────────────────────────────────────
+
+async def test_voice_persona_is_chosen_on_the_voice_page(client):
+    from bananabot import persona_manager as pm
+
+    csrf = await _login(client)
+    try:
+        await _post(client, "/voice/persona", csrf, id="serious")
+        assert pm.get_voice_persona_id() == "serious"
+        assert '<option value="serious" selected>' in await (await client.get("/voice")).text()
+        assert "in calls" in await (await client.get("/personas")).text()
+        await _post(client, "/voice/persona", csrf, id="no-such")
+        assert pm.get_voice_persona_id() == "serious"
+    finally:
+        await _post(client, "/voice/persona", csrf, id="")
+    assert pm.get_voice_persona_id() is None
+
+
+def test_every_tool_group_is_described():
+    from bananabot.tools import TOOL_FAMILIES
+    from bananabot.tools.families import FAMILY_TEXT
+
+    assert set(FAMILY_TEXT) == set(TOOL_FAMILIES)
+    assert len({text.label for text in FAMILY_TEXT.values()}) == len(FAMILY_TEXT)
+
+
+async def test_restart_is_offered_only_where_something_starts_the_bot_again():
+    host = FakeHost()
+    async with TestClient(TestServer(web.create_app(host))) as c:
+        csrf = await _login(c)
+        assert 'action="/restart"' not in await (await c.get("/")).text()
+        assert (await _post(c, "/restart", csrf)).status == 303 and host.restarts == 0
+        host.supervised = True
+        for path in ("/", "/social"):
+            page = await (await c.get(path)).text()
+            assert 'action="/restart" data-confirm="confirm-restart"' in page and '<dialog id="confirm-restart"' in page
+        resp = await _post(c, "/restart", csrf)
+        assert resp.status == 200 and "data-restarting" in await resp.text() and host.restarts == 1
+        assert (await _post(c, "/restart", "wrong")).status == 403 and host.restarts == 1
+
+
+async def test_host_restart_ends_the_process_the_way_docker_does(monkeypatch):
+    import asyncio
+    import signal
+
+    from bananabot.admin.web import host as host_module
+
+    sent = []
+    monkeypatch.setattr(host_module, "RESTART_DELAY_SECONDS", 0)
+    monkeypatch.setattr(host_module.os, "kill", lambda pid, sig: sent.append((pid, sig)))
+    host_module.AdminHost().restart()
+    assert sent == []  # the answer goes out first
+    await asyncio.sleep(0.02)
+    assert sent == [(host_module.os.getpid(), signal.SIGTERM)]

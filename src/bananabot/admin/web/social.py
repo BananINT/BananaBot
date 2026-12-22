@@ -6,12 +6,11 @@ from typing import Any
 from aiohttp import web
 
 from bananabot.admin import registry
-from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session
+from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session, _draft, _flash
 from bananabot.admin.web.layout import (
-    _button, _card, _chip, _confirm_dialog, _field, _icon, _link_button, _page, _post_form, _redirect, _reset_form, _row,
-    _settings_form, _switch_row, _toggle_form, e,
+    Draft, _button, _card, _chip, _confirm_dialog, _field, _icon, _link_button, _page, _post_form, _redirect, _reset_form, _restart_form,
+    _row, _settings_form, _switch_row, _toggle_form, e,
 )
-from bananabot.admin.web.auth import _flash
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -151,19 +150,26 @@ def _platform_card(session: Session, spec: Any, status: Any, running: set[str], 
     ), cls="platform")
 
 
-def _platforms_footer(session: Session) -> str:
+def _platforms_footer(session: Session, can_restart: bool) -> str:
     from bananabot.platform import catalog
 
+    restart = _restart_form(session) if can_restart else ""
+    defaults = " and ".join(s.label for s in catalog.specs().values() if s.name in catalog.DEFAULT_ENABLED)
     reset = ""
     if set(catalog.enabled_platforms()) != set(catalog.DEFAULT_ENABLED):
         reset = _post_form(
             session, "/social/platforms/enabled",
             f'<input type=hidden name=reset value=1>{_button("Reset which platforms run", "text")}',
+            confirm="confirm-reset-platforms",
         )
     return (
         '<p class="support page-note">Changes to platforms apply when the bot restarts. What you type here travels '
         "over this page's own connection: plain HTTP unless you put it behind HTTPS.</p>"
-        + (f"<div class=actions>{reset}</div>" if reset else "")
+        + (f"<div class=actions>{restart}{reset}</div>" if restart or reset else "")
+        + _confirm_dialog(
+            "confirm-reset-platforms", "Reset which platforms run?",
+            f"From the next restart only {defaults} runs. Credentials and accounts are kept.", "Reset",
+        )
         + _confirm_dialog(
             "confirm-clear-credential", "Clear this credential?",
             "The platform will not be able to connect after the next restart until you set it again.", "Clear",
@@ -186,10 +192,18 @@ async def platform_enabled_post(request: web.Request) -> web.Response:
         else:
             name = _field(data, "platform")
             catalog.set_platform_enabled(name, _field(data, "value") == "on")
-            _flash(request, "ok", "Saved. Restart to apply.")
+            verb = "starts" if _field(data, "value") == "on" else "stops"
+            _flash(request, "ok", f"{catalog.spec_for(name).label} {verb} at the next restart.")
     except ValueError as exc:
         _flash(request, "error", str(exc))
     raise _redirect("/social")
+
+
+def _credential_label(platform: str, key: str) -> str:
+    from bananabot.platform import catalog
+
+    spec = catalog.spec_for(platform)
+    return f"{spec.label} {next(c.label for c in spec.credentials if c.key == key)}"
 
 
 async def platform_credential_post(request: web.Request) -> web.Response:
@@ -200,35 +214,25 @@ async def platform_credential_post(request: web.Request) -> web.Response:
     try:
         if _field(data, "action") == "clear":
             catalog.clear_credential(platform, key)
-            _flash(request, "ok", "Credential cleared. Restart to apply.")
+            _flash(request, "ok", f"{_credential_label(platform, key)} cleared. Restart to apply.")
         else:
             catalog.set_credential(platform, key, _field(data, "value"))
-            _flash(request, "ok", "Credential saved. Restart to apply.")
+            _flash(request, "ok", f"{_credential_label(platform, key)} saved. Restart to apply.")
     except ValueError as exc:
         _flash(request, "error", str(exc))
     raise _redirect("/social")
 
 
-def _reach(sw: registry.Switch, platforms: list[Any]) -> str:
-    """Where a switch has no effect, for one that needs a platform capability."""
-    without = [p.label for p in platforms if not sw.requires <= p.capabilities]
-    if not without:
-        return ""
-    if len(without) == len(platforms):
-        return "No connected platform supports this; the setting is kept for when one does."
-    return f"Not on {', '.join(without)}."
-
-
-def _conversation_card(session: Session, platforms: list[Any]) -> str:
+def _conversation_card(session: Session, platforms: list[Any], draft: Draft) -> str:
     """How the bot behaves in chat, on every platform."""
     rows = ""
     for group in registry.SWITCH_GROUP_TITLES:
         for sw in registry.switches(group):
             if sw.key in registry.SOCIAL_SWITCH_KEYS:
-                rows += _switch_row(session, sw, group, return_to="/social", note=_reach(sw, platforms))
+                rows += _switch_row(session, sw, group, return_to="/social", platforms=platforms)
     return _card("Conversation", (
-        '<p class="support intro">The same on every platform.</p>' + rows
-        + _settings_form(session, "Conversation", registry.SOCIAL_SETTING_KEYS, return_to="/social")
+        '<p class="support intro">The same on every platform. Changes here apply at once.</p>' + rows
+        + _settings_form(session, "Conversation", registry.SOCIAL_SETTING_KEYS, return_to="/social", draft=draft)
         + "<p class=support>The message record is what the bot reads back where a platform keeps no history.</p>"
     ), icon="chat_bubble")
 
@@ -237,13 +241,14 @@ async def social_page(request: web.Request) -> web.Response:
     from bananabot.platform import catalog, registry as platform_registry
 
     session: Session = request[REQ_SESSION]
-    platforms = request.app[APP_HOST].platforms()
+    host = request.app[APP_HOST]
+    platforms = host.platforms()
     live = {p.name: p for p in platforms}
     running = {a.name for a in platform_registry.adapters()}
     enabled = set(catalog.enabled_platforms())
     cards = [_platform_card(session, spec, live.get(spec.name), running, enabled) for spec in catalog.specs().values()]
     return _page(session, "Social", (
-        "".join(cards) + _platforms_footer(session) + _conversation_card(session, platforms)
+        "".join(cards) + _platforms_footer(session, host.can_restart()) + _conversation_card(session, platforms, _draft(request))
         + _reset_form(session, return_to="/social")
     ), current="/social")
 

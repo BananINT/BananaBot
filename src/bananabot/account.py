@@ -27,6 +27,7 @@ import secrets
 import time
 
 from bananabot import persisted_state
+from bananabot.field_error import FieldError
 from bananabot.log import get_logger
 from bananabot.persisted_state import config_signature
 
@@ -94,7 +95,7 @@ def fingerprint() -> str:
 
 def _hash_password(password: str) -> str:
     if len(password) < PASSWORD_MIN_LENGTH:
-        raise ValueError(f"The password must be at least {PASSWORD_MIN_LENGTH} characters.")
+        raise FieldError("new_password", f"The password must be at least {PASSWORD_MIN_LENGTH} characters.")
     salt = secrets.token_bytes(16)
     digest = hashlib.scrypt(password.encode(), salt=salt, n=_SCRYPT_N, r=_SCRYPT_R, p=_SCRYPT_P, dklen=_SCRYPT_LEN)
     salt_b64, digest_b64 = (base64.b64encode(b).decode() for b in (salt, digest))
@@ -104,7 +105,7 @@ def _hash_password(password: str) -> str:
 def _check_name(value: str) -> str:
     value = value.strip()
     if not value or len(value) > NAME_MAX_LENGTH:
-        raise ValueError(f"Choose a name of 1 to {NAME_MAX_LENGTH} characters.")
+        raise FieldError("name", f"Choose a name of 1 to {NAME_MAX_LENGTH} characters.")
     return value
 
 

@@ -8,7 +8,7 @@ from aiohttp import web
 
 from bananabot import account
 from bananabot.admin.web.auth import (
-    _NAME_ATTRS, APP_THROTTLE, REQ_SESSION, LoginThrottle, Session, _client_id, _flash, _start_session,
+    _NAME_ATTRS, APP_THROTTLE, REQ_SESSION, LoginThrottle, Session, _client_id, _draft, _flash, _refuse, _start_session,
 )
 from bananabot.admin.web.layout import (
     _button, _card, _confirm_dialog, _field, _live, _page, _password_input, _post_form, _redirect, _row, _text_input, e,
@@ -50,13 +50,14 @@ def _chats_card(session: Session) -> str:
 
 async def account_page(request: web.Request) -> web.Response:
     session: Session = request[REQ_SESSION]
+    draft = _draft(request)
     form = _post_form(
         session, "/account",
-        _text_input("name", "Name", account.name(), extra=_NAME_ATTRS)
-        + _password_input("new_password", "New password", "new-password", required=False,
+        _text_input("name", "Name", account.name(), extra=_NAME_ATTRS, draft=draft)
+        + _password_input("new_password", "New password", "new-password", required=False, draft=draft,
                           hint=f"At least {account.PASSWORD_MIN_LENGTH} characters. Leave blank to keep the one you have.")
-        + _password_input("password", "Current password", "current-password")
-        + f'<div class=actions>{_button("Save", "filled")}</div>',
+        + _password_input("password", "Current password", "current-password", draft=draft)
+        + f'<div class=actions>{_button("Save", "tonal")}</div>',
     )
     return _page(session, "Account", "".join((
         _live(_live_key()), _chats_card(session), _card("Sign-in", form, icon="lock"),
@@ -73,15 +74,13 @@ async def account_post(request: web.Request) -> web.Response:
         raise _redirect("/account")
     if not await asyncio.to_thread(account.verify, account.name(), _field(data, "password")):
         throttle.record_failure(client)
-        _flash(request, "error", "The current password is wrong.")
-        raise _redirect("/account")
+        raise _refuse(request, "/account", data, {"password": "The current password is wrong."})
     try:
         await asyncio.to_thread(account.update, _field(data, "name"), _field(data, "new_password"))
     except ValueError as exc:
-        _flash(request, "error", str(exc))
-        raise _redirect("/account")
+        raise _refuse(request, "/account", data, {getattr(exc, "field", ""): str(exc)})
     # A new password ended every session, this one included: start it again.
-    raise _start_session(request, "/account")
+    raise _start_session(request, "/account", "Password changed." if _field(data, "new_password") else "Name saved.")
 
 
 async def link_post(request: web.Request) -> web.Response:

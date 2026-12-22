@@ -52,10 +52,13 @@ function setUpFilter() {
   const rows = $$('[data-filter]');
   const cards = $$('[data-filter-card]');
   const empty = document.getElementById('filter-empty');
+  const folds = $$('[data-filter-fold]').map((fold) => ({ fold, open: fold.open }));
   // A field that fails its check must be visible, or the browser blocks Save in silence.
   document.addEventListener('invalid', (event) => {
     const row = event.target.closest('[data-filter]');
     if (row) row.hidden = false;
+    const fold = event.target.closest('details');
+    if (fold) fold.open = true;
   }, { capture: true });
   input.addEventListener('input', () => {
     const terms = input.value.toLowerCase().split(/\s+/).filter(Boolean);
@@ -66,6 +69,12 @@ function setUpFilter() {
       if (!row.hidden) shown += 1;
     }
     for (const card of cards) card.hidden = !card.querySelector('[data-filter]:not([hidden])');
+    // A match inside a fold opens it; clearing the filter puts it back.
+    for (const { fold, open } of folds) {
+      const match = fold.querySelector('[data-filter]:not([hidden])') !== null;
+      fold.hidden = !match;
+      fold.open = terms.length ? match : open;
+    }
     if (empty) empty.hidden = shown > 0;
   });
 }
@@ -110,9 +119,15 @@ function setUpReturnToPlace() {
     saved = JSON.parse(sessionStorage.getItem(KEY));
     sessionStorage.removeItem(KEY);
   } catch { /* storage blocked: start at the top */ }
-  if (saved?.path === location.pathname && !location.hash) {
+  // A refused form: the field to fix comes first (autofocus put the focus there).
+  const wrong = document.querySelector('[aria-invalid=true]');
+  if (wrong) {
+    wrong.focus({ preventScroll: true });
+    wrong.scrollIntoView({ block: 'center', behavior: 'instant' });
+  } else if (saved?.path === location.pathname && !location.hash) {
     // Line up the control itself: a banner or a cleared filter moves what is above it.
     const control = saved.id && document.getElementById(saved.id);
+    if (control) for (let d = control.closest('details'); d; d = d.parentElement.closest('details')) d.open = true;
     const top = control ? scrollY + control.getBoundingClientRect().top - saved.controlTop : saved.y;
     scrollTo({ top, behavior: 'instant' });
     control?.focus({ preventScroll: true });
@@ -132,6 +147,19 @@ function setUpReturnToPlace() {
   document.addEventListener('confirm-cancelled', forget, { capture: true });
 }
 
+/** An error the server reported stops marking its field once the value changes. */
+function setUpErrorsThatClear() {
+  for (const field of $$('[aria-invalid=true]')) {
+    field.addEventListener('input', () => {
+      field.removeAttribute('aria-invalid');
+      document.getElementById(`${field.id}-error`)?.remove();
+      const ids = (field.getAttribute('aria-describedby') ?? '').split(' ').filter((id) => id !== `${field.id}-error`);
+      if (ids.length && ids[0]) field.setAttribute('aria-describedby', ids.join(' '));
+      else field.removeAttribute('aria-describedby');
+    }, { once: true });
+  }
+}
+
 /** "Dismiss" on the banner that reports the last action. */
 function setUpDismiss() {
   for (const button of $$('[data-dismiss]')) {
@@ -141,7 +169,8 @@ function setUpDismiss() {
 
 /** Something typed but not saved yet, which a reload would lose. */
 const hasUnsavedInput = () =>
-  $$('input:not([type=hidden]), textarea').some((field) => field.value !== field.defaultValue);
+  document.querySelector('[aria-invalid]') !== null
+  || $$('input:not([type=hidden]), textarea').some((field) => field.value !== field.defaultValue);
 
 /** A page marked data-live shows things that change by themselves (an approval
  *  waiting, a chat just linked): reload it when the server's key differs. What
@@ -162,7 +191,27 @@ function setUpLiveReload() {
   }, 4000);
 }
 
+/** After "Restart the bot": open the dashboard once the new process answers. It
+ *  knows no session, so it sends `/live` to the sign-in page; the old one does not. */
+function setUpRestartWait() {
+  const line = document.querySelector('[data-restarting]');
+  if (!line) return;
+  const started = Date.now();
+  const timer = setInterval(async () => {
+    try {
+      const response = await fetch('/live');
+      if (response.ok && response.redirected) {
+        clearInterval(timer);
+        location.replace('/');
+        return;
+      }
+    } catch { /* still away */ }
+    if (Date.now() - started > 60_000) line.textContent = 'This takes longer than usual. Check the bot\'s logs where it runs.';
+  }, 2000);
+}
+
 setUpReturnToPlace();
+setUpRestartWait();
 setUpDismiss();
 setUpConfirmDialogs();
 setUpPasswordToggles();
@@ -170,3 +219,4 @@ setUpLiveReload();
 setUpCounters();
 setUpModelFilters();
 setUpFilter();
+setUpErrorsThatClear();

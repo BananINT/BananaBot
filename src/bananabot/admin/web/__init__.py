@@ -26,7 +26,7 @@ The password and setup code are never rendered, logged or placed in a URL.
 
 Layout: layout.py (page shell, HTML helpers), auth.py (setup, login, sessions,
 CSRF, request guards), static.py (the two assets), one module per page (overview,
-account, social, models, tools, personas, settings), app.py (create_app) and server.py
+account, social, models, voice, tools, personas, settings), app.py (create_app) and server.py
 (WebAdminServer). Every page module exposes ROUTES and app.py lists the
 modules, so adding a page or a platform's section touches no other page.
 """

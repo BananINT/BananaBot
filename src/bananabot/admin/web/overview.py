@@ -14,7 +14,7 @@ from bananabot.admin import registry
 from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session, _flash
 from bananabot.admin.web.layout import (
     e, _button, _card, _chip, _confirm_dialog, _field, _icon, _link_button, _live, _page, _plain, _post_form, _redirect,
-    _return_to, _row, _safe_url, _toggle_form,
+    _restart_form, _return_to, _row, _safe_url, _toggle_form,
 )
 from bananabot.log import get_logger
 
@@ -141,11 +141,16 @@ def _state_card(session: Session, host: Any) -> str:
         icon="lock", label_for="sw-lockdown",
     )
     abort = _post_form(session, "/abort", _button("Abort all in-flight", "outlined", cls="danger", icon="dangerous"), confirm="confirm-abort")
-    leave = _post_form(session, "/leave_voice", _button("Leave all voice channels", "outlined", icon="volume_off")) if calls else ""
+    leave = _post_form(session, "/leave_voice", _button("Leave all voice channels", "outlined", icon="volume_off"), confirm="confirm-leave") if calls else ""
+    restart = _restart_form(session) if host.can_restart() else ""
     dialogs = _confirm_dialog(
         "confirm-abort", "Abort everything in flight?",
         "Every running generation is cancelled now. Users are told it was cancelled by an admin.", "Abort all",
     )
+    if calls:
+        dialogs += _confirm_dialog(
+            "confirm-leave", "Leave all voice channels?", "The bot hangs up at once, whoever is talking to it.", "Leave",
+        )
     if not locked:
         dialogs += _confirm_dialog(
             "confirm-lockdown", "Engage lockdown?",
@@ -156,7 +161,7 @@ def _state_card(session: Session, host: Any) -> str:
         f'<div class="state {look}"><span class=avatar>{_icon(icon)}</span>'
         f'<div><h2>{e(headline)}</h2><p>{e(why)}</p><p class=support>{activity}</p></div></div>'
         + (_row("Voice calls", e(calls), icon="call") if calls else "") + lockdown
-        + f"<div class=actions>{abort}{leave}</div>"
+        + f"<div class=actions>{abort}{leave}{restart}</div>"
     )) + dialogs
 
 
@@ -275,6 +280,21 @@ async def leave_voice_post(request: web.Request) -> web.Response:
     raise _redirect("/")
 
 
+async def restart_post(request: web.Request) -> web.Response:
+    """Stops the process, and answers with a page that waits for the next one.
+    Not a redirect: nothing may be left to answer it."""
+    host = request.app[APP_HOST]
+    if not host.can_restart():
+        _flash(request, "error", "Nothing would start the bot again here. Restart it where you run it.")
+        raise _redirect("/")
+    log.info("Web admin asked for a restart.")
+    host.restart()
+    return _page(request[REQ_SESSION], "Restarting", _card("", (
+        '<p data-restarting role=status>The bot is restarting. This takes a few seconds; then you sign in again.</p>'
+        f'<div class=actions>{_link_button("Open the dashboard", "/", "tonal")}</div>'
+    )))
+
+
 ROUTES = [
     web.get("/", overview),
     web.get("/live", live),
@@ -283,4 +303,5 @@ ROUTES = [
     web.post("/lockdown", lockdown_post),
     web.post("/abort", abort_post),
     web.post("/leave_voice", leave_voice_post),
+    web.post("/restart", restart_post),
 ]

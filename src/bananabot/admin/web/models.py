@@ -1,15 +1,15 @@
 """models.py — the Models page (targets) and the providers it lists and edits."""
 from __future__ import annotations
 
-import unicodedata
 from typing import Any
+from urllib.parse import quote
 
 from aiohttp import web
 
-from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session, _flash
+from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session, _draft, _flash, _refuse
 from bananabot.admin.web.layout import (
-    _KIND_ICONS, _button, _card, _chip, _confirm_dialog, _field, _icon, _link_button, _page, _post_form, _redirect,
-    _row, _text_input, e,
+    _KIND_ICONS, _button, _card, _chip, _confirm_dialog, _field, _icon, _id_input, _link_button, _page, _post_form,
+    _redirect, _row, _text_input, e,
 )
 
 
@@ -38,8 +38,7 @@ def _selected_provider(kind: str) -> str:
 
 
 def _provider_choices(kind: str, selected: str) -> list[tuple[str, str]]:
-    """(value, label) for the provider select of one target: the same options
-    and order as the Discord panel's _ProviderSelect. Plain names, no emoji."""
+    """(value, label) of every provider that can do one job, by plain name."""
     from bananabot.model_kinds import can_serve
     from bananabot.model_targets import DEFAULT, INHERIT, targets
     from bananabot.provider_manager import list_providers
@@ -111,33 +110,6 @@ def _model_picker(kind: str, current: str | None, client: Any) -> str:
     )
 
 
-def _voice_controls(session: Session, kind: str, hidden: str) -> str:
-    """Speech only: the Piper default voice, or the provider's voice name."""
-    from bananabot import audio_state
-    from bananabot.model_targets import is_local_speech
-
-    if kind != "speech":
-        return ""
-    if is_local_speech():
-        from bananabot.tools.speech_tools import VOICES
-
-        current = audio_state.get_default_voice()
-        options = "".join(
-            f'<option value="{e(name)}"{" selected" if name == current else ""}>{e(spec.label)}</option>'
-            for name, spec in VOICES.items()
-        )
-        return _post_form(session, "/models/voice", (
-            '<div class=field><label for=default-voice>Default voice</label>'
-            f'<select id=default-voice name=voice>{options}</select></div>' + _button("Save voice", "tonal")
-        ), cls="inline-form")
-    return _post_form(session, "/models/provider_voice", (
-        '<div class=field><label for=provider-voice>Provider voice</label>'
-        f'<input type=text id=provider-voice name=voice value="{e(audio_state.get_provider_voice())}" maxlength=100 '
-        f'placeholder="e.g. alloy, nova (blank for {e(audio_state.DEFAULT_PROVIDER_VOICE)})" '
-        'autocomplete=off autocapitalize=none spellcheck=false></div>' + _button("Save voice", "tonal")
-    ), cls="inline-form")
-
-
 def _summary(kind: str, info: Any, local: bool) -> tuple[str, str]:
     """(the model in use, where it runs) for a closed row; the model is "" when none is set."""
     if local:
@@ -177,14 +149,17 @@ def _target_row(session: Session, kind: str, client: Any, opened: bool) -> str:
     ), cls="model-form")
     actions = _post_form(session, "/models/test", hidden + _button("Test connection", "outlined", about=label))
     if local:
-        choice = _voice_controls(session, kind, hidden)
+        choice = _link_button("Choose the voice", "/voice", "tonal", icon="record_voice_over")
     else:
         choice = _post_form(session, "/models/select", (
             hidden + _model_picker(kind, info.model, client) + _button("Use this model", "tonal", about=label)
-        ), cls="model-form") + _voice_controls(session, kind, hidden)
+        ), cls="model-form")
+        if kind == "speech":
+            actions += _link_button("Choose the voice", "/voice")
         actions += _post_form(session, "/models/refresh", hidden + _button("Refresh model list", "text", about=label))
         if kind in ("chat", "image"):  # these can be loaded on the server without being set here
-            actions += _post_form(session, "/models/clear", hidden + _button("Unload model", "text", cls="danger", about=label))
+            actions += _post_form(session, "/models/clear", hidden + _button("Unload model", "text", cls="danger", about=label),
+                                  confirm="confirm-unload")
         elif targets[kind].binding.model:
             actions += _post_form(session, "/models/clear", hidden + _button("Reset model", "text", about=label))
     return (
@@ -207,24 +182,12 @@ def _used_by(provider_id: str) -> str:
 def _providers_section(session: Session) -> str:
     from bananabot.provider_manager import list_providers
 
-    rows, dialogs = [], []
+    rows = []
     for p in list_providers():
         if p.is_builtin:
             controls = ""
         else:
-            dialog_id = f"confirm-delete-{p.id}"
-            controls = (
-                f'<a class="btn text" href="/providers/edit?id={e(p.id)}">Edit</a>'
-                + _post_form(
-                    session, "/providers/delete",
-                    f'<input type=hidden name=id value="{e(p.id)}">{_button("Delete", "text", cls="danger", about=p.name)}',
-                    confirm=dialog_id,
-                )
-            )
-            dialogs.append(_confirm_dialog(
-                dialog_id, "Delete this provider?",
-                f"{p.name} will be removed permanently. This cannot be undone.", "Delete",
-            ))
+            controls = _link_button("Edit", f"/providers/edit?id={quote(p.id, safe='')}", icon="edit")
         rows.append(_row(
             p.name,
             f'{e(p.engine)} · {e(p.root_url)} · API key: {"set" if p.api_key else "none"}'
@@ -235,7 +198,7 @@ def _providers_section(session: Session) -> str:
     return _card(
         "Providers",
         f'<div class=actions>{_link_button("New provider", "/providers/edit", "filled", icon="add")}</div>'
-        + "".join(rows) + "".join(dialogs),
+        + "".join(rows),
         attrs=" id=providers", icon="hub",
     )
 
@@ -251,7 +214,10 @@ async def models_page(request: web.Request) -> web.Response:
             rows.append(_target_row(session, kind, client, opened=request.query.get("open") == kind))
         except Exception as exc:
             rows.append(_row(_JOBS[kind][0], f"Unavailable: {e(exc)}", icon=_KIND_ICONS[kind]))
-    jobs = _card("", "".join(rows), attrs=' aria-label="What each job uses"')
+    jobs = _card("", "".join(rows), attrs=' aria-label="What each job uses"') + _confirm_dialog(
+        "confirm-unload", "Unload this model?",
+        "It is removed from the server's memory, and the bot cannot do this job until you choose a model again.", "Unload",
+    )
     return _page(session, "Models", jobs + _providers_section(session), current="/models")
 
 
@@ -261,9 +227,7 @@ def _back(kind: str | None) -> web.HTTPSeeOther:
 
 
 def _report(request: web.Request, ok: bool, message: str) -> None:
-    """Show a result written for Discord, without its markdown and emoji."""
-    plain = "".join(c for c in message if c not in "*`\ufe0f" and unicodedata.category(c) != "So")
-    _flash(request, "ok" if ok else "error", " ".join(plain.split()))
+    _flash(request, "ok" if ok else "error", message)
 
 
 def _valid_kind(request_data: Any) -> str | None:
@@ -281,7 +245,7 @@ async def models_provider(request: web.Request) -> web.Response:
     kind = _valid_kind(data)
     provider_id = _field(data, "provider")
     if kind is None:
-        _flash(request, "error", "Unknown model target.")
+        _flash(request, "error", "Unknown job.")
     elif provider_id not in {v for v, _ in _provider_choices(kind, _selected_provider(kind))}:
         _flash(request, "error", "Unknown provider for this target.")
     else:
@@ -304,7 +268,7 @@ async def models_select(request: web.Request) -> web.Response:
     data = await request.post()
     kind = _valid_kind(data)
     if kind is None:
-        _flash(request, "error", "Unknown model target.")
+        _flash(request, "error", "Unknown job.")
         raise _back(kind)
     # A typed name wins over the list.
     model = _field(data, "custom_model").strip() or _field(data, "model").strip()
@@ -322,7 +286,7 @@ async def models_clear(request: web.Request) -> web.Response:
     data = await request.post()
     kind = _valid_kind(data)
     if kind is None:
-        _flash(request, "error", "Unknown model target.")
+        _flash(request, "error", "Unknown job.")
     else:
         ok, message = await targets.clear_model(kind, client=_client(request))
         _report(request, ok, message)
@@ -335,11 +299,11 @@ async def models_refresh(request: web.Request) -> web.Response:
     data = await request.post()
     kind = _valid_kind(data)
     if kind is None:
-        _flash(request, "error", "Unknown model target.")
+        _flash(request, "error", "Unknown job.")
     else:
         try:
             found = await model_cache.get_available_models(kind, _client(request), force_refresh=True)
-            _flash(request, "ok", f"{len(found)} model(s) found for {kind}.")
+            _flash(request, "ok", f"{len(found)} model(s) found for {_JOBS[kind][0].lower()}.")
         except Exception as exc:
             _flash(request, "error", f"Could not refresh the catalog: {exc}")
     raise _back(kind)
@@ -351,7 +315,7 @@ async def models_test(request: web.Request) -> web.Response:
     data = await request.post()
     kind = _valid_kind(data)
     if kind is None:
-        _flash(request, "error", "Unknown model target.")
+        _flash(request, "error", "Unknown job.")
     else:
         try:
             ok, message = await model_targets.test_target(kind)
@@ -359,27 +323,6 @@ async def models_test(request: web.Request) -> web.Response:
         except Exception as exc:
             _flash(request, "error", f"Test failed: {exc}")
     raise _back(kind)
-
-
-async def models_voice(request: web.Request) -> web.Response:
-    from bananabot import audio_state
-
-    data = await request.post()
-    try:
-        audio_state.set_default_voice(_field(data, "voice"))
-        _flash(request, "ok", "Default voice updated.")
-    except ValueError as exc:
-        _flash(request, "error", str(exc))
-    raise _back("speech")
-
-
-async def models_provider_voice(request: web.Request) -> web.Response:
-    from bananabot import audio_state
-
-    data = await request.post()
-    audio_state.set_provider_voice(_field(data, "voice")[:100])
-    _flash(request, "ok", "Provider voice updated.")
-    raise _back("speech")
 
 
 # Providers --------------------------------------------------------------------
@@ -398,46 +341,41 @@ async def provider_edit(request: web.Request) -> web.Response:
     if pid and (provider is None or provider.is_builtin):
         _flash(request, "error", "That provider can't be edited.")
         raise _redirect("/models#providers")
-    current_engine = provider.engine if provider else "openai"
+    draft = _draft(request)
+    current_engine = draft.value("engine", provider.engine if provider else "openai")
     engines = "".join(
         f'<option value="{e(name)}"{" selected" if name == current_engine else ""}>{e(name)}</option>'
         for name in _ENGINES
     )
-    if provider:
-        id_input = (
-            f'<div class=field><span class=label>ID</span><input type=hidden name=id value="{e(provider.id)}">'
-            f"<code>{e(provider.id)}</code></div>"
-        )
-    else:
-        id_input = _text_input(
-            "id", "ID", hint="Letters, digits, - and _ only.",
-            extra='required maxlength=64 pattern="[A-Za-z0-9_\\-]+" autocapitalize=none spellcheck=false',
-        )
     # The stored key is never put back into the page: blank keeps it.
+    typed_key = " Enter the key again: it is not kept." if draft.errors else ""
     key_hint = "A key is saved. Leave blank to keep it." if provider and provider.api_key else "No key saved."
+    key_hint += typed_key
     clear_box = (
-        '<label><input type=checkbox name=clear_api_key value=1> remove the saved key</label>'
+        '<label><input type=checkbox name=clear_api_key value=1> Remove the saved key</label>'
         if provider and provider.api_key
         else ""
     )
     form = (
-        id_input
-        + _text_input("name", "Name", provider.name if provider else "", extra="required maxlength=80")
-        + _text_input("icon", "Icon", provider.icon if provider else "🔌", hint="An emoji shown next to the name on Discord.", extra="maxlength=16")
+        _id_input(provider.id if provider else "", draft, 64)
+        + _text_input("name", "Name", provider.name if provider else "", extra="required maxlength=80", draft=draft)
+        + _text_input("icon", "Icon", provider.icon if provider else "🔌", hint="An emoji shown next to the name in chat menus.",
+                      extra="maxlength=16", draft=draft)
         + f'<div class=field><label for=f-engine>Engine</label><select id=f-engine name=engine>{engines}</select></div>'
         + _text_input(
             "host", "Address", provider.root_url if provider else "",
             extra='required maxlength=300 placeholder="http://host:1234" inputmode=url autocapitalize=none spellcheck=false',
+            draft=draft,
         )
         + _text_input(
             "default_model", "Default model", (provider.default_model or "") if provider else "",
             hint="Optional. The chat model used when Chat is pointed at this provider.",
-            extra="maxlength=200 autocomplete=off autocapitalize=none spellcheck=false",
+            extra="maxlength=200 autocomplete=off autocapitalize=none spellcheck=false", draft=draft,
         )
         # Write-only: a plain password field (so password managers see it) that
         # is never filled in from the stored key.
         + _text_input(
-            "api_key", "API key (write-only)", hint=key_hint, type="password",
+            "api_key", "API key", hint=key_hint, type="password",
             extra="autocomplete=new-password",
         )
         + clear_box
@@ -465,9 +403,11 @@ async def provider_save(request: web.Request) -> web.Response:
     data = await request.post()
     slug = _field(data, "id").strip()
     existing = get_provider(slug) if slug else None
+    form = f"/providers/edit?id={quote(slug, safe='')}" if _field(data, "editing") else "/providers/edit"
     if existing is not None and existing.is_builtin:
-        _flash(request, "error", f"'{slug}' is a built-in provider.")
-        raise _redirect("/models")
+        raise _refuse(request, "/providers/edit", data, {"id": f"'{slug}' is a built-in provider; choose another ID."})
+    if existing is not None and not _field(data, "editing"):
+        raise _refuse(request, form, data, {"id": f"A provider with the ID {slug} already exists."})
     engine = _field(data, "engine").strip().lower()
     if engine not in _ENGINES:
         engine = "openai"
@@ -486,16 +426,16 @@ async def provider_save(request: web.Request) -> web.Response:
             api_key=api_key, icon=_field(data, "icon"), default_model=default_model or None,
         )
     except Exception as exc:
-        _flash(request, "error", f"Could not save the provider: {exc}")
-        raise _redirect("/models")
+        name = getattr(exc, "field", "")
+        raise _refuse(request, form, data, {name: str(exc) if name else f"Could not save the provider: {exc}"})
     try:
-        # Targets already on this provider pick up the edit, as in the Discord panel.
+        # Targets already on this provider pick up the edit.
         await targets.on_provider_saved(saved.id)
     except Exception as exc:
         _flash(request, "error", f"Saved provider {saved.name}, but applying it failed: {exc}")
     else:
         _flash(request, "ok", f"Saved provider {saved.name}.")
-    raise _redirect("/models")
+    raise _redirect("/models#providers")
 
 
 async def provider_delete(request: web.Request) -> web.Response:
@@ -510,7 +450,7 @@ async def provider_delete(request: web.Request) -> web.Response:
         _flash(request, "ok", "Provider deleted.")
     except Exception as exc:
         _flash(request, "error", str(exc))
-    raise _redirect("/models")
+    raise _redirect("/models#providers")
 
 
 ROUTES = [
@@ -520,8 +460,6 @@ ROUTES = [
     web.post("/models/refresh", models_refresh),
     web.post("/models/provider", models_provider),
     web.post("/models/test", models_test),
-    web.post("/models/voice", models_voice),
-    web.post("/models/provider_voice", models_provider_voice),
     web.get("/providers", providers_page),
     web.get("/providers/edit", provider_edit),
     web.post("/providers/save", provider_save),

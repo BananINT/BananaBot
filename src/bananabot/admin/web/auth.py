@@ -10,14 +10,14 @@ import hmac
 import secrets
 import time
 from collections import deque
-from typing import Awaitable, Callable
+from typing import Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
 from aiohttp import web
 
 from bananabot import account
 from bananabot.admin.web.layout import (
-    _button, _document, _field, _html, _icon, _password_input, _redirect, _text_input, e,
+    _NO_DRAFT, Draft, _button, _document, _field, _html, _icon, _password_input, _redirect, _text_input, e,
 )
 from bananabot.admin.web.static import _STATIC_FILES
 from bananabot.log import get_logger
@@ -98,13 +98,14 @@ class LoginThrottle:
 
 
 class Session:
-    __slots__ = ("csrf", "last_seen", "fingerprint", "flashes")
+    __slots__ = ("csrf", "last_seen", "fingerprint", "flashes", "draft")
 
     def __init__(self, fingerprint: str, now: float) -> None:
         self.csrf = secrets.token_urlsafe(32)
         self.last_seen = now
         self.fingerprint = fingerprint
         self.flashes: list[tuple[str, str]] = []  # (kind, text) shown once
+        self.draft: tuple[str, Draft] | None = None  # (path, a refused form), shown once
 
 
 class SessionStore:
@@ -259,11 +260,36 @@ def _too_many(page: Callable[..., web.Response], wait: int) -> web.Response:
     return response
 
 
-def _start_session(request: web.Request, location: str) -> web.HTTPSeeOther:
+# Never sent back to a page, not even to the one that typed them.
+_NOT_KEPT = frozenset({"csrf", "password", "new_password", "api_key", "secret"})
+
+
+def _refuse(request: web.Request, location: str, data: Any, errors: dict[str, str]) -> web.HTTPSeeOther:
+    """Back to the form at `location` with what was typed and, beside each wrong
+    field, why. An error with no field ("") is shown at the top."""
+    session: Session = request[REQ_SESSION]
+    values = {k: v for k, v in data.items() if isinstance(v, str) and k not in _NOT_KEPT}
+    general = errors.get("")
+    fields = {k: v for k, v in errors.items() if k}
+    session.draft = (urlsplit(location).path, Draft(values, fields))
+    _flash(request, "error", general or "Not saved. Check the marked field" + ("s." if len(fields) > 1 else "."))
+    return _redirect(location)
+
+
+def _draft(request: web.Request) -> Draft:
+    """The refused form this page has to show again, once; else an empty draft."""
+    session: Session = request[REQ_SESSION]
+    kept, session.draft = session.draft, None
+    return kept[1] if kept is not None and kept[0] == request.path else _NO_DRAFT
+
+
+def _start_session(request: web.Request, location: str, message: str = "") -> web.HTTPSeeOther:
     """Sign this browser in (dropping the session it had) and send it on."""
     sessions: SessionStore = request.app[APP_SESSIONS]
     sessions.drop(request[REQ_SID])
-    sid, _ = sessions.create()
+    sid, session = sessions.create()
+    if message:
+        session.flashes.append(("ok", message))
     response = _redirect(location)
     response.set_cookie(COOKIE_NAME, sid, httponly=True, samesite="Strict", path="/")
     return response
