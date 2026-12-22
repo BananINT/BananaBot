@@ -34,7 +34,7 @@ async def _help(ctx: CommandContext) -> None:
 
 
 async def _link(ctx: CommandContext) -> None:
-    from bananabot.admin import account
+    from bananabot import account
 
     # In private only: in a group anyone could read the code and send it first.
     if ctx.message.conversation.kind != "dm":

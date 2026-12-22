@@ -791,7 +791,7 @@ def lms_error_msg(err: Exception) -> str:
     msg = str(err)
     is_connection = "Connection" in type(err).__name__ or "connect" in msg.lower() or "refused" in msg.lower()
     if is_connection:
-        return engine.connection_error_hint()
+        return f"⚠️ {engine.connection_error_hint()}"
     return f"⚠️ Something went wrong: `{msg}`"
 
 

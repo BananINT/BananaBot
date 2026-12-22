@@ -6,7 +6,7 @@ never config.json directly.
 
 Threat model: the page is published on the local network over plain HTTP, so
 any device on it can reach the port. Everything therefore hinges on the admin's
-password (admin/account.py), on nobody else creating the account (/setup asks
+password (bananabot/account.py), on nobody else creating the account (/setup asks
 for the setup code that `python -m bananabot.admin` prints), and on not leaking them:
   - a credential is only ever accepted in a POSTed form body and compared in
     constant time (the password through a salted scrypt hash), and failed

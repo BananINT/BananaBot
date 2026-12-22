@@ -13,7 +13,8 @@ from aiohttp import web as aioweb
 from aiohttp.test_utils import TestClient, TestServer
 
 from bananabot import bootstrap, persisted_state
-from bananabot.admin import account as admin_account, web, web_settings
+from bananabot import account as admin_account
+from bananabot.admin import web, web_settings
 from bananabot.platform import accounts, catalog, record, registry
 from bananabot.platform.accounts import AccountInfo
 from bananabot.platform.adapter import AdapterNeedsSetup, AdapterStartError, Content, OutgoingFile

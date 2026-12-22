@@ -18,4 +18,10 @@ def _build() -> PlatformAdapter:
     return create_discord_adapter()
 
 
-SPEC = PlatformSpec(name=PLATFORM, label="Discord", factory=_build, credentials=(TOKEN,))
+def _describe() -> PlatformAdapter:
+    from bananabot.platform.discord.adapter import DiscordAdapter
+
+    return DiscordAdapter(None)  # type: ignore[arg-type]
+
+
+SPEC = PlatformSpec(name=PLATFORM, label="Discord", factory=_build, describe=_describe, credentials=(TOKEN,))

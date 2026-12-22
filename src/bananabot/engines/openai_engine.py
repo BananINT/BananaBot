@@ -500,7 +500,7 @@ class OpenAIEngine(InferenceEngine):
 
     def connection_error_hint(self) -> str:
         return (
-            f"⚠️ Can't reach API endpoint at `{config.chat.base_url}`. "
+            f"Can't reach API endpoint at {config.chat.base_url}. "
             "Please check your network or credentials."
         )
 

@@ -471,14 +471,14 @@ async def test_transcription_probe() -> tuple[bool, str]:
     except AudioError as exc:
         return (
             False,
-            f"🔴 **Transcription Failed** at `{endpoint.base_url}` with model "
-            f"`{config.transcription_model}`.\n• Error: {exc}",
+            f"Transcription Failed at {endpoint.base_url} with model "
+            f"{config.transcription_model}.\n• Error: {exc}",
         )
     latency_ms = (time.perf_counter() - start) * 1000.0
     return (
         True,
-        f"🟢 **Transcription OK**: `{endpoint.base_url}` answered in {latency_ms:.0f}ms.\n"
-        f"• Model: `{config.transcription_model}`",
+        f"Transcription OK: {endpoint.base_url} answered in {latency_ms:.0f}ms.\n"
+        f"• Model: {config.transcription_model}",
     )
 
 
@@ -553,14 +553,14 @@ async def test_speech_probe() -> tuple[bool, str]:
     except AudioError as exc:
         return (
             False,
-            f"🔴 **Speech Failed** at `{endpoint.base_url}` with model `{config.speech_model}`, "
-            f"voice `{get_provider_voice()}`.\n• Error: {exc}",
+            f"Speech Failed at {endpoint.base_url} with model {config.speech_model}, "
+            f"voice {get_provider_voice()}.\n• Error: {exc}",
         )
     latency_ms = (time.perf_counter() - start) * 1000.0
     return (
         True,
-        f"🟢 **Speech OK**: `{endpoint.base_url}` answered in {latency_ms:.0f}ms "
-        f"with {seconds:.1f}s of audio.\n• Model: `{config.speech_model}` · Voice: `{get_provider_voice()}`",
+        f"Speech OK: {endpoint.base_url} answered in {latency_ms:.0f}ms "
+        f"with {seconds:.1f}s of audio.\n• Model: {config.speech_model} · Voice: {get_provider_voice()}",
     )
 
 

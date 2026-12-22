@@ -72,6 +72,9 @@ class PlatformSpec:
     # For a platform where the bot runs as a chosen account (platform/accounts.py):
     # how one is connected. The admin page draws its onboarding from this.
     accounts: platform_accounts.AccountSetup | None = None
+    # An adapter that is never started: what the platform can do (limits,
+    # capabilities) is read from it when the platform is not running.
+    describe: Callable[[], PlatformAdapter] | None = None
 
 
 _SPECS: dict[str, PlatformSpec] = {}

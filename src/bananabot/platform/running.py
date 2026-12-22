@@ -1,14 +1,14 @@
 """
 running.py — which platforms this bot process is running, for display.
 
-The web admin's Social page draws one section per platform from this list.
-Today there is one platform, Discord; a second one adds an entry to
-`running_platforms` and nothing else. Only attributes are read: no network
-calls, so the page renders the same whether or not a platform is reachable.
+The web admin draws a card per platform from this. Nothing here knows any one
+platform: a new one describes itself in its spec (catalog.PlatformSpec). Only
+attributes are read, no network calls, so the page renders the same whether or
+not a platform is reachable.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from bananabot.platform.adapter import Limits
@@ -22,42 +22,6 @@ class PlatformStatus:
     status: str  # one line: "Connected as X" / "Not connected"
     limits: Limits
     capabilities: frozenset[str]
-
-
-def discord_ready(client: Any) -> bool:
-    """A logged-in, ready client. Only reads attributes: no network calls."""
-    if client is None or getattr(client, "user", None) is None:
-        return False
-    is_ready = getattr(client, "is_ready", None)
-    try:
-        return bool(is_ready()) if callable(is_ready) else True
-    except Exception:
-        return False
-
-
-def _discord_status(client: Any) -> PlatformStatus:
-    from bananabot.platform.capabilities import capabilities_of
-    from bananabot.platform.discord.adapter import DiscordAdapter, discord_adapter_for
-
-    adapter: Any = None
-    status = "Not connected"
-    if discord_ready(client):
-        try:
-            adapter = discord_adapter_for(client)
-            status = f"Connected as {adapter.self_user.name}"
-        except Exception:
-            adapter, status = None, "Not connected"
-    capabilities: frozenset[str] = frozenset()
-    try:
-        # A client-less adapter only answers isinstance checks on its methods.
-        capabilities = capabilities_of(adapter or DiscordAdapter(None))  # type: ignore[arg-type]
-    except Exception:
-        pass
-    return PlatformStatus(
-        name="discord", label="Discord", connected=adapter is not None, status=status,
-        limits=(adapter or DiscordAdapter).limits,  # class attribute: no client needed
-        capabilities=capabilities,
-    )
 
 
 def _adapter_status(adapter: Any) -> PlatformStatus:
@@ -84,14 +48,24 @@ def _adapter_status(adapter: Any) -> PlatformStatus:
 
 
 def running_platforms() -> list[PlatformStatus]:
-    """Every platform this process runs, connected or not.
+    """Every platform this process runs, connected or not. While none is
+    registered (the bot is starting, or set up first), the enabled ones, as
+    not connected."""
+    from bananabot.platform import catalog, registry
 
-    Built from the platform registry. With nothing registered (the bot is
-    still starting, or offline) Discord is shown as not connected, so the page
-    looks the same as it always has."""
-    from bananabot.platform import registry
+    if registered := registry.adapters():
+        return [_adapter_status(a) for a in registered]
+    return [status for name in catalog.enabled_platforms() if (status := describe_platform(name)) is not None]
 
-    registered = registry.adapters()
-    if not registered:
-        return [_discord_status(None)]
-    return [_adapter_status(a) for a in registered]
+
+def describe_platform(name: str) -> PlatformStatus | None:
+    """What a known platform can do, from its spec: it need not be running."""
+    from bananabot.platform import catalog
+
+    spec = catalog.spec_for(name)
+    if spec is None or spec.describe is None:
+        return None
+    try:
+        return replace(_adapter_status(spec.describe()), connected=False, status="Not connected")
+    except Exception:
+        return None

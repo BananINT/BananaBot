@@ -28,7 +28,7 @@ from urllib.parse import urlparse
 import discord
 
 from bananabot.log import get_logger
-from bananabot.admin import account
+from bananabot import account
 from bananabot.permissions import is_admin
 from bananabot.platform.approvals import ApprovalChannel, TextReplyApprovals
 from bananabot.platform.discord.approvals import (  # noqa: F401  (re-exported)

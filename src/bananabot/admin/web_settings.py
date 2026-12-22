@@ -2,7 +2,7 @@
 web_settings.py — whether the web admin page is served, and where.
 
 The port is a runtime setting (`web_admin_port`). Who may sign in is
-admin/account.py. The `python -m bananabot.admin` command runs in another
+bananabot/account.py. The `python -m bananabot.admin` command runs in another
 process than the bot, so the enabled flag is cached keyed on config.json's
 modification time; the web service polls `config_signature()` and starts or
 stops the server to match.

@@ -2,7 +2,7 @@
 permissions.py — Role checks.
 
 There is one admin, who signs in to the web admin page and links their chat
-identities to it (admin/account.py). A linked identity is the admin in chat:
+identities to it (bananabot/account.py). A linked identity is the admin in chat:
 they may use the admin commands, answer approvals and ignore lockdown. Everyone
 else just uses whatever is loaded and whatever the bot has been told.
 """
@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import discord
 
-from bananabot.admin import account
+from bananabot import account
 from bananabot.platform.model import ensure_id
 
 

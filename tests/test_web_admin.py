@@ -12,7 +12,8 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from bananabot import persisted_state, runtime_settings
-from bananabot.admin import account, registry, web, web_settings
+from bananabot import account
+from bananabot.admin import registry, web, web_settings
 
 TOKEN = "test-token-0123456789-abcdefghijklmnopqrstuvwxyz"
 

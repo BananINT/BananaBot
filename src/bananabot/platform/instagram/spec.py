@@ -69,4 +69,4 @@ SETUP = AccountSetup(
     ),
 )
 
-SPEC = PlatformSpec(name=PLATFORM, label="Instagram", factory=_build, accounts=SETUP)
+SPEC = PlatformSpec(name=PLATFORM, label="Instagram", factory=_build, describe=_build, accounts=SETUP)

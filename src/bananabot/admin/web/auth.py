@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 
 from aiohttp import web
 
-from bananabot.admin import account
+from bananabot import account
 from bananabot.admin.web.layout import (
     _button, _document, _field, _html, _icon, _password_input, _redirect, _text_input, e,
 )

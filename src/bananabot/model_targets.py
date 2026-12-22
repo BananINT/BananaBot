@@ -92,12 +92,12 @@ class _Spec:
 
 
 SPECS: dict[str, _Spec] = {
-    "chat": _Spec("chat", "Model", "💬 Chat & Reasoning", "chat", "model"),
-    "image": _Spec("image", "Image model", "🎨 Image Generation", "images", None),
-    "embedding": _Spec("embedding", "Embedding model", "🧠 Embeddings & Knowledge RAG", "embeddings", "embedding_model"),
-    "transcription": _Spec("transcription", "Transcription model", "🎧 Speech-to-Text Transcription", "transcription", "transcription_model"),
-    "speech": _Spec("speech", "Speech model", "🗣️ Text-to-Speech", "speech", "speech_model"),
-    "music": _Spec("music", "Music model", "🎼 Music Generation", "music", "music_model"),
+    "chat": _Spec("chat", "Model", "Chat & Reasoning", "chat", "model"),
+    "image": _Spec("image", "Image model", "Image Generation", "images", None),
+    "embedding": _Spec("embedding", "Embedding model", "Embeddings & Knowledge RAG", "embeddings", "embedding_model"),
+    "transcription": _Spec("transcription", "Transcription model", "Speech-to-Text Transcription", "transcription", "transcription_model"),
+    "speech": _Spec("speech", "Speech model", "Text-to-Speech", "speech", "speech_model"),
+    "music": _Spec("music", "Music model", "Music Generation", "music", "music_model"),
 }
 
 # What config.load_config produced, before any binding was applied: the code
@@ -386,9 +386,9 @@ class ModelTargets:
         if provider_id not in (INHERIT, DEFAULT):
             provider = get_provider(provider_id)
             if provider is None:
-                return Result(False, f"Provider `{provider_id}` not found.")
+                return Result(False, f"Provider {provider_id} not found.")
             if not can_serve(provider.engine, kind):
-                return Result(False, f"{provider.display_label} can't serve {target.spec.title}.")
+                return Result(False, f"{provider.name} can't serve {target.spec.title}.")
             if kind == "chat":
                 default_model = provider.default_model
         return await self._rebind(kind, Binding(provider_id, default_model), verb=f"Set {target.spec.title}")
@@ -427,9 +427,9 @@ class ModelTargets:
 
         info = self[kind].info()
         log.info(f"🔀 {verb}: {info.describe} (model: {info.model or 'none'})")
-        where = "**Inherit from Chat**" if info.inherited else f"**{info.provider.display_label}**"
+        where = "the same provider as chat" if info.inherited else info.provider.name
         note = await _reachability_note(kind)
-        return Result(True, f"{verb} → {where} (`{info.endpoint.base_url}`).{note}")
+        return Result(True, f"{verb} to {where} ({info.endpoint.base_url}).{note}")
 
     async def _commit(
         self, previous: dict[str, Binding], chat_before: Endpoint, focus: Optional[str] = None
@@ -445,7 +445,7 @@ class ModelTargets:
                 self._bindings = previous
                 self._apply()
                 log.error(f"Could not switch chat to {config.chat.engine}: {exc}")
-                return f"Could not create a client for `{config.chat.engine}`: {exc}"
+                return f"Could not create a client for {config.chat.engine}: {exc}"
         self._save()
         await self._refresh_catalogs(changed or ([focus] if focus else []))
         return None
@@ -458,7 +458,7 @@ class ModelTargets:
         target = self[kind]
         backend = target.backend
         if backend is None:
-            return Result(False, f"{target.provider.display_label} can't serve {target.spec.title}.")
+            return Result(False, f"{target.provider.name} can't serve {target.spec.title}.")
 
         previous = dict(self._bindings)
         self._set(kind, replace(target.binding, model=model))
@@ -469,10 +469,10 @@ class ModelTargets:
             self._bindings = previous
             self._apply()
             log.error(f"{kind} model load failed: {exc}")
-            return Result(False, f"Failed to load `{model}`: {exc}")
+            return Result(False, f"Failed to load {model}: {exc}")
         self._save()
         log.info(f"🤖 {kind} model set to {model}")
-        return Result(True, f"Loaded `{model}` into the {kind} slot.")
+        return Result(True, f"Loaded {model} into the {kind} slot.")
 
     async def clear_model(self, kind: str, *, client: Any = None) -> Result:
         """Empty the slot: unload what's there and fall back to the default model."""
@@ -493,11 +493,11 @@ class ModelTargets:
 
         default = target.spec.default_model
         if default:
-            warning = warning or f"{target.label} reset to its default, `{default}`."
+            warning = warning or f"{target.label} reset to its default, {default}."
         elif kind == "embedding":
             warning = "Cleared the embedding model. Knowledge queries will fail until one is loaded."
         log.info(f"🤖 {kind} model cleared: {current}")
-        return Result(True, warning or f"Unloaded `{current}`.")
+        return Result(True, warning or f"Unloaded {current}.")
 
     async def resolve(self, kind: str, client: Any = None) -> Optional[str]:
         """What `kind` should serve, loading something if it's empty.
@@ -606,7 +606,7 @@ async def _reachability_note(kind: str) -> str:
         reachable = await engine.is_reachable(llm_client())
     except Exception:
         reachable = False
-    return "\n🟢 Connected & verified." if reachable else "\n⚠️ Switched, but the endpoint is unreachable."
+    return "\nConnected & verified." if reachable else "\nSwitched, but the endpoint is unreachable."
 
 
 # ── Migration ─────────────────────────────────────────────────────────────────
@@ -668,10 +668,14 @@ def _provider_for_endpoint(kind: str, saved: dict) -> str:
     for provider in list_providers():
         if (provider.engine, provider.host, provider.scheme, provider.api_key) == (engine_name, host, scheme, key):
             return provider.id
-    created = save_custom_provider(
-        id=f"migrated_{kind}", name=f"Migrated {kind}", engine=engine_name,
-        host=f"{scheme}://{host}", scheme=scheme, api_key=key,
-    )
+    try:
+        created = save_custom_provider(
+            id=f"migrated_{kind}", name=f"Migrated {kind}", engine=engine_name,
+            host=f"{scheme}://{host}", scheme=scheme, api_key=key,
+        )
+    except ValueError as exc:  # an old address that never worked must not stop the bot
+        log.warning(f"Not migrating the {kind} endpoint: {exc}")
+        return DEFAULT
     return created.id
 
 
@@ -690,31 +694,31 @@ async def test_target(kind: str) -> tuple[bool, str]:
         target = targets["image"]
         backend = target.backend
         if backend is None:
-            return False, f"🔴 {target.provider.display_label} can't generate images."
+            return False, f"{target.provider.name} can't generate images."
         try:
             available = await backend.list_available(client)
         except Exception as exc:
-            return False, f"🔴 **Error probing Image endpoint** `{target.endpoint.base_url}`: {exc}"
+            return False, f"Error probing Image endpoint {target.endpoint.base_url}: {exc}"
         return True, (
-            f"🟢 Reachable: Image provider `{target.endpoint.engine}` at `{target.endpoint.base_url}`.\n"
-            f"• Active image model: `{target.active or 'server default'}`\n"
-            f"• Models in catalog: **{len(available)}**\n"
-            f"• Mode: `{'Inherited from Chat' if target.inherited else 'Dedicated'}`"
+            f"Reachable: Image provider {target.endpoint.engine} at {target.endpoint.base_url}.\n"
+            f"• Active image model: {target.active or 'server default'}\n"
+            f"• Models in catalog: {len(available)}\n"
+            f"• Mode: {'Inherited from Chat' if target.inherited else 'Dedicated'}"
         )
     if kind == "music":
         target = targets["music"]
         backend = target.backend
         if backend is None:
-            return False, f"🔴 {target.provider.display_label} can't generate music."
+            return False, f"{target.provider.name} can't generate music."
         try:
             available = await backend.list_available(client)
         except Exception as exc:
-            return False, f"🔴 **Error probing Music endpoint** `{target.endpoint.base_url}`: {exc}"
+            return False, f"Error probing Music endpoint {target.endpoint.base_url}: {exc}"
         return True, (
-            f"🟢 Reachable: Music provider `{target.endpoint.engine}` at `{target.endpoint.base_url}`.\n"
-            f"• Active music model: `{target.active or 'first in catalog'}`\n"
-            f"• Models in catalog: **{len(available)}**\n"
-            f"• Mode: `{'Inherited from Chat' if target.inherited else 'Dedicated'}`"
+            f"Reachable: Music provider {target.endpoint.engine} at {target.endpoint.base_url}.\n"
+            f"• Active music model: {target.active or 'first in catalog'}\n"
+            f"• Models in catalog: {len(available)}\n"
+            f"• Mode: {'Inherited from Chat' if target.inherited else 'Dedicated'}"
         )
     if kind == "embedding":
         from bananabot.rag import test_embedding_probe
@@ -747,7 +751,7 @@ async def _probe_chat(client: Any) -> tuple[bool, str]:
     try:
         if not await engine.is_reachable(client):
             return False, (
-                f"🔴 **Chat Connection Failed**: Could not reach `{engine.describe()}`.\n"
+                f"Chat Connection Failed: Could not reach {engine.describe()}.\n"
                 f"{engine.connection_error_hint()}"
             )
         try:
@@ -757,9 +761,9 @@ async def _probe_chat(client: Any) -> tuple[bool, str]:
         active_model = await targets.resolve("chat", client)
         if not active_model:
             return True, (
-                f"🟢 **Chat Gateway Reachable**: `{engine.describe()}` is reachable, but no chat model is loaded or configured.\n"
-                f"• Available models in catalog: **{len(available)}**\n"
-                f"• Hint: Select a model in this panel or run `/admin load`."
+                f"Chat Gateway Reachable: {engine.describe()} is reachable, but no chat model is loaded or configured.\n"
+                f"• Available models in catalog: {len(available)}\n"
+                f"• Choose a model for it first."
             )
 
         start = time.perf_counter()
@@ -776,7 +780,7 @@ async def _probe_chat(client: Any) -> tuple[bool, str]:
         except Exception as exc:
             latency_ms = (time.perf_counter() - start) * 1000.0
             return False, (
-                f"🔴 **Chat Inference Failed**: Router `{engine.describe()}` is reachable, but model `{active_model}` failed inference probe ({latency_ms:.0f}ms).\n"
+                f"Chat Inference Failed: Router {engine.describe()} is reachable, but model {active_model} failed inference probe ({latency_ms:.0f}ms).\n"
                 f"• Error: {exc}\n"
                 f"{engine.connection_error_hint()}"
             )
@@ -786,13 +790,13 @@ async def _probe_chat(client: Any) -> tuple[bool, str]:
             reply_preview = reply_preview[:57] + "..."
         speed_info = f" ({probe.tokens_per_second:.1f} tok/s)" if probe.tokens_per_second > 0 else ""
         return True, (
-            f"🟢 **Chat Connection & Inference OK**: `{engine.describe()}` responded in {latency_ms:.0f}ms{speed_info}.\n"
-            f"• Active route / model: `{probe.model or active_model}`\n"
-            f"• Probe response: `{reply_preview}`\n"
-            f"• Available models in catalog: **{len(available)}**"
+            f"Chat Connection & Inference OK: {engine.describe()} responded in {latency_ms:.0f}ms{speed_info}.\n"
+            f"• Active route / model: {probe.model or active_model}\n"
+            f"• Probe response: {reply_preview}\n"
+            f"• Available models in catalog: {len(available)}"
         )
     except Exception as exc:
-        return False, f"🔴 **Error probing Chat engine**: {exc}\n{engine.connection_error_hint()}"
+        return False, f"Error probing Chat engine: {exc}\n{engine.connection_error_hint()}"
 
 
 targets = ModelTargets()

@@ -94,10 +94,10 @@ def test_save_and_delete_custom_persona(tmp_path, monkeypatch):
 
 
 def test_cannot_delete_or_overwrite_builtins():
-    with pytest.raises(ValueError, match="Cannot overwrite built-in"):
+    with pytest.raises(ValueError, match="is a built-in persona"):
         save_custom_persona("default", "Fake Default", "desc", "prompt")
 
-    with pytest.raises(ValueError, match="Cannot overwrite built-in"):
+    with pytest.raises(ValueError, match="is a built-in persona"):
         save_custom_persona("rizz", "Fake Rizz", "desc", "prompt")
 
     with pytest.raises(ValueError, match="Cannot delete built-in"):

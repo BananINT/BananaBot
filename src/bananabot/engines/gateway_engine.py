@@ -50,10 +50,10 @@ class BaseGatewayEngine(OpenAIEngine):
     def connection_error_hint(self) -> str:
         cfg = self._get_config()
         return (
-            f"⚠️ Can't reach {self.gateway_name} gateway at `{cfg.chat.base_url}`.\n"
-            f"• Ensure {self.gateway_name} is running (`{self.gateway_name.lower()}` command or Docker container on port {self.default_port}).\n"
+            f"Can't reach {self.gateway_name} gateway at {cfg.chat.base_url}.\n"
+            f"• Ensure {self.gateway_name} is running ({self.gateway_name.lower()} command or Docker container on port {self.default_port}).\n"
             f"• Access the dashboard at: {self.dashboard_url}\n"
-            f"• Check provider host and credentials in `/admin` panel."
+            f"• Check provider host and credentials in the dashboard under Models."
         )
 
     async def load_model(self, client: Any, model: str) -> None:

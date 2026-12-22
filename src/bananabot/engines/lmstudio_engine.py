@@ -377,7 +377,7 @@ class LMStudioEngine(InferenceEngine):
 
     def connection_error_hint(self) -> str:
         return (
-            f"⚠️ Can't reach LM Studio at `{config.chat.host}`. "
+            f"Can't reach LM Studio at {config.chat.host}. "
             "Is it running with the local server enabled?"
         )
 

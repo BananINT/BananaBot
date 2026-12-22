@@ -7,14 +7,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 from contextlib import AsyncExitStack, asynccontextmanager
 from dataclasses import dataclass, field
 from inspect import Parameter, Signature
 from typing import Annotated, Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Set
+from urllib.parse import urlsplit
 
 from mcp import ClientSession, StdioServerParameters
 
 from bananabot.context import tag
+from bananabot.field_error import FieldError
 from bananabot.log import get_logger
 from bananabot.persisted_state import load_disabled_set, save_disabled_set
 
@@ -548,6 +551,71 @@ def wrap_mcp_tool(
     return wrapper
 
 _MCP_CONFIGS_KEY = "mcp_servers"
+
+_SERVER_NAME = re.compile(r"^[A-Za-z0-9_-]{1,50}$")
+_ENV_KEY = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_HEADER_KEY = re.compile(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
+
+
+def _parse_pairs(field_name: str, text: str, *, colon: bool) -> dict[str, str]:
+    """KEY=value lines (headers may also be `Name: value`). The error names the
+    line number only, never its content: it may be a secret."""
+    pairs: dict[str, str] = {}
+    key_ok = _HEADER_KEY if colon else _ENV_KEY
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line:
+            continue
+        cuts = [i for i in (line.find("="), line.find(":") if colon else -1) if i > 0]
+        key = line[:min(cuts)].strip() if cuts else ""
+        if not cuts or not key_ok.match(key):
+            raise FieldError(field_name, f"Line {number} is not a valid {'Name: value' if colon else 'KEY=value'} pair.")
+        pairs[key] = line[min(cuts) + 1:].strip()
+    return pairs
+
+
+def server_config(name: str) -> McpServerConfig | None:
+    """The stored configuration of a server, or None."""
+    return mcp_manager.configs.get(name)
+
+
+def is_connected(name: str) -> bool:
+    return name in mcp_manager.sessions
+
+
+def build_server_config(
+    name: str, *, new: bool, transport: str, command: str = "", args: str = "", url: str = "", env: str = "",
+    headers: str = "", clear_env: bool = False, clear_headers: bool = False, admin_only: bool = False,
+) -> McpServerConfig:
+    """Check what an admin entered for a server (one argument, KEY=value or
+    header per line) and make its configuration. FieldError names what is wrong.
+
+    Secrets merge: blank `env`/`headers` keep the stored ones, new keys are
+    added, and the clear flags drop what was stored."""
+    if not _SERVER_NAME.match(name):
+        raise FieldError("name", "The name must be 1 to 50 letters, digits, - or _.")
+    existing = server_config(name)
+    if new and existing is not None:
+        raise FieldError("name", f"An MCP server named {name} already exists; edit it instead.")
+    if transport == "url":
+        try:
+            parts = urlsplit(url)
+            valid = parts.scheme in ("http", "https") and bool(parts.hostname)
+        except ValueError:
+            valid = False
+        if not valid:
+            raise FieldError("url", "The URL must start with http:// or https://.")
+        kept = dict(existing.headers) if existing and not clear_headers else {}
+        return McpServerConfig(
+            url=url, headers={**kept, **_parse_pairs("headers", headers, colon=True)}, admin_only=admin_only,
+        )
+    if not command or command.startswith(("http://", "https://")) or "\n" in command:
+        raise FieldError("command", "Enter the command to run (a URL belongs in the URL transport).")
+    kept = dict(existing.env) if existing and not clear_env else {}
+    return McpServerConfig(
+        command=command, args=[a.strip() for a in args.splitlines() if a.strip()],
+        env={**kept, **_parse_pairs("env", env, colon=False)}, admin_only=admin_only,
+    )
 
 
 async def add_or_update_mcp_server(name: str, config: McpServerConfig) -> str | None:

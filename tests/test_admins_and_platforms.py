@@ -9,7 +9,8 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from bananabot import bootstrap, permissions, persisted_state
-from bananabot.admin import account, web, web_settings
+from bananabot import account
+from bananabot.admin import web, web_settings
 from bananabot.config import config
 from bananabot.platform import catalog, registry
 from bananabot.platform.adapter import AdapterNeedsSetup

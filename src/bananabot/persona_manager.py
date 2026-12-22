@@ -13,6 +13,7 @@ import os
 import re
 from dataclasses import dataclass
 
+from bananabot.field_error import FieldError
 from bananabot.log import get_logger
 from bananabot.persisted_state import load_str, save_str
 
@@ -220,7 +221,7 @@ def save_custom_persona(
     """Create or update a custom persona."""
     clean_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", id.lower().strip())
     if clean_id in BUILTIN_PERSONAS or clean_id in _PERSONA_ALIASES:
-        raise ValueError(f"Cannot overwrite built-in persona '{clean_id}'.")
+        raise FieldError("id", f"'{clean_id}' is a built-in persona; choose another ID.")
 
     persona = Persona(
         id=clean_id,

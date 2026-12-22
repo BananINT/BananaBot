@@ -35,6 +35,9 @@ _SCHEMES = {"http", "https", "socks4", "socks5", "socks5h"}
 MAX_PROXIES = 50
 
 
+_MASK = ":***@"
+
+
 def proxies() -> list[str]:
     stored = load_dict(_KEY)
     urls = stored.get("urls") if isinstance(stored, dict) else None
@@ -57,10 +60,15 @@ def _parse(text: str) -> tuple[list[str], list[str]]:
 
 
 def set_proxies(text: str) -> str:
-    """Replace the list from one-per-line text. Returns an error, or "" on success."""
-    urls, bad = _parse(text or "")
+    """Replace the list from one-per-line text. Returns an error, or "" on success.
+    A line as `shown_proxies` gives it (its password masked) keeps the stored URL."""
+    stored = {_redact(u): u for u in proxies()}
+    lines = [stored.get(line.strip(), line.strip()) for line in (text or "").replace(",", "\n").splitlines()]
+    if any(_MASK in line for line in lines):
+        return "A line has a masked password (***) that matches no saved proxy; type the real password."
+    urls, bad = _parse("\n".join(lines))
     if bad:
-        shown = ", ".join(f"`{_redact(b)}`" for b in bad[:3])
+        shown = ", ".join(_redact(b) for b in bad[:3])
         return (
             f"Not a proxy URL: {shown}. Use scheme://host:port, e.g. "
             "socks5://10.0.0.2:1080 or http://user:pass@proxy.example:8080."
@@ -72,10 +80,15 @@ def set_proxies(text: str) -> str:
     return ""
 
 
+def shown_proxies() -> list[str]:
+    """The proxies for display: passwords masked."""
+    return [_redact(u) for u in proxies()]
+
+
 def _redact(url: str) -> str:
     parsed = urlparse(url)
     if parsed.password:
-        return url.replace(f":{parsed.password}@", ":***@")
+        return url.replace(f":{parsed.password}@", _MASK)
     return url
 
 

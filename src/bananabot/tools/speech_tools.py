@@ -217,9 +217,9 @@ async def test_piper_probe() -> tuple[bool, str]:
     try:
         data = await asyncio.to_thread(_synthesize_sync, "BananaBot speech test.", VOICES[voice])
     except Exception as exc:
-        return False, f"🔴 **Piper Failed** with voice `{voice}`.\n• Error: {exc}"
+        return False, f"Piper Failed with voice {voice}.\n• Error: {exc}"
     latency_ms = (time.perf_counter() - start) * 1000.0
-    return True, f"🟢 **Piper OK**: voice `{voice}` spoke in {latency_ms:.0f}ms ({len(data) // 1024} KB)."
+    return True, f"Piper OK: voice {voice} spoke in {latency_ms:.0f}ms ({len(data) // 1024} KB)."
 
 
 @sends_files

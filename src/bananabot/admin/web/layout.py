@@ -14,7 +14,8 @@ from urllib.parse import urlsplit
 from aiohttp import web
 
 from bananabot import runtime_settings
-from bananabot.admin import account, registry
+from bananabot import account
+from bananabot.admin import registry
 from bananabot.admin.icons import DEFAULT_ICON, ICON, VIEW_BOX
 
 if TYPE_CHECKING:
@@ -182,7 +183,7 @@ def _text_input(
 def _password_input(name: str, label: str, autocomplete: str, *, hint: str = "", required: bool = True) -> str:
     """A labelled password field with a "Show" button, which CSS hides without
     scripting. `autocomplete` tells a password manager which password it is."""
-    from bananabot.admin.account import PASSWORD_MIN_LENGTH
+    from bananabot.account import PASSWORD_MIN_LENGTH
 
     new = autocomplete == "new-password"
     hint = hint or (f"At least {PASSWORD_MIN_LENGTH} characters." if new else "")

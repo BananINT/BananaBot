@@ -8,7 +8,8 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from bananabot import core
-from bananabot.admin import account, web, web_settings
+from bananabot import account
+from bananabot.admin import web, web_settings
 from bananabot.authorization import AuthorizableAction, authorization_manager
 from bananabot.commands import builtin  # noqa: F401
 from bananabot.platform.model import Conversation, Message, MessageRef, User

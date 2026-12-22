@@ -1,12 +1,12 @@
 """account.py — the Account page: the admin's name and password, and the chats
-that are theirs (admin/account.py)."""
+that are theirs (bananabot/account.py)."""
 from __future__ import annotations
 
 import asyncio
 
 from aiohttp import web
 
-from bananabot.admin import account
+from bananabot import account
 from bananabot.admin.web.auth import (
     _NAME_ATTRS, APP_THROTTLE, REQ_SESSION, LoginThrottle, Session, _client_id, _flash, _start_session,
 )

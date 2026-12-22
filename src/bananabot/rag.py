@@ -348,15 +348,15 @@ async def test_embedding_probe() -> tuple[bool, str]:
         dim = len(vec)
         return (
             True,
-            f"🟢 **Embeddings OK**: Generated test vector in {latency_ms:.0f}ms.\n"
-            f"• Model: `{config.embedding_model}`\n"
-            f"• Dimension: **{dim}**\n"
-            f"• Endpoint: `{config.embeddings.base_url}`",
+            f"Embeddings OK: Generated test vector in {latency_ms:.0f}ms.\n"
+            f"• Model: {config.embedding_model}\n"
+            f"• Dimension: {dim}\n"
+            f"• Endpoint: {config.embeddings.base_url}",
         )
     except Exception as exc:
         return (
             False,
-            f"🔴 **Embeddings Probe Failed**: Could not embed with `{config.embedding_model}` at `{config.embeddings.base_url}`.\n"
+            f"Embeddings Probe Failed: Could not embed with {config.embedding_model} at {config.embeddings.base_url}.\n"
             f"• Error: {exc}",
         )
 

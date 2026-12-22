@@ -99,7 +99,7 @@ def test_cannot_delete_or_override_builtin() -> None:
     with pytest.raises(ValueError, match="Cannot delete built-in provider"):
         delete_custom_provider("omniroute_local")
 
-    with pytest.raises(ValueError, match="reserved built-in provider ID"):
+    with pytest.raises(ValueError, match="built-in provider"):
         save_custom_provider(
             id="omniroute_local",
             name="Imposter",
@@ -110,8 +110,22 @@ def test_cannot_delete_or_override_builtin() -> None:
 
 def test_empty_slug_validation() -> None:
     """Saving with an empty or invalid slug raises ValueError."""
-    with pytest.raises(ValueError, match="cannot be empty"):
+    with pytest.raises(ValueError, match="Enter an ID"):
         save_custom_provider(id="", name="Invalid", engine="openai", host="localhost:1234")
 
-    with pytest.raises(ValueError, match="cannot be empty"):
+    with pytest.raises(ValueError, match="Enter an ID"):
         save_custom_provider(id="---", name="Invalid", engine="openai", host="localhost:1234")
+
+
+@pytest.mark.parametrize("host", ["not a url", "", "http://", "ftp://x", "http://h:port", "http://a b:1"])
+def test_an_address_that_cannot_work_is_refused_and_names_its_field(host):
+    from bananabot.field_error import FieldError
+
+    with pytest.raises(FieldError) as error:
+        save_custom_provider(id="box", name="Box", engine="openai", host=host)
+    assert error.value.field == "host" and get_provider("box") is None
+
+
+@pytest.mark.parametrize("host", ["localhost:1234", "http://my_box:8080", "https://api.x.io/v1", "http://[::1]:1", "10.0.0.5"])
+def test_usual_addresses_are_accepted(host):
+    assert save_custom_provider(id="box", name="Box", engine="openai", host=host)

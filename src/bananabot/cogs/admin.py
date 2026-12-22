@@ -83,7 +83,7 @@ class AdminCog(commands.Cog):
         ok, message = await targets.select_model(kind, model, client=self.bot.client)
         if ok:
             log.info(f"🤖 Admin {interaction.user} loaded {kind} model: {model}")
-        await interaction.followup.send(f"{'✅' if ok else '⚠️'} {message}", ephemeral=True)
+        await interaction.followup.send(f"{'✅' if ok else '⚠️'} {discord.utils.escape_markdown(message)}", ephemeral=True)
 
     @admin.command(name="unload", description="[Admin] Empty a model slot")
     @app_commands.describe(slot="Which model position (default: chat)")
@@ -109,7 +109,7 @@ class AdminCog(commands.Cog):
             return
         if ok:
             log.info(f"🤖 Admin {interaction.user} cleared the {kind} slot.")
-        await interaction.followup.send(f"{'✅' if ok else '⚠️'} {message}", ephemeral=True)
+        await interaction.followup.send(f"{'✅' if ok else '⚠️'} {discord.utils.escape_markdown(message)}", ephemeral=True)
 
     # ── Interactive panel ────────────────────────────────────────────────
     #

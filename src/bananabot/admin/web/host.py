@@ -9,8 +9,13 @@ shows nothing for them.
 """
 from __future__ import annotations
 
+import asyncio
+import os
+import signal
 import time
 from typing import Any
+
+RESTART_DELAY_SECONDS = 0.5
 
 
 class AdminHost:
@@ -49,6 +54,18 @@ class AdminHost:
             if isinstance(adapter, VoiceChannels) and callable(lister):
                 out.extend(lister())
         return out
+
+    def can_restart(self) -> bool:
+        """Whether something starts the bot again when it stops: Docker does
+        (`restart: unless-stopped`), a developer's shell does not."""
+        from bananabot.config import _is_container
+
+        return _is_container()
+
+    def restart(self) -> None:
+        """Stop the way `docker stop` asks for (bootstrap.run shuts down
+        cleanly), a moment from now so that the answer still goes out."""
+        asyncio.get_running_loop().call_later(RESTART_DELAY_SECONDS, os.kill, os.getpid(), signal.SIGTERM)
 
     async def leave_all_voice(self) -> int:
         """Leave every voice call; returns how many were left."""

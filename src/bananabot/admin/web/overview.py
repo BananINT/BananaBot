@@ -9,7 +9,8 @@ from typing import Any
 
 from aiohttp import web
 
-from bananabot.admin import account, registry
+from bananabot import account
+from bananabot.admin import registry
 from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session, _flash
 from bananabot.admin.web.layout import (
     e, _button, _card, _chip, _confirm_dialog, _field, _icon, _link_button, _live, _page, _plain, _post_form, _redirect,

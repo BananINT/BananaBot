@@ -227,8 +227,8 @@ class UnslothEngine(OpenAIEngine):
 
     def connection_error_hint(self) -> str:
         return (
-            f"⚠️ Can't reach Unsloth Studio at `{config.chat.base_url}`. "
-            "Is it running, and is the provider API key in `/admin` panel valid?"
+            f"Can't reach Unsloth Studio at {config.chat.base_url}. "
+            "Is it running, and is the provider API key in the dashboard under Models valid?"
         )
 
     def describe(self) -> str:

@@ -383,7 +383,7 @@ async def test_image_probe_uses_the_image_backend(fresh_targets) -> None:
     await fresh_targets.assign_provider("image", "openai")
     with patch.object(OpenAIImageBackend, "list_available", AsyncMock(return_value=["gpt-image-1"])):
         ok, msg = await model_targets.test_target("image")
-    assert ok and "api.openai.com" in msg and "**1**" in msg
+    assert ok and "api.openai.com" in msg and "catalog: 1" in msg
 
     await fresh_targets.assign_provider("chat", "anthropic")
     await fresh_targets.assign_provider("image", INHERIT)

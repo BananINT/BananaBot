@@ -21,8 +21,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Any, Optional
+from urllib.parse import urlsplit
 
 from bananabot.config import _split_scheme
+from bananabot.field_error import FieldError
 from bananabot.log import get_logger
 from bananabot.persisted_state import load_dict, save_dict
 
@@ -181,6 +183,15 @@ def get_provider(provider_id: str) -> Optional[Provider]:
     return None
 
 
+def _is_address(scheme: str, host: str) -> bool:
+    try:
+        parts = urlsplit(f"{scheme}://{host}")
+        parts.port  # raises for a port that is not a number
+    except ValueError:
+        return False
+    return scheme in ("http", "https") and bool(re.fullmatch(r"[\w.:-]+", parts.hostname or "")) and not re.search(r"\s", host)
+
+
 def save_custom_provider(
     id: str,
     name: str,
@@ -194,11 +205,13 @@ def save_custom_provider(
     """Save or update a custom provider in data/config.json."""
     clean_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", id.lower().strip()).strip("_-")
     if not clean_id:
-        raise ValueError("Provider ID cannot be empty.")
+        raise FieldError("id", "Enter an ID with letters or digits.")
     if clean_id in BUILTIN_PROVIDERS or clean_id in LEGACY_PROVIDER_ALIASES:
-        raise ValueError(f"'{clean_id}' is a reserved built-in provider ID.")
+        raise FieldError("id", f"'{clean_id}' is a built-in provider; choose another ID.")
 
     clean_scheme, clean_host = _split_scheme(host.strip(), scheme)
+    if not _is_address(clean_scheme, clean_host):
+        raise FieldError("host", "Enter an address like http://host:1234.")
 
     provider = Provider(
         id=clean_id,

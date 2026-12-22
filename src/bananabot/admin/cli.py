@@ -19,7 +19,8 @@ import os
 import sys
 
 from bananabot import persisted_state, runtime_settings
-from bananabot.admin import account, web_settings
+from bananabot import account
+from bananabot.admin import web_settings
 from bananabot.config import _is_container
 
 

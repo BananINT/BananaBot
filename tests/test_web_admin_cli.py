@@ -8,7 +8,8 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from bananabot import persisted_state
-from bananabot.admin import account, cli, web, web_settings
+from bananabot import account
+from bananabot.admin import cli, web, web_settings
 
 PASSWORD = "correct horse battery staple"
 

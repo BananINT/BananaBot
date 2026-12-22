@@ -60,6 +60,17 @@ def _parse_answer_emoji(answer_text: str) -> tuple[str, str | None]:
     return text, None
 
 
+def _client_ready(client: Any) -> bool:
+    """A logged-in, ready client. Only reads attributes: no network calls."""
+    if client is None or getattr(client, "user", None) is None:
+        return False
+    is_ready = getattr(client, "is_ready", None)
+    try:
+        return bool(is_ready()) if callable(is_ready) else True
+    except Exception:
+        return False
+
+
 class DiscordAdapter:
     name = PLATFORM
     limits = Limits(_MAX_MESSAGE_LEN, _MAX_UPLOAD_BYTES, "discord")
@@ -80,9 +91,7 @@ class DiscordAdapter:
     @property
     def connected(self) -> bool:
         """Logged in and ready (attribute reads only, no network)."""
-        from bananabot.platform.running import discord_ready
-
-        return discord_ready(self.client)
+        return _client_ready(self.client)
 
     async def start(self) -> None:
         """Log in and run the gateway until the client closes. The loop
