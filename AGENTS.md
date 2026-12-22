@@ -7,4 +7,5 @@
 
 # Git
 
-- Don't open pull requests. Commit to a branch, then merge it into `main` and push once the user agrees.
+- Commit straight to `main` and push, without asking first. No branches, no pull requests.
+- The server deploys every push to `main` within minutes, so run the tests before pushing.
