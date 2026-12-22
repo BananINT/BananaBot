@@ -174,7 +174,7 @@ class MemeCog(commands.Cog):
             ambient=ambient,
         )
 
-        resolved_persona = resolve_persona(channel_id=interaction.channel_id)
+        resolved_persona = resolve_persona()
 
         key = (template or "").strip().lower().replace(" ", "_").replace("-", "_")
         chosen = key if key in MEME_SPECS else None

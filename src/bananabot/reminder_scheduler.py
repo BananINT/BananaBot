@@ -173,7 +173,7 @@ async def _deliver_with_model(adapter, sink, reminder: reminders.Reminder) -> No
     from bananabot.tools import get_all_tools
 
     tools = get_all_tools(adapter=adapter)
-    persona = resolve_persona(channel_id=reminder.channel_id).system_prompt
+    persona = resolve_persona().system_prompt
     bot_name = getattr(sink, "bot_name", "") or adapter.self_user.name
     system_prompt = with_tool_guidance(
         system_block(f"{persona}\n\n{DELIVERY_RULES}", bot_name, adapter.limits.markdown),

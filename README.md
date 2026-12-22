@@ -19,37 +19,7 @@
 
 ## Quickstart (Docker Compose)
 
-### 1. Configure Credentials
-
-Create a `.env` file from the template:
-
-```bash
-cp .env.example .env
-```
-
-Only one environment variable is required:
-
-| Variable | Description |
-|---|---|
-| `LOG_LEVEL` | Logging level (`DEBUG`, `INFO`, `WARNING`, `ERROR`) |
-
-Everything else is set up in the dashboard, starting with your admin account:
-
-1. Start the stack, then run `docker compose exec -u bananabot bananabot python -m bananabot.admin`
-   (outside Docker: `python -m bananabot.admin`). It prints the dashboard's address and a one-time setup code.
-2. Open the address and create the admin account with that code.
-3. Follow **Finish setting up** on the Overview: connect a platform (for Discord, the bot token from the
-   [Developer Portal](https://discord.com/developers/applications)), choose a model, and link your chats.
-
-The admin account belongs to no platform. To be recognised in chat, open **Account → Link a chat** and send the
-bot the `!link` message it shows, in private, on each platform you use. Forgot the password? Run the command
-again with `--reset`.
-
-Upgrading: `DISCORD_TOKEN` in `.env` keeps working. The admins you had (`ADMIN_USER_ID` and the list on the
-Settings page) become linked chats at the first start and `ADMIN_USER_ID` is not read again; the old login
-token and password are gone, so create the account as above.
-
-### 2. Start the Stack
+### 1. Start the Stack
 
 ```bash
 docker compose up -d
@@ -67,6 +37,20 @@ This starts:
   - **Piper** — local text-to-speech; voices download on first use into a volume
 
 None of the workers publishes a port. Their addresses are set on the admin page, under Settings.
+
+### 2. Set It Up in the Dashboard
+
+Everything is set up in the dashboard, starting with your admin account:
+
+1. Run `docker compose exec -u bananabot bananabot python -m bananabot.admin`
+   (outside Docker: `python -m bananabot.admin`). It prints the dashboard's address and a one-time setup code.
+2. Open the address and create the admin account with that code.
+3. Follow **Finish setting up** on the Overview: connect a platform (for Discord, the bot token from the
+   [Developer Portal](https://discord.com/developers/applications)), choose a model, and link your chats.
+
+The admin account belongs to no platform. To be recognised in chat, open **Account → Link a chat** and send the
+bot the `!link` message it shows, in private, on each platform you use. Forgot the password? Run the command
+again with `--reset`.
 
 ### Instagram direct messages (optional)
 

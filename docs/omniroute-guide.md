@@ -17,22 +17,12 @@ When paired with BananaBot, OmniRoute provides:
 
 BananaBot's default `compose.yaml` starts BananaBot and OmniRoute together with full out-of-the-box defaults:
 
-1. **Configure `.env`**:
-   ```bash
-   cp .env.example .env
-   # Nothing else to set here: after the stack starts, open the web admin page
-   # to create the admin account, then set the Discord bot token (Social page).
-   # `docker compose exec -u bananabot bananabot python -m bananabot.admin` prints its address and setup code.
-   ```
-   *(An existing `DISCORD_TOKEN` in `.env` keeps working as a legacy value.)*
-   *(No extra inference variables needed — BananaBot connects to OmniRoute inside Docker on `http://omniroute:20128` by default).*
-
-2. **Start the stack**:
+1. **Start the stack**:
    ```bash
    docker compose up -d
    ```
 
-3. **Open the OmniRoute Dashboard**:
+2. **Open the OmniRoute Dashboard**:
    On the machine running it, open [http://localhost:20128](http://localhost:20128) and log in (initial password: `bananabot`). From another computer, run `ssh -L 20128:localhost:20128 <that machine>` first, then open the same address. Connect your cloud providers or enable free-tier providers.
 
 ---
@@ -48,17 +38,8 @@ If you already run OmniRoute locally or on another machine:
    ```
    *(or run via Docker: `docker run -d --name omniroute -p 20128:20128 -v "$HOME/.omniroute:/app/data" diegosouzapw/omniroute:latest`)*
 
-2. **Configure BananaBot `.env`**:
-   ```env
-   INFERENCE_ENGINE=omniroute
-   INFERENCE_HOST=http://localhost:20128
-   INFERENCE_API_KEY=omniroute
-   ```
-
-3. **Run BananaBot**:
-   ```bash
-   uv run bananabot
-   ```
+2. **Point BananaBot at it**: on BananaBot's dashboard, open **Models → New provider**, choose the type `omniroute`,
+   enter the address (`http://localhost:20128`) and its API key, then choose that provider for chat.
 
 ---
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 
+from bananabot.platform.discord.reply import DiscordReplySink
 from bananabot.live_view import LiveView
 
 
@@ -32,8 +33,7 @@ class _Channel:
 
 def _live(channel: _Channel, threshold: int = 1500) -> LiveView:
     return LiveView(
-        send_first=channel.send,
-        send_next=channel.send,
+        sink=DiscordReplySink(send_first=channel.send, send_next=channel.send),
         status_line=lambda: "…",
         squeeze_threshold=threshold,
     )

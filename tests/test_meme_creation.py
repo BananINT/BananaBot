@@ -3,10 +3,8 @@ Tests for Generative Meme Studio (create_meme).
 """
 from __future__ import annotations
 
-import os
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.engines.payloads import describe_tool
 from bananabot.tools.image_tools import start_collecting, take_pending

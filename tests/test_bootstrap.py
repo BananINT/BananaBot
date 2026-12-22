@@ -184,7 +184,6 @@ async def test_a_platform_that_fails_to_start_leaves_the_others_and_the_web_admi
 
 async def test_a_missing_token_keeps_the_web_admin_up_and_exits_cleanly_on_a_signal(life, web_up, monkeypatch):
     log, _ = life
-    monkeypatch.delenv("DISCORD_TOKEN", raising=False)
     from bananabot.platform.discord.adapter import DiscordAdapter
 
     class Client:

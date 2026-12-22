@@ -16,19 +16,16 @@ it fails quietly:
 """
 from __future__ import annotations
 
-import os
 from unittest.mock import AsyncMock
 
 import pytest
 
-# config.py exits the process on a missing variable, and it's imported
-# transitively by nearly everything. Satisfy it before the first import.
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.context import _SNIPPET, _language_for, clean_bot_message  # noqa: E402
 from bananabot.diagrams import image_name, render_mermaid, sanitize_mermaid_source  # noqa: E402
 from bananabot.helpers import render_math_squeeze  # noqa: E402
 from bananabot.latex import render_latex  # noqa: E402
+from bananabot.platform.discord.reply import DiscordReplySink
 from bananabot.live_view import CHUNK_LIMIT, LiveView, render_kind  # noqa: E402
 
 DIAGRAM = "```mermaid\ngraph TD\n  A[User] --> B[Bot]\n```"
@@ -63,8 +60,7 @@ class _Channel:
 
 def _live(channel: _Channel) -> LiveView:
     return LiveView(
-        send_first=channel.send,
-        send_next=channel.send,
+        sink=DiscordReplySink(send_first=channel.send, send_next=channel.send),
         status_line=lambda: "…",
         squeeze_threshold=1500,
     )
@@ -419,13 +415,6 @@ async def test_formula_text_disabled_omits_code_block():
         set_math_text_enabled(True)
 
 
-def test_latex_dark_mode_preamble():
-    from bananabot.latex import _PREAMBLE
-
-    assert r"\bg{313338}" in _PREAMBLE
-    assert r"\fg{white}" in _PREAMBLE
-
-
 def test_mermaid_dark_mode_directive():
     from bananabot.diagrams import _DARK_DIRECTIVE
 
@@ -530,23 +519,6 @@ async def test_render_mermaid_local_and_fallback(monkeypatch):
     result_fallback = await render_mermaid("graph TD\n  A --> B")
     assert result_fallback is not None
     assert result_fallback.startswith(b"\x89PNG")
-
-    # 3. When pako returns 400, verify fallback to raw base64
-    attempts = []
-
-    async def mock_get_with_pako_fail(self, url, *args, **kwargs):
-        url_str = str(url)
-        attempts.append(url_str)
-        if "pako:" in url_str:
-            return httpx.Response(status_code=400, text="Bad Request")
-        # raw b64 succeeds
-        return httpx.Response(status_code=200, content=tiny_png)
-
-    monkeypatch.setattr(httpx.AsyncClient, "get", mock_get_with_pako_fail)
-    result_raw = await render_mermaid("graph TD\n  A --> B")
-    assert result_raw is not None
-    assert any("pako:" in a for a in attempts)
-    assert any("pako:" not in a and "/img/" in a for a in attempts)
 
 
 @pytest.mark.asyncio

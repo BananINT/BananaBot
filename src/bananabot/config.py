@@ -1,104 +1,24 @@
 """
-config.py — Loads and validates all environment variables.
-Exposes a single `config` singleton used across the bot.
+config.py — the code default of every setting, as one `config` singleton.
 
-Chat-platform tokens and admins are not required here: they are set on the
-admin page (data/config.json). DISCORD_TOKEN is still read as a fallback so a
-deployment that has it keeps working. See .env.example for
-all recognised keys.
+Nothing here reads the environment. What an admin changes is persisted in
+data/config.json and laid over these defaults: numbers by runtime_settings.py,
+models and providers by model_targets.py, platform credentials by
+platform/catalog.py. Clearing a setting restores the default below.
 
 Prompts are not here, and are not configurable. Each one lives beside the code
-that sends it — the /ask persona in cogs/ask.py, the summariser in cogs/tldr.py
-next to the schema it has to agree with, and so on. As environment variables
-they were five strings describing behaviour written down a long way from the
-behaviour, and they drifted: the paragraph explaining the transcript format
-lived in .env while context.py rendered it, and ended up describing a format
-that no longer existed. A per-request override is still available where it
-makes sense to have one (`/ask system_prompt:`).
+that sends it — the summariser in cogs/tldr.py next to the schema it has to
+agree with, and so on. A per-request override is available where it makes
+sense to have one (`/ask system_prompt:`).
 """
 from __future__ import annotations
 
 import os
-import sys
 from dataclasses import dataclass
 from typing import Optional
 
-from dotenv import load_dotenv
-
-from bananabot.log import get_logger
-
-load_dotenv()
-log = get_logger(__name__)
-
-
-# ── Loaders ───────────────────────────────────────────────────────────────────
-
-def _require(key: str) -> str:
-    """Return env var or exit with a clear message."""
-    value = os.getenv(key, "").strip()
-    if not value:
-        log.error(f"Missing required environment variable: {key}")
-        log.error("Copy .env.example to .env and fill in the values.")
-        sys.exit(1)
-    return value
-
-
-def _get(key: str, default: str = "") -> str:
-    return os.getenv(key, default).strip()
-
-
-def _get_int(key: str, default: int) -> int:
-    raw = os.getenv(key, "").strip()
-    if not raw:
-        return default
-    try:
-        return int(raw)
-    except ValueError:
-        log.warning(f"{key} must be an integer, got '{raw}'. Using default: {default}")
-        return default
-
-
-def _get_float(key: str, default: float) -> float:
-    raw = os.getenv(key, "").strip()
-    if not raw:
-        return default
-    try:
-        return float(raw)
-    except ValueError:
-        log.warning(f"{key} must be a number, got '{raw}'. Using default: {default}")
-        return default
-
-
-def _get_optional_int(key: str) -> Optional[int]:
-    raw = os.getenv(key, "").strip()
-    if not raw or raw.lower() in ("none", "unset", "null", "auto", "0"):
-        return None
-    try:
-        val = int(raw)
-        return val if val > 0 else None
-    except ValueError:
-        log.warning(f"{key} must be an integer or unset, got '{raw}'.")
-        return None
-
-
-def _require_log_level() -> str:
-    level = _require("LOG_LEVEL").upper()
-    valid_levels = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
-    if level not in valid_levels:
-        log.error(f"LOG_LEVEL must be one of {', '.join(valid_levels)}, got '{level}'.")
-        sys.exit(1)
-    return level
-
 
 # ── Endpoints ─────────────────────────────────────────────────────────────────
-#
-# One default for every engine — a local server on localhost, over http,
-# behind a placeholder key nothing checks. A hosted engine (anthropic,
-# gemini) has no special-cased default host: picking one means setting
-# {PREFIX}_HOST (and usually {PREFIX}_API_KEY) yourself, the same as
-# pointing "openai" at a remote server.
-_DEFAULTS = ("localhost:1234", "http", "lm-studio")
-
 
 def _is_container() -> bool:
     return os.path.exists("/.dockerenv") or os.path.exists("/app/config")
@@ -111,12 +31,10 @@ class Endpoint:
     Chat, embeddings and images are three of these. They are frequently the
     same server and occasionally not — Unsloth and Anthropic serve no
     embedding models at all, and a diffusion checkpoint may well live on
-    whichever box has the spare VRAM — so each is configured the same way and
-    each falls back to the chat endpoint when it says nothing.
+    whichever box has the spare VRAM.
 
     Frozen because two of them being equal is a fact worth being able to
-    check: `config.embeddings == config.chat` is what used to be a
-    hand-written `embeddings_are_separate`.
+    check: `config.embeddings == config.chat`.
     """
 
     engine: str  # "lms" | "unsloth" | "openai" | "anthropic" | "gemini"
@@ -148,62 +66,13 @@ def _split_scheme(host: str, default_scheme: str) -> tuple[str, str]:
     return (scheme.lower(), rest) if sep else (default_scheme, host)
 
 
-def _endpoint(prefix: str, fallback: "Endpoint | None" = None) -> Endpoint:
-    """Read one `{PREFIX}_ENGINE/HOST/API_KEY` group — `{PREFIX}_HOST` carries
-    the scheme too (`"https://host:port"`), rather than a separate `_SCHEME`
-    variable, since the two are never independent: nobody points a host at
-    one scheme and means another.
-
-    With no `fallback` this is the primary endpoint, and unset values come
-    from `_DEFAULTS` — the same for every engine, see the comment above it.
-    With one, an unset `{PREFIX}_HOST` means "same server as chat" and the
-    fallback is returned unchanged — so the common case of one server doing
-    everything needs no configuration, and `endpoint == config.chat` stays
-    true rather than merely equivalent.
-    """
-    if fallback is None:
-        default_engine = "omniroute" if _is_container() else "openai"
-        engine = _get(f"{prefix}_ENGINE", default_engine).lower()
-        default_host, default_scheme, key = (
-            ("omniroute:20128", "http", "omniroute")
-            if _is_container()
-            else _DEFAULTS
-        )
-        scheme, host = _split_scheme(_get(f"{prefix}_HOST") or default_host, default_scheme)
-        return Endpoint(
-            engine=engine,
-            host=host,
-            scheme=scheme,
-            api_key=_get(f"{prefix}_API_KEY") or key,
-        )
-
-    raw_host = _get(f"{prefix}_HOST")
-    if not raw_host:
-        return fallback
-
-    # A separate box, so only the address is really required: scheme and key
-    # are usually the same as chat's, and the engine almost always is too.
-    scheme, host = _split_scheme(raw_host, fallback.scheme)
-    return Endpoint(
-        engine=_get(f"{prefix}_ENGINE", fallback.engine).lower(),
-        host=host,
-        scheme=scheme,
-        api_key=_get(f"{prefix}_API_KEY") or fallback.api_key,
-        model=fallback.model,
-    )
-
-
 # ── Config dataclass ──────────────────────────────────────────────────────────
 
 @dataclass
 class Config:
-    # ── Discord ──────────────────────────────────────────────────────────
-    log_level: str
-
     # ── Backends ─────────────────────────────────────────────────────────
-    # Three endpoints, configured identically (INFERENCE_*, EMBEDDING_*,
-    # IMAGE_*), each defaulting to the chat one. One server usually does all
-    # three; when it doesn't, only the address has to be said again.
+    # One server usually does everything; the dashboard's Models page points
+    # each job elsewhere when it doesn't.
     chat: Endpoint
     # Embeddings always go over an OpenAI-compatible /v1/embeddings, whatever
     # the chat engine is — but not necessarily the same server. Unsloth and
@@ -234,7 +103,7 @@ class Config:
     # ── Reminders ─────────────────────────────────────────────────────────
     # A separate file from the knowledge base on purpose: this one is a queue
     # that empties itself, and it holds no vectors, so it has nothing to say
-    # about EMBEDDING_MODEL and nothing to lose if it's deleted.
+    # about the embedding model and nothing to lose if it's deleted.
     reminder_db_path: str
 
     # ── Model ────────────────────────────────────────────────────────────
@@ -281,6 +150,8 @@ class Config:
     # event" or a 502/503/504). Never after any output, so nothing is
     # replayed. 0 turns it off.
     stream_retry_attempts: int
+    # Requests answered at the same time, over all conversations. Read once,
+    # when generation.py builds its semaphore: a change needs a restart.
     max_parallel_requests: int
     # Persisted runtime setting: largest attachment downloaded, in bytes;
     # zero disables the cap. Editable through the admin panel.
@@ -289,10 +160,6 @@ class Config:
     # ── Rate limiting ─────────────────────────────────────────────────────
     rate_limit_requests: int
     rate_limit_window_seconds: int
-
-    # LOG_LEVEL is deliberately absent: logging has to be configured before
-    # anything can read this config (which logs while loading), so log.py
-    # reads that one variable straight from the environment.
 
     # ── Context window ───────────────────────────────────────────────────
     # Default number of chat messages imported into context. Strictly > 0 keeps
@@ -401,65 +268,55 @@ DEFAULT_SPEECH_MODEL = "tts-1"
 
 
 def load_config() -> Config:
-    chat = _endpoint("INFERENCE")
-    is_cont = _is_container()
-
-    if not _get("EMBEDDING_HOST") and is_cont:
-        embeddings = Endpoint(
-            engine=_get("EMBEDDING_ENGINE", "openai").lower(),
-            host="llamacpp:8080",
-            scheme="http",
-            api_key=_get("EMBEDDING_API_KEY", "none"),
-        )
+    docker = _is_container()
+    if docker:
+        chat = Endpoint(engine="omniroute", host="omniroute:20128", scheme="http", api_key="omniroute")
+        embeddings = Endpoint(engine="openai", host="llamacpp:8080", scheme="http", api_key="none")
     else:
-        embeddings = _endpoint("EMBEDDING", chat)
+        chat = embeddings = Endpoint(engine="openai", host="localhost:1234", scheme="http", api_key="lm-studio")
 
     return Config(
-        # Required
-        log_level=_require_log_level(),
-
-        # Optional with safe defaults
         chat=chat,
         embeddings=embeddings,
-        images=_endpoint("IMAGE", chat),
+        images=chat,
         transcription=chat,
         transcription_model=DEFAULT_TRANSCRIPTION_MODEL,
         speech=chat,
         speech_model=DEFAULT_SPEECH_MODEL,
         music=chat,
         music_model=None,
-        embedding_model=_get("EMBEDDING_MODEL", "embeddinggemma-2"),
-        rag_db_path=_get("RAG_DB_PATH", "/app/data/rag/knowledge.db" if is_cont else "data/rag/knowledge.db"),
-        reminder_db_path=_get("REMINDER_DB_PATH", "/app/data/reminders/reminders.db" if is_cont else "data/reminders/reminders.db"),
-        context_length=_get_optional_int("CONTEXT_LENGTH"),
+        embedding_model="embeddinggemma-2",
+        rag_db_path="/app/data/rag/knowledge.db" if docker else "data/rag/knowledge.db",
+        reminder_db_path="/app/data/reminders/reminders.db" if docker else "data/reminders/reminders.db",
+        context_length=None,
         model=None,
-        stream_idle_timeout_seconds=_get_int("STREAM_IDLE_TIMEOUT_SECONDS", 180),
-        tool_timeout_seconds=_get_int("TOOL_TIMEOUT_SECONDS", 30),
+        stream_idle_timeout_seconds=180,
+        tool_timeout_seconds=30,
         image_timeout_seconds=900,
         music_timeout_seconds=600,
         message_record_per_conversation=200,
         message_record_retention_days=30,
         max_tool_calls=40,
         stream_retry_attempts=2,
-        max_parallel_requests=_get_int("MAX_PARALLEL_REQUESTS", 1),
+        max_parallel_requests=1,
         max_attachment_bytes=100 * 1024 * 1024,
-        rate_limit_requests=_get_int("RATE_LIMIT_REQUESTS", 5),
-        rate_limit_window_seconds=_get_int("RATE_LIMIT_WINDOW_SECONDS", 60),
-        default_context_messages=_get_int("DEFAULT_CONTEXT_MESSAGES", 12),
-        scrollback_blob_messages=_get_int("SCROLLBACK_BLOB_MESSAGES", 0),
-        squeeze_code_chars=_get_int("SQUEEZE_CODE_CHARS", 1500),
+        rate_limit_requests=5,
+        rate_limit_window_seconds=60,
+        default_context_messages=12,
+        scrollback_blob_messages=0,
+        squeeze_code_chars=1500,
         music_manifest_url=DEFAULT_MUSIC_MANIFEST_URL,
-        banter_chance=_get_float("BANTER_CHANCE", 0.015),
-        banter_min_messages=_get_int("BANTER_MIN_MESSAGES", 8),
-        banter_cooldown_seconds=_get_int("BANTER_COOLDOWN_SECONDS", 1800),
+        banter_chance=0.015,
+        banter_min_messages=8,
+        banter_cooldown_seconds=1800,
         max_transcription_seconds=600,
         max_voice_playback_seconds=900,
         voice_volume_percent=100,
         voice_idle_disconnect_seconds=300,
         live_silence_ms=700,
         web_admin_port=8090,
-        searxng_host=_get("SEARXNG_HOST", "http://searxng:8080" if is_cont else "http://localhost:8080"),
-        sandbox_host=_get("SANDBOX_HOST", "http://sandbox:8000" if is_cont else "http://localhost:8000"),
+        searxng_host="http://searxng:8080" if docker else "http://localhost:8080",
+        sandbox_host="http://sandbox:8000" if docker else "http://localhost:8000",
     )
 
 

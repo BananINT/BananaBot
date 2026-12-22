@@ -20,15 +20,8 @@ services:
           path: uv.lock
         - action: rebuild
           path: Dockerfile
-    env_file:
-      - path: .env
-        required: false
+    # Everything else is set on the dashboard.
     environment:
-      # Legacy only: an older .env may still carry these. The bot token is set on
-      # the web admin page now; ADMIN_USER_ID is read once, on upgrading, to link
-      # that Discord user to the admin account. Empty when unset.
-      DISCORD_TOKEN: ${DISCORD_TOKEN:-}
-      ADMIN_USER_ID: ${ADMIN_USER_ID:-}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}
     # Lets MCP servers and model hosts published on the host (e.g. PalantINT's
     # reverse proxy) be reached as host.docker.internal, which Linux lacks by default.

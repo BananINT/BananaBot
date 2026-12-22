@@ -4,13 +4,11 @@ Tests for caption_gif: Tenor result parsing and the banner captioning.
 from __future__ import annotations
 
 import io
-import os
 from unittest.mock import AsyncMock, patch
 
 import pytest
 from PIL import Image, ImageSequence
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.tools import gif_tools
 from bananabot.tools.image_tools import start_collecting, take_pending

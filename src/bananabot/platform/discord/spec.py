@@ -5,8 +5,7 @@ from bananabot.platform.adapter import PlatformAdapter
 from bananabot.platform.catalog import CredentialSpec, PlatformSpec
 from bananabot.platform.discord import PLATFORM
 
-# The token is set on the admin page's Social page (catalog._LEGACY_ENV still
-# lets a deployment from before it existed keep its DISCORD_TOKEN).
+# Set on the admin page's Social page.
 TOKEN = CredentialSpec("token", "Bot token")
 
 MISSING_TOKEN = "No Discord bot token is configured; set it on the admin page's Social page."

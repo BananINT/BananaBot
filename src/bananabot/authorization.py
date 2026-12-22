@@ -242,9 +242,6 @@ class AuthorizationManager:
     def register_policy(self, policy: AuthorizationPolicy) -> None:
         self._policies[policy.category] = policy
 
-    def get_policy(self, category: str) -> Optional[AuthorizationPolicy]:
-        return self._policies.get(category)
-
     def is_allowed(self, category: str, target: str, details: dict[str, Any] | None = None) -> bool:
         policy = self._policies.get(category)
         if policy is None:
@@ -408,7 +405,6 @@ class AuthorizationManager:
     async def handle_reaction(
         self,
         bot: discord.Client,
-        channel: discord.abc.Messageable,
         message_id: int,
         user_id: int,
         emoji: str,

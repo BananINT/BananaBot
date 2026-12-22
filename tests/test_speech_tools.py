@@ -3,12 +3,10 @@ Tests for Piper TTS speech tools.
 """
 from __future__ import annotations
 
-import os
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.tools.speech_tools import (
     MAX_SPEECH_CHARS,

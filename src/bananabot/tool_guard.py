@@ -22,7 +22,7 @@ from bananabot.tool_runner import is_shell_exit_failure, is_tool_failure
 
 
 _READ_ONLY = frozenset({
-    "recall", "recall_attachment", "recall_history", "search_discord", "read_message",
+    "recall", "recall_attachment", "search_discord", "read_message",
     "catch_up", "list_reminders",
     "find_in_server", "list_knowledge_collections",
     "WebSearch", "WebFetch", "watch_video", "calculate", "list_music_tracks",

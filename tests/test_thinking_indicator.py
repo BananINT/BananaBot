@@ -19,11 +19,9 @@ frame of it can be inspected here by pinning time.monotonic().
 """
 from __future__ import annotations
 
-import os
 import re
 from unittest.mock import patch
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot import helpers  # noqa: E402
 from bananabot.helpers import (  # noqa: E402

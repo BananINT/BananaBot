@@ -26,13 +26,12 @@ from .knowledge_tools import (
     remember,
 )
 from .video_tools import watch_video
-from .history_tools import ocr_image, recall_attachment, recall_history as recall_history, reload_image as reload_image
+from .history_tools import ocr_image, recall_attachment
 from .search_tools import (
     catch_up,
     find_in_server,
     read_message,
     search_discord,
-    search_messages as search_messages,
 )
 from .sandbox_tools import SANDBOX_TOOLS
 from .todo_tools import TodoWrite
@@ -86,10 +85,6 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     # ── Discord Navigation & History ──
     "messaging": [send_message],
     "polls": [create_poll],
-    # recall_history isn't offered: search_discord with no query reads the
-    # channel further back (with `before` to page), and a reply's parent is
-    # put in the prompt directly (context.build_conversation), which was most
-    # of what it got called for.
     "history": [recall_attachment],
     "ocr": [ocr_image],
     "search": [search_discord, read_message, catch_up, find_in_server],

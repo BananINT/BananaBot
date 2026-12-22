@@ -3,10 +3,8 @@ tests/test_persona_manager.py — Unit tests for persona_manager registry, stora
 """
 from __future__ import annotations
 
-import os
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.persona_manager import (
     BUILTIN_PERSONAS,
@@ -51,14 +49,11 @@ def test_builtin_personas_loaded():
     assert p_rizz.icon == "😏"
     assert "rizz" in p_rizz.system_prompt.lower()
 
-    # Test alias resolution
-    assert get_persona("rizz") == p_rizz
-    assert get_persona("rizzler") == p_rizz
     assert get_persona("RizzBot") == p_rizz
 
 
 def test_save_and_delete_custom_persona(tmp_path, monkeypatch):
-    monkeypatch.setenv("PERSONAS_DIR", str(tmp_path))
+    monkeypatch.setattr("bananabot.persona_manager.PERSONAS_DIR", str(tmp_path))
 
     # Save custom persona
     p = save_custom_persona(
@@ -98,17 +93,17 @@ def test_cannot_delete_or_overwrite_builtins():
         save_custom_persona("default", "Fake Default", "desc", "prompt")
 
     with pytest.raises(ValueError, match="is a built-in persona"):
-        save_custom_persona("rizz", "Fake Rizz", "desc", "prompt")
+        save_custom_persona("rizzbot", "Fake Rizz", "desc", "prompt")
 
     with pytest.raises(ValueError, match="Cannot delete built-in"):
         delete_custom_persona("serious")
 
     with pytest.raises(ValueError, match="Cannot delete built-in"):
-        delete_custom_persona("rizzler")
+        delete_custom_persona("rizzbot")
 
 
 def test_resolution_precedence(tmp_path, monkeypatch):
-    monkeypatch.setenv("PERSONAS_DIR", str(tmp_path))
+    monkeypatch.setattr("bananabot.persona_manager.PERSONAS_DIR", str(tmp_path))
 
     save_custom_persona("coder_custom", "Coder", "desc", "prompt", "💻")
 
@@ -118,7 +113,7 @@ def test_resolution_precedence(tmp_path, monkeypatch):
         set_global_default_persona("default")
 
         # 1. Global default fallback
-        resolved_global = resolve_persona(channel_id=99999)
+        resolved_global = resolve_persona()
         assert resolved_global.id == "default"
 
         # 2. Changed global default

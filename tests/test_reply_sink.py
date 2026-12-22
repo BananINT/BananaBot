@@ -8,14 +8,13 @@ and which Discord call each `DiscordReplySink` target type makes.
 """
 from __future__ import annotations
 
-import os
 from unittest.mock import AsyncMock
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 import discord
 import pytest
 
+from bananabot.platform.discord.reply import DiscordReplySink
 from bananabot.live_view import LiveView
 from bananabot.platform.adapter import Content, Limits
 from bananabot.platform.model import Conversation, MessageRef, User
@@ -108,7 +107,7 @@ async def test_buffered_output_matches_what_a_streaming_sink_ends_with():
     buffered = LiveView(sink=sink, status_line=lambda: "...", squeeze_threshold=100_000)
     channel = EditingChannel()
     streaming = LiveView(
-        send_first=channel.send, send_next=channel.send,
+        sink=DiscordReplySink(send_first=channel.send, send_next=channel.send),
         status_line=lambda: "...", squeeze_threshold=100_000,
     )
     for live in (buffered, streaming):

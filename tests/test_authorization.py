@@ -8,8 +8,6 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
-import os
-os.environ.setdefault("DISCORD_TOKEN", "mock_token")
 
 from bananabot.platform.discord.adapter import discord_adapter_for
 from bananabot.authorization import (
@@ -81,10 +79,9 @@ async def test_only_the_admin_approves_not_the_person_asking(link_admin) -> None
     async def _react_soon() -> None:
         await asyncio.sleep(0.01)
         # Whoever asked cannot approve their own request.
-        assert not await manager.handle_reaction(mock_bot, mock_channel, 10101, 12345, "✅")
+        assert not await manager.handle_reaction(mock_bot, 10101, 12345, "✅")
         handled = await manager.handle_reaction(
             bot=mock_bot,
-            channel=mock_channel,
             message_id=10101,
             user_id=99999,
             emoji="✅",
@@ -138,7 +135,6 @@ async def test_authorization_manager_bystander_rejected(link_admin) -> None:
         # Bystander (user 44444, not the admin) tries to approve
         bystander_handled = await manager.handle_reaction(
             bot=mock_bot,
-            channel=mock_channel,
             message_id=30303,
             user_id=44444,
             emoji="✅",
@@ -148,7 +144,6 @@ async def test_authorization_manager_bystander_rejected(link_admin) -> None:
         # Then the admin reacts ❌ to deny
         deny_handled = await manager.handle_reaction(
             bot=mock_bot,
-            channel=mock_channel,
             message_id=30303,
             user_id=99999,
             emoji="❌",
@@ -283,7 +278,6 @@ async def test_authorization_manager_approval_deletes_even_when_clear_reactions_
         await asyncio.sleep(0.01)
         handled = await manager.handle_reaction(
             bot=mock_bot,
-            channel=mock_channel,
             message_id=70707,
             user_id=99999,
             emoji="✅",

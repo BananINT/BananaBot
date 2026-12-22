@@ -116,4 +116,3 @@ class PlatformAdapter(Protocol):
         ...
 
 
-PlatformName = str  # a platform's catalogue name, e.g. "discord"

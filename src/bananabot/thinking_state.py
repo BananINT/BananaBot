@@ -12,14 +12,12 @@ restarts.
 """
 from __future__ import annotations
 
-from typing import Literal
 
 from bananabot.log import get_logger
 from bananabot.persisted_state import load_str, save_str
 
 log = get_logger(__name__)
 
-ThinkingMode = Literal["auto", "on", "off"]
 _KEY_THINKING_MODE = "thinking_mode"
 _VALID_MODES: tuple[str, ...] = ("auto", "on", "off")
 

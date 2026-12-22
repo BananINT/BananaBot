@@ -4,13 +4,11 @@ Tests for Intelligence Dossier (/dossier).
 from __future__ import annotations
 
 import datetime
-import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.cogs.dossier import BIA_HEADER, DossierCog, _score_message_for_framing
 

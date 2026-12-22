@@ -13,14 +13,10 @@ No backend: the image target's backend is swapped for a fake.
 from __future__ import annotations
 
 import asyncio
-import os
 from unittest.mock import patch
 
 import pytest
 
-# config.py exits the process on a missing variable, and it's imported
-# transitively by nearly everything. Satisfy it before the first import.
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot import model_targets  # noqa: E402
 from bananabot.engines import ImageModelNotLoaded  # noqa: E402

@@ -22,10 +22,7 @@ def test_builtin_providers_loaded() -> None:
     assert "gemini" in BUILTIN_PROVIDERS
     assert "llamacpp" in BUILTIN_PROVIDERS
 
-    # Legacy aliases resolve
-    assert get_provider("omniroute_local") is not None
     assert get_provider("omnirouter") is None
-    assert get_provider("anthropic_cloud") is not None
 
     # Default hosts use container networking
     assert BUILTIN_PROVIDERS["omniroute"].host == "omniroute:20128"
@@ -97,11 +94,11 @@ def test_delete_custom_provider() -> None:
 def test_cannot_delete_or_override_builtin() -> None:
     """Built-in providers cannot be deleted or overwritten with custom IDs."""
     with pytest.raises(ValueError, match="Cannot delete built-in provider"):
-        delete_custom_provider("omniroute_local")
+        delete_custom_provider("omniroute")
 
     with pytest.raises(ValueError, match="built-in provider"):
         save_custom_provider(
-            id="omniroute_local",
+            id="omniroute",
             name="Imposter",
             engine="openai",
             host="localhost:1234",

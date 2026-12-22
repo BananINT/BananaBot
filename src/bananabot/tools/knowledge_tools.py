@@ -4,13 +4,11 @@ tools/knowledge_tools.py — The model's access to the RAG store.
 Retrieval here is entirely model-driven: nothing is injected into the prompt
 automatically, so an entry that exists is only ever used if the model decides
 to call `recall`. That makes these docstrings load-bearing — they are sent
-verbatim as the tool descriptions (see engine_payloads.describe_tool).
+verbatim as the tool descriptions (see engines/payloads.describe_tool).
 
 Which is also why they are short. They ride on every request that offers
-tools, and these two were 706 tokens of the 1233 the toolset cost — most of
-it policy ("search before answering", "a miss costs nothing") that GUIDE.md
-states once for every tool. A description says what the tool does and when
-to reach for it; the guide says how to work.
+tools: a description says what the tool does and when to reach for it, and
+nothing about how to work in general.
 
 The store is not a fact table. It holds whatever is worth keeping past one
 conversation — preferences, decisions, links, snippets, running jokes — so

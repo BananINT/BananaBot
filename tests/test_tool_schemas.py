@@ -13,12 +13,8 @@ from __future__ import annotations
 import enum
 import functools
 import json
-import os
 from typing import Annotated, Literal
 
-# config.py exits the process on a missing variable, and it's imported
-# transitively by nearly everything. Satisfy it before the first import.
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.context import _estimate_tool_tokens, estimate_tokens  # noqa: E402
 from bananabot.engines.payloads import describe_tool, strip_args_section  # noqa: E402

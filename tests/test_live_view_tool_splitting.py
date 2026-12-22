@@ -6,6 +6,7 @@ from __future__ import annotations
 from typing import Any
 import pytest
 
+from bananabot.platform.discord.reply import DiscordReplySink
 from bananabot.live_view import LiveView
 from bananabot.tools.file_collector import drain_all_pending_files
 from bananabot.tools.image_tools import hold_image, start_collecting as start_image_collecting
@@ -43,8 +44,7 @@ class _Channel:
 
 def _live(channel: _Channel) -> LiveView:
     return LiveView(
-        send_first=channel.send,
-        send_next=channel.send,
+        sink=DiscordReplySink(send_first=channel.send, send_next=channel.send),
         status_line=lambda: "…",
         squeeze_threshold=1500,
     )

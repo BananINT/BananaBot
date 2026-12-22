@@ -18,7 +18,6 @@ import sys
 # ── ANSI colour codes ─────────────────────────────────────────────────────────
 
 _RESET = "\033[0m"
-_BOLD = "\033[1m"
 _DIM = "\033[2m"
 
 _LEVEL_COLORS: dict[int, str] = {

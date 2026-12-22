@@ -5,7 +5,6 @@ memory, outbound proxies, capability hints, search parsing and video captions.
 """
 from __future__ import annotations
 
-import os
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -13,7 +12,6 @@ from unittest.mock import AsyncMock, patch
 import discord
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.config import config
 from bananabot.context import Entry, Window
@@ -248,7 +246,7 @@ def _tool(name: str):
 
 
 def test_capability_hints_follow_offered_tools():
-    from bananabot.cogs.ask import build_tool_guidance
+    from bananabot.answer import build_tool_guidance
 
     bare = build_tool_guidance(tools=[_tool("calculate")])
     assert "Memory:" not in bare and "News," not in bare

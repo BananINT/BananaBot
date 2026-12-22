@@ -1,13 +1,11 @@
 """The Discord admin panel: emergency controls."""
 from __future__ import annotations
 
-import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot import admin_panel
 from bananabot.admin import registry

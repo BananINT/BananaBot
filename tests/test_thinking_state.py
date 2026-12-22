@@ -3,9 +3,7 @@ tests/test_thinking_state.py — Unit tests for thinking_state and admin panel t
 """
 from __future__ import annotations
 
-import os
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.thinking_state import (
     get_thinking_mode,

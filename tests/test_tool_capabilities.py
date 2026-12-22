@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from bananabot.cogs.ask import build_tool_guidance
+from bananabot.answer import build_tool_guidance
 from bananabot.engines.payloads import describe_tool
 from bananabot.platform.adapter import Limits
 from bananabot.platform.capabilities import (
@@ -28,7 +28,6 @@ DECORATED = {
     "search_discord": {"History"},
     "read_message": {"History"},
     "catch_up": {"History"},
-    "recall_history": {"History"},
     "speak_in_voice": {"VoiceChannels"},
     "play_music_in_voice": {"VoiceChannels"},
     "stop_voice": {"VoiceChannels"},

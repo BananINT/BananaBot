@@ -159,10 +159,6 @@ class ReceivingVoiceClient(discord.VoiceClient):
 
     # ── Listening ─────────────────────────────────────────────────────────
 
-    @property
-    def is_listening(self) -> bool:
-        return self._on_audio is not None
-
     def start_listening(self, on_audio: AudioCallback) -> None:
         """Call `on_audio(user_id, pcm)` on the event loop for every frame heard."""
         self._loop = asyncio.get_running_loop()

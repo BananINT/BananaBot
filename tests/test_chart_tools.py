@@ -3,12 +3,10 @@ Tests for Chart.js Visualizer (render_chart).
 """
 from __future__ import annotations
 
-import os
 from unittest.mock import patch
 
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.tools.chart_tools import render_chart
 from bananabot.tools.image_tools import start_collecting, take_pending

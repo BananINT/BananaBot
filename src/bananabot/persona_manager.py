@@ -98,18 +98,15 @@ BUILTIN_PERSONAS: dict[str, Persona] = {
     RIZZBOT_PERSONA.id: RIZZBOT_PERSONA,
 }
 
-_PERSONA_ALIASES: dict[str, str] = {
-    "rizz": "rizzbot",
-    "rizzler": "rizzbot",
-}
-
 
 # ── Storage & Directory Helpers ───────────────────────────────────────────────
 
+PERSONAS_DIR = "data/personas"
+
+
 def _personas_dir() -> str:
-    path = os.getenv("PERSONAS_DIR", "data/personas")
-    os.makedirs(path, exist_ok=True)
-    return path
+    os.makedirs(PERSONAS_DIR, exist_ok=True)
+    return PERSONAS_DIR
 
 
 def _parse_frontmatter_file(filepath: str) -> Persona | None:
@@ -188,12 +185,10 @@ def list_personas() -> list[Persona]:
 
 
 def get_persona(id_or_name: str | None) -> Persona | None:
-    """Find a persona by its ID (slug), alias, or exact display name."""
+    """Find a persona by its ID (slug) or exact display name."""
     if not id_or_name:
         return None
     normalized = id_or_name.lower().strip()
-    if normalized in _PERSONA_ALIASES:
-        normalized = _PERSONA_ALIASES[normalized]
     if normalized in BUILTIN_PERSONAS:
         return BUILTIN_PERSONAS[normalized]
 
@@ -220,7 +215,7 @@ def save_custom_persona(
 ) -> Persona:
     """Create or update a custom persona."""
     clean_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", id.lower().strip())
-    if clean_id in BUILTIN_PERSONAS or clean_id in _PERSONA_ALIASES:
+    if clean_id in BUILTIN_PERSONAS:
         raise FieldError("id", f"'{clean_id}' is a built-in persona; choose another ID.")
 
     persona = Persona(
@@ -239,7 +234,7 @@ def save_custom_persona(
 def delete_custom_persona(id: str) -> bool:
     """Delete a custom persona file. Returns True if deleted, False otherwise."""
     clean_id = id.lower().strip()
-    if clean_id in BUILTIN_PERSONAS or clean_id in _PERSONA_ALIASES:
+    if clean_id in BUILTIN_PERSONAS:
         raise ValueError(f"Cannot delete built-in persona '{clean_id}'.")
 
     filepath = os.path.join(_personas_dir(), f"{clean_id}.md")
@@ -301,15 +296,8 @@ def resolve_voice_persona() -> Persona:
     return get_persona(get_voice_persona_id()) or resolve_persona()
 
 
-def resolve_persona(
-    channel_id: int | None = None, requested_id: str | None = None
-) -> Persona:
-    """Resolve the effective persona for a given context.
-
-    Resolution precedence:
-      1. Explicitly requested persona in /ask (`requested_id`)
-      2. Global default persona from admin configuration
-    """
+def resolve_persona(requested_id: str | None = None) -> Persona:
+    """The persona asked for (/ask), else the global default."""
     if requested_id:
         p = get_persona(requested_id)
         if p is not None:

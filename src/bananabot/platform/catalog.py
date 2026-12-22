@@ -24,7 +24,6 @@ Credential values are never logged and never returned by anything but
 from __future__ import annotations
 
 import importlib
-import os
 from dataclasses import dataclass
 from typing import Callable
 
@@ -48,12 +47,6 @@ _PLATFORM_MODULES: tuple[str, ...] = (
 )
 
 MAX_CREDENTIAL_CHARS = 1000
-
-
-# Legacy only, never extend (AGENTS.md: no new environment configuration): the
-# one variable a deployment from before the admin page already has. A new
-# platform keeps its credential in config.json alone.
-_LEGACY_ENV: dict[tuple[str, str], str] = {("discord", "token"): "DISCORD_TOKEN"}
 
 
 @dataclass(frozen=True)
@@ -181,38 +174,12 @@ def _spec_credential(platform: str, key: str) -> CredentialSpec:
     raise ValueError(f"Unknown credential {platform}/{key}.")
 
 
-def _stored(platform: str, key: str) -> str | None:
-    """The persisted value: None when the key was never written, "" when it was
-    cleared."""
-    entry = persisted_state.load_dict(_CREDENTIALS_KEY).get(platform)
-    if not isinstance(entry, dict) or key not in entry:
-        return None
-    value = entry[key]
-    return value.strip() if isinstance(value, str) else ""
-
-
-def _legacy(platform: str, key: str) -> str:
-    var = _LEGACY_ENV.get((platform, key))
-    return os.getenv(var, "").strip() if var else ""
-
-
 def credential(platform: str, key: str) -> str | None:
     """The credential's value, or None when unset."""
     _spec_credential(platform, key)
-    stored = _stored(platform, key)
-    value = _legacy(platform, key) if stored is None else stored
-    return value or None
-
-
-def credential_source(platform: str, key: str) -> str:
-    """Where the credential comes from, without revealing it: "config" (set on
-    the admin page), "legacy" (only the old environment variable provides it) or
-    "unset"."""
-    _spec_credential(platform, key)
-    stored = _stored(platform, key)
-    if stored is None:
-        return "legacy" if _legacy(platform, key) else "unset"
-    return "config" if stored else "unset"
+    entry = persisted_state.load_dict(_CREDENTIALS_KEY).get(platform)
+    value = entry.get(key) if isinstance(entry, dict) else None
+    return (value.strip() or None) if isinstance(value, str) else None
 
 
 def missing_credentials(platform: str) -> list[str]:
@@ -262,8 +229,7 @@ def set_credential(platform: str, key: str, value: str) -> None:
 
 
 def clear_credential(platform: str, key: str) -> None:
-    """Make the credential unset. An explicit empty value is stored, so the
-    legacy environment variable is not consulted again."""
+    """Make the credential unset."""
     _spec_credential(platform, key)
     _write_credential(platform, key, "")
     log.info(f"Credential {platform}/{key} cleared by admin.")

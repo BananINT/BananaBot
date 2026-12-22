@@ -23,16 +23,13 @@ no model are involved.
 """
 from __future__ import annotations
 
-import os
 from datetime import datetime, timedelta, timezone
 from itertools import count
 
 import pytest
 
-# config.py exits the process on a missing variable, and it's imported
-# transitively by nearly everything. Satisfy it before the first import.
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
+from bananabot.platform.discord.convert import to_message
 from bananabot.context import (  # noqa: E402
     DEFAULT_AMBIENT_MESSAGES,
     Blob,
@@ -500,7 +497,7 @@ async def test_a_reply_points_at_an_ordinal_and_quotes_nothing():
     window = await window_for(
         channel,
         text="and the schema?",
-        trigger=trigger,
+        trigger=to_message(trigger, bot_id=BOT_ID),
     )
 
     # Everything in channel order — a replied-to message stays where it

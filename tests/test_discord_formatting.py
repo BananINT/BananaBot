@@ -461,7 +461,7 @@ def test_get_timestamp_reads_how_people_say_times(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_find_channel():
-    from bananabot.tools.discord_context import bind
+    from bananabot.platform.discord.request import bind_discord as bind
     guild = FakeGuild()
     channel = FakeChannel(2001, "general")
     channel.guild = guild
@@ -474,7 +474,7 @@ async def test_find_channel():
 
 @pytest.mark.asyncio
 async def test_find_role():
-    from bananabot.tools.discord_context import bind
+    from bananabot.platform.discord.request import bind_discord as bind
     guild = FakeGuild()
     channel = FakeChannel(2001, "general")
     channel.guild = guild
@@ -487,7 +487,7 @@ async def test_find_role():
 
 @pytest.mark.asyncio
 async def test_find_member():
-    from bananabot.tools.discord_context import bind
+    from bananabot.platform.discord.request import bind_discord as bind
     guild = FakeGuild()
     async def mock_query(query, limit):
         return [m for m in guild.members if m.name.startswith(query.lower()) or m.display_name.lower().startswith(query.lower())]

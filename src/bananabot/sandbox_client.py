@@ -24,15 +24,6 @@ class SandboxClient:
     def __init__(self, base_url: Optional[str] = None) -> None:
         self.base_url = (base_url or config.sandbox_host).rstrip("/")
 
-    async def is_available(self) -> bool:
-        """Check if the sandbox service is running and healthy."""
-        try:
-            async with aiohttp.ClientSession() as session:
-                async with session.get(f"{self.base_url}/health", timeout=aiohttp.ClientTimeout(total=2.0)) as resp:
-                    return resp.status == 200
-        except Exception:
-            return False
-
     async def execute(
         self,
         command: str,
@@ -273,11 +264,7 @@ class SandboxClient:
             return {"error": f"Failed to create workspace: {exc}"}
 
     async def download_file(self, path: str, workspace: str = "default") -> bytes | None:
-        """Download raw file bytes from the workspace.
-
-        First attempts POST /files/download for binary efficiency, and falls back to
-        POST /files/read if running against an older container.
-        """
+        """A workspace file's raw bytes, or None when it can't be had."""
         url = f"{self.base_url}/files/download"
         payload = {"path": path, "workspace": workspace}
         try:
@@ -285,19 +272,10 @@ class SandboxClient:
                 async with session.post(url, json=payload) as resp:
                     if resp.status == 200:
                         return await resp.read()
+                    log.warning(f"Sandbox file '{path}' could not be downloaded (HTTP {resp.status}).")
         except Exception as exc:
-            log.debug(f"POST /files/download failed for '{path}' ({exc}), trying /files/read fallback.")
-
-        # Fallback to /files/read, for whole text files only: a part of one, or
-        # what is left of a picture read as text, would pass for the real file.
-        res = await self.read_file(path=path, workspace=workspace)
-        content = res.get("content")
-        if "error" in res or not isinstance(content, str):
-            return None
-        if res.get("next_offset") is not None or res.get("cut") or "\ufffd" in content:
-            log.warning(f"Sandbox file '{path}' could not be downloaded whole; not using the part that was read.")
-            return None
-        return content.encode("utf-8")
+            log.warning(f"Sandbox file '{path}' could not be downloaded: {exc}")
+        return None
 
     async def archive_workspace(self, workspace: str = "default") -> bytes | None:
         """Download workspace as a zip archive."""

@@ -5,14 +5,12 @@ the Discord adapter's poll building.
 from __future__ import annotations
 
 import datetime
-import os
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import discord
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.platform.discord.adapter import DiscordAdapter, _parse_answer_emoji
 from bananabot.platform.model import Conversation, MessageRef, User

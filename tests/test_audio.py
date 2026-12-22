@@ -999,7 +999,7 @@ def test_voice_tools_need_the_family_on_globally_and_never_include_mcp() -> None
 
 @pytest.mark.asyncio
 async def test_live_answers_with_voice_tools_as_the_speaker_and_posts_their_files() -> None:
-    from bananabot.tools.discord_context import current
+    from bananabot.platform.discord.request import current_discord as current
 
     session = _live_session()
     seen = {}

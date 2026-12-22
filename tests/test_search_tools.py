@@ -3,14 +3,12 @@ tests/test_search_tools.py — Unit tests for tools/search_tools.py (search_disc
 """
 from __future__ import annotations
 
-import os
 import pytest
 from unittest.mock import patch
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
-from bananabot.tools.discord_context import bind
-from bananabot.tools.search_tools import search_discord, search_messages
+from bananabot.platform.discord.request import bind_discord as bind
+from bananabot.tools.search_tools import search_discord
 
 
 class FakeAuthor:
@@ -100,11 +98,6 @@ async def test_search_discord_pinned_only():
     assert "Server Rules: Be polite" in res
     assert "📌" in res
     assert "Random chat message" not in res
-
-
-@pytest.mark.asyncio
-async def test_search_messages_alias():
-    assert search_messages is search_discord
 
 
 @pytest.mark.asyncio

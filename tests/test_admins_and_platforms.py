@@ -11,7 +11,6 @@ from aiohttp.test_utils import TestClient, TestServer
 from bananabot import bootstrap, permissions, persisted_state
 from bananabot import account
 from bananabot.admin import web, web_settings
-from bananabot.config import config
 from bananabot.platform import catalog, registry
 from bananabot.platform.adapter import AdapterNeedsSetup
 from bananabot.platform.catalog import CredentialSpec, PlatformSpec
@@ -23,7 +22,6 @@ SECRET = "SECRET-bot-token-abc123.xyz"
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
-    monkeypatch.delenv("DISCORD_TOKEN", raising=False)
     web_settings.reset_cache()
     account.reset_cache()
     account.create("admin", TOKEN)
@@ -63,17 +61,6 @@ def test_link_code_expires(monkeypatch):
     now[0] += account.LINK_CODE_SECONDS
     assert account.link_code() == ""
     assert not account.redeem_link_code(code, "discord:1")
-
-
-def test_existing_admins_are_linked_once(monkeypatch):
-    persisted_state.save_disabled_set("admin_ids", {"instagram:7", "nonsense"})
-    monkeypatch.setenv("ADMIN_USER_ID", "0042")
-    account.import_old_admins()
-    assert set(account.chats()) == {"instagram:7", "discord:42"}
-    assert not persisted_state.has_key("admin_ids")
-    account.unlink("discord:42")
-    account.import_old_admins()  # the variable is not read again
-    assert not permissions.is_admin(42)
 
 
 def test_a_failed_save_is_reported_not_swallowed(monkeypatch):
@@ -149,35 +136,13 @@ async def _noop():
 
 # ── Credentials ───────────────────────────────────────────────────────────────
 
-def test_credential_resolution_persisted_then_legacy_env_then_missing(monkeypatch):
+def test_a_credential_is_what_was_saved_and_never_the_environment(monkeypatch):
+    monkeypatch.setenv("DISCORD_TOKEN", "from-the-environment")
     assert catalog.credential("discord", "token") is None
-    assert catalog.credential_source("discord", "token") == "unset"
-    monkeypatch.setenv("DISCORD_TOKEN", "legacy-token")
-    assert catalog.credential("discord", "token") == "legacy-token"  # never written: legacy
-    assert catalog.credential_source("discord", "token") == "legacy"
     catalog.set_credential("discord", "token", f"  {SECRET} ")
     assert catalog.credential("discord", "token") == SECRET
-    assert catalog.credential_source("discord", "token") == "config"
-
-
-def test_clear_restores_the_code_default_without_reading_the_environment(monkeypatch):
-    monkeypatch.setenv("DISCORD_TOKEN", "legacy-token")
-    catalog.set_credential("discord", "token", SECRET)
-    catalog.clear_credential("discord", "token")
-    assert catalog.credential("discord", "token") is None  # unset, not the legacy value
-    assert catalog.credential_source("discord", "token") == "unset"
-    assert persisted_state.load_dict("platform_credentials") == {"discord": {"token": ""}}
-    # Even a clear on a never-written key stops the environment from counting.
-    persisted_state.save_dict("platform_credentials", {})
-    assert catalog.credential("discord", "token") == "legacy-token"
     catalog.clear_credential("discord", "token")
     assert catalog.credential("discord", "token") is None
-
-
-def test_the_legacy_environment_table_is_closed():
-    """Legacy only, never extend (AGENTS.md): exactly Discord's token."""
-    assert catalog._LEGACY_ENV == {("discord", "token"): "DISCORD_TOKEN"}
-    assert not hasattr(CredentialSpec("k", "K"), "legacy_env")
 
 
 def test_enabling_needs_the_required_credentials(fake_platform):
@@ -198,7 +163,7 @@ def test_credential_validation():
         catalog.credential("nope", "token")
 
 
-async def test_discord_start_uses_the_persisted_token_over_the_environment(monkeypatch):
+async def test_discord_start_uses_the_saved_token():
     from bananabot.platform.discord.adapter import DiscordAdapter
 
     seen: list[str] = []
@@ -209,11 +174,9 @@ async def test_discord_start_uses_the_persisted_token_over_the_environment(monke
     async def close(): ...
 
     client = SimpleNamespace(start=start, close=close, is_closed=lambda: False)
-    monkeypatch.setenv("DISCORD_TOKEN", "legacy-token")
-    await DiscordAdapter(client).start()  # type: ignore[arg-type]
     catalog.set_credential("discord", "token", SECRET)
     await DiscordAdapter(client).start()  # type: ignore[arg-type]
-    assert seen == ["legacy-token", SECRET]
+    assert seen == [SECRET]
 
 
 async def test_discord_start_without_a_token_says_where_to_set_it():
@@ -347,19 +310,11 @@ async def test_credential_form_never_renders_the_secret(client, monkeypatch):
     # An empty value is an error, not a clear; and the error does not echo input.
     await _post(client, "/social/platforms/credential", csrf, platform="discord", key="token", action="set", value="")
     assert catalog.credential("discord", "token") == SECRET
-    # Clear restores the default (unset), even when a legacy variable exists.
-    monkeypatch.setenv("DISCORD_TOKEN", "legacy-secret-value")
+    # Clear restores the default (unset).
     await _post(client, "/social/platforms/credential", csrf, platform="discord", key="token", action="clear")
     assert catalog.credential("discord", "token") is None
     social = await (await client.get("/social")).text()
-    assert "Not set" in social and "legacy-secret-value" not in social
-
-
-async def test_legacy_token_is_shown_as_set_from_legacy_config(client, monkeypatch):
-    monkeypatch.setenv("DISCORD_TOKEN", "legacy-secret-value")
-    await _login(client)
-    social = await (await client.get("/social")).text()
-    assert "Set (from legacy config)" in social and "Kept in config.json" not in social and "legacy-secret-value" not in social
+    assert "Not set" in social
 
 
 async def test_a_credential_that_cannot_be_saved_is_an_error_not_a_success(client, monkeypatch):

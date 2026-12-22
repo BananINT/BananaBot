@@ -240,7 +240,7 @@ async def answer_message(
         )
 
         active_tools = get_all_tools(adapter=adapter)
-        resolved_persona = resolve_persona(channel_id=message.conversation.id)
+        resolved_persona = resolve_persona()
         active_sys_prompt = with_tool_guidance(
             system_block(resolved_persona.system_prompt, me.name, adapter.limits.markdown),
             active_tools,

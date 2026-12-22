@@ -13,13 +13,9 @@ No token, no network and no model: `_finalize` is pure given an accumulator.
 """
 from __future__ import annotations
 
-import os
 
 import pytest
 
-# config.py exits the process on a missing variable, and it's imported
-# transitively by nearly everything. Satisfy it before the first import.
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.engines import (  # noqa: E402
     GenerationRequest,

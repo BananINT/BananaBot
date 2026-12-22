@@ -4,8 +4,6 @@ never guessed from a model's name.
 """
 from __future__ import annotations
 
-import os
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from unittest.mock import AsyncMock, MagicMock, patch
 

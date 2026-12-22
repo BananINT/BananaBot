@@ -12,7 +12,7 @@ channels and summarise #announcements". These tools go and get it:
     server-side search endpoint — that's a client-only feature — so this
     pages the history and filters in memory, capped so a broad query can't
     turn into minutes of paging. With no filters at all it simply reads the
-    channel further back, which is what recall_history used to do.
+    channel further back.
   - read_message: one message by link or id, with what it replied to.
   - find_in_server: resolve a member's, channel's or role's name, id or mention
     to the thing it means — or, with an empty query, list what there is.
@@ -23,7 +23,7 @@ search hit carries the link read_message takes. A chain like "find the
 channel, then read what was said in it" depends on that.
 
 All are read-only, stay inside the guild the request came from (see
-discord_context.bind), and check the requester could read a channel
+platform/discord/request.bind_discord), and check the requester could read a channel
 themselves before reading it on their behalf.
 """
 from __future__ import annotations
@@ -393,10 +393,6 @@ async def search_discord(
         count=str(len(shown)),
         note=f"newest first; {coverage}{more}",
     )
-
-
-# Alias for backwards compatibility
-search_messages = search_discord
 
 
 # ── read_message ─────────────────────────────────────────────────────────────

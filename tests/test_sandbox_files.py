@@ -94,13 +94,11 @@ async def test_a_picture_is_never_saved_from_its_text(box, monkeypatch):
     folder, client = box
     (folder / "p.png").write_bytes(b"\x89PNG\xff\xfe" * 50)
     assert await client.download_file("p.png") == b"\x89PNG\xff\xfe" * 50
-    # An older sandbox without /files/download: text comes through whole, or not at all.
+    # A failed download is no file, never the file's text passed off as it.
     monkeypatch.setattr("aiohttp.ClientSession.post", _refuse_downloads)
     (folder / "ok.txt").write_text("fine\n")
-    (folder / "long.txt").write_text("row\n" * 5_000)
     assert await client.download_file("p.png") is None
-    assert await client.download_file("long.txt") is None
-    assert await client.download_file("ok.txt") == b"fine\n"
+    assert await client.download_file("ok.txt") is None
 
 
 _real_post = aiohttp.ClientSession.post

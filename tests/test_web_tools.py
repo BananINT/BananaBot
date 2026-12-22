@@ -3,14 +3,10 @@ tests/test_web_tools.py — Automated tests for WebSearch and WebFetch.
 """
 from __future__ import annotations
 
-import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-# Ensure required environment variables exist before config import
-os.environ.setdefault("DISCORD_TOKEN", "test-token")
-os.environ.setdefault("ADMIN_USER_ID", "123456789")
 
 from bananabot.engines.payloads import describe_tool
 from bananabot.tools.web_tools import (

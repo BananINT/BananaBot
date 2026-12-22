@@ -10,7 +10,7 @@ beyond `model`/`messages`/`stream` is requested explicitly; unsupported
 features are reported as errors without resubmitting the request.
 
 Unsloth-specific notes:
-  - Auth is a bearer token (`sk-unsloth-…`), which is just `INFERENCE_API_KEY`.
+  - Auth is a bearer token (`sk-unsloth-…`), the provider's API key.
   - `GET /v1/models` lists the loaded models; there is no load/unload
     endpoint, hence the JIT-warm in `load_model` and the caveat in
     `unload_model`.
@@ -411,7 +411,7 @@ class OpenAIEngine(InferenceEngine):
     async def _suggest_unsloth_engine(self) -> None:
         """Notice a backend that is really Unsloth Studio.
 
-        It answers `GET /v1/status`, and `INFERENCE_ENGINE=unsloth` gets real
+        It answers `GET /v1/status`, and a provider of type `unsloth` gets real
         model load/unload and server-side cancellation out of the same
         endpoint — worth saying once at startup rather than leaving the user
         on the generic fallbacks without knowing.
@@ -435,8 +435,8 @@ class OpenAIEngine(InferenceEngine):
             return
 
         log.info(
-            f"{config.chat.base_url} looks like Unsloth Studio. Setting "
-            "INFERENCE_ENGINE=unsloth enables real model load/unload and "
+            f"{config.chat.base_url} looks like Unsloth Studio. On the "
+            "dashboard, giving its provider the type unsloth enables real model load/unload and "
             "server-side cancellation instead of the generic fallbacks."
         )
 
@@ -584,7 +584,7 @@ class OpenAIEngine(InferenceEngine):
 
             shorten_old_results([m for m in payload.messages if m.get("role") == "tool"])
 
-            # reload_image dropped bytes here rather than in its own string
+            # recall_attachment dropped bytes here rather than in its own string
             # result (see tools/history_tools.py) — splice them in as a fresh
             # user turn so the next round actually sees the picture, not just
             # a sentence saying it's there.
@@ -1016,7 +1016,7 @@ class _Payload:
         })
 
     def add_image_message(self, images: list) -> None:
-        """Splice reload_image's bytes in as a fresh user turn.
+        """Splice recall_attachment's bytes in as a fresh user turn.
 
         Not appended to the tool result itself: the spec has no image part
         for the `tool` role, so a plain `user` message right after it — which

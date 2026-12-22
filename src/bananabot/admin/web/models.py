@@ -111,7 +111,7 @@ def _model_picker(kind: str, current: str | None, client: Any) -> str:
     )
 
 
-def _summary(kind: str, info: Any, local: bool) -> tuple[str, str]:
+def _summary(info: Any, local: bool) -> tuple[str, str]:
     """(the model in use, where it runs) for a closed row; the model is "" when none is set."""
     if local:
         from bananabot import audio_state
@@ -176,7 +176,7 @@ def _target_row(session: Session, kind: str, client: Any, opened: bool, draft: D
     label, purpose = _JOBS[kind]
     info = targets.info(kind)
     local = kind == "speech" and is_local_speech()
-    model, where = _summary(kind, info, local)
+    model, where = _summary(info, local)
     now = f"<span class=now>{e(model)}</span>" if model else _chip("No model", "error" if kind == "chat" else "")
     summary = (
         f'<summary class=row>{_icon(_KIND_ICONS[kind])}<span class=grow><span class=label>{e(label)}</span>'
@@ -228,7 +228,7 @@ def _used_by(provider_id: str) -> str:
     return f"Used for {', '.join(jobs)}" if jobs else ""
 
 
-def _providers_section(session: Session) -> str:
+def _providers_section() -> str:
     from bananabot.provider_manager import list_providers
 
     rows = []
@@ -268,7 +268,7 @@ async def models_page(request: web.Request) -> web.Response:
         "confirm-unload", "Unload this model?",
         "It is removed from the server's memory, and the bot cannot do this job until you choose a model again.", "Unload",
     )
-    return _page(session, "Models", jobs + _providers_section(session), current="/models")
+    return _page(session, "Models", jobs + _providers_section(), current="/models")
 
 
 def _back(kind: str | None) -> web.HTTPSeeOther:

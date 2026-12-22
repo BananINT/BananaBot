@@ -3,13 +3,10 @@ tests/test_meme_tools.py — Unit tests for Meme-Api tool integration.
 """
 from __future__ import annotations
 
-import os
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-# Ensure config environment variables are set before imports
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.tools.image_tools import start_collecting, take_pending
 from bananabot.tools.meme_tools import (

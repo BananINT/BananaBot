@@ -43,18 +43,15 @@ from bananabot.config import (
     DEFAULT_SPEECH_MODEL,
     DEFAULT_TRANSCRIPTION_MODEL,
     Endpoint,
-    _split_scheme,
     config,
 )
 from bananabot.log import get_logger
 from bananabot.model_backends import ModelBackend, backend_for
 from bananabot.model_kinds import can_serve
-from bananabot.persisted_state import has_key, load_dict, replace_keys, save_dict
+from bananabot.persisted_state import load_dict, save_dict
 from bananabot.provider_manager import (
     Provider,
     get_provider,
-    list_providers,
-    save_custom_provider,
 )
 
 log = get_logger(__name__)
@@ -64,8 +61,6 @@ INHERIT = "inherit"
 DEFAULT = "default"
 
 _KEY = "model_targets"
-# What model_targets replaced; read once by `_migrate_legacy`, then dropped.
-_LEGACY_KEYS = ("router", "providers", "active_providers", "model", "image_model", "embedding_model")
 
 # How long a provider change waits for the new catalog before the panel
 # re-renders. A slow server still shows up — on the next render.
@@ -295,9 +290,7 @@ class ModelTargets:
     # ── Persistence ───────────────────────────────────────────────────────
 
     def load(self) -> None:
-        """Read the bindings (migrating the old keys once) and apply them."""
-        if not has_key(_KEY) and any(has_key(k) for k in _LEGACY_KEYS):
-            _migrate_legacy()
+        """Read the bindings and apply them."""
         raw = load_dict(_KEY)
         self._bindings = {}
         for kind in TARGET_KINDS:
@@ -607,76 +600,6 @@ async def _reachability_note(kind: str) -> str:
     except Exception:
         reachable = False
     return "\nConnected & verified." if reachable else "\nSwitched, but the endpoint is unreachable."
-
-
-# ── Migration ─────────────────────────────────────────────────────────────────
-
-def _migrate_legacy() -> None:
-    """Fold router/providers/active_providers/model/image_model/
-    embedding_model into `model_targets`, once, and drop them.
-
-    Precedence follows what the admin last picked: an `active_providers`
-    id, else an endpoint saved under `providers` (or `router`, for chat),
-    matched to an existing provider or saved as a new custom one.
-    """
-    data = {key: _load_raw(key) for key in _LEGACY_KEYS}
-    providers = data["providers"] if isinstance(data["providers"], dict) else {}
-    active = data["active_providers"] if isinstance(data["active_providers"], dict) else {}
-
-    bindings: dict[str, dict] = {}
-    for kind in TARGET_KINDS:
-        saved = providers.get(kind) if isinstance(providers.get(kind), dict) else {}
-        if kind == "chat" and not saved.get("host") and isinstance(data["router"], dict):
-            saved = {**data["router"], **{k: v for k, v in saved.items() if v}}
-
-        provider_id = DEFAULT
-        active_id = active.get(kind)
-        if isinstance(active_id, str) and active_id != "piper" and get_provider(active_id):
-            provider_id = get_provider(active_id).id  # type: ignore[union-attr]
-        elif saved.get("inherit") and kind != "chat":
-            provider_id = INHERIT
-        elif saved.get("host"):
-            provider_id = _provider_for_endpoint(kind, saved)
-
-        model = saved.get("model")
-        if not model and kind == "chat":
-            legacy = data["model"]
-            model = legacy.get("model") if isinstance(legacy, dict) else legacy
-        if not model and kind == "image":
-            model = data["image_model"]
-        if not model and kind == "embedding":
-            model = data["embedding_model"]
-
-        binding = Binding(provider_id, str(model).strip() if isinstance(model, str) and model.strip() else None)
-        if binding != Binding():
-            bindings[kind] = {"provider": binding.provider, "model": binding.model}
-
-    replace_keys({_KEY: bindings}, removed=_LEGACY_KEYS)
-    log.info(f"Migrated model/provider settings to '{_KEY}': {bindings}")
-
-
-def _load_raw(key: str) -> Any:
-    from bananabot.persisted_state import _load_all
-
-    return _load_all().get(key)
-
-
-def _provider_for_endpoint(kind: str, saved: dict) -> str:
-    scheme, host = _split_scheme(str(saved["host"]), str(saved.get("scheme", "http")))
-    engine_name = str(saved.get("engine", "openai")).lower()
-    key = str(saved.get("api_key", ""))
-    for provider in list_providers():
-        if (provider.engine, provider.host, provider.scheme, provider.api_key) == (engine_name, host, scheme, key):
-            return provider.id
-    try:
-        created = save_custom_provider(
-            id=f"migrated_{kind}", name=f"Migrated {kind}", engine=engine_name,
-            host=f"{scheme}://{host}", scheme=scheme, api_key=key,
-        )
-    except ValueError as exc:  # an old address that never worked must not stop the bot
-        log.warning(f"Not migrating the {kind} endpoint: {exc}")
-        return DEFAULT
-    return created.id
 
 
 # ── Probes ────────────────────────────────────────────────────────────────────

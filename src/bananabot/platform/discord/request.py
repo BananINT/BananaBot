@@ -25,7 +25,6 @@ from bananabot.platform.request import (
     bind_request,
     current_request,
     is_bound,
-    update_anchor,
 )
 
 
@@ -80,10 +79,9 @@ def bind_discord(
 
 
 class DiscordView:
-    """Read-only view of the current request under the legacy attribute names.
+    """Read-only view of the current request with Discord's own objects and ids.
 
-    `requester_id`/`anchor_message_id` are native ints; setting
-    `anchor_message_id` updates the neutral anchor and the native one together.
+    `requester_id`/`anchor_message_id` are native ints.
     """
 
     @property
@@ -111,10 +109,6 @@ class DiscordView:
     def anchor_message_id(self) -> int:
         return handles().anchor_native_id
 
-    @anchor_message_id.setter
-    def anchor_message_id(self, value: int) -> None:
-        update_anchor_message_id(value)
-
     @property
     def seen(self) -> dict[Any, Any]:
         return current_request().seen
@@ -125,16 +119,6 @@ _VIEW = DiscordView()
 
 def current_discord() -> DiscordView:
     return _VIEW
-
-
-def update_anchor_message_id(new_anchor_id: int) -> None:
-    """Update the anchor in both forms (e.g. after paging history backwards)."""
-    if not is_bound():
-        return
-    h = handles()
-    if h is not _EMPTY_HANDLES:
-        h.anchor_native_id = new_anchor_id
-    update_anchor(make_id(PLATFORM, new_anchor_id) if new_anchor_id else "")
 
 
 def note_messages(messages: Iterable[Any]) -> None:

@@ -25,6 +25,13 @@ def _fake_env(adapter) -> ContractEnv:
 BOT_ID = 1000
 
 
+@pytest.fixture(autouse=True)
+def _discord_token():
+    from bananabot.platform import catalog
+
+    catalog.set_credential("discord", "token", "a-token")
+
+
 class _StubChannel:
     def __init__(self, cid: int, guild) -> None:
         self.id, self.guild, self.name = cid, guild, "c"
@@ -182,22 +189,6 @@ async def test_discord_missing_intent_is_an_adapter_start_error():
     )
     with pytest.raises(AdapterStartError, match="Message Content intent"):
         await adapter.start()
-
-
-async def test_discord_start_passes_the_configured_token():
-    import os
-
-    from bananabot.platform.discord.adapter import DiscordAdapter
-
-    seen: list[str] = []
-
-    async def start(token):
-        seen.append(token)
-
-    async def close(): ...
-
-    await DiscordAdapter(SimpleNamespace(start=start, close=close, is_closed=lambda: False)).start()  # type: ignore[arg-type]
-    assert seen == [os.environ["DISCORD_TOKEN"]]  # the legacy fallback
 
 
 async def test_discord_start_does_not_cancel_the_shared_closing_task():

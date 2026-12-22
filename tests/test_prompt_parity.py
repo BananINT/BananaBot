@@ -26,6 +26,8 @@ import pytest
 
 from bananabot import attachments, context
 from bananabot.context import Blob, ImageSegment, TextSegment, build_conversation
+from bananabot.platform.discord.adapter import DiscordAdapter
+from bananabot.platform.discord.convert import to_message
 
 GOLDEN_DIR = Path(__file__).parent / "fixtures" / "prompt_parity"
 BOT_ID = 999
@@ -297,6 +299,9 @@ CASES = [
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.__name__.removeprefix("case_"))
 async def test_prompt_is_byte_identical_to_golden(case):
     channel, kwargs = case()
+    if "trigger" in kwargs:  # as answer.py does: the neutral message, and the adapter to fetch its parent
+        client = SimpleNamespace(user=SELF, get_channel=lambda _id: channel)
+        kwargs |= {"trigger": to_message(kwargs["trigger"], bot_id=BOT_ID), "adapter": DiscordAdapter(client)}
     turns = await build_conversation(channel, bot_id=BOT_ID, bot_name=BOT_NAME, **kwargs)
     actual = serialise(turns)
 

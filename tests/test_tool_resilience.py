@@ -4,13 +4,11 @@ tests/test_tool_resilience.py — Unit tests for semantic tool recovery, tool ci
 from __future__ import annotations
 
 import asyncio
-import os
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.tool_runner import format_tool_error, run_tool
 

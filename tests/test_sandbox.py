@@ -3,13 +3,11 @@ tests/test_sandbox.py — Tests for BananaBot sandbox tools, client, and server 
 """
 from __future__ import annotations
 
-import os
 import tempfile
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "mock_token")
 
 from bananabot.engines.payloads import describe_tool
 from bananabot.sandbox_client import SandboxClient
@@ -201,17 +199,6 @@ async def test_sandbox_attach_file() -> None:
             assert pending[0].filename == "cosmic_playground.html"
             assert pending[0].data == b"<html><body>Playground</body></html>"
             assert pending[0].workspace == "default"
-
-
-@pytest.mark.asyncio
-async def test_sandbox_client_download_file_fallback() -> None:
-    client = SandboxClient(base_url="http://mock:8000")
-    with patch.object(client, "read_file", new_callable=AsyncMock) as mock_read:
-        # Simulate /files/download failing with exception, falling back to read_file
-        with patch("aiohttp.ClientSession.post", side_effect=Exception("Connection refused")):
-            mock_read.return_value = {"content": "const x = 42;"}
-            data = await client.download_file(path="script.js", workspace="default")
-            assert data == b"const x = 42;"
 
 
 @pytest.mark.asyncio

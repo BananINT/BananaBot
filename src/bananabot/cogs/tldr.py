@@ -21,7 +21,7 @@ log = get_logger(__name__)
 # The three fields and what belongs in each are already described by
 # TLDR_JSON_SCHEMA below, which is sent with the request — saying them again
 # here would cost tokens to say the same thing twice. Which is also why this
-# prompt sits next to that schema rather than in .env, where the two could
+# prompt sits next to that schema rather than elsewhere, where the two could
 # disagree without anything noticing.
 TLDR_PROMPT = (
     "Summarize this Discord transcript objectively. Empty lists where there is "

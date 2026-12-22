@@ -1,5 +1,5 @@
 """
-Tests for decoupled tool families, smart capability gating, and legacy migration.
+Tests for decoupled tool families and smart capability gating.
 """
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from unittest.mock import MagicMock, patch
 
 from bananabot.tools import TOOL_FAMILIES
 from bananabot.tools.families import (
-    _migrate_disabled,
     enabled_tools,
     is_family_enabled,
     list_families,
@@ -59,35 +58,12 @@ def test_tool_families_structure():
     assert set(TOOL_FAMILIES["knowledge_manage"]) == {remember, edit_memory, forget, create_knowledge_collection}
 
 
-def test_legacy_family_aliases_migration():
-    """Verify legacy family names in persisted state are migrated to new decoupled families."""
-    raw = {"image", "custom_other"}
-    migrated = _migrate_disabled(raw)
-    assert "image" not in migrated
-    assert "image_generation" in migrated
-    assert "custom_other" in migrated
-    # 'media' is preserved as enabled (not in disabled set)!
-    assert "media" not in migrated
-
-
-def test_legacy_web_and_knowledge_migration():
-    raw = {"web", "knowledge"}
-    migrated = _migrate_disabled(raw)
-    assert "web" not in migrated
-    assert "web_search" in migrated
-    assert "web_fetch" in migrated
-    assert "knowledge_recall" in migrated
-    assert "knowledge_manage" in migrated
-
-
-def test_is_family_enabled_with_aliases():
+def test_is_family_enabled():
     with patch("bananabot.tools.families._disabled_families", {"image_generation"}):
         # 'media' is enabled
         assert is_family_enabled("media") is True
         # 'image_generation' is disabled
         assert is_family_enabled("image_generation") is False
-        # Legacy alias 'image' reports disabled because image_generation is disabled
-        assert is_family_enabled("image") is False
 
 
 def _image_backend(backend):

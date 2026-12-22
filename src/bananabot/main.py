@@ -77,14 +77,6 @@ class BananaBot(commands.Bot):
         log.info(f"  Engine  : {engine.describe()}")
 
         if not self._synced:
-            # Clear stale guild-level commands
-            log.info("Clearing legacy guild commands…")
-            for guild in self.guilds:
-                try:
-                    await self.http.bulk_upsert_guild_commands(self.application_id, guild.id, [])
-                except Exception:
-                    pass
-
             # Register global commands (includes User Install / DM contexts)
             log.info("Syncing global app commands…")
             synced = await self.tree.sync()

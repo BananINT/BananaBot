@@ -36,9 +36,6 @@ log = get_logger(__name__)
 _ACCOUNT_KEY = "admin_account"
 _CODE_KEY = "admin_setup_code"
 _CHATS_KEY = "admin_chats"
-# What admins were before the account existed: dropped once taken over.
-_OLD_KEYS = ("web_admin_token", "web_admin_password_hash")
-_OLD_ADMINS_KEY = "admin_ids"
 
 PASSWORD_MIN_LENGTH = 12
 NAME_MAX_LENGTH = 40
@@ -119,7 +116,7 @@ def create(admin_name: str, password: str) -> None:
         return account
 
     persisted_state.modify_checked(_ACCOUNT_KEY, change)
-    persisted_state.replace_keys({}, removed=(_CODE_KEY, *_OLD_KEYS))
+    persisted_state.replace_keys({}, removed=(_CODE_KEY,))
     log.info("The admin account was created.")
 
 
@@ -222,22 +219,3 @@ def unlink(user_id: str) -> None:
 
     persisted_state.modify_checked(_CHATS_KEY, change)
     log.info(f"{user_id} was unlinked from the admin account.")
-
-
-def import_old_admins() -> None:
-    """Once, at the first start with accounts: the admins of before (the
-    `admin_ids` list and ADMIN_USER_ID) become linked chats, so nobody loses
-    access on the upgrade. Neither is read again after that."""
-    import os
-
-    if persisted_state.has_key(_CHATS_KEY):
-        return
-    old = persisted_state._load_all().get(_OLD_ADMINS_KEY)
-    ids = [i for i in old if isinstance(i, str) and ":" in i] if isinstance(old, list) else []
-    variable = os.getenv("ADMIN_USER_ID", "").strip()
-    if variable.isdigit():
-        ids.append(f"discord:{int(variable)}")
-    if ids:
-        persisted_state.replace_keys({_CHATS_KEY: dict.fromkeys(ids, "")}, removed=(_OLD_ADMINS_KEY,))
-    if persisted_state.has_key(_CHATS_KEY):
-        log.info(f"Linked {len(set(ids))} existing admin(s) to the admin account.")

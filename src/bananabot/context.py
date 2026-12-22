@@ -505,9 +505,8 @@ def transcript_guide(bot_name: str, markdown: str = "discord") -> str:
     before the thing it describes.
 
     Lives here, next to the code that renders what it describes. It used to
-    live in `.env`, a long way from `context.py`, and drifted into describing
-    a format that no longer existed — which is what put NEW_PROMPT.md in the
-    repository root.
+    live a long way from `context.py`, and drifted into describing a format
+    that no longer existed.
 
     `markdown` is the platform's `Limits.markdown` dialect; it picks the
     OUTPUT paragraph, and an unknown one is treated as "plain".
@@ -845,7 +844,7 @@ async def _fill_blobs(
     says to.
 
     Two bounded exceptions to "named, never fetched", and nothing else:
-    `SCROLLBACK_BLOB_MESSAGES` newest messages read like the current one
+    `scrollback_blob_messages` newest messages read like the current one
     (default 0 — today's behaviour and today's latency), and our own
     `snippet-N.*` for the newest few messages that carry one.
 
@@ -1103,7 +1102,7 @@ async def build_conversation(
     text: str,
     blobs: list[Blob] | None = None,
     speaker: str,
-    trigger: discord.Message | Message | None = None,
+    trigger: Message | None = None,
     adapter=None,
     conversation: Conversation | None = None,
     ambient: int | None = None,
@@ -1181,7 +1180,7 @@ async def build_conversation(
 
 
 async def _quoted_parent(
-    trigger: discord.Message | Message,
+    trigger: Message,
     *,
     in_window: set[str],
     bot_id: int | str,
@@ -1205,32 +1204,18 @@ async def _quoted_parent(
     parent_id = _parent_id(trigger)
     if not parent_id:
         return None
-    parent_native = getattr(getattr(trigger, "reference", None), "message_id", None)
-    resolved = getattr(getattr(trigger, "reference", None), "resolved", None)
-    parent: Message | None = None
-    if isinstance(trigger, Message):
-        # Neutral: the parent the platform delivered with the message, else
-        # one fetch through the adapter, else whatever the record remembers.
-        parent = trigger.reply_parent
-        if parent is None and isinstance(adapter, History):
-            try:
-                parent = await adapter.fetch_message(
-                    MessageRef(parent_id, trigger.conversation.id)
-                )
-            except Exception as exc:
-                log.debug(f"Couldn't fetch replied-to message {parent_id}: {exc}")
-        if parent is None:
-            parent = await record.get(trigger.conversation.id, parent_id)
-    elif isinstance(resolved, discord.Message):
-        parent = to_message(resolved, bot_id=bot_id)
-    else:
+    # The parent the platform delivered with the message, else one fetch
+    # through the adapter, else whatever the record remembers.
+    parent = trigger.reply_parent
+    if parent is None and isinstance(adapter, History):
         try:
-            parent = to_message(
-                await trigger.channel.fetch_message(parent_native), bot_id=bot_id
+            parent = await adapter.fetch_message(
+                MessageRef(parent_id, trigger.conversation.id)
             )
         except Exception as exc:
             log.debug(f"Couldn't fetch replied-to message {parent_id}: {exc}")
-            parent = await record.get(ensure_id(trigger.channel.id), parent_id)
+    if parent is None:
+        parent = await record.get(trigger.conversation.id, parent_id)
     if parent is None:
         return None
 
@@ -1274,7 +1259,7 @@ def _as_turn(window: Window) -> ChatMessage:
 # some return a 400 the engine can recover from, others accept the request,
 # process it, generate nothing and never write to the connection — so the
 # only reliable place to respect the context window is before the request
-# leaves. CONTEXT_LENGTH must therefore match what the backend actually
+# leaves. `context_length` must therefore match what the backend actually
 # serves; claiming more than it does is what produces the silent-hang case.
 
 def estimate_tokens(text: str) -> int:
@@ -1321,7 +1306,7 @@ def _fit_window(
     it costs.
 
     Nothing is trimmed while the prompt fits, which is the normal case at
-    CONTEXT_LENGTH=32768 and above and never used to happen: every scroll-back
+    a 32k context and above and never used to happen: every scroll-back
     message was capped at 200 characters unconditionally, before this function
     got to say whether there was any pressure at all.
 
@@ -1342,7 +1327,7 @@ def _fit_window(
     Blobs come out before any `<M>` does, on the same terms: scroll-back
     images first (IMAGE_TOKENS each, keeping any `<IMAGE_TEXT>` OCR beside
     them), then scroll-back `<CODE>`/`<FILE>`, never the current message's.
-    With SCROLLBACK_BLOB_MESSAGES at 0 there is nothing for that to act on
+    With `scrollback_blob_messages` at 0 there is nothing for that to act on
     beyond our own recovered snippets, which is why it too is written down
     rather than built — raising the knob should have a defined cost, not an
     undefined one. A dropped blob leaves the same empty pair as one that was

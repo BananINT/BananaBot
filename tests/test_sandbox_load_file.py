@@ -3,15 +3,13 @@ Tests for load_attachment tool.
 """
 from __future__ import annotations
 
-import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import discord
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
-from bananabot.tools.discord_context import bind
+from bananabot.platform.discord.request import bind_discord as bind
 from bananabot.tools.sandbox_tools import load_attachment
 
 

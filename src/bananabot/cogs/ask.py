@@ -3,19 +3,11 @@ cogs/ask.py — /ask slash command, @mention handler, and DM handler.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any  # noqa: F401
-
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bananabot.answer import (  # noqa: F401  (re-exported: cogs and tests import them from here)
-    TOOL_GUIDANCE,
-    _CAPABILITY_HINTS,
-    build_tool_guidance,
-    system_block,
-    with_tool_guidance,
-)
+from bananabot.answer import system_block, with_tool_guidance
 from bananabot.attachments import attachment_blobs
 from bananabot.config import config
 from bananabot.context import (
@@ -41,16 +33,9 @@ from bananabot.platform.discord.convert import to_message
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
 from bananabot.platform.discord.reply import DiscordReplySink
-from bananabot.persona_manager import (
-    DEFAULT_PERSONA,
-    list_personas,
-    resolve_persona,
-)
+from bananabot.persona_manager import list_personas, resolve_persona
 
 log = get_logger(__name__)
-
-# Exported for backwards-compatibility with existing references in cogs
-PERSONA = DEFAULT_PERSONA.system_prompt
 
 
 async def persona_autocomplete(
@@ -179,9 +164,7 @@ class AskCog(commands.Cog):
                     text, interaction.user.display_name, blobs, note=memory
                 )
 
-            resolved_persona = resolve_persona(
-                channel_id=interaction.channel_id, requested_id=persona
-            )
+            resolved_persona = resolve_persona(requested_id=persona)
             base_prompt = resolved_persona.system_prompt
             if system_prompt:
                 base_prompt = f"{base_prompt}\n\n{system_prompt}"
@@ -270,13 +253,10 @@ class AskCog(commands.Cog):
     async def on_message(self, message: discord.Message) -> None:
         # The gates every platform shares (own messages, other bots, "is this
         # for us", rate limit) and the answer itself (answer.answer_message,
-        # replying through the adapter's sink) live in core. The rate limiter
-        # and the notice are looked up here, at call time, so this module
-        # stays the one place they are wired for Discord.
+        # replying through the adapter's sink) live in core.
         await handle_message(
             discord_adapter_for(self.bot),
             to_message(message, bot_id=self.bot.user.id),
-            rate_check=lambda user_id: check_rate_limit(user_id),
             notify=lambda text: message.reply(text),
         )
 

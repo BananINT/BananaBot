@@ -81,14 +81,6 @@ def is_bound() -> bool:
     return _CONTEXT.get() is not _NONE
 
 
-def update_anchor(new_id: str) -> None:
-    """Move the anchor in the current context (e.g. after paging history
-    backwards). Mutates the shared object so tasks that inherited it see it."""
-    ctx = _CONTEXT.get()
-    if ctx is not _NONE:
-        ctx.anchor_message_id = new_id
-
-
 # What the image tools assumed before there was a platform to ask.
 _DEFAULT_UPLOAD_BYTES = 10 * 1024 * 1024
 

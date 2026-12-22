@@ -5,12 +5,10 @@ cannot react, and the check that Discord still gets reactions.
 from __future__ import annotations
 
 import asyncio
-import os
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "mock_token")
 
 from bananabot.authorization import AuthorizableAction, AuthorizationManager
 from bananabot.platform.adapter import Content
@@ -182,7 +180,7 @@ async def test_discord_path_still_uses_reactions(link_admin) -> None:
             break
     assert [c.args[0] for c in msg.add_reaction.await_args_list] == ["✅", "❌"]
     assert "<@99>: react with" in channel.send.await_args.args[0]  # the admin is pinged
-    await manager.handle_reaction(bot, channel, 777, 99, "✅")
+    await manager.handle_reaction(bot, 777, 99, "✅")
     assert await task is True
 
 

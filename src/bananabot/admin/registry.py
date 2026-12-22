@@ -179,7 +179,7 @@ SETTINGS_SECTIONS: tuple[SettingsSection, ...] = (
         "stream_idle_timeout_seconds", "tool_timeout_seconds", "image_timeout_seconds",
         "music_timeout_seconds", "stream_retry_attempts",
     ), advanced=True),
-    SettingsSection("Rate limits", ("rate_limit_requests", "rate_limit_window_seconds")),
+    SettingsSection("Rate limits", ("rate_limit_requests", "rate_limit_window_seconds", "max_parallel_requests")),
     SettingsSection("How replies look", ("squeeze_code_chars",)),  # shares its card with the switches of that name
     SettingsSection("Banter", ("banter_chance", "banter_min_messages", "banter_cooldown_seconds")),
     SettingsSection("Voice messages", ("max_transcription_seconds",)),

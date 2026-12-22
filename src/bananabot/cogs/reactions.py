@@ -66,15 +66,8 @@ class ReactionsCog(commands.Cog):
         from bananabot.authorization import authorization_manager
 
         if authorization_manager.has_pending_request(payload.message_id):
-            channel = self.bot.get_channel(payload.channel_id)
-            if channel is None:
-                try:
-                    channel = await self.bot.fetch_channel(payload.channel_id)
-                except Exception:
-                    return
             await authorization_manager.handle_reaction(
                 bot=self.bot,
-                channel=channel,
                 message_id=payload.message_id,
                 user_id=payload.user_id,
                 emoji=emoji,
@@ -165,7 +158,6 @@ class ReactionsCog(commands.Cog):
                 await self._handle_banana(
                     message=message,
                     user_msg=user_msg,
-                    has_images=has_images,
                     requester_id=payload.user_id,
                     requester_name=requester_name,
                 )
@@ -173,7 +165,6 @@ class ReactionsCog(commands.Cog):
                 await self._handle_notepad(
                     message=message,
                     user_msg=user_msg,
-                    has_images=has_images,
                     requester_id=payload.user_id,
                     requester_name=requester_name,
                 )
@@ -230,7 +221,6 @@ class ReactionsCog(commands.Cog):
         self,
         message: discord.Message,
         user_msg: ChatMessage,
-        has_images: bool,
         requester_id: int,
         requester_name: str,
     ) -> None:
@@ -250,7 +240,6 @@ class ReactionsCog(commands.Cog):
         self,
         message: discord.Message,
         user_msg: ChatMessage,
-        has_images: bool,
         requester_id: int,
         requester_name: str,
     ) -> None:

@@ -3,11 +3,9 @@ tests/test_discussion_state.py — Unit tests for flags persistence and toggling
 """
 from __future__ import annotations
 
-import os
 import pytest
 from unittest.mock import patch
 
-os.environ.setdefault("DISCORD_TOKEN", "test-token")
 
 from bananabot import flags
 

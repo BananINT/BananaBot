@@ -1,4 +1,4 @@
-"""Per-request context: neutral binding, the legacy shim, and DiscordAdapter."""
+"""Per-request context: neutral binding, Discord's view, and DiscordAdapter."""
 from __future__ import annotations
 
 import asyncio
@@ -9,9 +9,8 @@ from bananabot.platform.adapter import PlatformAdapter
 from bananabot.platform.capabilities import capabilities_of
 from bananabot.platform.discord.adapter import DiscordAdapter, discord_adapter_for
 from bananabot.platform.discord.convert import to_message
-from bananabot.platform.discord.request import bind_discord, handles
+from bananabot.platform.discord.request import bind_discord, current_discord, handles, note_messages
 from bananabot.platform.request import current_request, is_bound
-from bananabot.tools import discord_context
 
 ME = 100
 
@@ -29,7 +28,7 @@ def test_unbound_is_empty():
     assert not is_bound()
     ctx = current_request()
     assert ctx.platform is None and ctx.capabilities == frozenset()
-    assert discord_context.current().channel is None
+    assert current_discord().channel is None
 
 
 def test_bind_neutral_fields_and_unbind():
@@ -47,48 +46,41 @@ def test_bind_neutral_fields_and_unbind():
 def test_nesting_restores_outer():
     with bind_discord(None, Chan(1), 1, "a"):
         with bind_discord(None, Chan(2), 2, "b"):
-            assert discord_context.current().requester_id == 2
-        assert discord_context.current().requester_id == 1
+            assert current_discord().requester_id == 2
+        assert current_discord().requester_id == 1
 
 
 async def test_isolated_across_tasks():
     async def run(n):
         with bind_discord(None, Chan(n), n, f"u{n}"):
             await asyncio.sleep(0.01)
-            return discord_context.current().channel.id, current_request().requester.name
+            return current_discord().channel.id, current_request().requester.name
 
     assert await asyncio.gather(run(1), run(2)) == [(1, "u1"), (2, "u2")]
 
 
-def test_shim_attribute_parity():
+def test_view_attribute_parity():
     client, chan = Client(), Chan()
-    with discord_context.bind(client, chan, 7, "ann", anchor_message_id=9):
-        c = discord_context.current()
+    with bind_discord(client, chan, 7, "ann", anchor_message_id=9):
+        c = current_discord()
         assert (c.bot, c.channel, c.guild) == (client, chan, "g")
         assert (c.requester_id, c.requester_name, c.anchor_message_id) == (7, "ann", 9)
         assert c.seen is current_request().seen
 
 
-def test_shim_positional_and_keyword_bind():
-    with discord_context.bind(None, Chan()):
-        assert discord_context.current().requester_id == 0
-    with discord_context.bind(bot=None, channel=Chan(), requester_id=7, anchor_message_id=9):
-        assert discord_context.current().anchor_message_id == 9
-
-
-def test_anchor_update_both_forms():
-    with bind_discord(None, Chan(), 7, "a", anchor_message_id=9):
-        discord_context.update_anchor_message_id(42)
-        assert discord_context.current().anchor_message_id == 42
-        assert current_request().anchor_message_id == "discord:42"
+def test_view_positional_and_keyword_bind():
+    with bind_discord(None, Chan()):
+        assert current_discord().requester_id == 0
+    with bind_discord(bot=None, channel=Chan(), requester_id=7, anchor_message_id=9):
+        assert current_discord().anchor_message_id == 9
 
 
 def test_note_messages_records_attachments():
     att = SimpleNamespace(id=11)
     msg = SimpleNamespace(id=10, attachments=[att])
     with bind_discord(None, Chan(), 7, "a"):
-        discord_context.note_messages([msg, SimpleNamespace(id=12, attachments=[])])
-        assert discord_context.current().seen == {10: msg, 11: msg}
+        note_messages([msg, SimpleNamespace(id=12, attachments=[])])
+        assert current_discord().seen == {10: msg, 11: msg}
 
 
 # ── adapter ──────────────────────────────────────────────────────────────────

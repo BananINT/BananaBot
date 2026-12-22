@@ -113,7 +113,6 @@ def _eval_surface_formula(
 
 
 def _build_surface_config(
-    title: str,
     labels: list[str] | None = None,
     data: list[float] | None = None,
     series_label: str = "Value",
@@ -566,7 +565,7 @@ async def render_chart(
         cleaned_type = "surface"
         try:
             x, y, z, x_title, y_title, z_title, colorscale = _build_surface_config(
-                title=title, labels=labels, data=data, series_label=series_label,
+                labels=labels, data=data, series_label=series_label,
                 datasets_json=datasets_json,
             )
         except (TypeError, ValueError, ArithmeticError) as exc:

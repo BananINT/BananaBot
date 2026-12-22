@@ -18,7 +18,7 @@ from typing import NamedTuple
 
 import discord
 
-from bananabot.platform.capabilities import only_on, requires
+from bananabot.platform.capabilities import only_on
 from bananabot.log import get_logger
 from bananabot.tools.attachment_lookup import Found, find_attachment, is_image, poster
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
@@ -271,82 +271,3 @@ async def ocr_image(attachment_id: str) -> str:
         id=str(att.id),
         by=poster(found.message),
     )
-
-
-@only_on("discord")
-@requires("History")
-async def recall_history(limit: int = 20) -> str:
-    """Recall earlier messages from this channel before your current conversation window.
-
-    Only for when the conversation depends on something you can't see: a message
-    marked ->? or a question about what was said earlier. A reply marked ->n
-    answers message n, which is already in your window.
-
-    Returns older messages ordered chronologically with negative numbering (<M -N> to <M -1>)
-    preceding message <M 1> of your current prompt.
-
-    Args:
-        limit: Number of older messages to recall (default: 20, max: 50).
-    """
-    from bananabot.context import named_blob, tag, truncate
-    from bananabot.platform.discord.request import current_discord as current, history_body, update_anchor_message_id
-
-    ctx = current()
-    if ctx.channel is None:
-        return "Error: no channel to recall history from here."
-
-    try:
-        want = max(1, min(int(limit), 50))
-    except (TypeError, ValueError):
-        want = 20
-
-    before_obj = discord.Object(id=ctx.anchor_message_id) if ctx.anchor_message_id else None
-
-    try:
-        messages: list[discord.Message] = []
-        async for msg in ctx.channel.history(limit=want, before=before_obj):
-            messages.append(msg)
-    except discord.Forbidden:
-        return f"Error: no permission to read history in {getattr(ctx.channel, 'name', 'this channel')}."
-    except Exception as exc:
-        log.warning(f"recall_history failed: {exc}")
-        return f"Error recalling history: {exc}"
-
-    if not messages:
-        return "No older messages found before the current context window."
-
-    # Update anchor_message_id to the oldest fetched message ID so subsequent calls page further backwards
-    oldest_msg = messages[-1]
-    update_anchor_message_id(oldest_msg.id)
-
-    # Sort chronologically (oldest first)
-    messages.reverse()
-    total = len(messages)
-
-    lines: list[str] = []
-    # Ordinals run from -total to -1 (e.g. -5, -4, -3, -2, -1)
-    for idx, msg in enumerate(messages):
-        ordinal = -(total - idx)
-        author = getattr(getattr(msg, "author", None), "display_name", "Unknown")
-        raw_text = history_body(msg)
-        if not raw_text.strip() and not msg.attachments:
-            continue
-        body = truncate(raw_text.strip() or "(no text)", 500)
-
-        # The same empty pairs, ids included, that the ambient window uses,
-        # so recall_attachment and ocr_image work on these just the same.
-        att_tags = [named_blob(a).render() for a in msg.attachments]
-        att_str = (" " + " ".join(att_tags)) if att_tags else ""
-
-        lines.append(f"<M {ordinal} {author}>{body}{att_str}</M>")
-
-    channel_name = getattr(ctx.channel, "name", "chat")
-    return tag("OLDER_HISTORY", "\n".join(lines), channel=channel_name)
-
-
-# Aliases for compatibility and alternate tool invocation shapes
-reload_image = recall_attachment
-read_file = recall_attachment
-reload_file = recall_attachment
-read_attachment = recall_attachment
-recall_messages = recall_history

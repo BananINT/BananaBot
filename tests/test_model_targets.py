@@ -337,46 +337,6 @@ async def test_bindings_persist_under_one_key(fresh_targets, tmp_path, monkeypat
     assert fresh_targets.info("image").selection == "openai"
 
 
-def test_legacy_settings_migrate_once(fresh_targets, tmp_path, monkeypatch) -> None:
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps({
-        "router": {"engine": "openai", "host": "api.openai.com", "scheme": "https", "api_key": ""},
-        "providers": {"chat": {}, "embedding": {"inherit": True}},
-        "active_providers": {"chat": "omniroute", "image": "openai", "speech": "piper"},
-        "model": "openai/gpt-4o",
-        "image_model": "gpt-image-1",
-    }))
-    monkeypatch.setenv("CONFIG_PATH", str(path))
-
-    fresh_targets.load()
-
-    saved = json.loads(path.read_text())
-    for key in ("router", "providers", "active_providers", "model", "image_model"):
-        assert key not in saved
-    assert saved["model_targets"]["chat"] == {"provider": "omniroute", "model": "openai/gpt-4o"}
-    assert saved["model_targets"]["image"] == {"provider": "openai", "model": "gpt-image-1"}
-    assert saved["model_targets"]["embedding"]["provider"] == INHERIT
-    assert "speech" not in saved["model_targets"]
-    assert isinstance(engine, OmniRouteEngine)
-    assert config.images.host == "api.openai.com"
-
-
-def test_legacy_endpoint_without_a_provider_becomes_one(fresh_targets, tmp_path, monkeypatch) -> None:
-    path = tmp_path / "config.json"
-    path.write_text(json.dumps({
-        "providers": {"image": {"inherit": False, "engine": "openai", "host": "diffusion:7860",
-                               "scheme": "http", "api_key": "k", "model": "sdxl"}},
-    }))
-    monkeypatch.setenv("CONFIG_PATH", str(path))
-
-    fresh_targets.load()
-    try:
-        assert fresh_targets["image"].binding == Binding("migrated_image", "sdxl")
-        assert config.images.host == "diffusion:7860"
-    finally:
-        delete_custom_provider("migrated_image")
-
-
 # ── Probes ────────────────────────────────────────────────────────────────────
 
 async def test_image_probe_uses_the_image_backend(fresh_targets) -> None:

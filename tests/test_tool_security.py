@@ -1,12 +1,10 @@
 """Focused regressions for the tool trust boundaries."""
 from __future__ import annotations
 
-import os
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.expressions import evaluate
 from bananabot.network_safety import UnsafeURL, validate_public_url

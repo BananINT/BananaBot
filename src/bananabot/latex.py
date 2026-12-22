@@ -30,8 +30,6 @@ log = get_logger(__name__)
 # answering doesn't hold the reply open — and with it the channel's lock.
 TIMEOUT_SECONDS = 20
 
-# Discord dark mode colors (#313338 bg, white fg).
-_PREAMBLE = r"\dpi{300}\bg{313338}\fg{white}\large "
 _ENDPOINT = "https://latex.codecogs.com/png.image?"
 
 

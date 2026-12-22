@@ -23,14 +23,12 @@ from __future__ import annotations
 import asyncio
 import base64
 import io
-import os
 import sys
 from fractions import Fraction
 
 import pytest
 from aiohttp import web
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 import bananabot.attachments as attachments  # noqa: E402
 from bananabot.context import ChatMessage  # noqa: E402

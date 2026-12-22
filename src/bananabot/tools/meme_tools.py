@@ -13,7 +13,6 @@ import difflib
 import functools
 import inspect
 import json
-import os
 from pathlib import Path
 import random
 import re
@@ -28,7 +27,7 @@ from bananabot.tools.meme_templates import MEME_SPECS, MEME_TEMPLATES_DIR, MemeS
 
 log = get_logger(__name__)
 
-MEME_API_BASE_URL = os.getenv("MEME_API_BASE_URL", "https://meme-api.com").rstrip("/")
+MEME_API_BASE_URL = "https://meme-api.com"
 FETCH_TIMEOUT_SECONDS = 12.0
 USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -217,11 +216,6 @@ async def fetch_meme(
     except Exception as exc:
         log.warning(f"Meme fetch failed: {exc}")
         return f"Error fetching meme: {exc}"
-
-
-# Alias for model convenience
-get_meme = fetch_meme
-
 
 
 # ── Generative Meme Studio ───────────────────────────────────────────────────

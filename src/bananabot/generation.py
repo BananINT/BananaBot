@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
 from bananabot import model_profiles
+from bananabot import runtime_settings  # noqa: F401 — max_parallel_requests is read below, once
 from bananabot.config import config
 from bananabot.context import ChatMessage, fit_messages_to_context
 from bananabot.llm_client import llm_client
@@ -51,8 +52,6 @@ OPENING_NOTICE = "🍌 {bot} is working on your request…"
 
 class RequestManager:
     def __init__(self) -> None:
-        # Note: We use the value from config. In a more advanced version,
-        # we could try to probe LM Studio's actual maxConcurrentPredictions.
         self._semaphore = asyncio.Semaphore(config.max_parallel_requests)
         # Keyed by namespaced conversation id ("discord:123"), so two
         # platforms whose channels share a number don't queue behind each other.
@@ -61,10 +60,6 @@ class RequestManager:
 
     def get_lock(self, channel_id: int | str) -> asyncio.Lock:
         return self._channel_locks[ensure_id(channel_id)]
-
-    @property
-    def waiting_count(self) -> int:
-        return self._waiting_count
 
     def get_context(self, channel_id: int | str):
         return RequestContext(self, channel_id)
@@ -202,7 +197,7 @@ async def run_managed_request(
         try:
             from bananabot.persona_manager import resolve_persona
 
-            persona = resolve_persona(channel_id=channel_id)
+            persona = resolve_persona()
         except Exception as exc:
             log.debug(f"Could not auto-resolve persona for footer: {exc}")
             persona = None

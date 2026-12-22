@@ -3,14 +3,12 @@ tests/test_openai_streaming.py — Unit tests for OpenAIEngine stream processing
 """
 from __future__ import annotations
 
-import os
 import json
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "test-token")
 
 from bananabot.engines import GenerationRequest, StreamAccumulator
 from bananabot.engines.openai_engine import OpenAIEngine, _Payload

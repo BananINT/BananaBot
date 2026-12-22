@@ -3,21 +3,47 @@ Tests for loaded model in config and persistence across restarts.
 """
 from __future__ import annotations
 
-import os
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.config import config, load_config
 
 
-def test_attachment_limit_defaults_to_100_mib(monkeypatch):
-    # Old environment values must not control this persisted setting.
-    monkeypatch.setenv("MAX_ATTACHMENT_BYTES", "1")
-    assert load_config().max_attachment_bytes == 100 * 1024 * 1024
+def test_defaults_ignore_the_environment(monkeypatch):
+    before = load_config()
+    for name in (
+        "MAX_ATTACHMENT_BYTES", "TOOL_TIMEOUT_SECONDS", "CONTEXT_LENGTH", "MAX_PARALLEL_REQUESTS",
+        "INFERENCE_HOST", "INFERENCE_MODEL", "EMBEDDING_HOST", "EMBEDDING_MODEL", "IMAGE_HOST", "MODEL",
+    ):
+        monkeypatch.setenv(name, "77")
+    monkeypatch.delenv("LOG_LEVEL", raising=False)
+    assert load_config() == before
+    assert before.max_attachment_bytes == 100 * 1024 * 1024
+    assert before.model is None
+
+
+def test_clearing_a_setting_restores_the_code_default(tmp_path, monkeypatch):
+    from bananabot import runtime_settings
+
+    monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setenv("TOOL_TIMEOUT_SECONDS", "77")
+    monkeypatch.setattr(config, "tool_timeout_seconds", 30)
+    assert runtime_settings.set_setting("tool_timeout_seconds", "45") == ""
+    runtime_settings.clear_setting("tool_timeout_seconds")
+    assert config.tool_timeout_seconds == 30
+
+
+def test_a_saved_float_setting_may_be_a_whole_number(tmp_path, monkeypatch):
+    from bananabot import persisted_state, runtime_settings
+
+    monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
+    monkeypatch.setattr(config, "banter_chance", 0.015)
+    monkeypatch.setattr(config, "max_parallel_requests", 1)
+    persisted_state.save_dict("runtime_settings", {"banter_chance": 1, "max_parallel_requests": 3})
+    runtime_settings._apply_persisted()
+    assert config.banter_chance == 1.0 and config.max_parallel_requests == 3
 
 
 def test_attachment_download_cap_can_be_disabled_in_saved_config(tmp_path, monkeypatch):
@@ -71,15 +97,6 @@ def test_attachment_limit_rejects_negative_admin_input(monkeypatch):
     assert config.max_attachment_bytes == 100 * 1024 * 1024
 
 
-def test_inference_model_env_ignored(monkeypatch) -> None:
-    """Models are not configured via environment variables (INFERENCE_MODEL/MODEL are ignored)."""
-    monkeypatch.setenv("INFERENCE_MODEL", "meta-llama/llama-3.3-70b-instruct")
-    monkeypatch.setenv("MODEL", "gpt-4o-mini")
-    loaded = load_config()
-    assert loaded.model is None
-    assert loaded.chat.model is None
-
-
 @pytest.mark.asyncio
 async def test_chat_model_selection_syncs_config(fresh_targets) -> None:
     """Selecting and clearing the chat model updates config.model and config.chat.model."""
@@ -112,33 +129,3 @@ def test_bindings_survive_a_restart(fresh_targets) -> None:
     assert config.model == "gemini-2.5-pro"
 
 
-def test_legacy_model_key_migrates(tmp_path: Path, monkeypatch, fresh_targets) -> None:
-    """A config.json from before model_targets keeps its chat model."""
-    import json
-
-    config_file = tmp_path / "config.json"
-    config_file.write_text(json.dumps({"model": "qwen2.5-coder-32b", "image_model": "flux-dev"}))
-    monkeypatch.setenv("CONFIG_PATH", str(config_file))
-
-    fresh_targets.load()
-    assert config.model == "qwen2.5-coder-32b"
-    assert config.chat.model == "qwen2.5-coder-32b"
-    assert fresh_targets["image"].active == "flux-dev"
-    saved = json.loads(config_file.read_text())
-    assert "model" not in saved and "image_model" not in saved
-    assert saved["model_targets"]["chat"]["model"] == "qwen2.5-coder-32b"
-
-
-def test_log_level_mandatory(monkeypatch) -> None:
-    """LOG_LEVEL is a mandatory environment variable."""
-    monkeypatch.delenv("LOG_LEVEL", raising=False)
-    with pytest.raises(SystemExit):
-        load_config()
-
-    monkeypatch.setenv("LOG_LEVEL", "INVALID_LEVEL")
-    with pytest.raises(SystemExit):
-        load_config()
-
-    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
-    cfg = load_config()
-    assert cfg.log_level == "DEBUG"

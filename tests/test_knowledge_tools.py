@@ -13,14 +13,10 @@ one thing a real one would add is a network dependency.
 """
 from __future__ import annotations
 
-import os
 import sqlite3
 
 import pytest
 
-# config.py exits the process on a missing variable, and it's imported
-# transitively by nearly everything. Satisfy it before the first import.
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot import rag  # noqa: E402
 from bananabot.config import config  # noqa: E402

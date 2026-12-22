@@ -37,7 +37,7 @@ def answered(monkeypatch):
     """Stub everything past the gate; the returned mock records each answer."""
     run = AsyncMock()
     monkeypatch.setattr(answer, "run_managed_request", run)
-    monkeypatch.setattr(ask, "check_rate_limit", AsyncMock(return_value=(True, 0)))
+    monkeypatch.setattr("bananabot.core.check_rate_limit", AsyncMock(return_value=(True, 0)))
     monkeypatch.setattr(answer, "message_body", lambda m, *_: m.text)
     monkeypatch.setattr(answer, "attachment_blobs", AsyncMock(return_value=[]))
     monkeypatch.setattr(answer, "auto_recall_note", AsyncMock(return_value=""))
@@ -85,7 +85,7 @@ async def test_never_answers_its_own_messages(answered):
 async def test_a_rate_limited_bot_gets_no_notice(answered, monkeypatch):
     """The notice would ping it back and keep two bots talking in a loop."""
     flags.set_bot_replies_enabled(True)
-    monkeypatch.setattr(ask, "check_rate_limit", AsyncMock(return_value=(False, 30)))
+    monkeypatch.setattr("bananabot.core.check_rate_limit", AsyncMock(return_value=(False, 30)))
     msg = _message(author_id=2000, is_bot=True)
     await _cog().on_message(msg)
     msg.reply.assert_not_awaited()

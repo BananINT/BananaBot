@@ -31,7 +31,7 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot import reminders, reminder_scheduler
-from bananabot.cogs.ask import with_tool_guidance, system_block
+from bananabot.answer import with_tool_guidance, system_block
 from bananabot.context import ChatMessage
 from bananabot.generation import run_managed_request
 from bananabot.log import get_logger
@@ -41,11 +41,6 @@ from bananabot.platform.discord.adapter import discord_adapter_for
 from bananabot.platform.model import make_id, native_int
 
 log = get_logger(__name__)
-
-# Kept importable from here for the callers that always took them from the cog.
-POLL_SECONDS = reminder_scheduler.POLL_SECONDS
-DELIVERY_RULES = reminder_scheduler.DELIVERY_RULES
-_interval = reminder_scheduler.interval
 
 
 class RemindersCog(commands.Cog):
@@ -86,10 +81,9 @@ class RemindersCog(commands.Cog):
         active_tools = get_all_tools(adapter=discord_adapter_for(self.bot))
         from bananabot.persona_manager import resolve_persona
 
-        channel_id = getattr(channel, "id", None)
-        active_persona = resolve_persona(channel_id=channel_id).system_prompt
+        active_persona = resolve_persona().system_prompt
         system_prompt = with_tool_guidance(
-            system_block(f"{active_persona}\n\n{DELIVERY_RULES}", bot_name), active_tools
+            system_block(f"{active_persona}\n\n{reminder_scheduler.DELIVERY_RULES}", bot_name), active_tools
         )
 
         log.info(f"Delivering reminder #{reminder.id} to #{getattr(channel, 'name', '?')}")
@@ -155,7 +149,7 @@ class RemindersCog(commands.Cog):
             # the only correct answer here: the bot's clock is the server's.
             line = f"`#{r.id}` <t:{int(r.due_at)}:R> — {r.note[:150]}"
             if r.repeats:
-                line += f" · 🔁 every {_interval(r.repeat_minutes * 60)}"
+                line += f" · 🔁 every {reminder_scheduler.interval(r.repeat_minutes * 60)}"
             if r.channel_id != make_id("discord", interaction.channel_id):
                 line += f" (in <#{r.channel_id.partition(':')[2]}>)"
             lines.append(line)

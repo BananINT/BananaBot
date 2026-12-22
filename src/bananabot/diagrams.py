@@ -14,7 +14,6 @@ from __future__ import annotations
 import base64
 import io
 import json
-import os
 import re
 import zlib
 
@@ -207,10 +206,7 @@ async def _render_via_playwright(source: str) -> bytes | None:
 
 
 async def _render_via_mermaid_ink(source: str) -> bytes | None:
-    """Fallback remote rendering via mermaid.ink using zlib pako compression and raw base64."""
-    mermaid_server = os.getenv("MERMAID_INK_SERVER", "https://mermaid.ink").rstrip("/")
-
-    # 1. Primary remote attempt: pako-compressed Mermaid Live Editor JSON state
+    """Fallback remote rendering via mermaid.ink from the compressed Mermaid Live Editor state."""
     try:
         state = {
             "code": source,
@@ -219,26 +215,14 @@ async def _render_via_mermaid_ink(source: str) -> bytes | None:
         json_bytes = json.dumps(state).encode("utf-8")
         compressed = zlib.compress(json_bytes, level=9)
         encoded = base64.urlsafe_b64encode(compressed).decode("ascii")
-        url = f"{mermaid_server}/img/pako:{encoded}?type=png&bgColor=313338"
+        url = f"https://mermaid.ink/img/pako:{encoded}?type=png&bgColor=313338"
         async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
             resp = await client.get(url)
             if resp.status_code == 200 and resp.content.startswith(b"\x89PNG"):
                 return resp.content
-            log.warning(f"mermaid.ink pako returned status {resp.status_code}: {resp.text[:120]}")
+            log.warning(f"mermaid.ink returned status {resp.status_code}: {resp.text[:120]}")
     except Exception as exc:
-        log.warning(f"mermaid.ink pako fallback failed: {exc}")
-
-    # 2. Secondary remote attempt: raw URL-safe base64 encoding
-    try:
-        raw_encoded = base64.urlsafe_b64encode(source.encode("utf-8")).decode("ascii")
-        url = f"{mermaid_server}/img/{raw_encoded}?type=png&bgColor=313338"
-        async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS) as client:
-            resp = await client.get(url)
-            if resp.status_code == 200 and resp.content.startswith(b"\x89PNG"):
-                return resp.content
-            log.warning(f"mermaid.ink raw b64 returned status {resp.status_code}: {resp.text[:120]}")
-    except Exception as exc:
-        log.warning(f"mermaid.ink raw b64 fallback failed: {exc}")
+        log.warning(f"mermaid.ink fallback failed: {exc}")
 
     return None
 

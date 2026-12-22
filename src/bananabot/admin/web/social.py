@@ -16,13 +16,6 @@ from bananabot.log import get_logger
 log = get_logger(__name__)
 
 
-_SOURCE_NOTES = {
-    "config": ("Set", "tonal"),
-    "legacy": ("Set (from legacy config)", "tonal"),
-    "unset": ("Not set", ""),
-}
-
-
 def _credential_rows(session: Session, spec: Any) -> str:
     """One row per credential: whether it is set (never its value), a field to
     replace it and, once set, a button to clear it."""
@@ -30,13 +23,7 @@ def _credential_rows(session: Session, spec: Any) -> str:
 
     rows = []
     for cred in spec.credentials:
-        source = catalog.credential_source(spec.name, cred.key)
-        text, kind = _SOURCE_NOTES[source]
-        note = (
-            "Comes from the old configuration. Replace it to keep it in config.json."
-            if source == "legacy" else "Kept in config.json and never shown again."
-        )
-        is_set = kind == "tonal"
+        is_set = catalog.credential(spec.name, cred.key) is not None
         about = f"{spec.label} {cred.label}"
         cid = f"cred-{spec.name}-{cred.key}"
         hidden = (
@@ -56,8 +43,8 @@ def _credential_rows(session: Session, spec: Any) -> str:
                 confirm="confirm-clear-credential",
             )
         rows.append(_row(
-            cred.label, note, controls,
-            icon="lock", label_for=cid, tags=f'<span class=tags>{_chip(text, kind)}</span>',
+            cred.label, "Kept in config.json and never shown again.", controls,
+            icon="lock", label_for=cid, tags=f"<span class=tags>{_chip('Set', 'tonal') if is_set else _chip('Not set', '')}</span>",
         ))
     return "".join(rows)
 

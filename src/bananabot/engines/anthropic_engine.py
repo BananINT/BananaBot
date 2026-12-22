@@ -22,11 +22,9 @@ ordering the tool trace, the idle-stall detector, token accounting —
 is inherited from `engines.StreamAccumulator` unchanged, which is the point
 of the base class carrying it.
 
-Configured like every other backend, through INFERENCE_HOST / INFERENCE_API_KEY
-— there's no engine-specific default host, so both have to be set explicitly:
-`INFERENCE_HOST=https://api.anthropic.com` and the real `sk-ant-…` key for the
-real API, or any other Anthropic-shaped endpoint (Unsloth Studio serves one at
-`/v1/messages`).
+Configured like every other backend, as a provider on the dashboard: the
+built-in Anthropic one, or any other Anthropic-shaped endpoint (Unsloth Studio
+serves one at `/v1/messages`).
 """
 from __future__ import annotations
 
@@ -70,11 +68,9 @@ def func_to_anthropic_tool(func: Callable) -> dict[str, Any]:
 def _new_client() -> AsyncAnthropic:
     """An SDK client aimed at the configured backend.
 
-    `base_url` is always passed — config.py has no engine-specific default
-    host, so INFERENCE_HOST has to be set to reach the real API at all, and
-    this is what makes it (or a self-hosted Anthropic-shaped endpoint) take
-    effect. The key is only passed when set, so an unset INFERENCE_API_KEY
-    leaves the SDK to its own resolution (it reads ANTHROPIC_API_KEY from the
+    `base_url` is always passed: it is what makes a self-hosted
+    Anthropic-shaped endpoint take effect. The key is only passed when set, so
+    a provider without one leaves the SDK to its own resolution (it reads ANTHROPIC_API_KEY from the
     environment) instead of authenticating with an empty string.
     """
     kwargs: dict[str, Any] = {
@@ -284,7 +280,7 @@ class AnthropicEngine(InferenceEngine):
                         "content": output,
                     }
                 )
-            # reload_image dropped bytes here rather than in its own string
+            # recall_attachment dropped bytes here rather than in its own string
             # result (see tools/history_tools.py). They join the corresponding
             # tool_result block's content array (as in Claude Code), keeping the
             # outer user turn strictly composed of tool_result blocks.

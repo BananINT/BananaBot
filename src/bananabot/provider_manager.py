@@ -145,14 +145,6 @@ BUILTIN_PROVIDERS: dict[str, Provider] = {
     ),
 }
 
-LEGACY_PROVIDER_ALIASES: dict[str, str] = {
-    "omniroute_local": "omniroute",
-    "lms_local": "openai",
-    "ollama_local": "llamacpp",
-    "anthropic_cloud": "anthropic",
-    "llamacpp_local": "llamacpp",
-}
-
 
 # ── Registry Operations ───────────────────────────────────────────────────────
 
@@ -169,11 +161,9 @@ def list_providers() -> list[Provider]:
 
 
 def get_provider(provider_id: str) -> Optional[Provider]:
-    """Retrieve a provider by ID (built-in, alias, or custom)."""
+    """Retrieve a provider by ID (built-in or custom)."""
     if provider_id in BUILTIN_PROVIDERS:
         return BUILTIN_PROVIDERS[provider_id]
-    if provider_id in LEGACY_PROVIDER_ALIASES:
-        return BUILTIN_PROVIDERS[LEGACY_PROVIDER_ALIASES[provider_id]]
     custom = load_dict(_CUSTOM_PROVIDERS_KEY)
     p_data = custom.get(provider_id)
     if isinstance(p_data, dict):
@@ -206,7 +196,7 @@ def save_custom_provider(
     clean_id = re.sub(r"[^a-zA-Z0-9_\-]", "_", id.lower().strip()).strip("_-")
     if not clean_id:
         raise FieldError("id", "Enter an ID with letters or digits.")
-    if clean_id in BUILTIN_PROVIDERS or clean_id in LEGACY_PROVIDER_ALIASES:
+    if clean_id in BUILTIN_PROVIDERS:
         raise FieldError("id", f"'{clean_id}' is a built-in provider; choose another ID.")
 
     clean_scheme, clean_host = _split_scheme(host.strip(), scheme)
@@ -235,7 +225,7 @@ def save_custom_provider(
 def delete_custom_provider(provider_id: str) -> None:
     """Delete a custom provider. Targets bound to it are rebound by the
     caller, through model_targets.on_provider_deleted."""
-    if provider_id in BUILTIN_PROVIDERS or provider_id in LEGACY_PROVIDER_ALIASES:
+    if provider_id in BUILTIN_PROVIDERS:
         raise ValueError(f"Cannot delete built-in provider '{provider_id}'.")
 
     custom = load_dict(_CUSTOM_PROVIDERS_KEY)

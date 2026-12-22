@@ -39,7 +39,7 @@ from __future__ import annotations
 import io
 import re
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Iterable, NamedTuple
+from typing import Any, Callable, NamedTuple
 
 from bananabot.helpers import (
     LANG_TO_EXT,
@@ -64,16 +64,12 @@ log = get_logger(__name__)
 # *commit* 1900, leaving room for the trailing status line while streaming and
 # for the footer at finalize.
 CHUNK_LIMIT = 1900
-HARD_LIMIT = 2000
 
 # Discord's hard cap on attachments in one message. Past this the whole
 # request is rejected — not just the extras — so _attach_files batches
 # rather than trusting a page never accumulates more than this. (Most
 # platforms allow at least as many; a stricter one would need this in Limits.)
 MAX_ATTACHMENTS_PER_MESSAGE = 10
-
-# A bare send callable `(text, files) -> message`; see LiveView's `send_first`.
-Sender = Callable[..., Awaitable[Any]]
 
 
 MERMAID = "mermaid"
@@ -171,25 +167,12 @@ class LiveView:
     def __init__(
         self,
         *,
-        sink: ReplySink | None = None,
-        send_first: Sender | None = None,
-        send_next: Sender | None = None,
+        sink: ReplySink,
         status_line: Callable[[], str],
         squeeze_threshold: int,
         header: str = "",
         opening_notice: str = "",
-        guild: Any = None,
-        extra_users: Iterable[Any] | None = None,
     ) -> None:
-        if sink is None:
-            # The original construction: two bare send callables (plus the
-            # guild and users mentions resolve against). Wrapped in a Discord
-            # sink so they get exactly the handling they always had.
-            if send_first is None or send_next is None:
-                raise TypeError("LiveView needs a sink, or send_first and send_next")
-            from bananabot.platform.discord.reply import DiscordReplySink
-
-            sink = DiscordReplySink.from_callables(send_first, send_next, guild, extra_users)
         self._sink = sink
         self._chunk_limit = sink.chunk_limit
         self._hard_limit = sink.hard_limit

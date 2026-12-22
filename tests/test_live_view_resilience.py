@@ -3,14 +3,13 @@ tests/test_live_view_resilience.py — Tests for Discord 50006 empty message pre
 """
 from __future__ import annotations
 
-import os
 from unittest.mock import AsyncMock
 
 import discord
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
+from bananabot.platform.discord.reply import DiscordReplySink
 from bananabot.live_view import LiveView
 
 
@@ -55,8 +54,7 @@ async def test_live_view_empty_reply_does_not_throw_50006():
     """Verify that an empty reply triggers the user-friendly fallback and never sends an empty string."""
     chan = MockChannel()
     live = LiveView(
-        send_first=chan.send,
-        send_next=chan.send,
+        sink=DiscordReplySink(send_first=chan.send, send_next=chan.send),
         status_line=lambda: "…",
         squeeze_threshold=1500,
     )
@@ -74,8 +72,7 @@ async def test_live_view_whitespace_reply_does_not_throw_50006():
     """Verify that a whitespace-only reply triggers fallback and never sends empty message."""
     chan = MockChannel()
     live = LiveView(
-        send_first=chan.send,
-        send_next=chan.send,
+        sink=DiscordReplySink(send_first=chan.send, send_next=chan.send),
         status_line=lambda: "…",
         squeeze_threshold=1500,
     )
@@ -92,8 +89,7 @@ async def test_live_view_attachment_with_no_text_uses_zero_width_space():
     """Verify that attaching a file to an empty page sets content to zero-width space instead of empty string."""
     chan = MockChannel()
     live = LiveView(
-        send_first=chan.send,
-        send_next=chan.send,
+        sink=DiscordReplySink(send_first=chan.send, send_next=chan.send),
         status_line=lambda: "…",
         squeeze_threshold=1500,
     )
@@ -112,8 +108,7 @@ async def test_live_view_deleted_message_recovery():
     """Verify that if a live message is deleted (10008), LiveView creates a new message cleanly."""
     chan = MockChannel()
     live = LiveView(
-        send_first=chan.send,
-        send_next=chan.send,
+        sink=DiscordReplySink(send_first=chan.send, send_next=chan.send),
         status_line=lambda: "…",
         squeeze_threshold=1500,
     )

@@ -166,11 +166,10 @@ async def test_a_broken_database_never_raises(tmp_path):
     await record.mark_deleted("discord:1", "discord:1")
 
 
-def test_settings_have_code_defaults_and_no_env_var():
+def test_settings_have_code_defaults():
     from bananabot import runtime_settings as rs
 
     for name in ("message_record_per_conversation", "message_record_retention_days"):
-        assert rs.SETTINGS[name].env_var is None
         assert name in rs._DEFAULTS_BY_ATTR
     assert rs._DEFAULTS_BY_ATTR["message_record_per_conversation"] == 200
     assert rs._DEFAULTS_BY_ATTR["message_record_retention_days"] == 30

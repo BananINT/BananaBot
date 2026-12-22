@@ -13,7 +13,7 @@ Every pre-existing entry lives in `general`, the collection every call site
 defaults to, so segmenting data is opt-in.
 
 The embedding model that produced each vector is recorded per-chunk and in
-a `meta` table, since switching EMBEDDING_MODEL later means old vectors are
+a `meta` table, since switching the embedding model later means old vectors are
 no longer comparable to new ones — the DB won't stop you, but
 `embedding_status()` tells you which chunks need re-embedding.
 """
@@ -314,10 +314,10 @@ def _set_meta(conn: sqlite3.Connection, key: str, value: str) -> None:
 def _get_embedding_client() -> AsyncOpenAI:
     """The client for /v1/embeddings, which is not necessarily the chat one.
 
-    Embeddings are always OpenAI-shaped regardless of INFERENCE_ENGINE, but
+    Embeddings are always OpenAI-shaped regardless of the chat engine, but
     the endpoint that serves them may be a different machine entirely: Unsloth
     Studio and Anthropic host no embedding models, so a deployment using
-    either for chat has to point EMBEDDING_HOST at something that does.
+    either for chat has to point embeddings at something that does.
     """
     global _embedding_client
     if _embedding_client is None:
@@ -496,8 +496,8 @@ async def embed_text(text: str, is_query: bool = False, title: str | None = None
             + (
                 ""
                 if (config.embeddings != config.chat)
-                else " — if this backend serves no embedding models, point "
-                "EMBEDDING_HOST at one that does (LM Studio, Ollama, …)."
+                else " — if this server has no embedding models, choose another "
+                "provider for embeddings on the dashboard's Models page."
             )
         ) from exc
 
@@ -681,7 +681,7 @@ async def add_knowledge(
             elif stored_dim is not None and int(stored_dim) != dim:
                 raise ValueError(
                     f"Embedding dimension mismatch: DB was built with '{stored_model}' "
-                    f"({stored_dim}-dim) but current EMBEDDING_MODEL '{config.embedding_model}' "
+                    f"({stored_dim}-dim) but the current embedding model '{config.embedding_model}' "
                     f"produced {dim}-dim vectors. Re-embed existing chunks before mixing models."
                 )
 

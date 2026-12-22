@@ -29,7 +29,7 @@ from bananabot.log import get_logger
 log = get_logger(__name__)
 
 # Deep enough to reach past the ambient window the model was shown
-# (context.DEFAULT_AMBIENT_MESSAGES) and anything recall_history paged in;
+# (context.DEFAULT_AMBIENT_MESSAGES) and anything a search showed;
 # bounded so a bogus id doesn't walk the entire channel.
 HISTORY_SEARCH_LIMIT = 200
 

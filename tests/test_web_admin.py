@@ -22,7 +22,7 @@ TOKEN = "test-token-0123456789-abcdefghijklmnopqrstuvwxyz"
 def isolated(tmp_path, monkeypatch):
     """A private config file and personas dir, and a known login token."""
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
-    monkeypatch.setenv("PERSONAS_DIR", str(tmp_path / "personas"))
+    monkeypatch.setattr("bananabot.persona_manager.PERSONAS_DIR", str(tmp_path / "personas"))
     web_settings.reset_cache()
     account.reset_cache()
     account.create("admin", TOKEN)

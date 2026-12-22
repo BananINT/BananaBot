@@ -41,7 +41,7 @@ from bananabot.platform.reply import (
 
 log = get_logger(__name__)
 
-# What `LiveView` hands the legacy `send_first=` / `send_next=` callables.
+# What `LiveView` hands the raw `send_first=` / `send_next=` callables.
 RawSender = Callable[..., Awaitable[Any]]
 
 
@@ -197,25 +197,6 @@ class DiscordReplySink(ReplySink):
             send_next=send_next,
             # Threads hang off a guild message; a DM has nowhere to put one.
             can_thread=bool(target.guild),
-        )
-
-    @classmethod
-    def from_callables(
-        cls,
-        send_first: RawSender,
-        send_next: RawSender,
-        guild: discord.Guild | None = None,
-        extra_users: Iterable[Any] | None = None,
-    ) -> "DiscordReplySink":
-        """A sink around two bare send callables — what `LiveView` was built
-        on before it took a sink, and still what a caller or test with just a
-        channel's `send` has. No request behind it, so no threads or private
-        notices; sends and edits behave exactly as they always did."""
-        return cls(
-            guild=guild,
-            extra_users=extra_users or (),
-            send_first=send_first,
-            send_next=send_next,
         )
 
     @property

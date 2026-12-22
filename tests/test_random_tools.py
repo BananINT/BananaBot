@@ -6,10 +6,8 @@ is not random, so they're tools backed by a real RNG.
 """
 from __future__ import annotations
 
-import os
 import re
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.engines.payloads import describe_tool  # noqa: E402
 from bananabot.tools import ALL_TOOLS  # noqa: E402

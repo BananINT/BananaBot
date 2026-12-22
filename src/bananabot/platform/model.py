@@ -12,9 +12,8 @@ Every id the core holds is a *namespaced string*, `"discord:123"`. Two
 platforms can legitimately hand out the same number, and the core keys locks,
 rate-limit buckets and context anchors by id; without a namespace one
 platform's channel 5 would queue behind another's. Platform adapters convert
-at the boundary (`make_id` going in, `native_int` coming out); persisted data
-(the reminders database, config) keeps its native integers and is converted
-where it is read.
+at the boundary (`make_id` going in, `native_int` coming out); the reminders
+database and the message record store the namespaced form too.
 """
 from __future__ import annotations
 

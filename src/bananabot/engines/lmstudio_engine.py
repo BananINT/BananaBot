@@ -362,7 +362,7 @@ class LMStudioEngine(InferenceEngine):
     # No `default_model` override: `list_loaded_models` already reports what
     # LM Studio has resident, which is all generation.resolve_model wants.
     # This used to pre-load the first downloaded model when nothing was in
-    # memory, so that CONTEXT_LENGTH applied instead of LM Studio's JIT
+    # memory, so that `context_length` applied instead of LM Studio's JIT
     # defaults. Loading is /admin load's job now, and that path sets the
     # context length properly.
 

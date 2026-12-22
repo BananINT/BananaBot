@@ -25,8 +25,8 @@ import time
 import discord
 from discord.ext import commands
 
+from bananabot.answer import system_block
 from bananabot.flags import is_banter_enabled
-from bananabot.cogs.ask import system_block
 from bananabot.config import config
 from bananabot.context import DEFAULT_AMBIENT_MESSAGES, build_conversation
 from bananabot.generation import resolve_model, run_managed_request
@@ -149,8 +149,7 @@ class BanterCog(commands.Cog):
 
             from bananabot.persona_manager import resolve_persona
 
-            channel_id = getattr(message.channel, "id", None)
-            active_persona = resolve_persona(channel_id=channel_id).system_prompt
+            active_persona = resolve_persona().system_prompt
             system_prompt = system_block(
                 f"{active_persona}\n\n{POPIN_RULES}\n{random.choice(POPIN_ANGLES)}",
                 self.bot.user.display_name,

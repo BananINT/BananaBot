@@ -4,24 +4,17 @@ Tests for tools/history_tools.py — on-demand attachment retrieval from channel
 from __future__ import annotations
 
 import itertools
-import os
 from unittest.mock import MagicMock, patch
 
 import discord
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.engines.payloads import describe_tool
-from bananabot.tools.discord_context import bind
+from bananabot.platform.discord.request import bind_discord as bind
 from bananabot.tools.history_tools import (
     ocr_image,
-    read_attachment,
-    read_file,
     recall_attachment,
-    recall_history,
-    reload_file,
-    reload_image,
     start_collecting,
     take_pending,
 )
@@ -277,13 +270,6 @@ async def test_recall_attachment_missing_file_suggests_recent():
     assert f"id={att2.id} photo.jpg (Charlie" in result
 
 
-def test_aliases_match():
-    assert reload_image is recall_attachment
-    assert read_file is recall_attachment
-    assert reload_file is recall_attachment
-    assert read_attachment is recall_attachment
-
-
 def test_schema_generation():
     schema = describe_tool(recall_attachment)
     assert schema.name == "recall_attachment"
@@ -304,44 +290,6 @@ def test_clean_name_edge_cases():
     assert _clean_name('name="test.txt"') == "test.txt"
     assert _clean_name("") == ""
     assert _clean_name(None) == ""
-
-
-async def test_recall_history_negative_ordinals():
-    messages = [
-        FakeMessage(10, FakeAuthor(1, "Alice"), "First older message"),
-        FakeMessage(20, FakeAuthor(2, "Bob"), "Second older message", [FakeAttachment("chart.png", content_type="image/png")]),
-        FakeMessage(30, FakeAuthor(3, "Charlie"), "Third older message", [FakeAttachment("data.pdf", content_type="application/pdf")]),
-        FakeMessage(40, FakeAuthor(4, "Dave"), "Current window start"),
-    ]
-    channel = FakeChannel(messages)
-    chart_id = messages[1].attachments[0].id
-    data_id = messages[2].attachments[0].id
-
-    # Ambient window starts at message 40, so anchor is message 40
-    with bind(bot=None, channel=channel, anchor_message_id=40):
-        res = await recall_history(limit=3)
-
-    assert "<OLDER_HISTORY" in res
-    assert "<M -3 Alice>First older message</M>" in res
-    assert f"<M -2 Bob>Second older message <IMAGE chart.png id={chart_id}></IMAGE></M>" in res
-    assert f"<M -1 Charlie>Third older message <FILE data.pdf id={data_id}></FILE></M>" in res
-    assert "</OLDER_HISTORY>" in res
-
-
-async def test_recall_history_advances_anchor_across_tool_tasks():
-    channel = FakeChannel([
-        FakeMessage(i, FakeAuthor(1, "User"), f"message {i}") for i in range(1, 11)
-    ])
-    with bind(bot=None, channel=channel, anchor_message_id=11):
-        first = await recall_history(limit=3)
-        second = await recall_history(limit=3)
-    assert "message 10" in first and "message 8" in first
-    assert "message 7" in second and "message 5" in second
-
-
-async def test_recall_history_outside_context():
-    res = await recall_history()
-    assert "Error: no channel" in res
 
 
 async def test_duplicate_filenames_are_told_apart_by_id():

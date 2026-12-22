@@ -3,14 +3,13 @@ Tests for tables rendered into pictures and attached to Discord messages.
 """
 from __future__ import annotations
 
-import os
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.context import _SNIPPET, _language_for, clean_bot_message
 from bananabot.diagrams import image_name
 from bananabot.helpers import render_table_squeeze
+from bananabot.platform.discord.reply import DiscordReplySink
 from bananabot.live_view import LiveView, render_kind
 from bananabot.tables import parse_markdown_table, render_table
 
@@ -62,8 +61,7 @@ class _Channel:
 
 def _live(channel: _Channel) -> LiveView:
     return LiveView(
-        send_first=channel.send,
-        send_next=channel.send,
+        sink=DiscordReplySink(send_first=channel.send, send_next=channel.send),
         status_line=lambda: "…",
         squeeze_threshold=1500,
     )

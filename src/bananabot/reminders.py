@@ -58,7 +58,7 @@ _RETENTION_SECONDS = 7 * 24 * 3600
 MAX_DELAY_SECONDS = 365 * 24 * 3600
 
 # Below this, "remind me" and "tell me now" are the same request, and the poll
-# interval (cogs/reminders.POLL_SECONDS) makes the distinction meaningless
+# interval (reminder_scheduler.POLL_SECONDS) makes the distinction meaningless
 # anyway — a delay shorter than a tick is a delay of one tick.
 MIN_DELAY_SECONDS = 30
 

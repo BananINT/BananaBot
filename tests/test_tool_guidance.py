@@ -1,12 +1,10 @@
 """
-Tests for lean tool guidance in ask.py.
+Tests for lean tool guidance in answer.py.
 """
 from __future__ import annotations
 
-import os
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
-from bananabot.cogs.ask import TOOL_GUIDANCE, build_tool_guidance, with_tool_guidance
+from bananabot.answer import TOOL_GUIDANCE, build_tool_guidance, with_tool_guidance
 from bananabot.tools import ALL_TOOLS
 from bananabot.tools.music_tools import list_music_tracks, play_music
 from bananabot.tools.reminder_tools import set_reminder
@@ -72,7 +70,6 @@ def test_tools_guidance_contains_no_individual_tool_descriptions_or_harness_tags
         "WebFetch",
         'category="it"',
         'category="news"',
-        "search_messages",
         "find_member",
         "find_channel",
         "find_role",

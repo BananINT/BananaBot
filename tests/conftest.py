@@ -3,8 +3,6 @@ Pytest global fixtures and environment setup for BananaBot tests.
 """
 import os
 
-os.environ.setdefault("DISCORD_TOKEN", "mock_token")
-os.environ.setdefault("LOG_LEVEL", "INFO")
 
 # Every test writes settings through persisted_state; keep them out of the
 # developer's real data/config.json.

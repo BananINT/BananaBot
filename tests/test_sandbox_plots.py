@@ -3,12 +3,10 @@ Tests for Sandbox Plot Auto-Attachment in Bash.
 """
 from __future__ import annotations
 
-import os
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot.tools.sandbox_tools import Bash, start_collecting, take_pending
 

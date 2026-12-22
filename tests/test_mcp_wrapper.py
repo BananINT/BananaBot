@@ -10,11 +10,7 @@ No network, no MCP server: call_tool is replaced by a recorder.
 """
 from __future__ import annotations
 
-import os
 
-# config.py exits the process on a missing variable, and it's imported
-# transitively by nearly everything. Satisfy it before the first import.
-os.environ.setdefault("DISCORD_TOKEN", "x")
 
 from bananabot import mcp_client  # noqa: E402
 from bananabot.mcp_client import wrap_mcp_tool  # noqa: E402

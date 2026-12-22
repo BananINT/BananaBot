@@ -181,7 +181,7 @@ async def _announce_commands(adapter: PlatformAdapter) -> None:
         log.error(f"Platform {adapter.name}: registering commands failed: {exc}")
 
 
-async def _start_services(client=None) -> list[asyncio.Task]:
+async def _start_services() -> list[asyncio.Task]:
     """The process-wide background work that needs the inference client but no
     platform: the vision-capability report and the model catalog warm-up. They
     use the client current when they run, not the one startup created."""
@@ -401,9 +401,7 @@ def run_adapters(names: Sequence[str] | None = None) -> None:
 def main() -> None:
     # The overlays of persisted settings and model bindings apply on import.
     from bananabot import model_targets, runtime_settings  # noqa: F401
-    from bananabot import account
     from bananabot.engines import engine
 
-    account.import_old_admins()
     engine.configure()
     run_adapters()
