@@ -401,7 +401,7 @@ async def test_persona_create_default_delete(client):
     csrf = await _login(client)
     await _post(client, "/personas/save", csrf, id="web1", name="Web", description="d", system_prompt="be web", icon="🕸️")
     assert pm.get_persona("web1").system_prompt == "be web"
-    await _post(client, "/personas/default", csrf, id="web1")
+    await _post(client, "/personas/use", csrf, chat="web1")
     assert pm.get_global_default_persona_id() == "web1"
     await _post(client, "/personas/save", csrf, id="serious", name="x", system_prompt="y")
     assert "built-in" in await (await client.get("/personas")).text()
@@ -772,18 +772,21 @@ async def test_repeated_buttons_say_what_they_act_on(client):
         page = await (await client.get(path)).text()
         names = re.findall(r'<button class="btn[^>]*aria-label="([^"]+)"', page)
         assert names and len(names) == len(set(names)), path
-        for text in ("Set", "Clear", "Apply", "Use this model", "Test connection", "Make default"):
+        for text in ("Set", "Clear", "Apply", "Use this model", "Test connection"):
             bare = [b for b in re.findall(rf'<button class="btn[^>]*>{text}</button>', page) if "aria-label" not in b]
             assert not [b for b in bare if "value=confirm" not in b], (path, text)
 
 
-async def test_the_default_persona_is_not_offered_as_default(client):
+async def test_a_built_in_persona_can_be_copied_not_edited(client):
     from bananabot import persona_manager as pm
 
     await _login(client)
     page = await (await client.get("/personas")).text()
-    assert page.count(">Make default<") == len(pm.list_personas()) - 1
-    assert f'Make default: {pm.get_persona(pm.get_global_default_persona_id()).name}"' not in page
+    assert 'href="/personas/edit?from=serious"' in page and 'href="/personas/edit?id=serious"' not in page
+    serious = pm.get_persona("serious")
+    form = await (await client.get("/personas/edit?from=serious")).text()
+    assert f'value="{serious.name} copy"' in form and serious.system_prompt[:40] in form
+    assert "name=editing" not in form and "confirm-delete" not in form  # a new one, under an ID of its own
 
 
 async def test_overview_state_follows_lockdown_platform_and_model(client, fresh_targets, monkeypatch):
@@ -1416,22 +1419,25 @@ async def test_the_account_form_says_what_happened(client):
 
 # ── Voice page, tool groups, restart ──────────────────────────────────────────
 
-async def test_the_persona_in_calls_is_chosen_on_the_personas_page(client):
+async def test_personas_in_chat_and_in_calls_are_chosen_together(client):
     from bananabot import persona_manager as pm
 
     csrf = await _login(client)
     try:
-        await _post(client, "/personas/calls", csrf, id="serious")
-        assert pm.get_voice_persona_id() == "serious"
+        await _post(client, "/personas/use", csrf, chat="rizzbot", calls="serious")
+        assert (pm.get_global_default_persona_id(), pm.get_voice_persona_id()) == ("rizzbot", "serious")
         page = await (await client.get("/personas")).text()
-        assert '<option value="serious" selected>' in page and ">in calls<" in page
+        assert '<option value="rizzbot" selected>' in page and '<option value="serious" selected>' in page
+        assert page.count(">in chat<") == page.count(">in calls<") == 1
         voice = await (await client.get("/voice")).text()
-        assert pm.get_persona("serious").name in voice and "voice-persona" not in voice  # shown there, changed here
-        await _post(client, "/personas/calls", csrf, id="no-such")
-        assert pm.get_voice_persona_id() == "serious"
+        assert pm.get_persona("serious").name in voice and "persona-calls" not in voice  # shown there, changed here
+        # Neither is saved when one of them is unknown.
+        await _post(client, "/personas/use", csrf, chat="default", calls="no-such")
+        await _post(client, "/personas/use", csrf, chat="no-such", calls="default")
+        assert (pm.get_global_default_persona_id(), pm.get_voice_persona_id()) == ("rizzbot", "serious")
     finally:
-        await _post(client, "/personas/calls", csrf, id="")
-    assert pm.get_voice_persona_id() is None
+        await _post(client, "/personas/use", csrf, chat="default", calls="")
+    assert (pm.get_global_default_persona_id(), pm.get_voice_persona_id()) == ("default", None)
 
 
 def test_every_tool_group_is_described():

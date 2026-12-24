@@ -1,6 +1,7 @@
 """personas.py — the Personas page and its editor."""
 from __future__ import annotations
 
+from typing import Any
 from urllib.parse import quote
 
 from aiohttp import web
@@ -14,52 +15,50 @@ from bananabot.admin.web.layout import (
 MAX_PERSONA_PROMPT = 20_000
 
 
-def _calls_row(session: Session) -> str:
-    from bananabot import persona_manager as pm
+def _use_form(session: Session, personas: list[Any], chat_id: str, calls_id: str | None) -> str:
+    """Who the bot is in each place it talks, saved together."""
+    def select(name: str, current: str, first: str = "") -> str:
+        options = first + "".join(
+            f'<option value="{e(p.id)}"{" selected" if p.id == current else ""}>{e(p.name)}</option>' for p in personas
+        )
+        return f"<select id=persona-{name} name={name}>{options}</select>"
 
-    current = pm.get_voice_persona_id()
-    options = f'<option value=""{"" if current else " selected"}>Same as in chat</option>' + "".join(
-        f'<option value="{e(p.id)}"{" selected" if p.id == current else ""}>{e(p.name)}</option>' for p in pm.list_personas()
+    same = f'<option value=""{"" if calls_id else " selected"}>Same as in chat</option>'
+    return _post_form(session, "/personas/use", (
+        _row("In chat", "Unless someone picks another one in /ask.", select("chat", chat_id), icon="chat", label_for="persona-chat")
+        + _row("In calls", "When it talks in a voice channel.", select("calls", calls_id or "", same), icon="call",
+               label_for="persona-calls")
+        + f'<div class=actions>{_button("Save", "tonal", about="Who the bot is")}</div>'
+    ), cls="settings")
+
+
+def _persona_row(p: Any, chat_id: str, calls_id: str) -> str:
+    tags = (
+        (_chip("in chat", "tonal") if p.id == chat_id else "") + (_chip("in calls", "tonal") if p.id == calls_id else "")
+        + (_chip("built-in") if p.is_builtin else "")
     )
-    return _row(
-        "Persona in calls", "Who the bot is when it talks in a call.",
-        _post_form(session, "/personas/calls", (
-            f"<select id=voice-persona name=id>{options}</select>" + _button("Save", "tonal", about="Persona in calls")
-        )), icon="call", label_for="voice-persona",
+    pid = quote(p.id, safe="")
+    control = (
+        _link_button("Copy", f"/personas/edit?from={pid}", icon="add") if p.is_builtin
+        else _link_button("Edit", f"/personas/edit?id={pid}", icon="edit")
     )
+    return _row(p.name, e(p.description), control, icon="theater_comedy", avatar=True,
+                tags=f"<span class=tags>{tags}</span>" if tags else "")
 
 
 async def personas_page(request: web.Request) -> web.Response:
     from bananabot import persona_manager as pm
 
     session: Session = request[REQ_SESSION]
-    default_id = pm.get_global_default_persona_id()
-    voice_id = pm.get_voice_persona_id()
-    parts = [
-        f'<div class=actions>{_link_button("New persona", "/personas/edit", "filled", icon="add")}</div>',
-        _card("", _calls_row(session)),
-    ]
-    rows = []
-    for p in pm.list_personas():
-        tags = []
-        if p.id == default_id:
-            tags.append(_chip("default", "tonal"))
-        if p.id == voice_id:
-            tags.append(_chip("in calls", "tonal"))
-        if p.is_builtin:
-            tags.append(_chip("built-in"))
-        hidden = f'<input type=hidden name=id value="{e(p.id)}">'
-        controls = []
-        if p.id != default_id:
-            controls.append(_post_form(session, "/personas/default", hidden + _button("Make default", "outlined", about=p.name)))
-        if not p.is_builtin:
-            controls.append(_link_button("Edit", f"/personas/edit?id={quote(p.id, safe='')}", icon="edit"))
-        rows.append(_row(
-            p.name, e(p.description), "".join(controls), icon="theater_comedy", avatar=True,
-            tags=f'<span class=tags>{"".join(tags)}</span>' if tags else "",
+    personas, chat_id, calls_id = pm.list_personas(), pm.get_global_default_persona_id(), pm.get_voice_persona_id()
+    return _page(session, "Personas", (
+        _card("Who the bot is", _use_form(session, personas, chat_id, calls_id))
+        + _card("All personas", (
+            '<p class="support intro">Built-in ones can\'t be changed: copy one to make your own version.</p>'
+            + "".join(_persona_row(p, chat_id, calls_id or chat_id) for p in personas)
+            + f'<div class=actions>{_link_button("New persona", "/personas/edit", "tonal", icon="add")}</div>'
         ))
-    parts.append(_card("", "".join(rows)))  # the page is already titled "Personas"
-    return _page(session, "Personas", "".join(parts), current="/personas")
+    ), current="/personas")
 
 
 async def persona_edit(request: web.Request) -> web.Response:
@@ -72,13 +71,16 @@ async def persona_edit(request: web.Request) -> web.Response:
         _flash(request, "error", "That persona can't be edited.")
         raise _redirect("/personas")
     draft = _draft(request)
-    prompt = draft.value("system_prompt", persona.system_prompt if persona else "")
+    # `from` starts a new persona with another one's text.
+    start = persona or pm.get_persona(request.query.get("from", ""))
+    name = "" if start is None else start.name if persona else f"{start.name} copy"
+    prompt = draft.value("system_prompt", start.system_prompt if start else "")
     form = (
         _id_input(persona.id if persona else "", draft, 64)
-        + _text_input("name", "Name", persona.name if persona else "", extra="required maxlength=80", draft=draft)
-        + _text_input("icon", "Icon", persona.icon if persona else "🎭", hint="An emoji shown next to the name in chat menus.",
+        + _text_input("name", "Name", name, extra="required maxlength=80", draft=draft)
+        + _text_input("icon", "Icon", start.icon if start else "🎭", hint="An emoji shown next to the name in chat menus.",
                       extra="maxlength=16", draft=draft)
-        + _text_input("description", "Description", persona.description if persona else "", extra="maxlength=300", draft=draft)
+        + _text_input("description", "Description", start.description if start else "", extra="maxlength=300", draft=draft)
         + _text_area("system_prompt", "System prompt", prompt, extra=f"required maxlength={MAX_PERSONA_PROMPT}",
                      draft=draft, counter="counter-system_prompt")
         # Server-rendered with a fixed line height; admin.js only rewrites the text.
@@ -140,26 +142,17 @@ async def persona_delete(request: web.Request) -> web.Response:
     raise _redirect("/personas")
 
 
-async def persona_default(request: web.Request) -> web.Response:
+async def persona_use(request: web.Request) -> web.Response:
     from bananabot import persona_manager as pm
 
     data = await request.post()
-    try:
-        pm.set_global_default_persona(_field(data, "id"))
-        _flash(request, "ok", "Default persona changed.")
-    except ValueError as exc:
-        _flash(request, "error", str(exc))
-    raise _redirect("/personas")
-
-
-async def persona_calls(request: web.Request) -> web.Response:
-    from bananabot import persona_manager as pm
-
-    try:
-        pm.set_voice_persona(_field(await request.post(), "id") or None)
-        _flash(request, "ok", "Persona in calls saved.")
-    except ValueError as exc:
-        _flash(request, "error", str(exc))
+    chat, calls = _field(data, "chat"), _field(data, "calls")
+    if pm.get_persona(chat) is None or (calls and pm.get_persona(calls) is None):
+        _flash(request, "error", "That persona no longer exists.")
+    else:
+        pm.set_global_default_persona(chat)
+        pm.set_voice_persona(calls or None)
+        _flash(request, "ok", "Saved who the bot is.")
     raise _redirect("/personas")
 
 
@@ -168,6 +161,5 @@ ROUTES = [
     web.get("/personas/edit", persona_edit),
     web.post("/personas/save", persona_save),
     web.post("/personas/delete", persona_delete),
-    web.post("/personas/default", persona_default),
-    web.post("/personas/calls", persona_calls),
+    web.post("/personas/use", persona_use),
 ]

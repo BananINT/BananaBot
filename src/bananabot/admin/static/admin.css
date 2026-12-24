@@ -246,6 +246,7 @@ label:has(> input[type=checkbox]) { display: inline-flex; align-items: center; g
 /* Settings: compact fields in one column; Reset sits before the field so it never moves it. */
 .settings .num { width: 9rem; height: 2.75rem; }
 .settings .row { padding-block: .5rem; }
+.settings select { width: 16rem; }
 .settings + .support { margin-block-end: .5rem; }
 .card > .row + .settings > .row:first-of-type { border-block-start: 1px solid var(--md-sys-color-outline-variant); }
 /* Server-rendered with its text, so the line is there before admin.js runs. */
