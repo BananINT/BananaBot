@@ -90,6 +90,7 @@ def fresh_targets(monkeypatch):
     targets = model_targets.targets
     saved = dict(targets._bindings)
     targets._bindings = {}
+    targets._found.clear()
     targets._apply(reset_clients=False)
     set_active_engine(get_engine(config.chat.engine))
     monkeypatch.setattr(targets, "_refresh_catalogs", _no_refresh)

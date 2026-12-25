@@ -73,7 +73,7 @@ class BananaBot(commands.Bot):
 
     async def on_ready(self) -> None:
         log.info(f"BananaBot online as {self.user}")
-        log.info(f"  🤖 Model : {model_targets.targets['chat'].active or '(none loaded — admin: /admin load)'}")
+        log.info(f"  🤖 Model : {model_targets.targets['chat'].active or 'automatic'}")
         log.info(f"  Engine  : {engine.describe()}")
 
         if not self._synced:

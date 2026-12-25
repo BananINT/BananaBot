@@ -21,6 +21,9 @@ is_bot_replies_enabled, set_bot_replies_enabled = _flag("bot_replies_enabled", l
 # Saved notes matching each message (knowledge_tools.auto_recall_note).
 is_auto_memory_enabled, set_auto_memory_enabled = _flag("auto_memory", label="Automatic memory recall")
 
+# Start the model with the everyday tools; it loads the others (tool_offer).
+is_short_tool_list_enabled, set_short_tool_list_enabled = _flag("short_tool_list", default=False, label="Short tool list")
+
 # Fallback services that receive user data: opt-in.
 is_external_chart_fallback_enabled, set_external_chart_fallback_enabled = _flag(
     "external_chart_fallback", default=False, label="External chart fallback"

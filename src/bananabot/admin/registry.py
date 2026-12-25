@@ -81,6 +81,9 @@ def switches(group: str) -> list[Switch]:
                    flags.is_bot_replies_enabled, flags.set_bot_replies_enabled),
             Switch("auto_memory", "🧠 Auto memory", "Show the model saved notes that match each message",
                    flags.is_auto_memory_enabled, flags.set_auto_memory_enabled),
+            Switch("short_tool_list", "🔧 Short tool list",
+                   "Show the model the everyday tools and let it load the others: easier for small models",
+                   flags.is_short_tool_list_enabled, flags.set_short_tool_list_enabled),
             Switch("external_web_fallback", "🌐 External web fallback", "Use outside services when web search fails",
                    flags.is_external_web_fallback_enabled,
                    flags.set_external_web_fallback_enabled),
@@ -172,7 +175,7 @@ class SettingsSection(NamedTuple):
 # would cut the admin off, so only the command line does (`bananabot.admin --port`).
 SETTINGS_SECTIONS: tuple[SettingsSection, ...] = (
     SettingsSection("Context & limits", (
-        "default_context_messages", "context_length", "scrollback_blob_messages", "max_attachment_bytes",
+        "default_context_messages", "context_length", "temperature", "scrollback_blob_messages", "max_attachment_bytes",
         "max_tool_calls",
     )),
     SettingsSection("Timeouts", (

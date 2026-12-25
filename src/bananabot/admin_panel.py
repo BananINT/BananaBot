@@ -30,7 +30,7 @@ def _status(bot: Any) -> str:
     from bananabot.voice_player import sessions
 
     lines = [
-        f"**Model:** `{targets['chat'].active or 'none loaded'}`",
+        f"**Model:** `{targets['chat'].active or 'automatic'}`",
         f"**Replies in progress:** {len(active_ops)}",
     ]
     started = getattr(bot, "start_time", None)

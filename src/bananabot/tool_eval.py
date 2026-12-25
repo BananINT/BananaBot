@@ -139,8 +139,8 @@ async def _try(case: Case, client: Any, tools: list[Callable], limit: float) -> 
 
 
 async def run(mode: str | None, parallel: int, limit: float, client: Any) -> list[Outcome]:
-    """Every case, with the model's own choice of tools or `mode` in its place."""
-    from bananabot import model_profiles
+    """Every case, with the tool list as it is set or `mode` in its place."""
+    from bananabot import tool_offer
     from bananabot.tools import get_all_tools
 
     # The tools that are switched on, less any other server's.
@@ -157,13 +157,13 @@ async def run(mode: str | None, parallel: int, limit: float, client: Any) -> lis
             print(f"                 did: {outcome.did[:160]}\n                 expected: {' or '.join(case.tools)}")
         return outcome
 
-    own = model_profiles.get
+    own = tool_offer.is_short_tool_list_enabled
     if mode:
-        model_profiles.get = lambda model=None: own(model)._replace(tools=mode)
+        tool_offer.is_short_tool_list_enabled = lambda: mode == "core"
     try:
         return await asyncio.gather(*(one(case) for case in cases))
     finally:
-        model_profiles.get = own
+        tool_offer.is_short_tool_list_enabled = own
 
 
 async def _main(options: argparse.Namespace) -> int:
@@ -180,7 +180,7 @@ async def _main(options: argparse.Namespace) -> int:
         print(f"Model: {model} ({engine.describe()})")
         totals = []
         for mode in {"both": ("all", "core"), "own": (None,)}.get(options.tools, (options.tools,)):
-            label = {"all": "every tool", "core": "the short list"}.get(mode or "", "its own settings")
+            label = {"all": "every tool", "core": "the short list"}.get(mode or "", "the list as it is set")
             print(f"\nWith {label}:")
             started = time.monotonic()
             outcomes = await run(mode, options.parallel, options.limit, client)

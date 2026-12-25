@@ -114,6 +114,8 @@ class Config:
     # serves actually looks like. If None, context is left unbounded for the
     # backend to decide.
     context_length: Optional[int]
+    # None leaves it to the server.
+    temperature: Optional[float]
 
     # ── Behaviour ─────────────────────────────────────────────────────────
     # Chat context, tool calling, MCP and the thinking trace are all per-request
@@ -289,6 +291,7 @@ def load_config() -> Config:
         rag_db_path="/app/data/rag/knowledge.db" if docker else "data/rag/knowledge.db",
         reminder_db_path="/app/data/reminders/reminders.db" if docker else "data/reminders/reminders.db",
         context_length=None,
+        temperature=None,
         model=None,
         stream_idle_timeout_seconds=180,
         tool_timeout_seconds=30,

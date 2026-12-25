@@ -48,6 +48,10 @@ SETTINGS: dict[str, Setting] = {
         "context_length", "Context length (tokens)", int, 512, 1_000_000,
         help="How much the chat model can hold. Leave blank to ask the model.",
     ),
+    "temperature": Setting(
+        "temperature", "Temperature", float, 0.0, 2.0,
+        help="0 is steady, higher is more varied. Blank leaves it to the server. Not used by Anthropic models.",
+    ),
     "stream_idle_timeout_seconds": Setting(
         "stream_idle_timeout_seconds", "Stream idle timeout (s)", int, 5, 3600,
         help="Give up on a reply when the model stays silent this long.",

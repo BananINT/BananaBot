@@ -274,6 +274,46 @@ async def test_resolve_loads_the_first_when_empty(faked, fresh_targets) -> None:
     assert fake.loads == ["first-model"]
 
 
+async def test_no_choice_follows_the_server_and_is_never_saved(faked, fresh_targets, monkeypatch) -> None:
+    kind, fake = faked
+    saved = []
+    monkeypatch.setattr(model_targets, "save_dict", lambda key, value: saved.append(value))
+    fake.loaded = ["first-model"]
+    assert await fresh_targets.resolve(kind) == "first-model"
+    assert fresh_targets[kind].automatic and fresh_targets[kind].active == "first-model"
+    fresh_targets._save()
+    assert saved[-1] == {}
+    fake.loaded = ["second-model"]
+    assert await fresh_targets.resolve(kind) == "first-model"  # asked a moment ago
+    monkeypatch.setattr(model_targets, "AUTOMATIC_RECHECK_SECONDS", 0)
+    assert await fresh_targets.resolve(kind) == "second-model"
+    fake.loaded = []  # unloaded when idle: the same one comes back
+    assert await fresh_targets.resolve(kind) == "second-model" and fake.loads == ["second-model"]
+
+    async def down(client=None):
+        raise ConnectionError
+
+    monkeypatch.setattr(fake, "list_loaded", down)
+    assert await fresh_targets.resolve(kind) == "second-model"
+
+
+async def test_a_routers_own_automatic_route_is_preferred(faked, fresh_targets) -> None:
+    kind, fake = faked
+    fake.loaded = ["a/model", "openrouter/auto"]
+    assert await fresh_targets.resolve(kind) == "openrouter/auto"
+
+
+async def test_going_back_to_automatic_unloads_nothing(faked, fresh_targets) -> None:
+    kind, fake = faked
+    await fresh_targets.select_model(kind, "second-model")
+    assert not fresh_targets[kind].automatic
+    ok, _ = fresh_targets.use_automatic(kind)
+    assert ok and fresh_targets[kind].automatic and fake.loaded == ["second-model"]
+    assert await fresh_targets.resolve(kind) == "second-model"
+    ok, _ = fresh_targets.use_automatic("embedding")
+    assert not ok
+
+
 async def test_clear_model_unloads_and_empties(faked, fresh_targets) -> None:
     kind, fake = faked
     await fresh_targets.resolve(kind)

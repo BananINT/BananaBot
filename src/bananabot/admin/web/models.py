@@ -8,7 +8,6 @@ from aiohttp import web
 
 from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session, _draft, _flash, _refuse
 from bananabot.admin.web.layout import (
-    _NO_DRAFT, Draft,
     _KIND_ICONS, _button, _card, _chip, _confirm_dialog, _field, _icon, _id_input, _link_button, _page, _post_form,
     _redirect, _row, _text_input, e,
 )
@@ -61,15 +60,16 @@ def _provider_choices(kind: str, selected: str) -> list[tuple[str, str]]:
     return choices
 
 
-def _model_picker(kind: str, current: str | None, client: Any) -> str:
+def _model_picker(kind: str, current: str | None, client: Any, *, automatic: bool) -> str:
     """The model controls of one target: filter box, a native select grouped
     like the Discord panel's prefix groups, and a details block for a name
-    that is not in the catalog. With no catalog it is just the text field."""
+    that is not in the catalog. With no catalog it is just the text field.
+    Where the server can choose (`automatic`), choosing nothing means that."""
     from bananabot.model_cache import model_cache
 
     typed = (
         '<div class=field><label for="custom-{k}">{label}</label>'
-        '<input type=text id="custom-{k}" name=custom_model placeholder="model name" '
+        '<input type=text id="custom-{k}" name=custom_model value="{value}" placeholder="{hint}" '
         'autocomplete=off autocapitalize=none spellcheck=false></div>'
     )
     try:
@@ -79,8 +79,8 @@ def _model_picker(kind: str, current: str | None, client: Any) -> str:
         catalog, groups = [], {}
     if not catalog:
         return (
-            typed.format(k=e(kind), label="Model name")
-            + '<p class=hint>No model list yet. Refresh it below, or type a name.</p>'
+            typed.format(k=e(kind), label="Model name", value=e(current or ""), hint="Automatic" if automatic else "model name")
+            + f'<p class=hint>No model list yet. Refresh it below, or type a name.{" Blank lets the server choose." if automatic else ""}</p>'
         )
     marked = False
     seen: set[str] = set()
@@ -98,7 +98,7 @@ def _model_picker(kind: str, current: str | None, client: Any) -> str:
     if current and current not in seen:
         parts.insert(0, f'<optgroup label="Current"><option value="{e(current)}" selected>{e(current)}</option></optgroup>')
         marked = True
-    placeholder = f'<option value=""{"" if marked else " selected"}>Select a model</option>'
+    placeholder = f'<option value=""{"" if marked else " selected"}>{"Automatic (the server chooses)" if automatic else "Select a model"}</option>'
     sid = f"model-{e(kind)}"
     return (
         f'<div class=field data-model-filter><label for="filter-{e(kind)}">Filter models</label>'
@@ -106,78 +106,37 @@ def _model_picker(kind: str, current: str | None, client: Any) -> str:
         f'<div class=field><label for="{sid}">Model</label>'
         f'<select id="{sid}" name=model>{placeholder}{"".join(parts)}</select></div>'
         '<details class=typed><summary>Type a model name</summary>'
-        + typed.format(k=e(kind), label="Model name (used instead of the list)")
+        + typed.format(k=e(kind), label="Model name (used instead of the list)", value="", hint="model name")
         + "</details>"
     )
 
 
 def _summary(info: Any, local: bool) -> tuple[str, str]:
-    """(the model in use, where it runs) for a closed row; the model is "" when none is set."""
+    """(the model in use, where it runs) for a closed row; the model is "" when none is set.
+    Left to the server, the second part also says what it was last seen running."""
     if local:
         from bananabot import audio_state
         from bananabot.tools.speech_tools import VOICES
 
         voice = audio_state.get_default_voice()
         return (VOICES[voice].label if voice in VOICES else voice), "Piper, local voices"
-    return info.model or "", "Same provider as chat" if info.inherited else info.provider.name
+    from bananabot.model_targets import targets
+
+    where = "Same provider as chat" if info.inherited else info.provider.name
+    if targets[info.kind].automatic:
+        return "Automatic", f"{info.model} · {where}" if info.model else where
+    return info.model or "", where
 
 
-def _profile_form(session: Session, model: str, draft: Draft) -> str:
-    """The settings that go with this one model."""
-    from bananabot import model_profiles
-    from bananabot.config import config
-
-    profile = model_profiles.get(model)
-    general = f"{config.context_length:,} tokens" if config.context_length else "automatic"
-    chosen = draft.value("tools", profile.tools)
-    choices = (("all", "All of them"), ("core", "Everyday ones, others when needed"))
-    options = "".join(f'<option value={v}{" selected" if v == chosen else ""}>{e(text)}</option>' for v, text in choices)
-    low, high = model_profiles.CONTEXT_RANGE
-    return _post_form(session, "/models/profile", (
-        f"<h3>Settings for {e(model)}</h3>"
-        f'<input type=hidden name=model value="{e(model)}">'
-        + _text_input(
-            "context_length", "Context length (tokens)", str(profile.context_length or ""),
-            hint=f"Blank uses the general setting ({general}). LM Studio and Unsloth apply it when they next load the model.",
-            extra=f"inputmode=numeric autocomplete=off placeholder={low}–{high}", draft=draft,
-        )
-        + _text_input(
-            "temperature", "Temperature", "" if profile.temperature is None else f"{profile.temperature:g}",
-            hint="0 is steady, higher is more varied. Blank leaves it to the server. Not used by Anthropic models.",
-            extra='inputmode=decimal autocomplete=off placeholder="0–2"', draft=draft,
-        )
-        + '<div class=field><label for=f-tools>Tools it sees at first</label>'
-        f'<select id=f-tools name=tools aria-describedby=f-tools-hint>{options}</select>'
-        "<p class=hint id=f-tools-hint>A short list can help small models choose. The bot can still use every tool. "
-        "LM Studio always shows all of them.</p></div>"
-        + _button("Save for this model", "tonal")
-    ), cls="model-form")
-
-
-async def models_profile(request: web.Request) -> web.Response:
-    from bananabot import model_profiles
-
-    data = await request.post()
-    model = _field(data, "model")
-    values = {name: _field(data, name) for name in ("context_length", "temperature", "tools")}
-    try:
-        model_profiles.save(model, **values)
-    except ValueError as exc:
-        field = next((n for n, label in (("context_length", "Context"), ("temperature", "Temperature")) if str(exc).startswith(label)), "")
-        raise _refuse(request, "/models?open=chat", data, {field: str(exc)})
-    _flash(request, "ok", f"Saved the settings for {model}.")
-    raise _back("chat")
-
-
-def _target_row(session: Session, kind: str, client: Any, opened: bool, draft: Draft = _NO_DRAFT) -> str:
+def _target_row(session: Session, kind: str, client: Any, opened: bool) -> str:
     """One job of the bot: what serves it, opening to the controls that change it."""
-    from bananabot.model_targets import is_local_speech, targets
+    from bananabot.model_targets import AUTOMATIC_KINDS, is_local_speech, targets
 
     label, purpose = _JOBS[kind]
     info = targets.info(kind)
     local = kind == "speech" and is_local_speech()
     model, where = _summary(info, local)
-    now = f"<span class=now>{e(model)}</span>" if model else _chip("No model", "error" if kind == "chat" else "")
+    now = f"<span class=now>{e(model)}</span>" if model else _chip("No model")
     summary = (
         f'<summary class=row>{_icon(_KIND_ICONS[kind])}<span class=grow><span class=label>{e(label)}</span>'
         f'<span class=support>{e(purpose)}</span></span>'
@@ -200,7 +159,8 @@ def _target_row(session: Session, kind: str, client: Any, opened: bool, draft: D
         choice = _link_button("Choose the voice", "/voice", "tonal", icon="record_voice_over")
     else:
         choice = _post_form(session, "/models/select", (
-            hidden + _model_picker(kind, info.model, client) + _button("Use this model", "tonal", about=label)
+            hidden + _model_picker(
+                kind, None if targets[kind].automatic else info.model, client, automatic=kind in AUTOMATIC_KINDS) + _button("Use this model", "tonal", about=label)
         ), cls="model-form")
         if kind == "speech":
             actions += _link_button("Choose the voice", "/voice")
@@ -213,7 +173,7 @@ def _target_row(session: Session, kind: str, client: Any, opened: bool, draft: D
     return (
         f'<details class=target id="{e(kind)}"{" open" if opened else ""}>{summary}'
         f'<div class=model-grid>{provider}<div>{choice}</div></div><div class=actions>{actions}</div>'
-        f'{_profile_form(session, model, draft) if kind == "chat" and model else ""}</details>'
+        "</details>"
     )
 
 
@@ -257,16 +217,16 @@ async def models_page(request: web.Request) -> web.Response:
 
     session: Session = request[REQ_SESSION]
     client = _client(request)
-    draft = _draft(request)
     rows = []
     for kind in TARGET_KINDS:
         try:
-            rows.append(_target_row(session, kind, client, opened=request.query.get("open") == kind, draft=draft))
+            rows.append(_target_row(session, kind, client, opened=request.query.get("open") == kind))
         except Exception as exc:
             rows.append(_row(_JOBS[kind][0], f"Unavailable: {e(exc)}", icon=_KIND_ICONS[kind]))
     jobs = _card("", "".join(rows), attrs=' aria-label="What each job uses"') + _confirm_dialog(
         "confirm-unload", "Unload this model?",
-        "It is removed from the server's memory, and the bot cannot do this job until you choose a model again.", "Unload",
+        "It is removed from the server's memory and the choice goes back to automatic. The next request loads a model again.",
+        "Unload",
     )
     return _page(session, "Models", jobs + _providers_section(), current="/models")
 
@@ -323,7 +283,8 @@ async def models_select(request: web.Request) -> web.Response:
     # A typed name wins over the list.
     model = _field(data, "custom_model").strip() or _field(data, "model").strip()
     if not model:
-        _flash(request, "error", "Choose or type a model name first.")
+        ok, message = targets.use_automatic(kind)
+        _report(request, ok, message)
     else:
         ok, message = await targets.select_model(kind, model, client=_client(request))
         _report(request, ok, message)
@@ -510,7 +471,6 @@ ROUTES = [
     web.post("/models/refresh", models_refresh),
     web.post("/models/provider", models_provider),
     web.post("/models/test", models_test),
-    web.post("/models/profile", models_profile),
     web.get("/providers", providers_page),
     web.get("/providers/edit", provider_edit),
     web.post("/providers/save", provider_save),

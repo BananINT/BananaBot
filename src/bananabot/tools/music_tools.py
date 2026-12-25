@@ -284,11 +284,9 @@ async def generate_music(prompt: str, duration: int = DEFAULT_MUSIC_SECONDS, ins
     if duration <= 0:
         return f"Error: '{duration}' isn't a valid duration. Give a length in seconds."
 
-    if not target.active:
-        model = await targets.resolve("music")
-        if not model:
-            return "Error: the music provider lists no music model. Ask an admin to pick one on the admin page."
-        backend = target.backend
+    if not await targets.resolve("music"):
+        return "Error: the music provider lists no music model. Ask an admin to pick one on the admin page."
+    backend = target.backend
 
     try:
         data, ext = await backend.generate(prompt, int(duration), bool(instrumental))

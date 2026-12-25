@@ -36,6 +36,7 @@ Provider ids, plus two that aren't providers:
 from __future__ import annotations
 
 import asyncio
+import time
 from dataclasses import dataclass, replace
 from typing import Any, Optional
 
@@ -57,6 +58,8 @@ from bananabot.provider_manager import (
 log = get_logger(__name__)
 
 TARGET_KINDS = ("chat", "image", "embedding", "transcription", "speech", "music")
+# The targets that can leave the model to the server; the others have a default of their own.
+AUTOMATIC_KINDS = ("chat", "image", "music")
 INHERIT = "inherit"
 DEFAULT = "default"
 
@@ -66,11 +69,15 @@ _KEY = "model_targets"
 # re-renders. A slow server still shows up — on the next render.
 REFRESH_TIMEOUT_SECONDS = 5.0
 
+# With no model chosen, how long what the server was last seen running is
+# trusted before it is asked again.
+AUTOMATIC_RECHECK_SECONDS = 30.0
+
 
 @dataclass(frozen=True)
 class Binding:
     provider: str = DEFAULT  # provider id, INHERIT or DEFAULT
-    model: Optional[str] = None  # None: the target's default model
+    model: Optional[str] = None  # None: the target's default model, or the server's choice
 
 
 @dataclass(frozen=True)
@@ -106,6 +113,13 @@ _BOOT_MODELS: dict[str, Optional[str]] = {
     "speech": DEFAULT_SPEECH_MODEL,
     "music": None,
 }
+
+
+def _pick(models: list[str], last: Optional[str]) -> Optional[str]:
+    """The server's choice among what it lists: its own automatic route when it
+    has one (a router's "auto"), else the model used last, else the first."""
+    route = next((m for m in models if m == "auto" or m.endswith("/auto")), None)
+    return route or (last if last in models else next(iter(models), None))
 
 
 @dataclass(frozen=True)
@@ -224,8 +238,20 @@ class Target:
 
     @property
     def active(self) -> Optional[str]:
-        """The model this target serves: the bound one, else the default."""
-        return self.binding.model or self.spec.default_model
+        """The model this target serves: the bound one, else the default, else
+        what the server was last seen running."""
+        found = self._owner._found.get(self.kind)
+        return self.binding.model or self.spec.default_model or (found[0] if found else None)
+
+    @property
+    def automatic(self) -> bool:
+        """No model chosen, so the server's own choice is used."""
+        return self.kind in AUTOMATIC_KINDS and not self.binding.model
+
+    @property
+    def set_up(self) -> bool:
+        """Whether anything was chosen for it, or found without choosing."""
+        return bool(self.active) or self.binding != Binding()
 
     @property
     def backend(self) -> Optional[ModelBackend]:
@@ -273,6 +299,9 @@ class ModelTargets:
 
     def __init__(self) -> None:
         self._bindings: dict[str, Binding] = {}
+        # What a server with no model chosen was running, and when it said so.
+        # Never saved: it is the server's choice, not the admin's.
+        self._found: dict[str, tuple[str, float]] = {}
         self._targets = {kind: Target(self, spec) for kind, spec in SPECS.items()}
 
     def __getitem__(self, kind: str) -> Target:
@@ -293,6 +322,7 @@ class ModelTargets:
         """Read the bindings and apply them."""
         raw = load_dict(_KEY)
         self._bindings = {}
+        self._found.clear()
         for kind in TARGET_KINDS:
             entry = raw.get(kind)
             if isinstance(entry, dict):
@@ -356,6 +386,7 @@ class ModelTargets:
         return changed
 
     def _set(self, kind: str, binding: Binding) -> None:
+        self._found.pop(kind, None)
         if binding == Binding():
             self._bindings.pop(kind, None)
         else:
@@ -430,6 +461,7 @@ class ModelTargets:
         """Apply the bindings as they now stand: mirrors, chat engine, file,
         catalogs. Rolls back to `previous` and returns why if chat's new
         client can't be built."""
+        self._found.clear()  # it may have come from another server
         changed = self._apply()
         if replace(config.chat, model=None) != chat_before:
             try:
@@ -467,6 +499,17 @@ class ModelTargets:
         log.info(f"🤖 {kind} model set to {model}")
         return Result(True, f"Loaded {model} into the {kind} slot.")
 
+    def use_automatic(self, kind: str) -> Result:
+        """Choose no model: requests go to whatever the server runs. Nothing is
+        loaded or unloaded."""
+        if kind not in AUTOMATIC_KINDS:
+            return Result(False, "Choose or type a model name first.")
+        self._set(kind, replace(self[kind].binding, model=None))
+        self._apply()
+        self._save()
+        log.info(f"🤖 {kind} model left to the server")
+        return Result(True, "The server now chooses the model.")
+
     async def clear_model(self, kind: str, *, client: Any = None) -> Result:
         """Empty the slot: unload what's there and fall back to the default model."""
         target = self[kind]
@@ -493,37 +536,44 @@ class ModelTargets:
         return Result(True, warning or f"Unloaded {current}.")
 
     async def resolve(self, kind: str, client: Any = None) -> Optional[str]:
-        """What `kind` should serve, loading something if it's empty.
+        """What `kind` should serve: the chosen model, else the server's choice.
 
-        What's already loaded wins; failing that the first model the backend
-        lists is loaded, because with nothing running there is nothing to
-        choose between. Nothing here picks *between* models — that's
-        `/admin load`. None means the backend serves nothing at all.
+        The server's choice is what it has loaded, asked again every
+        AUTOMATIC_RECHECK_SECONDS so a model changed there is followed. With
+        nothing loaded, the last one used is loaded again, or the first it
+        lists. None means the backend serves nothing at all.
         """
         target = self[kind]
-        if target.active:
+        if target.binding.model or target.spec.default_model:
             return target.active
-        backend = target.backend
+        last, seen = self._found.get(kind, (None, 0.0))
+        if last and time.monotonic() - seen < AUTOMATIC_RECHECK_SECONDS:
+            return last
+        backend, binding = target.backend, target.binding
         if backend is None:
             return None
 
-        loaded = await backend.list_loaded(client)
-        if loaded:
-            model = loaded[0]
-            log.info(f"No {kind} model tracked; the backend has '{model}' loaded.")
-        else:
-            available = await backend.list_available(client)
-            if not available:
-                return None
-            model = available[0]
-            try:
-                await backend.load(model, client)
-            except Exception as exc:
-                # Report the id anyway: on a backend with no real load step the
-                # call is a formality and generating against it works regardless.
-                log.warning(f"Could not load {kind} model '{model}': {exc}")
-            log.info(f"Nothing in the {kind} slot; loaded '{model}'.")
-        self._set(kind, replace(target.binding, model=model))
+        try:
+            model = _pick(await backend.list_loaded(client), last)
+            if model is None:
+                model = _pick(await backend.list_available(client), last)
+                if model is None:
+                    return None
+                try:
+                    await backend.load(model, client)
+                except Exception as exc:
+                    # Report the id anyway: on a backend with no real load step the
+                    # call is a formality and generating against it works regardless.
+                    log.warning(f"Could not load {kind} model '{model}': {exc}")
+        except Exception:
+            if last:
+                return last
+            raise
+        if target.binding != binding:  # changed while the server was answering
+            return await self.resolve(kind, client)
+        if model != last:
+            log.info(f"No {kind} model chosen; the server uses '{model}'.")
+        self._found[kind] = (model, time.monotonic())
         self._apply(reset_clients=False)
         return model
 
@@ -666,8 +716,6 @@ test_target.__test__ = False  # type: ignore[attr-defined]
 
 
 async def _probe_chat(client: Any) -> tuple[bool, str]:
-    import time
-
     from bananabot.context import ChatMessage
     from bananabot.engines import engine
 
@@ -726,6 +774,6 @@ targets = ModelTargets()
 targets.load()
 
 __all__: list[str] = [
-    "DEFAULT", "INHERIT", "TARGET_KINDS", "Binding", "ModelTargets", "Result",
+    "AUTOMATIC_KINDS", "DEFAULT", "INHERIT", "TARGET_KINDS", "Binding", "ModelTargets", "Result",
     "Target", "TargetInfo", "is_local_speech", "targets", "test_target",
 ]

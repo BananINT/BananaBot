@@ -399,8 +399,6 @@ main > form { margin: 0 0 1rem; }
 .now { display: block; font: 500 .9375rem/1.5rem var(--font); overflow-wrap: anywhere; }
 .model-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: 1rem 1.5rem; align-items: start; padding-block: .75rem .5rem; }
 .model-grid .field { max-width: none; width: 100%; margin: 0; }
-.actions + .model-form { border-block-start: 1px solid var(--md-sys-color-outline-variant); margin-block: .75rem .5rem; padding-block-start: 1rem; }
-.actions + .model-form .field { width: 100%; }
 .model-form { display: flex; flex-direction: column; align-items: flex-start; gap: .75rem; }
 details.typed { margin: 0; width: 100%; }
 details.typed > summary { cursor: pointer; min-height: 1.5rem; font: 500 .875rem/1.5rem var(--font); color: var(--md-sys-color-primary); }

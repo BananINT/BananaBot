@@ -469,9 +469,9 @@ CATCH_UP_SERVER_DEPTH = 200  # per channel, for channel="all"
 
 
 def _catch_up_budget() -> int:
-    from bananabot.model_profiles import context_length
+    from bananabot.config import config
 
-    length = context_length()
+    length = config.context_length
     if length and length > 0:
         return max(8_000, int(length * CATCH_UP_CONTEXT_SHARE) * 4)
     return CATCH_UP_DEFAULT_CHARS

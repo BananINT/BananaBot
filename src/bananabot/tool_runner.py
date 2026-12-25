@@ -46,9 +46,7 @@ def result_limit() -> int:
     """The most characters one tool result may hold: a quarter of the context
     window when its size is known (about 4 characters a token), so one long
     file or log can't push the conversation out of a small model's window."""
-    from bananabot.model_profiles import context_length
-
-    window = context_length()
+    window = config.context_length
     return min(MAX_RESULT_CHARS, max(2_000, window)) if window else MAX_RESULT_CHARS
 
 

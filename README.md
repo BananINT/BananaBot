@@ -82,8 +82,8 @@ The admin is asked to approve only what is security sensitive (today, the sandbo
 
 ### Small models
 
-Under **Models → Chat**, each model has its own context length, temperature and starting set of tools. "Everyday ones,
-others when needed" shows a small model a shorter list; it loads the rest itself. To see what suits a model, run:
+**Settings → Short tool list** shows the model the everyday tools and lets it load the others itself, which helps small
+models choose (LM Studio always gets all of them). To see what suits yours, run:
 
 ```bash
 docker compose exec -u bananabot bananabot python -m bananabot.tool_eval --tools both

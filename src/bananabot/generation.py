@@ -21,7 +21,6 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
-from bananabot import model_profiles
 from bananabot import runtime_settings  # noqa: F401 — max_parallel_requests is read below, once
 from bananabot.config import config
 from bananabot.context import ChatMessage, fit_messages_to_context
@@ -242,7 +241,7 @@ async def run_managed_request(
         system_prompt=active_sys_prompt,
         messages=messages,
         tools=initial_tools(tools),
-        context_length=model_profiles.context_length(),
+        context_length=config.context_length,
     )
 
     # 1. Setup typing management

@@ -1,39 +1,22 @@
-"""Settings of one model, and the shorter tool list they can choose."""
+"""The short tool list, and the temperature sent with a request."""
 from __future__ import annotations
 
 from types import SimpleNamespace
 
 import pytest
 
-from bananabot import model_profiles
+from bananabot import tool_offer
 from bananabot.config import config
 from bananabot.tool_offer import CORE_FAMILIES, ToolOffer
 from bananabot.tools import ALL_TOOLS, TOOL_FAMILIES
 
 
 @pytest.fixture
-def small(tmp_path, monkeypatch):
-    monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
-    monkeypatch.setattr(model_profiles, "active_model", lambda: "small")
-    model_profiles.save("small", tools="core")
+def small(monkeypatch):
+    monkeypatch.setattr(tool_offer, "is_short_tool_list_enabled", lambda: True)
 
 
-def test_profiles_are_stored_per_model(small, monkeypatch):
-    monkeypatch.setattr(config, "context_length", 4_096)
-    model_profiles.save("small", context_length="16000", temperature="0.2", tools="core")
-    assert model_profiles.get() == (16_000, 0.2, "core")
-    assert model_profiles.context_length() == 16_000
-    assert model_profiles.context_length("other") == 4_096
-    assert model_profiles.get("other") == (None, None, "all")
-    model_profiles.save("small", context_length="", temperature="", tools="all")
-    assert model_profiles._stored() == {}
-    for bad in ({"context_length": "5"}, {"temperature": "3"}, {"temperature": "nan"}, {"context_length": "lots"}, {"tools": "x"}):
-        with pytest.raises(ValueError):
-            model_profiles.save("small", **bad)
-
-
-def test_everything_is_offered_by_default(tmp_path, monkeypatch):
-    monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "none.json"))
+def test_everything_is_offered_by_default():
     offer = ToolOffer(ALL_TOOLS)
     assert offer.initial == ALL_TOOLS and "load_tools" not in offer.tools
 
@@ -58,7 +41,7 @@ async def test_the_openai_engine_adds_loaded_tools_and_sends_the_temperature(sma
     from bananabot.engines import GenerationRequest, StreamAccumulator
     from bananabot.engines.openai_engine import OpenAIEngine
 
-    model_profiles.save("small", temperature="0.3", tools="core")
+    monkeypatch.setattr(config, "temperature", 0.3)
     ran = []
 
     async def flip_coin() -> str:

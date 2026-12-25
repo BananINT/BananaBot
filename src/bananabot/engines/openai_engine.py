@@ -28,7 +28,6 @@ from typing import Any, Callable, Optional
 
 from openai import AsyncOpenAI
 
-from bananabot import model_profiles
 from bananabot.config import config
 from bananabot.context import ImageSegment
 from bananabot.engines.payloads import describe_tool, prepare_image
@@ -916,9 +915,8 @@ class _Payload:
         }
         if self.tools and self.want_tools:
             kwargs["tools"] = self.tools
-        temperature = model_profiles.get(model_id).temperature
-        if temperature is not None:
-            kwargs["temperature"] = temperature
+        if config.temperature is not None:
+            kwargs["temperature"] = config.temperature
         response_format = _response_format(self._schema)
         if response_format:
             kwargs["response_format"] = response_format

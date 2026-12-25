@@ -509,8 +509,10 @@ def _fake_groups(monkeypatch, current="openai/gpt-4o"):
 
 
 async def test_model_picker_renders_optgroups_and_marks_current(client, fresh_targets, monkeypatch):
+    from bananabot.model_targets import Binding
+
     _fake_groups(monkeypatch)
-    monkeypatch.setattr(type(fresh_targets["chat"]), "active", property(lambda self: "openai/gpt-4o"))
+    fresh_targets._bindings["chat"] = Binding("default", "openai/gpt-4o")
     await _login(client)
     page = await (await client.get("/models")).text()
     chat = re.search(r'<select id="model-chat" name=model>.*?</select>', page, re.S).group(0)
@@ -518,6 +520,24 @@ async def test_model_picker_renders_optgroups_and_marks_current(client, fresh_ta
     assert chat.count(" selected>") == 1 and '<option value="openai/gpt-4o" selected>' in chat
     assert "data-model-filter" in page and "<datalist" not in page
     assert 'name=custom_model' in page and "<details class=typed>" in page
+    assert '<option value="">Automatic (the server chooses)</option>' in chat
+
+
+async def test_no_model_chosen_shows_automatic_and_what_the_server_runs(client, fresh_targets, monkeypatch):
+    from bananabot.model_targets import Binding
+
+    _fake_groups(monkeypatch)
+    fresh_targets._bindings["chat"] = Binding("default", "openai/gpt-4o")
+    csrf = await _login(client)
+    await _post(client, "/models/select", csrf, kind="chat", model="", custom_model="")
+    assert fresh_targets["chat"].automatic
+    fresh_targets._found["chat"] = ("local-combo", 0.0)
+    page = await (await client.get("/models")).text()
+    row = re.search(r'<details class=target id="chat".*?</summary>', page, re.S).group(0)
+    assert ">Automatic<" in row and "local-combo · " in row
+    chat = re.search(r'<select id="model-chat" name=model>.*?</select>', page, re.S).group(0)
+    assert '<option value="" selected>Automatic' in chat and chat.count(" selected>") == 1
+    assert "Settings for" not in page and "name=temperature" not in page
 
 
 async def test_empty_catalog_shows_text_input_and_typed_name_wins(client, fresh_targets, monkeypatch):
@@ -527,6 +547,7 @@ async def test_empty_catalog_shows_text_input_and_typed_name_wins(client, fresh_
     csrf = await _login(client)
     page = await (await client.get("/models")).text()
     assert 'id="model-chat"' not in page and "No model list yet" in page
+    assert page.count("Blank lets the server choose.") == 3  # chat, images, music
 
     seen = []
 
@@ -615,13 +636,13 @@ async def test_models_rows_say_what_serves_each_job(client, fresh_targets, monke
 
     save_custom_provider(id="lan_box", name="LAN", engine="openai", host="http://10.0.0.5:1")
     fresh_targets._bindings["music"] = Binding("lan_box", None)
+    fresh_targets._bindings["chat"] = Binding("default", "m<1>")
     audio_state.set_speech_backend("piper")
-    monkeypatch.setattr(type(fresh_targets["chat"]), "active", property(lambda self: "m<1>" if self.kind == "chat" else None))
     await _login(client)
     page = await (await client.get("/models")).text()
     rows = dict(re.findall(r'<details class=target id="(\w+)"[^>]*>(<summary.*?</summary>)', page, re.S))
     assert "m&lt;1&gt;" in rows["chat"] and "No model" not in rows["chat"]
-    assert "No model" in rows["image"] and "Same provider as chat" in rows["image"]
+    assert ">Automatic<" in rows["image"] and "Same provider as chat" in rows["image"]
     assert "Piper, local voices" in rows["speech"]
     assert ">LAN<" in rows["music"] and page.count("Used for music") == 1
 
@@ -654,7 +675,7 @@ async def test_speech_voice_routes(client, fresh_targets):
 EXPECTED_SWITCHES = {
     "formatting": ["footer", "mermaid", "math", "table"],
     "traces": ["show_thinking", "show_artifacts", "show_tools"],
-    "moderation": ["banter", "bot_replies", "auto_memory", "external_web_fallback", "external_chart_fallback"],
+    "moderation": ["banter", "bot_replies", "auto_memory", "short_tool_list", "external_web_fallback", "external_chart_fallback"],
     "audio": ["transcription", "voice_replies", "live_transcript"],
 }
 
@@ -796,9 +817,8 @@ async def test_overview_state_follows_lockdown_platform_and_model(client, fresh_
     assert overview._state()[0] == "Not reachable"
     monkeypatch.setattr(platforms, "adapters", lambda: [object()])
     monkeypatch.setattr(platforms, "is_connected", lambda adapter: True)
-    monkeypatch.setattr(type(fresh_targets["chat"]), "active", None)
     assert overview._state()[0] == "Cannot answer"
-    monkeypatch.setattr(type(fresh_targets["chat"]), "active", "some-model")
+    fresh_targets._found["chat"] = ("some-model", 0.0)
     assert overview._state()[0] == "Ready"
     monkeypatch.setattr(registry, "is_locked", lambda: True)
     assert overview._state()[0] == "Locked down"

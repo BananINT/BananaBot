@@ -77,7 +77,7 @@ def _next_steps_card() -> str:
     steps = []
     if not any(platforms.is_connected(a) for a in platforms.adapters()):
         steps.append(("Connect a platform", "No chat platform is running, so nobody can talk to the bot.", "Set up", "/social", "forum"))
-    if not targets["chat"].active:
+    if not targets["chat"].set_up:
         steps.append(("Choose a model", "The bot cannot answer without a chat model.", "Choose", "/models?open=chat", "psychology"))
     if not account.chats():
         steps.append(("Link your chats", "The bot does not know you in chat yet: admin commands and approvals work only here.", "Link", "/account", "person"))
@@ -129,8 +129,8 @@ def _state() -> tuple[str, str, str, str]:
         return "Locked down", "Every new request is refused until you lift the lockdown.", "lock", "bad"
     if not any(platforms.is_connected(a) for a in platforms.adapters()):
         return "Not reachable", "No chat platform is connected, so nobody can talk to the bot.", "cloud", "bad"
-    if not targets["chat"].active:
-        return "Cannot answer", "No chat model is chosen.", "psychology", "bad"
+    if not targets["chat"].set_up:
+        return "Cannot answer", "No chat provider or model is chosen.", "psychology", "bad"
     return "Ready", "Connected and able to answer.", "check_circle", "good"
 
 

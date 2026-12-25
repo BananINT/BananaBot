@@ -35,7 +35,7 @@ _NAV = (
 _SWITCH_ICONS = {
     "footer": "dock_to_bottom", "mermaid": "account_tree", "math": "function", "table": "table_chart",
     "show_thinking": "psychology_alt", "show_artifacts": "inventory_2", "show_tools": "construction",
-    "banter": "chat_bubble", "bot_replies": "smart_toy", "auto_memory": "memory",
+    "banter": "chat_bubble", "bot_replies": "smart_toy", "auto_memory": "memory", "short_tool_list": "build",
     "external_web_fallback": "travel_explore", "external_chart_fallback": "bar_chart",
     "transcription": "mic", "voice_replies": "record_voice_over", "live_transcript": "closed_caption",
 }

@@ -36,7 +36,6 @@ from typing import Any, Callable, Optional, get_type_hints
 import lmstudio as lms
 from lmstudio import Chat
 
-from bananabot import model_profiles
 from bananabot.config import config
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
 from bananabot.log import get_logger
@@ -107,9 +106,8 @@ def _merge_messages(messages: list[Any]) -> list[dict[str, Any]]:
     return merged
 
 
-def _sampling(model_id: str) -> dict[str, Any]:
-    temperature = model_profiles.get(model_id).temperature
-    return {} if temperature is None else {"temperature": temperature}
+def _sampling() -> dict[str, Any]:
+    return {} if config.temperature is None else {"temperature": config.temperature}
 
 
 def _wrap_tool(
@@ -370,7 +368,7 @@ class LMStudioEngine(InferenceEngine):
         # contextLength belongs to the *load* config — this is the only place
         # it has any effect (see the module docstring).
         load_cfg: dict[str, Any] = {}
-        if (length := model_profiles.context_length(model)) is not None:
+        if (length := config.context_length) is not None:
             load_cfg["contextLength"] = length
         await client.llm.model(model, config=load_cfg)
 
@@ -460,7 +458,7 @@ class LMStudioEngine(InferenceEngine):
         """Single-turn prediction with no tools."""
         stream = await model.respond_stream(
             chat, response_format=_structured_setting(request.response_format),
-            config=_sampling(request.model_id) or None,
+            config=_sampling() or None,
         )
 
         # Publishing the handle lets /ftg cancel server-side instead of just
@@ -512,7 +510,7 @@ class LMStudioEngine(InferenceEngine):
 
         # act() has no response_format parameter; structured output rides on
         # the prediction config instead.
-        prediction_config: dict[str, Any] = _sampling(request.model_id)
+        prediction_config: dict[str, Any] = _sampling()
         structured = _structured_setting(request.response_format)
         if structured:
             prediction_config["structured"] = structured

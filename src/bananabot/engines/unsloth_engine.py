@@ -40,7 +40,6 @@ import asyncio
 import uuid
 from typing import Any, Optional
 
-from bananabot import model_profiles
 from bananabot.config import config
 from bananabot.engines import GenerationRequest, StreamAccumulator
 from bananabot.log import get_logger
@@ -196,7 +195,7 @@ class UnslothEngine(OpenAIEngine):
 
     async def load_model(self, client: Any, model: str) -> None:
         payload: dict[str, Any] = {"model_path": model}
-        if (length := model_profiles.context_length(model)) is not None:
+        if (length := config.context_length) is not None:
             payload["max_seq_length"] = length
         result = await self._request(
             "POST",

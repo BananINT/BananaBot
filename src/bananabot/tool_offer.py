@@ -2,8 +2,8 @@
 tool_offer.py — which tools a request starts with, and turning on the rest.
 
 Every tool offered is something a model has to read past before choosing one,
-and small models choose worse the longer the list. With "core" set for a model
-(model_profiles.py) it starts with the everyday tools and `load_tools`, whose
+and small models choose worse the longer the list. With the short tool list
+switched on, a request starts with the everyday tools and `load_tools`, whose
 description lists the others by group. Nothing is out of reach: a model that
 calls a tool it wasn't shown gets it, too.
 """
@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from typing import Callable, Iterable
 
-from bananabot import model_profiles
+from bananabot.flags import is_short_tool_list_enabled
 
 # The families most requests are served by.
 CORE_FAMILIES = frozenset({
@@ -53,7 +53,7 @@ class ToolOffer:
         self.tools: dict[str, Callable] = {_name(t): t for t in available}
         self._groups: dict[str, list[Callable]] = {}
         self._loaded: list[Callable] = []
-        if model_profiles.get().tools != "core":
+        if not is_short_tool_list_enabled():
             return
         core = []
         for tool in available:
