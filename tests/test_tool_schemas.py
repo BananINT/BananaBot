@@ -195,7 +195,7 @@ def test_real_tools_have_enum_schemas():
     ws_schema = describe_tool(WebSearch)
     category_prop = ws_schema.parameters["properties"]["category"]
     assert category_prop["type"] == "string"
-    assert category_prop["enum"] == ["general", "it", "news", "science"]
+    assert category_prop["enum"] == ["general", "it", "news", "science", "images"]
 
     time_range_prop = ws_schema.parameters["properties"]["time_range"]
     assert time_range_prop["type"] == "string"

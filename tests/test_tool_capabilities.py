@@ -194,7 +194,7 @@ def test_a_platform_without_uploads_is_never_offered_file_tools():
     text_only = SimpleNamespace(name="instagram", limits=SimpleNamespace(max_upload_bytes=0))
     offered = {t.__name__ for t in supported_tools(ALL_TOOLS, text_only)}
     assert not offered & {
-        "generate_image", "attach_image", "create_meme", "fetch_meme", "caption_gif", "render_chart",
+        "generate_image", "attach_images", "create_meme", "fetch_meme", "caption_gif", "render_chart",
         "speak", "play_music", "generate_music", "attach_file", "get_timestamp",
     }
     assert {"WebSearch", "recall", "set_reminder", "Bash"} <= offered

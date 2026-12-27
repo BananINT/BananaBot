@@ -18,7 +18,7 @@ channels generating at once therefore cannot collect each other's images. A
 module-level list would have been a race with no symptom until the day someone
 else's picture arrived in your reply.
 
-attach_image exists because Discord does not render `![alt](url)` — that
+attach_images exists because Discord does not render `![alt](url)` — that
 markdown extension simply isn't part of its parser, so a model told to "just
 link the image" writes a line that displays as literal text. A bare image URL
 on its own line *does* auto-embed, but that's an unfurl the client generates
@@ -29,14 +29,19 @@ generate itself into a reply.
 """
 from __future__ import annotations
 
+import asyncio
+import io
 import re
-from typing import Literal, NamedTuple
+import unicodedata
+from typing import Annotated, Literal, NamedTuple, TypedDict
+from urllib.parse import unquote, urlparse
 
 import aiohttp
 import httpx
 
+from bananabot.google_drive import direct_url
 from bananabot.log import get_logger
-from bananabot.network_safety import UnsafeURL, get_public, validate_public_url
+from bananabot.network_safety import UnsafeURL, get_public
 from bananabot.platform.capabilities import sends_files
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
@@ -124,7 +129,8 @@ def hold_image(filename: str, data: bytes, prompt: str = "") -> None:
 def _filename(prompt: str) -> str:
     """A readable filename from the prompt, so a channel full of them can be
     told apart without opening each one."""
-    slug = re.sub(r"[^a-z0-9]+", "-", prompt.lower()).strip("-")[:40].strip("-")
+    plain = "".join(c for c in unicodedata.normalize("NFKD", prompt) if not unicodedata.combining(c))
+    slug = re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")[:40].strip("-")
     return f"{slug or 'image'}.png"
 
 
@@ -212,52 +218,120 @@ _USER_AGENT = (
 )
 
 
-@sends_files
-async def attach_image(url: str, caption: str = "") -> str:
-    """
-    Attach an existing picture from the web to your reply, from its direct URL.
+class WebImage(TypedDict):
+    url: Annotated[str, "Direct http(s) address of the picture itself, or a Google Drive file link"]
+    name: Annotated[str, "What it shows, in a few words: becomes the file's name"]
 
-    Args:
-        url: Direct HTTP(S) URL pointing to the image file (e.g. ending in .png, .jpg, .webp).
-        caption: Optional brief description used for the attachment filename.
-    """
-    url = (url or "").strip()
-    if not url.lower().startswith(("http://", "https://")):
-        return "Error: give a direct http(s) URL to the image file itself."
+
+# How many pictures of one call are downloaded at a time.
+_PARALLEL_DOWNLOADS = 6
+
+_PICTURE_EXTENSION = re.compile(r"\.(?:png|jpe?g|gif|webp|svg|avif|bmp|ico)$", re.IGNORECASE)
+_SVG = re.compile(rb"<svg[\s>]", re.IGNORECASE)
+
+
+def _picture_kind(data: bytes, content_type: str) -> tuple[str, str] | None:
+    """`(file extension, size in pixels or "")` of a picture, None for anything
+    else. From the bytes first: file hosts serve pictures as plain downloads."""
+    from PIL import Image
 
     try:
-        await validate_public_url(url)
-        headers = {"User-Agent": _USER_AGENT}
-        timeout = aiohttp.ClientTimeout(total=ATTACH_TIMEOUT_SECONDS)
-        async with aiohttp.ClientSession(headers=headers, timeout=timeout) as session:
-            response = await get_public(session, url)
-            async with response as resp:
-                if resp.status != 200:
-                    return f"Error: fetching that URL returned HTTP {resp.status}."
-                content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip()
-                if not content_type.startswith("image/"):
-                    return f"Error: that URL isn't an image ({content_type or 'unknown type'})."
+        with Image.open(io.BytesIO(data)) as picture:  # reads the header only
+            extension = (picture.format or "png").lower()
+            return {"jpeg": "jpg", "mpo": "jpg"}.get(extension, extension), f"{picture.width}x{picture.height}"
+    except Exception:
+        pass
+    if "html" not in content_type and _SVG.search(data[:20_000]):
+        return "svg", "vector"
+    if content_type.startswith("image/"):
+        return re.sub(r"[^a-z0-9]", "", content_type.split("/")[1].split("+")[0]) or "png", ""
+    return None
 
-                data = bytearray()
-                async for chunk in resp.content.iter_chunked(65536):
-                    data += chunk
-                    limit = destination_upload_limit()
-                    if len(data) > limit:
-                        return (
-                            f"Error: that image is over the "
-                            f"{limit // (1024 * 1024)}MB upload limit for this channel."
-                        )
+
+async def _download_picture(session: aiohttp.ClientSession, url: str, name: str) -> tuple[GeneratedImage, str] | str:
+    """The picture at `url` and its size in pixels, or what is wrong with it."""
+    if not url.lower().startswith(("http://", "https://")):
+        return "not a direct http(s) address"
+    try:
+        async with await get_public(session, direct_url(url)) as resp:
+            if resp.status != 200:
+                return f"HTTP {resp.status}"
+            content_type = (resp.headers.get("Content-Type") or "").split(";")[0].strip().lower()
+            limit = destination_upload_limit()
+            data = bytearray()
+            async for chunk in resp.content.iter_chunked(65536):
+                data += chunk
+                if len(data) > limit:
+                    return f"over the {limit // (1024 * 1024)}MB upload limit of this channel"
     except UnsafeURL as exc:
-        return f"Error: unsafe image URL: {exc}."
+        return f"unsafe address: {exc}"
+    except asyncio.TimeoutError:
+        return "took too long to download"
     except Exception as exc:
-        log.warning(f"attach_image failed fetching {url}: {exc}")
-        return f"Error fetching that image: {exc}"
+        log.warning(f"attach_images failed fetching {url}: {exc}")
+        return str(exc) or type(exc).__name__
 
-    ext = content_type.split("/")[-1].lower() or "png"
-    if ext == "jpeg":
-        ext = "jpg"
-    filename = f"{_filename(caption or url).rsplit('.', 1)[0]}.{ext}"
+    kind = _picture_kind(bytes(data), content_type)
+    if kind is None:
+        return f"not a picture ({content_type or 'unknown type'}); give the address of the image file itself"
+    extension, size = kind
+    label = name or unquote(urlparse(url).path.rsplit("/", 1)[-1])
+    stem = _filename(_PICTURE_EXTENSION.sub("", label)).rsplit(".", 1)[0]
+    return GeneratedImage(f"{stem}.{extension}", bytes(data), label), size
 
-    _hold(GeneratedImage(filename, bytes(data), caption or url))
-    log.info(f"Attached an external image ({len(data) // 1024}KB) from: {url[:80]}")
-    return f"[Image '{filename}' downloaded and attached to reply]"
+
+@sends_files
+async def attach_images(images: list[WebImage]) -> str:
+    """
+    Attach pictures from the web (logos, photos, icons…) to your reply as files, each
+    from its own direct address. Give all of them in one call, however many there are.
+
+    Args:
+        images: Every picture to attach, each with url and name.
+    """
+    wanted: list[tuple[str, str]] = []
+    for item in images if isinstance(images, list) else [images]:
+        if isinstance(item, str):
+            item = {"url": item}
+        if isinstance(item, dict) and (url := str(item.get("url") or "").strip()):
+            wanted.append((url, str(item.get("name") or item.get("caption") or "").strip()))
+    if not wanted:
+        return "Error: give the pictures as a list, each with url and name."
+
+    gate = asyncio.Semaphore(_PARALLEL_DOWNLOADS)
+    timeout = aiohttp.ClientTimeout(total=ATTACH_TIMEOUT_SECONDS)
+    async with aiohttp.ClientSession(headers={"User-Agent": _USER_AGENT}, timeout=timeout) as session:
+
+        async def one(url: str, name: str) -> tuple[GeneratedImage, str] | str:
+            async with gate:
+                return await _download_picture(session, url, name)
+
+        results = await asyncio.gather(*(one(url, name) for url, name in wanted))
+
+    attached: list[str] = []
+    failed: list[str] = []
+    used: set[str] = set()
+    for (url, name), result in zip(wanted, results):
+        if isinstance(result, str):
+            failed.append(f"- {name or 'picture'}: {result} — {url}")
+            continue
+        image, size = result
+        stem, extension = image.filename.rsplit(".", 1)
+        filename, n = image.filename, 1
+        while filename in used:
+            n += 1
+            filename = f"{stem}-{n}.{extension}"
+        used.add(filename)
+        _hold(image._replace(filename=filename))
+        about = ", ".join(part for part in (size, f"{max(1, len(image.data) // 1024)} KB") if part)
+        attached.append(f"- {filename} ({about}) from {url}")
+
+    log.info(f"Attached {len(attached)} of {len(wanted)} picture(s) from the web")
+    if not attached:
+        return "Error: nothing was attached.\n" + "\n".join(failed)
+    text = f"[{len(attached)} of {len(wanted)} attached to your reply]\n" + "\n".join(attached)
+    return f"{text}\n\nNot attached:\n" + "\n".join(failed) if failed else text
+
+
+# Dozens of pictures are one call.
+setattr(attach_images, "__tool_timeout__", 180.0)

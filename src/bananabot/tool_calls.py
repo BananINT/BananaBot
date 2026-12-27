@@ -58,6 +58,7 @@ _OTHER_NAMES: dict[str, str] = {
     "remember": "save_memory add_memory store_memory memorize",
     "recall": "search_memory memory_search search_knowledge",
     "generate_image": "create_image image_gen image_generation draw_image text_to_image",
+    "attach_images": "attach_image download_image download_images send_image fetch_image",
     "calculate": "calculator calc math",
     "find_in_server": "find_member find_channel find_role list_members list_channels list_roles",
     "load_tools": "tool_search search_tools list_tools get_tools",
@@ -289,6 +290,8 @@ def repair_args(tool: Callable, args: dict[str, Any]) -> tuple[dict[str, Any], s
 def _placeholder(prop: dict[str, Any]) -> Any:
     if prop.get("enum"):
         return prop["enum"][0]
+    if prop.get("type") == "array" and (fields := (prop.get("items") or {}).get("properties")):
+        return [{k: _placeholder(field) for k, field in fields.items()}]
     return {"integer": 1, "number": 1, "boolean": True, "array": ["…"], "object": {}}.get(prop.get("type", ""), "…")
 
 

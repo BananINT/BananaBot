@@ -9,7 +9,7 @@ from .time_tools import get_current_time, get_timestamp
 from .reminder_tools import cancel_reminder, list_reminders, set_reminder
 from .web_tools import WebFetch, WebSearch
 from .funny_tools import FUNNY_TOOLS
-from .image_tools import attach_image, generate_image
+from .image_tools import attach_images, generate_image
 from .meme_tools import create_meme, fetch_meme
 from .gif_tools import caption_gif
 from .chart_tools import render_chart
@@ -73,7 +73,7 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
 
     # ── Visual & Media ──
     "image_generation": [generate_image],
-    "media": [attach_image],
+    "media": [attach_images],
     "memes": [fetch_meme, create_meme, caption_gif],
     "charts": [render_chart],
     "music": [list_music_tracks, play_music],

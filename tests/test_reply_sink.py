@@ -286,3 +286,17 @@ async def test_discord_sink_interaction_target_uses_original_response_then_follo
         ("followup", {"content": "shh", "ephemeral": True}),
     ]
     assert sink.channel_key == 5
+
+
+async def test_many_files_are_spread_over_messages_by_number_and_weight():
+    sink = PlainSink()
+    view = LiveView(sink=sink, status_line=lambda: "", squeeze_threshold=1500)
+    await view.feed("Here they are.")
+    sizes = [100_000] * 12 + [600_000, 600_000]  # one message takes 10 files, 1 MB together
+    for n, size in enumerate(sizes):
+        view.attach_tool_file(f"{n}.png", bytes(size))
+    await view.finalize()
+
+    batches = [[len(f.data) for f in content.files] for content in sink.sent if content.files]
+    assert [size for batch in batches for size in batch] == sizes
+    assert all(len(batch) <= 10 and sum(batch) <= 1_000_000 for batch in batches)

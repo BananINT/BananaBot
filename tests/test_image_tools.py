@@ -211,3 +211,89 @@ async def test_generate_image_size_aliases(backend) -> None:
     await image_tools.generate_image("a banana", size="portrait")
     assert backend.prompts[-1] == ("a banana", "768x1280")
 
+
+
+# ── attach_images: pictures borrowed from the web ─────────────────────────────
+
+class _Response:
+    def __init__(self, status: int, content_type: str, body: bytes) -> None:
+        self.status, self.headers, self.body, self.content = status, {"Content-Type": content_type}, body, self
+
+    async def iter_chunked(self, size: int):
+        for start in range(0, len(self.body), size):
+            yield self.body[start:start + size]
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_):
+        return None
+
+
+def _real_png(width: int = 4, height: int = 3) -> bytes:
+    import io
+
+    from PIL import Image
+
+    out = io.BytesIO()
+    Image.new("RGBA", (width, height)).save(out, "PNG")
+    return out.getvalue()
+
+
+@pytest.fixture
+def web(monkeypatch):
+    """`web[url] = (status, content type, body)`; whatever isn't there is a 404."""
+    pages: dict[str, tuple[int, str, bytes]] = {}
+
+    async def get(session, url, **_):
+        return _Response(*pages.get(url, (404, "text/html", b"")))
+
+    monkeypatch.setattr(image_tools, "get_public", get)
+    image_tools.start_collecting()
+    yield pages
+    image_tools.take_pending()
+
+
+async def test_many_pictures_go_in_one_call_under_the_names_given(web) -> None:
+    web["https://a.example/bpm/logo.png"] = web["https://a.example/declic/logo.png"] = (200, "image/png", _real_png())
+    result = await image_tools.attach_images([
+        {"url": "https://a.example/bpm/logo.png", "name": "BPM.png"},
+        {"url": "https://a.example/declic/logo.png", "name": "Déclic"},
+        {"url": "https://a.example/gone.png", "name": "Gone"},
+    ])
+    assert [i.filename for i in image_tools.take_pending()] == ["bpm.png", "declic.png"]
+    assert "2 of 3 attached" in result and "4x3" in result
+    assert "- Gone: HTTP 404 — https://a.example/gone.png" in result
+
+
+async def test_pictures_with_the_same_name_keep_apart(web) -> None:
+    web["https://a.example/1/logo.png"] = web["https://a.example/2/logo.png"] = (200, "image/png", _real_png())
+    # Bare addresses, as models also write them.
+    await image_tools.attach_images(["https://a.example/1/logo.png", "https://a.example/2/logo.png"])
+    assert [i.filename for i in image_tools.take_pending()] == ["logo.png", "logo-2.png"]
+
+
+async def test_a_drive_link_is_downloaded_and_its_svg_recognised(web) -> None:
+    from bananabot.google_drive import direct_url
+
+    link = "https://drive.google.com/file/d/abcdefghijklmnop/view"
+    # Drive serves an SVG as a plain download.
+    web[direct_url(link)] = (200, "application/octet-stream", b'<?xml version="1.0"?>\n<svg viewBox="0 0 1 1"/>')
+    result = await image_tools.attach_images([{"url": link, "name": "Mun'INT"}])
+    assert [i.filename for i in image_tools.take_pending()] == ["mun-int.svg"]
+    assert link in result
+
+
+async def test_a_web_page_is_not_a_picture_even_with_an_svg_in_it(web) -> None:
+    web["https://a.example/"] = (200, "text/html; charset=utf-8", b"<html><svg viewBox='0 0 1 1'></svg></html>")
+    result = await image_tools.attach_images([{"url": "https://a.example/", "name": "x"}])
+    assert result.startswith("Error:") and "not a picture (text/html)" in result
+    assert image_tools.take_pending() == []
+
+
+async def test_a_picture_over_the_upload_limit_is_left_out(web, monkeypatch) -> None:
+    monkeypatch.setattr(image_tools, "destination_upload_limit", lambda: 20)
+    web["https://a.example/big.png"] = (200, "image/png", _real_png())
+    result = await image_tools.attach_images([{"url": "https://a.example/big.png", "name": "big"}])
+    assert result.startswith("Error:") and "upload limit" in result
+    assert image_tools.take_pending() == []

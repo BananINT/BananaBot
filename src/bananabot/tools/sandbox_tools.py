@@ -77,13 +77,20 @@ def _hold_file(file: AttachedSandboxFile) -> None:
     _collector.hold(file)
 
 
-def _auth_handler(workspace: str, command: str):
+def _auth_handler(workspace: str, command: str, refused: list[str] | None = None):
     """The callback that asks the requester's platform to approve a host the
-    sandbox wants to reach. The adapter decides how (reactions, a text reply)."""
+    sandbox wants to reach. The adapter decides how (reactions, a text reply).
+    Hosts that weren't approved are added to `refused`."""
     from bananabot.authorization import AuthorizableAction, authorization_manager
     from bananabot.platform.request import current_request
 
     async def _on_auth_request(auth_id: str, host: str) -> bool:
+        approved = await _ask(auth_id, host)
+        if not approved and refused is not None and host not in refused:
+            refused.append(host)
+        return approved
+
+    async def _ask(auth_id: str, host: str) -> bool:
         request = current_request()
         if request.adapter is None or request.conversation is None:
             log.warning(f"No platform context available to authorize network host '{host}'.")
@@ -118,6 +125,7 @@ async def Bash(command: str, timeout: int = 30) -> str:
     user: `pip install` and `npm install -g` work, but system packages need
     install_packages. Package registries are open; any other host needs
     the admin's approval, so don't retry one that was refused. The LAN is blocked.
+    To send pictures from the web don't download them here: attach_images does it.
 
     Images saved in the workspace's top folder are attached to your reply. Plots
     already use a dark theme.
@@ -147,12 +155,13 @@ async def Bash(command: str, timeout: int = 30) -> str:
         log.debug(f"Pre-exec sandbox file snapshot failed: {exc}")
 
     allowed_hosts = authorization_manager.get_authorized_hosts(_conversation())
+    refused: list[str] = []
     res = await sandbox_client.execute(
         command=command,
         workspace=workspace,
         timeout=timeout,
         allowed_hosts=allowed_hosts,
-        on_auth_request=_auth_handler(workspace, command),
+        on_auth_request=_auth_handler(workspace, command, refused),
     )
     exit_code = res.get("exit_code", -1)
     stdout = res.get("stdout", "").strip()
@@ -202,6 +211,13 @@ async def Bash(command: str, timeout: int = 30) -> str:
         output_parts.append(f"STDERR:\n{clip(stderr, room)}")
     if not stdout and not stderr:
         output_parts.append("(Command produced no output)")
+    if refused:
+        # curl -s says nothing about it, and a script goes on with empty files.
+        output_parts.append(
+            f"[Not approved, so nothing was downloaded from: {', '.join(refused)}. Don't try again from "
+            "the sandbox. Tools outside it need no approval: attach_images sends pictures from "
+            "their links, WebFetch reads pages.]"
+        )
 
     return "\n\n".join(output_parts)
 

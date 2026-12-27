@@ -500,3 +500,51 @@ def test_normalize_url_github_repo_root_reads_readme():
     assert normalize_url("https://github.com/Hypnoz2026/banana-crawler.git") == expected
     tree = "https://github.com/Hypnoz2026/banana-crawler/tree/main/src"
     assert normalize_url(tree) == tree
+
+
+# ── Pictures ──────────────────────────────────────────────────────────────────
+
+PAGE_WITH_PICTURES = """<html><head>
+<meta property="og:image" content="/share.jpg"><link rel="shortcut icon" href="/favicon.ico"></head><body>
+<header><img src="/logo.svg" alt="The club's logo"></header>
+<img src="data:image/gif;base64,AAAA" data-src="photo-small.jpg" srcset="photo-480.jpg 480w, photo-960.jpg 960w">
+</body></html>"""
+
+
+def test_pictures_of_a_page_include_what_reading_its_text_drops():
+    from bananabot.tools.web_tools import _pictures
+
+    listed = _pictures(PAGE_WITH_PICTURES, "https://club.example/about/")
+    assert "- https://club.example/logo.svg (The club's logo)" in listed
+    assert "- https://club.example/about/photo-960.jpg" in listed and "photo-480" not in listed
+    assert "- https://club.example/share.jpg" in listed and "- https://club.example/favicon.ico" in listed
+    assert "data:" not in listed
+    assert _pictures("<html><body><p>No picture.</p></body></html>", "https://club.example/") == ""
+
+
+def test_blank_lines_left_by_the_layout_are_cut_but_not_in_code():
+    from bananabot.tools.web_tools import _without_gaps
+
+    assert _without_gaps("a\n   \n\n \t\nb\n\nc") == "a\n\nb\n\nc"
+    code = "```\nx\n\n\n\ny\n```"
+    assert _without_gaps(f"a\n\n\n\n{code}") == f"a\n\n{code}"
+
+
+async def test_image_search_gives_the_address_of_each_picture():
+    found = [{"title": "Logo", "url": "https://club.example/", "image": "https://club.example/logo.png", "width": 800, "height": 600}]
+    with patch("bananabot.tools.web_tools._search_searxng", AsyncMock(return_value=[])) as searx, \
+         patch("bananabot.tools.web_tools.DDGS") as ddgs:
+        ddgs.return_value.images.return_value = found
+        result = await WebSearch("club logo", category="images")
+    assert "Picture: https://club.example/logo.png (800x600)" in result
+    assert searx.await_count == 1  # an ordinary web search has no pictures to fall back on
+
+
+async def test_a_drive_folder_is_read_as_its_list_of_files():
+    listing = "# Logos\n\n## bpm/\n- logo.png https://drive.google.com/file/d/logo0000000000/view"
+    with patch("bananabot.tools.web_tools.google_drive.list_folder", AsyncMock(return_value=("Logos", listing))):
+        result = await WebFetch("https://drive.google.com/drive/folders/root0000000000", prompt="logos")
+    assert 'title="Logos"' in result and listing in result
+    with patch("bananabot.tools.web_tools.google_drive.list_folder", AsyncMock(return_value=None)):
+        result = await WebFetch("https://drive.google.com/drive/folders/root0000000000")
+    assert result.startswith("Error:") and "isn't shared" in result

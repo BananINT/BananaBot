@@ -998,11 +998,23 @@ class LiveView:
             # sent with), so retrying here costs nothing.
             return [OutgoingFile(a.filename, a.data) for a in pairs]
 
+        def _fitting(pairs: list[_Attachment]) -> int:
+            # As many of the first files as one message takes: at least one,
+            # and no more together than the largest single file may weigh.
+            room = self._sink.limits.max_upload_bytes
+            count = 0
+            for attachment in pairs[:MAX_ATTACHMENTS_PER_MESSAGE]:
+                room -= len(attachment.data)
+                if count and room < 0:
+                    break
+                count += 1
+            return count
+
         overflow: list[_Attachment] = []
         for idx, pairs in by_page.items():
             page = self._pages[idx]
-            batch = pairs[:MAX_ATTACHMENTS_PER_MESSAGE]
-            overflow += pairs[MAX_ATTACHMENTS_PER_MESSAGE:]
+            fit = _fitting(pairs)
+            batch, overflow = pairs[:fit], overflow + pairs[fit:]
             try:
                 await self._show(page, (page.text or "").strip() or ("\u200b" if batch else "..."), files=_build(batch))
                 continue
@@ -1021,8 +1033,9 @@ class LiveView:
         # Nothing in the reply names these specifically — there's no page
         # left to edit them onto — so each remaining batch goes out as its
         # own attachment-only follow-up.
-        for start in range(0, len(overflow), MAX_ATTACHMENTS_PER_MESSAGE):
-            batch = overflow[start : start + MAX_ATTACHMENTS_PER_MESSAGE]
+        while overflow:
+            fit = _fitting(overflow)
+            batch, overflow = overflow[:fit], overflow[fit:]
             try:
                 page = self._new_page()
                 if self._buffered:

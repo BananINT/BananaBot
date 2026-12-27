@@ -12,7 +12,7 @@ from bananabot.tools.families import (
     is_family_enabled,
     list_families,
 )
-from bananabot.tools.image_tools import attach_image, generate_image
+from bananabot.tools.image_tools import attach_images, generate_image
 from bananabot.tools.gif_tools import caption_gif
 from bananabot.tools.meme_tools import create_meme, fetch_meme
 from bananabot.tools.chart_tools import render_chart
@@ -34,7 +34,7 @@ def test_tool_families_structure():
     assert TOOL_FAMILIES["image_generation"] == [generate_image]
 
     assert "media" in TOOL_FAMILIES
-    assert TOOL_FAMILIES["media"] == [attach_image]
+    assert TOOL_FAMILIES["media"] == [attach_images]
 
     assert "memes" in TOOL_FAMILIES
     assert set(TOOL_FAMILIES["memes"]) == {fetch_meme, create_meme, caption_gif}
@@ -78,8 +78,8 @@ def test_smart_capability_gating_omits_image_generation_when_unsupported():
             active = enabled_tools(TOOL_FAMILIES)
             # generate_image is suppressed because engine cannot do it
             assert generate_image not in active
-            # attach_image is retained
-            assert attach_image in active
+            # attach_images is retained
+            assert attach_images in active
 
             # list_families shows status note
             infos = list_families(TOOL_FAMILIES)
@@ -93,7 +93,7 @@ def test_smart_capability_gating_includes_image_generation_when_supported():
         with patch("bananabot.tools.families._disabled_families", set()):
             active = enabled_tools(TOOL_FAMILIES)
             assert generate_image in active
-            assert attach_image in active
+            assert attach_images in active
 
             infos = list_families(TOOL_FAMILIES)
             gen_info = next(f for f in infos if f.name == "image_generation")

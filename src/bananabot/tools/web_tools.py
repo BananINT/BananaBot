@@ -18,18 +18,20 @@ import asyncio
 import json
 import re
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 import aiohttp
 from ddgs import DDGS
 import trafilatura
 
+from bananabot import google_drive
 from bananabot.config import config
 from bananabot.context import neutralise_tags, tag, truncate
 from bananabot.flags import is_external_web_fallback_enabled
 from bananabot.log import get_logger
 from bananabot.network_safety import UnsafeURL, get_public, validate_public_url
 from bananabot.outbound_proxy import aiohttp_session, pick_proxy, playwright_proxy
+from bananabot.tool_runner import result_limit
 
 log = get_logger(__name__)
 
@@ -72,8 +74,10 @@ def normalize_url(url: str) -> str:
     rather than anything about the repository, so it becomes its README:
       https://github.com/user/repo
       -> https://raw.githubusercontent.com/user/repo/HEAD/README.md
+
+    A Google Drive file link opens a viewer, so it becomes the file.
     """
-    clean = (url or "").strip()
+    clean = google_drive.direct_url((url or "").strip())
     repo_match = re.match(
         r"^https?://(?:www\.)?github\.com/([^/?#]+)/([^/?#]+?)(?:\.git)?/?(?:[?#].*)?$",
         clean,
@@ -135,10 +139,12 @@ def _format_search_hits(hits: list[dict[str, Any]], query: str, backend: str) ->
             meta_parts.append(f"Date: {date}")
         meta_line = " | ".join(meta_parts)
 
+        picture = f"    Picture: {hit['picture']}\n" if hit.get("picture") else ""
         entry = (
             f"[{i}] {title} | {domain}\n"
             f"    {meta_line}\n"
             f"    URL: {url}\n"
+            f"{picture}"
             f"    Summary: {snippet}"
         )
         formatted.append(entry)
@@ -150,6 +156,10 @@ def _format_search_hits(hits: list[dict[str, Any]], query: str, backend: str) ->
         total=str(len(hits)),
         backend=backend,
     )
+
+
+def _picture_line(address: str, size: str | None) -> str:
+    return f"{address} ({size})" if size else address
 
 
 async def _search_searxng(
@@ -184,6 +194,8 @@ async def _search_searxng(
                     return None
                 data = await resp.json()
                 raw_results = data.get("results", [])
+                if category == "images":
+                    raw_results = [r for r in raw_results if r.get("img_src")]
                 if not raw_results:
                     return []
 
@@ -198,6 +210,9 @@ async def _search_searxng(
                         "date": item.get("publishedDate"),
                         "engine": engine_str,
                         "domain": _extract_domain(item.get("url", "")),
+                        "picture": _picture_line(
+                            urljoin(item.get("url", ""), item.get("img_src") or ""), item.get("resolution")
+                        ) if category == "images" else "",
                     })
                 return hits
     except Exception as exc:
@@ -205,10 +220,20 @@ async def _search_searxng(
         return None
 
 
-def _search_ddg_sync(query: str, max_results: int) -> list[dict[str, Any]]:
+def _search_ddg_sync(query: str, max_results: int, images: bool = False) -> list[dict[str, Any]]:
     """Synchronous DuckDuckGo search fallback."""
     proxy = pick_proxy()
     client = DDGS(proxy=proxy) if proxy else DDGS()
+    if images:
+        return [
+            {
+                "title": item.get("title", ""),
+                "url": item.get("url", ""),
+                "engine": "duckduckgo",
+                "picture": _picture_line(item["image"], f"{item.get('width')}x{item.get('height')}"),
+            }
+            for item in client.images(query, max_results=max_results) if item.get("image")
+        ]
     results = list(client.text(query, max_results=max_results))
     hits: list[dict[str, Any]] = []
     for item in results:
@@ -223,7 +248,7 @@ def _search_ddg_sync(query: str, max_results: int) -> list[dict[str, Any]]:
     return hits
 
 
-SearchCategory = Literal["general", "it", "news", "science"]
+SearchCategory = Literal["general", "it", "news", "science", "images"]
 SearchTimeRange = Literal["", "day", "week", "month", "year"]
 
 
@@ -241,7 +266,7 @@ async def WebSearch(
     Args:
         query: Natural language search query or keywords.
         max_results: Number of results to return (1 to 10, default 5).
-        category: Domain focus: "general" for broad web search, "it" for programming, GitHub, and technical documentation, "news" for current events, or "science" for research papers.
+        category: Domain focus: "general" for broad web search, "it" for programming, GitHub, and technical documentation, "news" for current events, "science" for research papers, or "images" for pictures, logos and photos, with the address of each.
         time_range: Optional recency filter ("day", "week", "month", "year"), or empty for all-time results.
     """
     clean_query = (query or "").strip()
@@ -255,7 +280,7 @@ async def WebSearch(
 
     # 1. Try local SearXNG metasearch
     hits = await _search_searxng(clean_query, limit, category=category, time_range=time_range)
-    if hits == [] and (time_range or (category or "general") != "general"):
+    if hits == [] and category != "images" and (time_range or (category or "general") != "general"):
         # A narrow category or recency filter that finds nothing shouldn't
         # end the search; the same words across the whole web often do.
         hits = await _search_searxng(clean_query, limit)
@@ -265,7 +290,7 @@ async def WebSearch(
     # 2. Silent fallback to DuckDuckGo
     log.debug(f"Falling back to DuckDuckGo for query: {clean_query}")
     try:
-        ddg_hits = await asyncio.to_thread(_search_ddg_sync, clean_query, limit)
+        ddg_hits = await asyncio.to_thread(_search_ddg_sync, clean_query, limit, category == "images")
         if ddg_hits:
             return _format_search_hits(ddg_hits, clean_query, backend="duckduckgo")
         return f"No results found for '{clean_query}'."
@@ -320,6 +345,67 @@ def _extract_from_embedded_json(html: str) -> str | None:
     if not texts:
         return None
     return "\n\n".join(texts)
+
+
+# A prompt that is after the pictures of a page rather than its text.
+_WANTS_PICTURES = re.compile(
+    r"\b(?:images?|pictures?|photos?|logos?|icons?|ic[oô]nes?|banners?|banni[eè]res?|posters?|affiches?|"
+    r"illustrations?|png|svg|jpe?g|webp)\b",
+    re.IGNORECASE,
+)
+MAX_PICTURES = 40
+GALLERY_PICTURES = 5  # from here on a page is likely read for its pictures
+# Said where the addresses are, which is where a model decides what to do with
+# them: left to itself it reaches for curl in the sandbox.
+_HOW_TO_SEND = (
+    "[To send pictures from here, pass their links as they are to attach_images, all in one call. "
+    "Links written in the reply are not files.]"
+)
+
+
+def _largest(srcset: str) -> str:
+    """The biggest picture of a `srcset`: "a.png 480w, b.png 960w"."""
+    choices = [c.split() for c in re.split(r",\s+", srcset or "") if c.strip()]
+
+    def size(choice: list[str]) -> float:
+        try:
+            return float(choice[1][:-1])
+        except (IndexError, ValueError):
+            return 0.0
+
+    return max(choices, key=size)[0] if choices else ""
+
+
+def _pictures(html: str, url: str) -> str:
+    """The address of every picture on a page, with what it is said to show.
+    Reading a page for its text drops the header, where a site's logo is."""
+    tree = trafilatura.load_html(html)
+    if tree is None:
+        return ""
+    found: dict[str, str] = {}
+
+    def add(address: str | None, what: str | None) -> None:
+        full = urljoin(url, (address or "").strip())
+        if address and full.startswith(("http://", "https://")):
+            found.setdefault(full, truncate(" ".join((what or "").split()), 80))
+
+    for image in tree.iter("img"):
+        lazy = next((image.get(k) for k in ("data-src", "data-lazy-src", "data-original") if image.get(k)), None)
+        add(
+            _largest(image.get("srcset") or image.get("data-srcset") or "") or lazy or image.get("src"),
+            image.get("alt") or image.get("title"),
+        )
+    for meta in tree.iter("meta"):
+        if (meta.get("property") or meta.get("name")) in ("og:image", "twitter:image"):
+            add(meta.get("content"), "preview picture of the page")
+    for link in tree.iter("link"):
+        if "icon" in (link.get("rel") or "").lower():
+            add(link.get("href"), "icon of the site")
+    if not found:
+        return ""
+    lines = [f"- {address}" + (f" ({what})" if what else "") for address, what in list(found.items())[:MAX_PICTURES]]
+    more = f"\n- … and {len(found) - MAX_PICTURES} more" if len(found) > MAX_PICTURES else ""
+    return "Pictures on this page:\n" + "\n".join(lines) + f"{more}\n{_HOW_TO_SEND}"
 
 
 def _guess_mount_selector(html: str) -> str:
@@ -463,6 +549,15 @@ def _matching_lines(text: str, focus_clean: str, focus_terms: list[str]) -> list
             if stripped := line.strip():
                 found.append(stripped)
     return found
+
+
+def _without_gaps(text: str) -> str:
+    """`text` with each run of blank lines cut to one, outside code blocks.
+    What a page's layout leaves behind can take more room than its words."""
+    parts = re.split(r"(^```.*?^```)", text, flags=re.MULTILINE | re.DOTALL)
+    return "".join(
+        part if part.startswith("```") else re.sub(r"\n(?:[ \t]*\n){2,}", "\n\n", part) for part in parts
+    )
 
 
 def _close_code_fences(text: str) -> str:
@@ -619,6 +714,31 @@ def _structure_document(
     return _close_code_fences("\n\n".join(parts))
 
 
+async def _read_drive_folder(url: str, wanted: str, focus: str, limit: int, offset: int) -> str:
+    timeout = aiohttp.ClientTimeout(total=12)
+    client, proxy = aiohttp_session(pick_proxy(), headers={"User-Agent": DEFAULT_USER_AGENT}, timeout=timeout)
+
+    async def fetch(address: str) -> str | None:
+        response = await get_public(session, address, proxy=proxy)
+        async with response:
+            return await response.text() if response.status == 200 else None
+
+    async with client as session:
+        listed = await google_drive.list_folder(wanted, fetch)
+    if listed is None:
+        return "Error: this Google Drive folder doesn't exist, or isn't shared with everyone who has the link."
+    name, listing = listed
+    # Names and links, all of it useful: as much as one result may hold.
+    limit = max(limit, result_limit() - 500)
+    header = "Google Drive folder, open to everyone."
+    structured = _structure_document(
+        clean_text=listing, meta_header=header, max_chars=limit, offset=offset,
+        focus=focus if len(listing) > limit else "",
+    )
+    structured += f"\n\n{_HOW_TO_SEND}"
+    return tag("WEB", neutralise_tags(structured), url=url, title=name)
+
+
 async def WebFetch(
     url: str,
     prompt: str = "",
@@ -629,6 +749,7 @@ async def WebFetch(
     """
     Read the text and structure of a webpage — a link from a search, or one the user gave you.
     Extracts article content, metadata, and tables while stripping ads, navbars, and cookie modals.
+    A shared Google Drive folder gives the links of its files and of those in its subfolders.
 
     Args:
         url: The full http(s) URL to read. GitHub blob URLs become raw files, and a
@@ -637,7 +758,8 @@ async def WebFetch(
             (e.g. "benchmarks", "installation", or a specific function/feature): the most
             relevant sections are returned. On a long flat list (logs, dumps, CSV) only the
             lines containing it are, with a count. If nothing matches, that is said and the
-            page is returned as it is, so trying costs nothing.
+            page is returned as it is, so trying costs nothing. Say "images" to also get the
+            address of every picture on the page, its logo included.
         force_js_fallback: Set True to force rendering in a headless browser (Playwright or
             Jina Reader). Use this when a previous read came back empty or suspiciously thin.
         max_chars: Maximum character budget for the returned content. Defaults to 5000.
@@ -660,6 +782,8 @@ async def WebFetch(
         current_offset = 0
 
     try:
+        if folder := google_drive.folder_id(clean_url):
+            return await _read_drive_folder(clean_url, folder, prompt, limit, current_offset)
         await validate_public_url(clean_url)
         headers = {"User-Agent": DEFAULT_USER_AGENT}
         timeout = aiohttp.ClientTimeout(total=12)
@@ -697,6 +821,8 @@ async def WebFetch(
                     pdf_bytes = await response.read()
                     raw_content = ""
                 else:
+                    if content_type.startswith("image/"):
+                        return f"Error: this address is a picture ({content_type}), not a page. It can be attached to the reply, not read."
                     if not (is_json or is_xml or is_html or is_text or not content_type):
                         return (
                             f"Error: Cannot read this type of file ({content_type}). "
@@ -822,16 +948,21 @@ async def WebFetch(
             if candidates:
                 clean_text = max(candidates, key=len)
 
-        if not clean_text:
+        pictures = _pictures(html_content, clean_url) if _WANTS_PICTURES.search(prompt or "") else ""
+        if not clean_text and not pictures:
             return f"Error: Could not extract readable content from {clean_url}."
 
         structured = _structure_document(
-            clean_text=clean_text,
+            clean_text=_without_gaps(clean_text or "(no text)"),
             meta_header=meta_header,
             focus=prompt,
             max_chars=limit,
             offset=current_offset,
         )
+        if pictures:
+            structured = f"{structured}\n\n{pictures}"
+        elif structured.count("![") >= GALLERY_PICTURES:
+            structured = f"{structured}\n\n{_HOW_TO_SEND}"
 
         return tag("WEB", neutralise_tags(structured), url=clean_url, title=title or sitename)
 

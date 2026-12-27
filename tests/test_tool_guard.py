@@ -255,3 +255,28 @@ def test_editing_may_miss_more_than_once_and_is_told_not_to_gloss_over_it():
     assert "say plainly in your reply that it didn't work" in said
     guard.observe("Edit", {"file_path": "a.py", "old_string": "x3"}, "Error: old_string is not in a.py")
     assert guard.notice("Edit") is not None  # the very same call again
+
+
+def test_different_dead_links_do_not_take_away_web_reading():
+    guard = ToolGuard()
+    for n in range(5):
+        guard.observe("WebFetch", {"url": f"https://example.com/{n}"}, "Error: Failed to fetch page. HTTP Status Code: 404")
+    assert guard.notice("WebFetch") is None
+    guard.observe("WebFetch", {"url": "https://example.com/ok"}, "<WEB>page</WEB>")
+    guard.observe("WebFetch", {"url": "https://example.com/6"}, "Error: Timed out")
+    assert guard.notice("WebFetch") is None
+
+
+def test_web_reading_stops_when_nothing_answers():
+    guard = ToolGuard()
+    for n in range(6):
+        result = guard.observe("WebFetch", {"url": f"https://example.com/{n}"}, "Error: Timed out")
+    assert "6 times in a row" in result
+    assert guard.notice("WebFetch") is not None
+
+
+def test_the_same_dead_link_twice_stops_web_reading():
+    guard = ToolGuard()
+    for _ in range(2):
+        guard.observe("WebFetch", {"url": "https://example.com/gone"}, "Error: Timed out")
+    assert guard.notice("WebFetch") is not None

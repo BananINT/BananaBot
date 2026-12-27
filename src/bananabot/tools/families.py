@@ -47,7 +47,7 @@ FAMILY_TEXT: dict[str, FamilyText] = {
     "web_fetch": FamilyText("Read web pages", "Opens a link and reads it", "Web"),
     "video": FamilyText("Watch videos", "Follows an online video", "Web"),
     "image_generation": FamilyText("Create images", "Draws and edits pictures", "Pictures"),
-    "media": FamilyText("Send images", "Attaches a picture from the web", "Pictures"),
+    "media": FamilyText("Send images", "Attaches pictures from the web", "Pictures"),
     "memes": FamilyText("Memes", "Finds and makes memes, captions GIFs", "Pictures"),
     "charts": FamilyText("Charts", "Turns numbers into a chart", "Pictures"),
     "ocr": FamilyText("Read text in images", "Reads scans and screenshots", "Pictures"),

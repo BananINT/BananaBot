@@ -32,6 +32,10 @@ _READ_ONLY = frozenset({
 # else: only the same call failing again is stuck. And a failure here is easy
 # to gloss over in the reply, so the result says not to.
 _TRIAL_AND_ERROR = frozenset({"Bash", "Read", "Write", "Edit", "Glob", "Grep"})
+# One address that can't be read says nothing about the next one, unless they
+# all fail.
+_BY_ADDRESS = frozenset({"WebFetch", "attach_images"})
+_FAILURES_IN_A_ROW = 6
 _NOT_DONE = (
     "[That did not succeed. Fix it and try again, or say plainly in your reply "
     "that it didn't work.]"
@@ -50,6 +54,7 @@ class ToolGuard:
         self.disabled: dict[str, str] = {}
         self._failures: dict[str, int] = defaultdict(int)
         self._failed_call: dict[str, str] = {}
+        self._in_a_row: dict[str, int] = defaultdict(int)
         self._history: dict[str, deque[tuple[str, str]]] = defaultdict(
             lambda: deque(maxlen=9)
         )
@@ -107,6 +112,13 @@ class ToolGuard:
         arguments = _fingerprint(normalized)
 
         if is_tool_failure(name, result):
+            if name in _BY_ADDRESS:
+                self._in_a_row[name] += 1
+                if self._in_a_row[name] >= _FAILURES_IN_A_ROW:
+                    self.disabled[name] = f"has failed {_FAILURES_IN_A_ROW} times in a row"
+                    return f"{result}\n{self.notice(name)}"
+                if self._failed_call.get(name) != arguments:
+                    self._failures[name] = 0
             # A non-zero exit is ordinary shell feedback (missing helper, empty
             # grep, wrong path); only the same command failing again is stuck.
             if (
@@ -121,6 +133,7 @@ class ToolGuard:
                 return f"{result}\n{self.notice(name)}"
             return f"{result}\n{_NOT_DONE}" if name in _TRIAL_AND_ERROR else result
         self._failures[name] = 0
+        self._in_a_row[name] = 0
 
         read_only = name in _READ_ONLY or getattr(tool, "__tool_read_only__", False) is True
         if not read_only:
