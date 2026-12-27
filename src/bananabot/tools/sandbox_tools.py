@@ -125,7 +125,6 @@ async def Bash(command: str, timeout: int = 30) -> str:
     user: `pip install` and `npm install -g` work, but system packages need
     install_packages. Package registries are open; any other host needs
     the admin's approval, so don't retry one that was refused. The LAN is blocked.
-    To send pictures from the web don't download them here: attach_images does it.
 
     Images saved in the workspace's top folder are attached to your reply. Plots
     already use a dark theme.
@@ -214,9 +213,8 @@ async def Bash(command: str, timeout: int = 30) -> str:
     if refused:
         # curl -s says nothing about it, and a script goes on with empty files.
         output_parts.append(
-            f"[Not approved, so nothing was downloaded from: {', '.join(refused)}. Don't try again from "
-            "the sandbox. Tools outside it need no approval: attach_images sends pictures from "
-            "their links, WebFetch reads pages.]"
+            f"[The sandbox was refused access to: {', '.join(refused)}. "
+            "Only the sandbox has this limit: your other tools don't go through it.]"
         )
 
     return "\n\n".join(output_parts)

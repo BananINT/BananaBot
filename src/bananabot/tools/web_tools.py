@@ -347,20 +347,7 @@ def _extract_from_embedded_json(html: str) -> str | None:
     return "\n\n".join(texts)
 
 
-# A prompt that is after the pictures of a page rather than its text.
-_WANTS_PICTURES = re.compile(
-    r"\b(?:images?|pictures?|photos?|logos?|icons?|ic[oô]nes?|banners?|banni[eè]res?|posters?|affiches?|"
-    r"illustrations?|png|svg|jpe?g|webp)\b",
-    re.IGNORECASE,
-)
 MAX_PICTURES = 40
-GALLERY_PICTURES = 5  # from here on a page is likely read for its pictures
-# Said where the addresses are, which is where a model decides what to do with
-# them: left to itself it reaches for curl in the sandbox.
-_HOW_TO_SEND = (
-    "[To send pictures from here, pass their links as they are to attach_images, all in one call. "
-    "Links written in the reply are not files.]"
-)
 
 
 def _largest(srcset: str) -> str:
@@ -405,7 +392,7 @@ def _pictures(html: str, url: str) -> str:
         return ""
     lines = [f"- {address}" + (f" ({what})" if what else "") for address, what in list(found.items())[:MAX_PICTURES]]
     more = f"\n- … and {len(found) - MAX_PICTURES} more" if len(found) > MAX_PICTURES else ""
-    return "Pictures on this page:\n" + "\n".join(lines) + f"{more}\n{_HOW_TO_SEND}"
+    return "Pictures on this page:\n" + "\n".join(lines) + more
 
 
 def _guess_mount_selector(html: str) -> str:
@@ -727,6 +714,8 @@ async def _read_drive_folder(url: str, wanted: str, focus: str, limit: int, offs
         listed = await google_drive.list_folder(wanted, fetch)
     if listed is None:
         return "Error: this Google Drive folder doesn't exist, or isn't shared with everyone who has the link."
+    if isinstance(listed, str):
+        return f"Error: {listed}"
     name, listing = listed
     # Names and links, all of it useful: as much as one result may hold.
     limit = max(limit, result_limit() - 500)
@@ -735,7 +724,6 @@ async def _read_drive_folder(url: str, wanted: str, focus: str, limit: int, offs
         clean_text=listing, meta_header=header, max_chars=limit, offset=offset,
         focus=focus if len(listing) > limit else "",
     )
-    structured += f"\n\n{_HOW_TO_SEND}"
     return tag("WEB", neutralise_tags(structured), url=url, title=name)
 
 
@@ -745,6 +733,7 @@ async def WebFetch(
     force_js_fallback: bool = False,
     max_chars: int = MAX_PAGE_CHARS,
     offset: int = 0,
+    images: bool = False,
 ) -> str:
     """
     Read the text and structure of a webpage — a link from a search, or one the user gave you.
@@ -758,12 +747,12 @@ async def WebFetch(
             (e.g. "benchmarks", "installation", or a specific function/feature): the most
             relevant sections are returned. On a long flat list (logs, dumps, CSV) only the
             lines containing it are, with a count. If nothing matches, that is said and the
-            page is returned as it is, so trying costs nothing. Say "images" to also get the
-            address of every picture on the page, its logo included.
+            page is returned as it is, so trying costs nothing.
         force_js_fallback: Set True to force rendering in a headless browser (Playwright or
             Jina Reader). Use this when a previous read came back empty or suspiciously thin.
         max_chars: Maximum character budget for the returned content. Defaults to 5000.
         offset: Character index to resume reading from for large documents or pagination. Defaults to 0.
+        images: True also lists the address of every picture on the page, logo and icons included.
     """
     clean_url = (url or "").strip()
     if not clean_url.startswith(("http://", "https://")):
@@ -822,7 +811,7 @@ async def WebFetch(
                     raw_content = ""
                 else:
                     if content_type.startswith("image/"):
-                        return f"Error: this address is a picture ({content_type}), not a page. It can be attached to the reply, not read."
+                        return f"Error: this address is a picture ({content_type}), not a page."
                     if not (is_json or is_xml or is_html or is_text or not content_type):
                         return (
                             f"Error: Cannot read this type of file ({content_type}). "
@@ -948,7 +937,7 @@ async def WebFetch(
             if candidates:
                 clean_text = max(candidates, key=len)
 
-        pictures = _pictures(html_content, clean_url) if _WANTS_PICTURES.search(prompt or "") else ""
+        pictures = _pictures(html_content, clean_url) if images else ""
         if not clean_text and not pictures:
             return f"Error: Could not extract readable content from {clean_url}."
 
@@ -961,8 +950,6 @@ async def WebFetch(
         )
         if pictures:
             structured = f"{structured}\n\n{pictures}"
-        elif structured.count("![") >= GALLERY_PICTURES:
-            structured = f"{structured}\n\n{_HOW_TO_SEND}"
 
         return tag("WEB", neutralise_tags(structured), url=clean_url, title=title or sitename)
 

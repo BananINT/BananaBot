@@ -30,7 +30,7 @@ PAGES = {
         _entry("read me.txt", "https://drive.google.com/file/d/file0000000000/view?usp=drive_web"),
     ),
     SUB: _page("echec&amp;mint", _entry("logo.png", "https://drive.google.com/file/d/logo0000000000/view?usp=drive_web")),
-    LOCKED: "<html><title>Sign in</title></html>",
+    LOCKED: '<html><title>Sign in</title><form action="https://accounts.google.com/v3/signin"></form></html>',
 }
 
 
@@ -78,6 +78,14 @@ async def test_a_folder_lists_its_files_and_those_one_level_down_with_links():
 async def test_a_folder_that_is_not_shared_is_none():
     assert await list_folder(LOCKED, _fetch) is None
     assert await list_folder("missing0000000", _fetch) is None
+
+
+async def test_an_unknown_answer_is_not_called_private():
+    async def redesigned(url: str) -> str:
+        return "<html><title>Logos</title><div class='new'>logo.png</div></html>"
+
+    said = await list_folder(ROOT, redesigned)
+    assert isinstance(said, str) and "may well be public" in said
 
 
 async def test_slow_subfolders_do_not_lose_the_listing(monkeypatch):

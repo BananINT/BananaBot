@@ -284,7 +284,7 @@ async def _download_picture(session: aiohttp.ClientSession, url: str, name: str)
 async def attach_images(images: list[WebImage]) -> str:
     """
     Attach pictures from the web (logos, photos, icons…) to your reply as files, each
-    from its own direct address. Give all of them in one call, however many there are.
+    from its own direct address, any number in one call.
 
     Args:
         images: Every picture to attach, each with url and name.

@@ -84,7 +84,7 @@ async def test_bash_no_plots_attached_when_no_images():
 
 
 @pytest.mark.asyncio
-async def test_a_host_nobody_approved_is_said_with_what_works_without_approval():
+async def test_a_host_nobody_approved_is_said():
     """`curl -s` prints nothing about it and the command can still exit 0."""
     async def execute(on_auth_request, **_):
         for host in ("drive.google.com", "drive.google.com"):
@@ -96,7 +96,7 @@ async def test_a_host_nobody_approved_is_said_with_what_works_without_approval()
         client.execute = execute
         output = await Bash("curl -sL https://drive.google.com/uc?id=1 -o logo.png")
         assert output.count("drive.google.com") == 1
-        assert "Not approved" in output and "attach_images" in output
+        assert "refused access to: drive.google.com. " in output
 
         client.execute = AsyncMock(return_value={"exit_code": 0, "stdout": "ok", "stderr": "", "duration": 0.1})
-        assert "Not approved" not in await Bash("echo ok")
+        assert "refused access" not in await Bash("echo ok")

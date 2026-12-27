@@ -79,8 +79,6 @@ TOOL_GUIDANCE = (
     "rather than guessing what it shows. "
     "Use as many calls as the task needs: \"find X\" often means listing or searching "
     "first, then acting on what came back. "
-    "Asked for several things, get every one you can before replying; don't stop at a "
-    "few and offer to go on. "
     "For bulk data (long lists, files, many pages), filter and count with code "
     "instead of reading it by eye, and say which rule you applied. "
     "If a tool fails, times out, or returns an error, do not repeat the identical call: "
@@ -114,12 +112,6 @@ _CAPABILITY_HINTS: list[tuple[frozenset[str], str]] = [
         frozenset({"WebSearch"}),
         "News, prices, versions, recent events or anything you're unsure of: search the "
         "web rather than answer from memory.",
-    ),
-    (
-        frozenset({"attach_images"}),
-        "Asked for pictures, logos or photos: attach the files themselves, all in one "
-        "call, rather than giving links. Take each from a page or folder you read or a "
-        "search result, never from a guessed address.",
     ),
     (
         frozenset({"TodoWrite"}),

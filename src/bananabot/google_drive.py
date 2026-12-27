@@ -20,6 +20,7 @@ _FILE = re.compile(
     r"^https?://(?:drive|docs)\.google\.com/(?:file/(?:u/\d+/)?d/|(?:open|uc)\?(?:[^#]*&)?id=)([\w-]{10,})",
     re.IGNORECASE,
 )
+_VIEW = "https://drive.google.com/embeddedfolderview?id="
 _TITLE = re.compile(r"<title>([^<]*)</title>", re.IGNORECASE)
 _ENTRY = re.compile(
     r'<div class="flip-entry" id="entry-.*?href="([^"]+)".*?class="flip-entry-title">([^<]*)<', re.DOTALL
@@ -74,8 +75,7 @@ def parse_folder(page: str) -> Folder:
 
 
 async def _open(fetch: Fetch, wanted: str) -> Folder | None:
-    page = await fetch(f"https://drive.google.com/embeddedfolderview?id={wanted}")
-    # A folder that isn't shared answers with a sign-in page.
+    page = await fetch(_VIEW + wanted)
     return parse_folder(page) if page and "flip-entries" in page else None
 
 
@@ -83,12 +83,19 @@ def _lines(entries: list[Entry]) -> list[str]:
     return [f"- {e.name}{'/' if e.is_folder else ''} {e.url}" for e in entries]
 
 
-async def list_folder(wanted: str, fetch: Fetch) -> tuple[str, str] | None:
+async def list_folder(wanted: str, fetch: Fetch) -> tuple[str, str] | str | None:
     """`(name, listing)` of a shared folder and the folders directly in it, as
-    markdown with a section per folder. None when it can't be opened."""
-    root = await _open(fetch, wanted)
-    if root is None:
+    markdown with a section per folder. None when it isn't there for everyone,
+    or what went wrong when Drive answered with something else than a listing:
+    that says nothing about who may open the folder."""
+    page = await fetch(_VIEW + wanted)
+    if page is None:
         return None
+    if "flip-entries" not in page:
+        if "accounts.google.com" in page and "signin" in page.lower():
+            return None
+        return "Google Drive answered, but not with a list of files this tool can read. The folder may well be public."
+    root = parse_folder(page)
     gate = asyncio.Semaphore(_PARALLEL)
     opened: dict[str, Folder] = {}
 
