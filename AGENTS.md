@@ -9,3 +9,7 @@
 
 - Commit straight to `main` and push, without asking first. No branches, no pull requests.
 - The server deploys every push to `main` within minutes, so run the tests before pushing.
+
+# Harness
+
+- Read `docs/PHILOSOPHY.md` before changing tools, prompts, tool results or limits. The harness provides access, boundaries and accurate information; the model makes the decisions.
