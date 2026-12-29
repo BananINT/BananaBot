@@ -1,6 +1,6 @@
 # 🔀 OmniRoute Integration Guide for BananaBot
 
-[OmniRoute](https://github.com/diegosouzapw/OmniRoute) is an open-source, local AI gateway and proxy that connects AI tools to **100+ AI providers** through a unified OpenAI-compatible endpoint (`/v1`).
+[OmniRoute](https://github.com/cheaper-inference/OmniRoute) is an open-source, local AI gateway and proxy that connects AI tools to **100+ AI providers** through a unified OpenAI-compatible endpoint (`/v1`).
 
 When paired with BananaBot, OmniRoute provides:
 * **Smart Auto-Fallback & 17+ Routing Strategies**: Fallback across subscriptions, low-cost models (DeepSeek, GLM, MiniMax), and free tiers when quotas or rate limits hit.
@@ -36,7 +36,7 @@ If you already run OmniRoute locally or on another machine:
    npm install -g omniroute
    omniroute
    ```
-   *(or run via Docker: `docker run -d --name omniroute -p 20128:20128 -v "$HOME/.omniroute:/app/data" diegosouzapw/omniroute:latest`)*
+   *(or run via Docker: `docker run -d --name omniroute -p 20128:20128 -v "$HOME/.omniroute:/app/data" cheaperinference/omniroute:latest`)*
 
 2. **Point BananaBot at it**: on BananaBot's dashboard, open **Models → New provider**, choose the type `omniroute`,
    enter the address (`http://localhost:20128`) and its API key, then choose that provider for chat.

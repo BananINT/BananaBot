@@ -98,7 +98,7 @@ services:
       - bananabot_net
 
   omniroute:
-    image: diegosouzapw/omniroute:latest
+    image: cheaperinference/omniroute:latest
     restart: unless-stopped
     # This machine only: its password and key below are the same in every
     # install. The bot uses http://omniroute:20128 inside Docker. From another
