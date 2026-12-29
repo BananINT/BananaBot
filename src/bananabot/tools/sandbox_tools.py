@@ -78,14 +78,15 @@ def _hold_file(file: AttachedSandboxFile) -> None:
 
 
 def _auth_handler(workspace: str, command: str, refused: list[str] | None = None):
-    """The callback that asks the requester's platform to approve a host the
-    sandbox wants to reach. The adapter decides how (reactions, a text reply).
-    Hosts that weren't approved are added to `refused`."""
+    """The callback that decides on an uncommon host the sandbox wants to reach:
+    yes when its network is open, else the admin is asked, the way the adapter
+    does it (reactions, a text reply). Hosts not approved go in `refused`."""
+    from bananabot import flags
     from bananabot.authorization import AuthorizableAction, authorization_manager
     from bananabot.platform.request import current_request
 
     async def _on_auth_request(auth_id: str, host: str) -> bool:
-        approved = await _ask(auth_id, host)
+        approved = flags.is_sandbox_open_enabled() or await _ask(auth_id, host)
         if not approved and refused is not None and host not in refused:
             refused.append(host)
         return approved
@@ -123,8 +124,8 @@ async def Bash(command: str, timeout: int = 30) -> str:
     Installed: Python (numpy, pandas, matplotlib, scipy, requests, bs4, yt-dlp…),
     Node.js, git, curl, ffmpeg, imagemagick and build tools. You are an unprivileged
     user: `pip install` and `npm install -g` work, but system packages need
-    install_packages. Package registries are open; any other host needs
-    the admin's approval, so don't retry one that was refused. The LAN is blocked.
+    install_packages. Public websites can be reached, though the
+    admin may be asked about uncommon ones: don't retry one that was refused. The LAN is blocked.
 
     Images saved in the workspace's top folder are attached to your reply. Plots
     already use a dark theme.

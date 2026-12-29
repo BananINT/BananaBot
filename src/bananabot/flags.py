@@ -32,6 +32,13 @@ is_external_web_fallback_enabled, set_external_web_fallback_enabled = _flag(
     "external_web_fallback", default=False, label="External web fallback"
 )
 
+# Whether sandbox commands reach any public host, or ask the admin about each one
+# that isn't common. Private addresses stay out of reach either way. Asks when
+# config.json can't be read: it may have been switched off in there.
+is_sandbox_open_enabled, set_sandbox_open_enabled = _flag(
+    "sandbox_open_network", default=not config_unreadable(), label="Open sandbox network"
+)
+
 # The kill switch. Engage it through admin.registry.engage_lockdown, which also
 # cancels what is in flight. Stays on when config.json can't be read: it may
 # have been on in there.

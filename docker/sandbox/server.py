@@ -20,11 +20,13 @@ import asyncio
 import base64
 import fnmatch
 import io
+import ipaddress
 import json
 import logging
 import os
 import re
 import signal
+import socket
 import pwd
 import time
 import uuid
@@ -174,16 +176,29 @@ DEFAULT_COMMON_HOSTS = {
     "*.wikipedia.org",
     "*.wikimedia.org",
     "api.github.com",
-    # DNS servers & localhost
-    "127.0.0.11",
+    # DNS servers
     "1.1.1.1",
     "1.0.0.1",
     "8.8.8.8",
     "8.8.4.4",
     "9.9.9.9",
+    # Nothing to approve: `public_addresses` turns these away.
     "localhost",
     "127.0.0.1",
 }
+
+
+async def public_addresses(host: str, port: int) -> list[str]:
+    """The public addresses of `host`, empty when it only has private ones.
+
+    The proxy runs as root, which the firewall lets use loopback, where the
+    control API listens without a password. So whoever approved a name, what
+    counts is where it leads, and the connection is made to the address
+    checked here: a second lookup could answer something else.
+    """
+    found = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    addresses = dict.fromkeys(str(entry[4][0]) for entry in found)
+    return [a for a in addresses if (ip := ipaddress.ip_address(a.split("%")[0])).is_global and not ip.is_multicast]
 
 
 def _sanitize_workspace_name(name: str) -> str:
@@ -249,7 +264,8 @@ class NetworkSecurityProxy:
     """In-process asynchronous HTTP/CONNECT forward proxy.
 
     Intercepts outbound HTTP/HTTPS requests from commands in the sandbox.
-    Permits common hosts without prompting.
+    Only ever connects to public addresses, and permits common hosts without
+    prompting.
     When an uncommon host is contacted:
       1. Holds the connection open in-flight.
       2. Dispatches an auth_request event to any registered listeners (e.g. streaming /execute).
@@ -350,6 +366,32 @@ class NetworkSecurityProxy:
                 await writer.wait_closed()
             except Exception:
                 pass
+
+    @staticmethod
+    async def _refuse(writer: asyncio.StreamWriter, why: str) -> None:
+        body = f"[SANDBOX SECURITY] {why}\r\n".encode()
+        try:
+            writer.write(
+                b"HTTP/1.1 403 Forbidden\r\n"
+                b"Content-Type: text/plain\r\n"
+                b"Content-Length: " + str(len(body)).encode() + b"\r\n"
+                b"Connection: close\r\n\r\n" + body
+            )
+            await writer.drain()
+        except Exception:
+            pass
+        finally:
+            writer.close()
+
+    @staticmethod
+    async def _connect(addresses: list[str], port: int) -> tuple[asyncio.StreamReader, asyncio.StreamWriter]:
+        """The first of `addresses` that answers (IPv6 often has no route here)."""
+        for address in addresses[:-1]:
+            try:
+                return await asyncio.wait_for(asyncio.open_connection(address, port), timeout=4.0)
+            except (OSError, asyncio.TimeoutError):
+                continue
+        return await asyncio.open_connection(addresses[-1], port)
 
     async def _handle_client(
         self,
@@ -457,29 +499,23 @@ class NetworkSecurityProxy:
                     logger.warning(f"[SECURITY PROXY] Host '{target_host}' denied or timed out. Terminating connection.")
 
             if not is_allowed:
-                err_text = f"[SANDBOX SECURITY] Access to uncommon host '{target_host}' is blocked. Authorization required.\r\n"
-                response_bytes = (
-                    b"HTTP/1.1 403 Forbidden\r\n"
-                    b"Content-Type: text/plain\r\n"
-                    b"Content-Length: " + str(len(err_text)).encode() + b"\r\n"
-                    b"Connection: close\r\n\r\n"
-                    + err_text.encode()
+                await self._refuse(
+                    client_writer, f"Access to uncommon host '{target_host}' is blocked. Authorization required.",
                 )
-                try:
-                    client_writer.write(response_bytes)
-                    await client_writer.drain()
-                except Exception:
-                    pass
-                finally:
-                    client_writer.close()
                 return
 
             # Connect upstream and pipe traffic ("the packet goes through")
             try:
-                up_reader, up_writer = await asyncio.wait_for(
-                    asyncio.open_connection(target_host, target_port),
-                    timeout=15.0,
-                )
+                async with asyncio.timeout(15.0):
+                    addresses = await public_addresses(target_host, target_port)
+                    if not addresses:
+                        logger.warning(f"[SECURITY PROXY] '{target_host}' has no public address. Refused.")
+                        await self._refuse(
+                            client_writer,
+                            f"'{target_host}' is not a public address, and the sandbox only reaches the public internet.",
+                        )
+                        return
+                    up_reader, up_writer = await self._connect(addresses, target_port)
             except Exception as up_exc:
                 logger.warning(f"[SECURITY PROXY] Upstream connect to {target_host}:{target_port} failed: {up_exc}")
                 if is_connect:

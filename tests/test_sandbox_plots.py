@@ -84,8 +84,23 @@ async def test_bash_no_plots_attached_when_no_images():
 
 
 @pytest.mark.asyncio
-async def test_a_host_nobody_approved_is_said():
+async def test_an_open_network_asks_nobody():
+    """The default. No chat is bound here, so asking could only end in a no."""
+    async def execute(on_auth_request, **_):
+        assert await on_auth_request("a1", "drive.google.com") is True
+        return {"exit_code": 0, "stdout": "ok", "stderr": "", "duration": 0.1}
+
+    with patch("bananabot.tools.sandbox_tools.sandbox_client") as client:
+        client.list_files = AsyncMock(return_value={"entries": []})
+        client.execute = execute
+        assert "refused access" not in await Bash("curl -sL https://drive.google.com/uc?id=1 -o logo.png")
+
+
+@pytest.mark.asyncio
+async def test_a_host_nobody_approved_is_said(monkeypatch):
     """`curl -s` prints nothing about it and the command can still exit 0."""
+    monkeypatch.setattr("bananabot.flags.is_sandbox_open_enabled", lambda: False)
+
     async def execute(on_auth_request, **_):
         for host in ("drive.google.com", "drive.google.com"):
             assert await on_auth_request("a1", host) is False  # no chat bound: nobody to ask

@@ -675,6 +675,7 @@ async def test_speech_voice_routes(client, fresh_targets):
 EXPECTED_SWITCHES = {
     "formatting": ["footer", "mermaid", "math", "table"],
     "traces": ["show_thinking", "show_artifacts", "show_tools"],
+    "sandbox": ["sandbox_open"],
     "moderation": ["banter", "bot_replies", "auto_memory", "short_tool_list", "external_web_fallback", "external_chart_fallback"],
     "audio": ["transcription", "voice_replies", "live_transcript"],
 }

@@ -78,7 +78,7 @@ last message.
 
 Everything (engines, models, providers, tools, personas, MCP servers, limits) is configured on the web admin page. In Discord, `/admin panel` keeps the emergency controls (lockdown, abort all replies, leave voice) and `/admin load` and `/admin unload` switch models.
 
-The admin is asked to approve only what is security sensitive (today, the sandbox contacting an uncommon host) or posted publicly as the bot's account. Requests show up on the Overview and in the conversation, where a linked chat can answer them.
+The admin is asked to approve only what is security sensitive (today, the sandbox contacting an uncommon host, once **Open network** is switched off in the settings) or posted publicly as the bot's account. Requests show up on the Overview and in the conversation, where a linked chat can answer them.
 
 ### Small models
 

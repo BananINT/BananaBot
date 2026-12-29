@@ -41,6 +41,7 @@ def make_switch(
 SWITCH_GROUP_TITLES: dict[str, str] = {
     "formatting": "How replies look",
     "traces": "Thinking & tool use",
+    "sandbox": "Sandbox",
     "moderation": "Memory & fallbacks",
     "audio": "Voice",
 }
@@ -73,6 +74,11 @@ def switches(group: str) -> list[Switch]:
                    flags.is_show_artifacts_enabled, flags.set_show_artifacts_enabled),
             Switch("show_tools", "🔧 Tool calls", "List the tools a reply used",
                    flags.is_show_tools_enabled, flags.set_show_tools_enabled),
+        ],
+        "sandbox": [
+            Switch("sandbox_open", "🌍 Open network",
+                   "Commands reach any public website. Off: you approve each uncommon one. Your local network is blocked either way",
+                   flags.is_sandbox_open_enabled, flags.set_sandbox_open_enabled),
         ],
         "moderation": [
             Switch("banter", "🎭 Banter", "Chime into busy channels unprompted, now and then",

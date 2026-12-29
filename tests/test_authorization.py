@@ -349,6 +349,32 @@ def test_security_proxy_logic_unit() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("answers, expected", [
+    (["93.184.216.34"], ["93.184.216.34"]),
+    (["127.0.0.1"], []),  # the sandbox's own control API
+    (["172.18.0.5"], []),
+    (["169.254.169.254"], []),
+    (["::1", "fd00::1", "::ffff:127.0.0.1", "0.0.0.0", "224.0.0.1"], []),
+    (["10.0.0.1", "93.184.216.34"], ["93.184.216.34"]),
+])
+async def test_sandbox_proxy_only_reaches_public_addresses(answers, expected, monkeypatch) -> None:
+    """Whatever the name was: any domain can point at a private address."""
+    from pathlib import Path
+    import importlib.util
+    import sys
+
+    monkeypatch.setitem(sys.modules, "pwd", MagicMock())  # Unix only, and not used here
+    path = Path(__file__).parent.parent / "docker" / "sandbox" / "server.py"
+    spec = importlib.util.spec_from_file_location("sandbox_server", path)
+    server = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(server)
+
+    found = [(0, 0, 0, "", (address, 443)) for address in answers]
+    with patch.object(asyncio.get_running_loop(), "getaddrinfo", AsyncMock(return_value=found)):
+        assert await server.public_addresses("example.com", 443) == expected
+
+
+@pytest.mark.asyncio
 async def test_sandbox_client_streaming_execute_with_auth_request() -> None:
     from bananabot.sandbox_client import SandboxClient
 
