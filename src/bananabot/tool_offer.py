@@ -16,7 +16,7 @@ from bananabot.flags import is_short_tool_list_enabled
 # The families most requests are served by.
 CORE_FAMILIES = frozenset({
     "knowledge_recall", "knowledge_manage", "math", "time", "web_search", "web_fetch",
-    "messaging", "history", "search", "sandbox", "planning",
+    "messaging", "history", "search", "sandbox", "planning", "skills",
 })
 
 

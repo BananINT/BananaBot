@@ -8,12 +8,14 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot.config import config
+from bananabot import reply_details
 from bananabot.context import ChatMessage, channel_transcript, tag
 from bananabot.helpers import ensure_closed_markdown, get_footer_text, lms_error_msg
 from bananabot.generation import run_managed_request
 from bananabot.command_params import SHARED_DESCRIBES
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
+from bananabot.prompts import TLDR_RULES
 from bananabot.platform.discord.reply import DiscordReplySink
 
 log = get_logger(__name__)
@@ -25,8 +27,7 @@ log = get_logger(__name__)
 # disagree without anything noticing.
 TLDR_PROMPT = (
     "Summarize this Discord transcript objectively. Empty lists where there is "
-    "nothing to list. Skip bot commands and chatter. Under 1500 characters, in "
-    "the language of the conversation."
+    "nothing to list. " + TLDR_RULES
 )
 
 # Engine-agnostic schema: {"name": ..., "schema": <JSON schema>}. Each
@@ -151,16 +152,16 @@ class TldrCog(commands.Cog):
                             value="\n".join(f"• {dec}" for dec in key_decisions),
                             inline=False
                         )
-                    embed.set_footer(text=get_footer_text(model, used_vision, "Structured TL;DR", tokens, tps, reasoning, used_tools) or None)
-                    await interaction.edit_original_response(embeds=[embed])
+                    embed.set_footer(text=get_footer_text(model, used_vision, "Structured TL;DR", tokens, reasoning, used_tools, details=reply_details.current()) or None)
+                    reply_details.note_sent(await interaction.edit_original_response(embeds=[embed]))
                 except Exception:
                     embed = discord.Embed(
                         color=0x2196F3, 
                         title=f"📋 TL;DR — Last {line_count} messages",
                         description=prefix + ensure_closed_markdown(reply[:config.max_discord_embed_length])
                     )
-                    embed.set_footer(text=get_footer_text(model, used_vision, "Summarized", tokens, tps, reasoning, used_tools) or None)
-                    await interaction.edit_original_response(embeds=[embed])
+                    embed.set_footer(text=get_footer_text(model, used_vision, "Summarized", tokens, reasoning, used_tools, details=reply_details.current()) or None)
+                    reply_details.note_sent(await interaction.edit_original_response(embeds=[embed]))
 
             await run_managed_request(
                 sink=DiscordReplySink.from_target(self.bot, interaction),

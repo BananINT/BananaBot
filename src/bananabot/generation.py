@@ -21,6 +21,7 @@ from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, Optional
 
+from bananabot import reply_details
 from bananabot import runtime_settings  # noqa: F401 — max_parallel_requests is read below, once
 from bananabot.config import config
 from bananabot.context import ChatMessage, fit_messages_to_context
@@ -114,6 +115,17 @@ async def _spoken_reply(reply: str) -> bytes | None:
         return None
 
 
+async def _save_details(message_ids: list[str], sink: ReplySink, details: Any) -> None:
+    """Keep a reply's details under every message it went out as. The reply is
+    already sent; nothing here may turn it into a failed request."""
+    if details is None:
+        return
+    try:
+        await reply_details.save(message_ids, sink.conversation.id, details)
+    except Exception as exc:
+        log.warning(f"Could not keep the reply's details: {exc}")
+
+
 async def run_managed_request(
     *,
     # Where the reply goes, and who asked: built by the platform's adapter.
@@ -151,6 +163,7 @@ async def run_managed_request(
         split_message,
         format_tool_events,
         format_thinking_trace,
+        is_default_persona,
         thinking_status,
         pick_thinking_act,
         frame_index,
@@ -171,6 +184,7 @@ async def run_managed_request(
     )
     from bananabot.tools.reminder_tools import origin as reminder_origin
 
+    received = time.monotonic()
     client = llm_client()
     channel_id = sink.channel_key
     requester_id = sink.requester_key
@@ -191,15 +205,6 @@ async def run_managed_request(
     if show_thinking is None:
         show_thinking = is_show_thinking_enabled()
     enable_thinking = resolve_enable_thinking(enable_thinking)
-
-    if persona is None:
-        try:
-            from bananabot.persona_manager import resolve_persona
-
-            persona = resolve_persona()
-        except Exception as exc:
-            log.debug(f"Could not auto-resolve persona for footer: {exc}")
-            persona = None
 
     # Refused before anything else — the queue, a tool's start_collecting,
     # even resolve_model's own round trip — so a locked-down bot costs a
@@ -237,11 +242,13 @@ async def run_managed_request(
     active_sys_prompt = system_prompt + sink.environment_note()
 
     # Fit the conversation to the context window before it reaches any engine.
+    dropped: list[int] = []
     messages = fit_messages_to_context(
         system_prompt=active_sys_prompt,
         messages=messages,
         tools=initial_tools(tools),
         context_length=config.context_length,
+        on_dropped=dropped.append,
     )
 
     # 1. Setup typing management
@@ -430,7 +437,9 @@ async def run_managed_request(
 
     try:
         # 3. Process with Global Queue
+        queued = time.monotonic()
         async with request_manager.get_context(channel_id):
+            queue_seconds = time.monotonic() - queued
             # Again: the lock may have been engaged while this one was queued.
             if await refused_by_lockdown():
                 return
@@ -486,6 +495,23 @@ async def run_managed_request(
 
         _stop_animating()
 
+        details = None
+        try:
+            details = getattr(result, "details", None) or reply_details.ReplyDetails(
+                requested_model=model, output_tokens=tokens or None, used_vision=used_vision,
+            )
+            if persona:
+                details.persona = getattr(persona, "display_label", None) or str(persona).strip()
+                details.persona_is_default = is_default_persona(persona)
+            details.note = extra_info or None
+            details.queue_seconds = queue_seconds
+            details.total_seconds = time.monotonic() - received
+            if config.context_length:
+                details.context_limit = config.context_length
+            details.dropped_messages = sum(dropped)
+        except Exception as exc:
+            log.warning(f"Could not describe this reply: {exc}")
+
         # 5. Finalize
         if on_finalize_callback:
             if live is not None:
@@ -493,7 +519,11 @@ async def run_managed_request(
                 # through the LiveView — settle its pages so the waiting
                 # animation doesn't stay frozen on the last one.
                 await live.close()
-            await on_finalize_callback(reply, model, used_vision, tokens, tps, reasoning, sent_message, tool_events)
+            with reply_details.finalizing(details) as noted:
+                await on_finalize_callback(reply, model, used_vision, tokens, tps, reasoning, sent_message, tool_events)
+            # What the callback says it sent; else the message it streamed into.
+            fallback = reply_details.message_id(sent_message)
+            await _save_details(noted or ([fallback] if fallback else []), sink, details)
         else:
             # Filter events based on show_thinking, show_tools, and show_artifacts.
             # Thinking artifacts do not trigger a thread to be created; only thinking traces
@@ -521,7 +551,8 @@ async def run_managed_request(
                     extra_blocks = split_message(formatted_tools.strip(), sink.chunk_limit)
 
             footer = get_message_footer(
-                model, used_vision, extra_info, tokens, tps, reasoning, tool_events, persona=persona
+                model, used_vision, extra_info, tokens, reasoning, tool_events,
+                persona=persona, details=details,
             )
             finish_reason = getattr(result, "finish_reason", None)
             if finish_reason in ("length", "max_tokens"):
@@ -618,6 +649,7 @@ async def run_managed_request(
                 if live:
                     await live.finalize(footer=footer, extra_blocks=extra_blocks)
                 sent_messages = live.sent if live else []
+            await _save_details([m.ref.id for m in sent_messages], sink, details)
 
             main_sent = sent_messages[0] if sent_messages else None
             # Create a thread with the reasoning + tool-call trace, in order
@@ -747,7 +779,29 @@ class ActiveOp:
     aborted_by_id: int | str | None = None
     aborted_by_name: str = ""
     start_time: float = field(default_factory=time.time)
-    pause_status: str | None = None
+    _pause_status: str | None = field(default=None, init=False)
+    _paused_since: float = field(default=0.0, init=False)
+    _paused_total: float = field(default=0.0, init=False)
+
+    # Set while a human is being asked to approve something; the time spent so
+    # is not the tool's (see paused_seconds).
+    @property
+    def pause_status(self) -> str | None:
+        return self._pause_status
+
+    @pause_status.setter
+    def pause_status(self, value: str | None) -> None:
+        now = time.monotonic()
+        if value and not self._pause_status:
+            self._paused_since = now
+        elif self._pause_status and not value:
+            self._paused_total += now - self._paused_since
+        self._pause_status = value
+
+    @property
+    def paused_seconds(self) -> float:
+        waiting = time.monotonic() - self._paused_since if self._pause_status else 0.0
+        return self._paused_total + waiting
 
 
 # Global registry (module-level, single-process), keyed by namespaced

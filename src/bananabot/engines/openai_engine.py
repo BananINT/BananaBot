@@ -38,7 +38,7 @@ from bananabot.engines.tool_history import shorten_old_results
 from bananabot.tool_calls import parse_arguments, resolve_call
 from bananabot.tool_guard import ToolGuard
 from bananabot.tool_offer import ToolOffer
-from bananabot.tool_runner import run_tool
+from bananabot.tool_runner import is_tool_failure, run_tool
 
 log = get_logger(__name__)
 
@@ -77,6 +77,11 @@ def func_to_openai_tool(func: Callable) -> dict[str, Any]:
             "parameters": tool.parameters,
         },
     }
+
+
+def _field(obj: Any, name: str) -> Any:
+    """A usage field, whether the server's client gave an object or a dict."""
+    return obj.get(name) if isinstance(obj, dict) else getattr(obj, name, None)
 
 
 # ── Payload helpers ───────────────────────────────────────────────────────────
@@ -337,6 +342,8 @@ async def list_openai_models(client: Optional[AsyncOpenAI] = None) -> list[str]:
 class OpenAIEngine(InferenceEngine):
     """OpenAI-compatible REST backend (Unsloth, vLLM, llama.cpp, …)."""
 
+    display_name = "OpenAI-compatible"
+
     # The request-body class this engine builds tool-call replays with.
     # A subclass whose server attaches non-standard data to a streamed tool
     # call (see _capture_tool_call_extra/_decorate_tool_call below) swaps in
@@ -538,6 +545,7 @@ class OpenAIEngine(InferenceEngine):
         # nothing could decode never made it into the payload, and the footer
         # badge shouldn't claim the model was shown one.
         acc.used_vision = payload.has_images
+        acc.temperature = config.temperature
         tool_map = offer.tools
 
         # Individual tools are removed when their calls fail repeatedly or
@@ -560,12 +568,15 @@ class OpenAIEngine(InferenceEngine):
                 # The tool's own name from here on, so the results teach it.
                 tool_name = getattr(tool_fn, "__name__", call["name"])
                 if (result := guard.refuse(tool_name)) is not None:
-                    acc.record_result(call["id"], result)
+                    acc.record_result(call["id"], result, name=tool_name, failed=True)
                     payload.add_tool_result(call["id"], result)
                     continue
 
                 payload.offer(tool_fn)
+                started = acc.tool_clock()
                 result = await run_tool(tool_fn, tool_name, args, offered=tool_map)
+                seconds = acc.tool_clock() - started
+                failed = tool_fn is None or is_tool_failure(tool_name, result)
                 payload.offer(*offer.take_loaded())
 
                 from bananabot.tools.file_collector import drain_all_pending_files
@@ -578,7 +589,7 @@ class OpenAIEngine(InferenceEngine):
                 if guard.notice(tool_name) is not None:
                     payload.disable_tool(tool_name)
 
-                acc.record_result(call["id"], result)
+                acc.record_result(call["id"], result, name=tool_name, seconds=seconds, failed=failed)
                 payload.add_tool_result(call["id"], result)
 
             shorten_old_results([m for m in payload.messages if m.get("role") == "tool"])
@@ -621,9 +632,13 @@ class OpenAIEngine(InferenceEngine):
         A round that fails before producing anything is re-sent
         (engines.retry_empty_round).
         """
-        return await retry_empty_round(
-            acc, lambda: self._run_round_once(acc, payload, round_index)
-        )
+        acc.begin_round()
+        try:
+            return await retry_empty_round(
+                acc, lambda: self._run_round_once(acc, payload, round_index)
+            )
+        finally:
+            acc.end_round()
 
     async def _run_round_once(
         self,
@@ -665,7 +680,17 @@ class OpenAIEngine(InferenceEngine):
                 # The usage-bearing final chunk (stream_options) has no choices.
                 usage = getattr(chunk, "usage", None)
                 if usage is not None:
-                    acc.report_tokens(getattr(usage, "completion_tokens", 0) or 0)
+                    acc.report_usage(
+                        input_tokens=_field(usage, "prompt_tokens"),
+                        cached_tokens=_field(_field(usage, "prompt_tokens_details"), "cached_tokens"),
+                        output_tokens=_field(usage, "completion_tokens"),
+                        thinking_tokens=_field(
+                            _field(usage, "completion_tokens_details"), "reasoning_tokens"
+                        ),
+                    )
+                served = getattr(chunk, "model", None)
+                if isinstance(served, str) and served:
+                    acc.served_model = served
 
                 if not chunk.choices:
                     continue
@@ -687,6 +712,8 @@ class OpenAIEngine(InferenceEngine):
 
                 if delta.tool_calls:
                     self._merge_tool_call_deltas(collected, delta.tool_calls)
+                    for tc in delta.tool_calls:
+                        acc.add_arguments(getattr(getattr(tc, "function", None), "arguments", None))
                     if pending_reply_buf:
                         acc.record_artifact(pending_reply_buf)
                         pending_reply_buf = ""
@@ -695,19 +722,20 @@ class OpenAIEngine(InferenceEngine):
                     text_delta = delta.content
                     if text_delta:
                         assistant_content += text_delta
+                        acc.count_reply(text_delta)
                         if not has_tools:
-                            acc.add_reply(text_delta)
+                            acc.add_reply(text_delta, counted=True)
                         elif collected:
                             # Tool call already detected: buffer intermediate text as artifact
                             pending_reply_buf += text_delta
                         elif flushed_to_reply:
-                            acc.add_reply(text_delta)
+                            acc.add_reply(text_delta, counted=True)
                         else:
                             pending_reply_buf += text_delta
                             # Once buffer exceeds typical pre-tool scratchpad length, flush to reply
                             if len(pending_reply_buf) > 500:
                                 flushed_to_reply = True
-                                acc.add_reply(pending_reply_buf)
+                                acc.add_reply(pending_reply_buf, counted=True)
                                 pending_reply_buf = ""
 
                 await acc.push()
@@ -718,7 +746,7 @@ class OpenAIEngine(InferenceEngine):
                 if collected:
                     acc.record_artifact(pending_reply_buf)
                 else:
-                    acc.add_reply(pending_reply_buf)
+                    acc.add_reply(pending_reply_buf, counted=True)
                 pending_reply_buf = ""
 
             # Hang up regardless of how the read loop ended (clean finish,

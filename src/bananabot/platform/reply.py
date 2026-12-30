@@ -248,7 +248,8 @@ async def drain_recordings() -> None:
 
 
 async def record_sent(
-    adapter: object, conversation: "Conversation", ref: MessageRef, text: str
+    adapter: object, conversation: "Conversation", ref: MessageRef, text: str,
+    *, hidden: bool = False,
 ) -> None:
     """Write a message we sent into the record, for a platform without
     `History` (a no-op for one with it). Never raises."""
@@ -268,13 +269,14 @@ async def record_sent(
                 author=adapter.self_user,  # type: ignore[attr-defined]
                 text=text,
                 created_at=datetime.now(timezone.utc),
-            )
+            ),
+            hidden=hidden,
         )
     except Exception as exc:
         log.debug(f"Could not record our message: {exc}")
 
 
-def recording(sink: ReplySink, adapter: object) -> ReplySink:
+def recording(sink: ReplySink, adapter: object, *, hidden: bool = False) -> ReplySink:
     """Make `sink` write what it sends into the message record, when the
     platform cannot be asked for its history (no `History`): without this the
     bot's own replies would be missing from the context it is later given.
@@ -282,7 +284,8 @@ def recording(sink: ReplySink, adapter: object) -> ReplySink:
     A platform with `History` is returned untouched (its history already
     holds our replies; on Discord the gateway cog records them). Sends are
     written at once; edits are coalesced (`EDIT_WRITE_SECONDS`) so only the
-    final text is stored. Idempotent.
+    final text is stored. Idempotent. `hidden` keeps what is sent out of the
+    model's history (the answer to a `!name` command).
     """
     from bananabot.platform.capabilities import History
 
@@ -300,7 +303,7 @@ def recording(sink: ReplySink, adapter: object) -> ReplySink:
         flushers.pop(key, None)
         entry = pending.pop(key, None)
         if entry is not None:
-            await record_sent(adapter, sink.conversation, entry[0].ref, entry[1])
+            await record_sent(adapter, sink.conversation, entry[0].ref, entry[1], hidden=hidden)
 
     async def flush(key: str, handle: _Flush) -> None:
         await asyncio.sleep(EDIT_WRITE_SECONDS)
@@ -325,7 +328,7 @@ def recording(sink: ReplySink, adapter: object) -> ReplySink:
                         handle.task.add_done_callback(lambda _t, h=handle: _flushes.discard(h))
                 else:
                     pending.pop(sent.ref.id, None)
-                    await record_sent(adapter, sink.conversation, sent.ref, content.text)
+                    await record_sent(adapter, sink.conversation, sent.ref, content.text, hidden=hidden)
             return sent
 
         setattr(sink, name, wrapped)

@@ -22,6 +22,7 @@ from bananabot.audio_state import is_voice_replies_enabled
 from bananabot.context import (
     build_conversation,
     message_body,
+    neutralise_tags,
     tag,
     transcript_guide,
 )
@@ -32,8 +33,10 @@ from bananabot.persona_manager import resolve_persona
 from bananabot.platform.adapter import PlatformAdapter
 from bananabot.platform.model import Message, split_id
 from bananabot.platform.reply import ReplySink
+from bananabot.skills import Skill, called_skill
 from bananabot.tools import get_all_tools
 from bananabot.tools.knowledge_tools import auto_recall_note
+from bananabot.tools.skill_tools import skill_list
 
 log = get_logger(__name__)
 
@@ -130,6 +133,11 @@ def build_tool_guidance(active_families: Any = None, tools: list | None = None) 
         return ""
     names = {getattr(t, "__name__", "") for t in (tools or [])}
     hints = [hint for providers, hint in _CAPABILITY_HINTS if names & providers]
+    if "Skill" in names and (listed := skill_list()):
+        hints.append(
+            "Skills are instructions the admin wrote; Skill returns one. There are:\n"
+            + neutralise_tags(listed)
+        )
     return "\n\n".join([TOOL_GUIDANCE, *hints])
 
 
@@ -143,6 +151,13 @@ def with_tool_guidance(prompt: str, tools: list) -> str:
     if not tools:
         return prompt
     return f"{prompt}\n\n{tag('TOOLS', build_tool_guidance(tools=tools))}"
+
+
+def _with_skill(prompt: str, skill: Skill, caller: str) -> str:
+    """The instructions of a skill a person called with `!name`, for this request."""
+    note = f"{neutralise_tags(caller)} called this skill by typing !{skill.name}."
+    body = f"{note}\n\n{skill.instructions}"
+    return f"{prompt}\n\n{tag('SKILL', body, name=skill.name)}"
 
 
 def _native(user_id: str) -> str:
@@ -246,11 +261,16 @@ async def answer_message(
             active_tools,
         )
 
+        extra_info = ""
+        if skill := called_skill(message, me):
+            active_sys_prompt = _with_skill(active_sys_prompt, skill, message.author.name)
+            extra_info = f"!{skill.name}"
+
         await run_managed_request(
             sink=sink,
             system_prompt=active_sys_prompt,
             messages=user_messages,
-            extra_info="",
+            extra_info=extra_info,
             persona=resolved_persona,
             tools=active_tools,
             show_tools=None,

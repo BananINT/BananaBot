@@ -61,9 +61,9 @@ async def test_our_replies_are_recorded_with_their_final_text(monkeypatch):
     writes: list[str] = []
     real = record.record
 
-    async def spy(message):
+    async def spy(message, **kwargs):
         writes.append(message.text)
-        await real(message)
+        await real(message, **kwargs)
 
     monkeypatch.setattr(record, "record", spy)
     for text in ("d1", "d2", "d3", "final"):

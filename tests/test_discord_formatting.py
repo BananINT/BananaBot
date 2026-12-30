@@ -329,7 +329,7 @@ def test_clean_bot_message_strips_harness_footer():
 def test_all_current_footer_badges_are_stripped(vision, reasoning, tools, standalone):
     footer = get_message_footer(
         "org/model-name:Q4", used_vision=vision, reasoning=reasoning,
-        tool_events=tools, tokens=838, tps=44.3,
+        tool_events=tools, tokens=838,
     )
     text = footer.lstrip("\n") if standalone else f"Answer.{footer}"
     assert clean_bot_message(text) == ("" if standalone else "Answer.")
@@ -381,7 +381,7 @@ def test_get_footer_text_with_persona():
     # 1. With Persona dataclass
     footer_default = get_footer_text("gpt-4o", tokens=120, persona=DEFAULT_PERSONA)
     assert "gpt-4o" in footer_default
-    assert "🍌 BananaBot Default" in footer_default
+    assert "BananaBot Default" not in footer_default  # the default goes unsaid
     assert "120 tok" in footer_default
 
     footer_serious = get_footer_text("claude-3-5", tokens=250, persona=SERIOUS_PERSONA)

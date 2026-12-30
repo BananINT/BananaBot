@@ -1358,6 +1358,7 @@ def fit_messages_to_context(
     tools: Sequence[Callable] | None,
     context_length: int | None,
     reserve: int | None = None,
+    on_dropped: Callable[[int], None] | None = None,
 ) -> list[ChatMessage]:
     """Drop context until the prompt fits the window, oldest first.
 
@@ -1372,6 +1373,7 @@ def fit_messages_to_context(
     `build_conversation` is a single turn holding the whole window, so that
     happens inside it (`_fit_window`); anything else — the one-shot
     commands, which send a single message — degrades by losing whole turns.
+    `on_dropped` is told how many messages were left out, when any were.
     """
     if not messages:
         return messages
@@ -1387,7 +1389,11 @@ def fit_messages_to_context(
 
     window = messages[-1].window
     if window is not None:
-        return [*messages[:-1], _fit_window(messages[-1], window, budget)]
+        held = len(window.history)
+        fitted = _fit_window(messages[-1], window, budget)
+        if on_dropped and held > len(window.history):
+            on_dropped(held - len(window.history))
+        return [*messages[:-1], fitted]
 
     # The newest message is the request itself; keep it whatever it costs.
     kept: list[ChatMessage] = [messages[-1]]
@@ -1403,6 +1409,8 @@ def fit_messages_to_context(
     kept.reverse()
 
     if len(kept) < len(messages):
+        if on_dropped:
+            on_dropped(len(messages) - len(kept))
         log.info(
             f"Context budget: kept {len(kept)}/{len(messages)} messages "
             f"(~{used + overhead} of {context_length} tok est)"
@@ -1413,7 +1421,14 @@ def fit_messages_to_context(
 # ── Transcript rendering for callers that want text, not a conversation ───────
 
 async def channel_transcript(
-    channel: discord.abc.Messageable, *, bot_id: int, bot_name: str, take: int
+    channel: discord.abc.Messageable | None = None,
+    *,
+    bot_id: int | str,
+    bot_name: str,
+    take: int,
+    adapter=None,
+    conversation: Conversation | None = None,
+    exclude: set[int | str] | None = None,
 ) -> tuple[str, int]:
     """The last `take` messages as one `Name: text` transcript.
 
@@ -1427,7 +1442,8 @@ async def channel_transcript(
     that it read what was actually said.
     """
     messages = await _recent_messages(
-        channel, take=take, exclude=set(), bot_id=bot_id, bot_name=bot_name
+        channel, adapter=adapter, conversation=conversation, take=take,
+        exclude=exclude or set(), bot_id=bot_id, bot_name=bot_name,
     )
     lines = [
         f"{_speaker(m, bot_id, bot_name)}: "

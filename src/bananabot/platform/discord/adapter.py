@@ -355,17 +355,20 @@ class DiscordAdapter:
     # Neutral commands Discord serves natively, by name. A new neutral command
     # must be added here (with its slash command in a cog) or the contract
     # test fails: that is the point.
-    native_commands = frozenset({"help", "ftg"})
+    native_commands = frozenset(
+        {"help", "ftg", "info", "tldr", "translate", "reminders", "roast", "summary"}
+    )
     # Neutral commands left as `!name` text here too: linking the admin's chat
     # is the same message on every platform.
     text_commands = frozenset({"link"})
 
     async def register_commands(self, specs: list[Any]) -> set[str]:
         """Discord already serves every neutral command through its cogs, so
-        nothing is added to the tree: `help` is `/help` (cogs/help.py) and
-        `ftg` is `/ftg` (cogs/ftg.py). Those are reported as served, so typing
-        `!help` into Discord chat stays ignored, as it always was; a new
-        neutral command gets its slash command in a cog, not here."""
+        nothing is added to the tree here: `help`, `ftg`, `tldr`, `translate`
+        and `reminders` are slash commands, `roast` and `summary` the 🍌 and 📝
+        reactions, `info` the "Reply details" message menu. Those are reported
+        as served, so typing `!help` into Discord chat runs nothing; a new
+        neutral command gets its native form in a cog, not here."""
         return set(self.native_commands)
 
     # ── Voice ─────────────────────────────────────────────────────────────────

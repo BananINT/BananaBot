@@ -14,6 +14,8 @@ DEFAULT_OMNIROUTE_UI_PORT = 20128
 class OmniRouteEngine(BaseGatewayEngine):
     """OmniRoute AI gateway backend."""
 
+    display_name = "OmniRoute"
+
     gateway_name: str = "OmniRoute"
     default_port: int = DEFAULT_OMNIROUTE_PORT
     default_ui_port: int = DEFAULT_OMNIROUTE_UI_PORT

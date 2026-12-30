@@ -35,6 +35,7 @@ COGS = [
     "bananabot.cogs.voice",
     "bananabot.cogs.dossier",
     "bananabot.cogs.record",
+    "bananabot.cogs.details",
 ]
 
 
@@ -65,6 +66,11 @@ class BananaBot(commands.Bot):
         from bananabot.llm_client import llm_client
 
         return llm_client()
+
+    async def process_commands(self, message: discord.Message) -> None:
+        """There are no prefix commands: `!name` is read by core.py. Without
+        this, discord.py logs "command not found" for every one and answers
+        `!help` with its own help page."""
 
     async def setup_hook(self) -> None:
         for cog in COGS:

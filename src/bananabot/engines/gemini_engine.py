@@ -44,6 +44,8 @@ class GeminiEngine(OpenAIEngine):
     against the live endpoint when this engine was added.
     """
 
+    display_name = "Gemini"
+
     payload_cls = _GeminiPayload
 
     def _capture_tool_call_extra(self, entry: dict[str, Any], tc: Any) -> None:

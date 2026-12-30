@@ -20,6 +20,8 @@ from typing import Callable, NamedTuple
 
 from bananabot.log import get_logger
 from bananabot.persisted_state import load_disabled_set, save_disabled_set
+from bananabot.skills import enabled_skills
+from bananabot.tools.skill_tools import Skill, listing_skills
 
 log = get_logger(__name__)
 
@@ -61,6 +63,7 @@ FAMILY_TEXT: dict[str, FamilyText] = {
     "reminders": FamilyText("Reminders", "Sets, lists and cancels reminders", "Everyday"),
     "sandbox": FamilyText("Run code", "Works with code and files in an isolated computer", "Everyday"),
     "planning": FamilyText("Plan long tasks", "Keeps a to-do list while it works", "Everyday"),
+    "skills": FamilyText("Skills", "Follows the instructions you wrote as skills", "Everyday"),
     "chaos": FamilyText("Jokes", "Silly tools for fun", "Everyday"),
 }
 
@@ -115,10 +118,11 @@ def enabled_tools(families: dict[str, list[Callable]]) -> list[Callable]:
 
     can_draw = targets["image"].backend is not None
     can_compose = targets["music"].backend is not None
+    has_skills = bool(enabled_skills())
 
     active: list[Callable] = []
     for name, tools in families.items():
-        if name in _disabled_families:
+        if name in _disabled_families or (name == "skills" and not has_skills):
             continue
         if (name == "image_generation" and not can_draw) or (name == "music_generation" and not can_compose):
             continue
@@ -169,4 +173,5 @@ def voice_tools(
     chosen = voice_families()
     allowed = set(enabled_tools({name: tools for name, tools in families.items() if name in chosen}))
     ordered = [tool for name in families if name in chosen for tool in families[name] if tool in allowed]
+    ordered = [listing_skills() if tool is Skill else tool for tool in ordered]
     return supported_tools(ordered, adapter)

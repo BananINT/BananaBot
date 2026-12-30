@@ -9,6 +9,22 @@ from discord.ext import commands
 
 from bananabot.helpers import BOT_IDENTITY_COLOR, bot_identity_footer
 from bananabot.permissions import is_admin
+from bananabot.skills import Skill, invocable_skills, quiet
+
+# Discord's limit for one field of an embed.
+_FIELD_CHARS = 1024
+
+
+def _skill_lines(skills: list[Skill]) -> str:
+    """As many whole lines as one field takes, and how many are left out."""
+    lines = [f"`!{s.name}` — {quiet(s.description)}" for s in skills]
+    shown = len(lines)
+    while True:
+        rest = len(lines) - shown
+        text = "\n".join(lines[:shown] + ([f"…and {rest} more not shown."] if rest else []))
+        if len(text) <= _FIELD_CHARS or not shown:
+            return text
+        shown -= 1
 
 
 def _build_help_embed(show_admin: bool = False) -> discord.Embed:
@@ -29,7 +45,7 @@ def _build_help_embed(show_admin: bool = False) -> discord.Embed:
         commands_list.append("`/knowledge` — Curate the long-term knowledge base (admin only).")
         commands_list.append("`/workspace` — Manage persistent code workspaces and files (admin only).")
 
-    return (
+    embed = (
         discord.Embed(
             color=BOT_IDENTITY_COLOR,
             title="🍌 BananaBot — Help",
@@ -56,8 +72,19 @@ def _build_help_embed(show_admin: bool = False) -> discord.Embed:
             ),
             inline=False,
         )
+        .add_field(
+            name="ℹ️ Reply details",
+            value=(
+                "Right-click (or long-press) one of my replies → Apps → **Reply details** to see "
+                "how it was generated."
+            ),
+            inline=False,
+        )
         .set_footer(text=bot_identity_footer("help"))
     )
+    if skills := invocable_skills():
+        embed.add_field(name="🧩 Skills (type them in chat)", value=_skill_lines(skills), inline=False)
+    return embed
 
 
 class HelpCog(commands.Cog):

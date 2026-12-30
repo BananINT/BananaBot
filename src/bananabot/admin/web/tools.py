@@ -1,4 +1,4 @@
-"""tools.py — the Tools page: what the bot may use in chat and in calls, MCP servers, the music library."""
+"""tools.py — the Tools page: what the bot may use in chat and in calls, MCP servers, skills, the music library."""
 from __future__ import annotations
 
 from typing import Any
@@ -12,6 +12,7 @@ from bananabot.admin.web.layout import (
     _safe_url, _text_area, _text_input, _toggle_form, e,
 )
 from bananabot.field_error import FieldError
+from bananabot.persisted_state import SaveFailed
 
 
 def _mcp_status(cfg: Any) -> tuple[str, str]:
@@ -91,6 +92,30 @@ def _mcp_card(session: Session) -> str:
     ), icon="dns")
 
 
+def _skills_card(session: Session) -> str:
+    from bananabot import skills
+    from bananabot.tools.families import is_family_enabled
+
+    rows = []
+    for skill in skills.list_skills():
+        controls = (
+            _link_button("Edit", f"/tools/skill/edit?name={quote(skill.name, safe='')}", "text", icon="edit")
+            + _toggle_form(session, "/tools/skill", {"name": skill.name}, skill.enabled, f"skill-{skill.name}")
+        )
+        rows.append(_row(
+            f"!{skill.name}", e(skill.description), controls,
+            icon="psychology", avatar=True, label_for=f"skill-{skill.name}",
+        ))
+    off = "" if is_family_enabled("skills") else "<p class=support>Skills are turned off above, so none of these work now.</p>"
+    return _card("Skills", (
+        '<p class="support intro">Instructions you write for one kind of request. People type !name to use one, '
+        "and the bot can also use it by itself.</p>"
+        + off
+        + ("".join(rows) or "<p class=support>None added yet.</p>")
+        + f'<div class=actions>{_link_button("Add skill", "/tools/skill/edit", "tonal", icon="add")}</div>'
+    ), icon="psychology")
+
+
 def _music_card(session: Session, draft: Draft) -> str:
     from bananabot.config import DEFAULT_MUSIC_MANIFEST_URL
     from bananabot.tools import music_tools
@@ -123,7 +148,8 @@ async def tools_page(request: web.Request) -> web.Response:
     session: Session = request[REQ_SESSION]
     platforms = request.app[APP_HOST].platforms()
     return _page(session, "Tools", (
-        _family_cards(session, platforms) + _mcp_card(session) + _music_card(session, _draft(request))
+        _family_cards(session, platforms) + _mcp_card(session) + _skills_card(session)
+        + _music_card(session, _draft(request))
     ), current="/tools")
 
 
@@ -266,6 +292,90 @@ async def mcp_delete(request: web.Request) -> web.Response:
     raise _redirect("/tools")
 
 
+async def skill_post(request: web.Request) -> web.Response:
+    from bananabot import skills
+
+    data = await request.post()
+    name, on = _field(data, "name"), _field(data, "value") == "on"
+    try:
+        if skills.set_skill_enabled(name, on):
+            _flash(request, "ok", f"!{name} turned {'on' if on else 'off'}.")
+        else:
+            _flash(request, "error", "Unknown skill.")
+    except SaveFailed as exc:
+        _flash(request, "error", str(exc))
+    raise _redirect("/tools")
+
+
+async def skill_edit(request: web.Request) -> web.Response:
+    from bananabot import skills
+
+    session: Session = request[REQ_SESSION]
+    name = request.query.get("name", "")
+    skill = skills.get_skill(name) if name else None
+    if name and skill is None:
+        _flash(request, "error", "That skill doesn't exist.")
+        raise _redirect("/tools")
+    draft = _draft(request)
+    form = (
+        _id_input(name, draft, 32, name="name", label="Name")
+        + _text_input(
+            "description", "Description", skill.description if skill else "", draft=draft,
+            hint="One line saying what it is for. The bot reads it to know when the skill fits.",
+            extra=f"required maxlength={skills.MAX_DESCRIPTION_CHARS}",
+        )
+        + _text_area(
+            "instructions", "Instructions", skill.instructions if skill else "", draft=draft,
+            hint="What the bot should do. People type !name to use it, and the bot can also use it by itself.",
+            extra=f"required rows=12 maxlength={skills.MAX_INSTRUCTIONS_CHARS}",
+        )
+        + f'<div class=actions>{_button("Save", "filled")}<a class="btn text" href="/tools">Cancel</a></div>'
+    )
+    content = _card("", _post_form(session, "/tools/skill/save", form))
+    if skill is not None:
+        content += _post_form(
+            session, "/tools/skill/delete",
+            f'<input type=hidden name=name value="{e(name)}">{_button("Delete this skill", "outlined", cls="danger")}',
+            confirm="confirm-delete",
+        ) + _confirm_dialog(
+            "confirm-delete", "Delete this skill?", f"!{name} and its instructions are removed permanently.", "Delete",
+        )
+    return _page(session, "Edit skill" if skill else "Add skill", content, current="/tools")
+
+
+async def skill_save(request: web.Request) -> web.Response:
+    from bananabot import skills
+
+    data = await request.post()
+    name, editing = _field(data, "name").strip(), _field(data, "editing") == "1"
+    form = f"/tools/skill/edit?name={quote(name, safe='')}" if editing and skills.get_skill(name) else "/tools/skill/edit"
+    try:
+        skill = skills.save_skill(
+            name, _field(data, "description"), _field(data, "instructions"), new=not editing,
+        )
+    except FieldError as exc:
+        raise _refuse(request, form, data, {exc.field: str(exc)})
+    except SaveFailed as exc:
+        raise _refuse(request, form, data, {"": str(exc)})
+    _flash(request, "ok", f"Saved !{skill.name}.")
+    raise _redirect("/tools")
+
+
+async def skill_delete(request: web.Request) -> web.Response:
+    from bananabot import skills
+
+    data = await request.post()
+    name = _field(data, "name")
+    try:
+        if skills.delete_skill(name):
+            _flash(request, "ok", f"Deleted !{name}.")
+        else:
+            _flash(request, "error", "Unknown skill.")
+    except SaveFailed as exc:
+        _flash(request, "error", str(exc))
+    raise _redirect("/tools")
+
+
 async def music_post(request: web.Request) -> web.Response:
     from bananabot.tools.music_tools import LOCAL, set_music_library
 
@@ -295,5 +405,9 @@ ROUTES = [
     web.get("/tools/mcp/edit", mcp_edit),
     web.post("/tools/mcp/save", mcp_save),
     web.post("/tools/mcp/delete", mcp_delete),
+    web.post("/tools/skill", skill_post),
+    web.get("/tools/skill/edit", skill_edit),
+    web.post("/tools/skill/save", skill_save),
+    web.post("/tools/skill/delete", skill_delete),
     web.post("/tools/music", music_post),
 ]

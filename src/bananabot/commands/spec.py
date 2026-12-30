@@ -14,6 +14,7 @@ from typing import Any, Awaitable, Callable
 
 from bananabot.platform.adapter import Content, PlatformAdapter
 from bananabot.platform.model import Message, MessageRef
+from bananabot.platform.reply import record_sent
 
 PREFIX = "!"
 
@@ -25,6 +26,7 @@ class ParamSpec:
     required: bool = True
     description: str = ""
     choices: tuple[str, ...] = ()
+    bounds: tuple[int, int] | None = None  # lowest and highest int accepted
 
 
 @dataclass
@@ -36,12 +38,16 @@ class CommandContext:
     args: dict[str, Any] = field(default_factory=dict)
 
     async def reply(self, text: str) -> MessageRef:
-        """Answer in the conversation the command was typed in."""
-        return await self.adapter.send(
+        """Answer in the conversation the command was typed in. Like the
+        command, the answer stays out of the model's history."""
+        ref = await self.adapter.send(
             self.message.conversation,
             Content(text=text),
             reply_to=MessageRef(self.message.id, self.message.conversation.id),
         )
+        if isinstance(ref, MessageRef):
+            await record_sent(self.adapter, self.message.conversation, ref, text, hidden=True)
+        return ref
 
 
 @dataclass(frozen=True)
@@ -51,6 +57,8 @@ class CommandSpec:
     handler: Callable[[CommandContext], Awaitable[None]]
     params: tuple[ParamSpec, ...] = ()
     admin_only: bool = False
+    # Asks the model something, so it counts against the rate limit like chat.
+    runs_model: bool = False
 
     def usage(self) -> str:
         parts = [f"{PREFIX}{self.name}"]
@@ -87,9 +95,13 @@ def _convert(param: ParamSpec, raw: str) -> Any:
             if raw.lower() in ("false", "no", "off", "0"):
                 return False
             raise ValueError
-        value = param.type(raw)
+        # "#3" is how ids are listed.
+        value = param.type(raw.removeprefix("#") if param.type is int else raw)
     except ValueError:
-        raise CommandError(f"`{param.name}` must be {param.type.__name__}.") from None
+        kind = "a number" if param.type is int else param.type.__name__
+        raise CommandError(f"`{param.name}` must be {kind}.") from None
+    if param.bounds and not param.bounds[0] <= value <= param.bounds[1]:
+        raise CommandError(f"`{param.name}` must be between {param.bounds[0]} and {param.bounds[1]}.")
     if param.choices and str(value) not in param.choices:
         raise CommandError(f"`{param.name}` must be one of: {', '.join(param.choices)}.")
     return value
@@ -101,18 +113,20 @@ def command_name(text: str) -> str | None:
     text = text.strip()
     if not text.startswith(PREFIX):
         return None
-    return text[len(PREFIX):].partition(" ")[0].lower()
+    words = text[len(PREFIX):].split(None, 1)
+    # "! wow" is not a command.
+    return words[0].lower() if words and not text[len(PREFIX)].isspace() else ""
 
 
 def parse(text: str) -> tuple[CommandSpec, dict[str, Any]] | None:
     """`!name a b c` -> (spec, args), or None when the text is not a known
     command (so ordinary chat that happens to start with `!` is untouched).
     Raises `CommandError` when the command is known but its arguments are
-    wrong. The last `str` parameter takes the remainder of the line."""
+    wrong. The last `str` parameter takes all the rest, line breaks included."""
     name = command_name(text)
     if name is None:
         return None
-    rest = text.strip()[len(PREFIX) + len(name):].partition(" ")[2]
+    rest = text.strip()[len(PREFIX) + len(name):]
     spec = get(name)
     if spec is None:
         return None
@@ -127,7 +141,8 @@ def parse(text: str) -> tuple[CommandSpec, dict[str, Any]] | None:
         if last and param.type is str:
             token, rest = rest, ""
         else:
-            token, _, rest = rest.partition(" ")
-            rest = rest.strip()
+            token, rest = (rest.split(None, 1) + [""])[:2]
         args[param.name] = _convert(param, token)
+    if rest and spec.params:
+        raise CommandError(f"Usage: `{spec.usage()}`")
     return spec, args

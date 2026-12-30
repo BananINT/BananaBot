@@ -62,6 +62,7 @@ _OTHER_NAMES: dict[str, str] = {
     "calculate": "calculator calc math",
     "find_in_server": "find_member find_channel find_role list_members list_channels list_roles",
     "load_tools": "tool_search search_tools list_tools get_tools",
+    "Skill": "use_skill invoke_skill load_skill run_skill",
 }
 
 # Arguments a name implies.
@@ -154,7 +155,7 @@ _SAME_ARGUMENT: tuple[frozenset[str], ...] = tuple(
         "ignore_case i case_insensitive",
         "context c a b context_lines",
         "limit head_limit max_lines max_results num_results count n",
-        "name workspace project title",
+        "name workspace project title skill skill_name",
         "expression expr formula equation",
         "todos items tasks plan list",
         "prompt description text",

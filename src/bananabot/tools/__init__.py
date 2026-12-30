@@ -37,6 +37,7 @@ from .sandbox_tools import SANDBOX_TOOLS
 from .todo_tools import TodoWrite
 from .messaging_tools import send_message
 from .poll_tools import create_poll
+from .skill_tools import Skill
 from .families import enabled_tools
 from bananabot.platform.capabilities import supported_tools
 from bananabot.mcp_client import get_mcp_tools
@@ -92,6 +93,7 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
     # ── Execution Sandbox ──
     "sandbox": list(SANDBOX_TOOLS),
     "planning": [TodoWrite],
+    "skills": [Skill],
 
     # ── Chaos & Humor ──
     "chaos": list(FUNNY_TOOLS),

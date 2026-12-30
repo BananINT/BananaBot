@@ -17,6 +17,7 @@ from bananabot.helpers import (
     pick_thinking_act,
     thinking_status,
 )
+from bananabot import reply_details
 from bananabot.context import ChatMessage
 from bananabot.generation import (
     run_managed_request,
@@ -25,6 +26,7 @@ from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
 from bananabot.platform.discord.reply import DiscordReplySink
 from bananabot.model_state import model_supports_vision
+from bananabot.prompts import BANANA_PROMPT, NOTEPAD_PROMPT
 
 log = get_logger(__name__)
 
@@ -36,20 +38,6 @@ DELETE = "🗑️"
 # own color rather than the bot-identity gold, distinct from tldr's blue and
 # translate's green since all three are separate features.
 NOTEPAD_COLOR = 0x9C27B0
-
-# One reaction, one operation on one message, so each prompt is the whole
-# instruction — neither of these paths carries a persona, a history or a tool.
-BANANA_PROMPT = (
-    "You are BananaBot, an unhinged banana. Roast the message with absurd "
-    "banana-themed chaos. Start immediately, stay punchy, 3 sentences maximum. "
-    "Deliver the joke directly without explanation. Same language as the message."
-)
-
-NOTEPAD_PROMPT = (
-    "State the core point of the message in 1-2 sentences, under 300 "
-    "characters. Focus strictly on essential content. Same language as the message."
-)
-
 
 class ReactionsCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
@@ -290,12 +278,16 @@ class ReactionsCog(commands.Cog):
             prefix = format_tool_events(used_tools)
             embed = _embed(prefix + ensure_closed_markdown(reply[: config.max_discord_embed_length]))
             embed.set_footer(
-                text=get_footer_text(model, used_vision, "", tokens, tps, reasoning, used_tools) or None
+                text=get_footer_text(
+                    model, used_vision, "", tokens, reasoning, used_tools,
+                    details=reply_details.current(),
+                ) or None
             )
             if sent is not None:
                 await sent.edit(embed=embed)
             else:
-                await message.reply(embed=embed, mention_author=False)
+                sent = await message.reply(embed=embed, mention_author=False)
+            reply_details.note_sent(sent)
 
         await run_managed_request(
             sink=DiscordReplySink.from_target(self.bot, message, requester_id, requester_name),

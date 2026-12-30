@@ -91,6 +91,22 @@ docker compose exec -u bananabot bananabot python -m bananabot.tool_eval --tools
 
 It sends about 30 everyday requests to the chat model and counts how often it picks the right tool. Nothing is run or posted.
 
+### Skills
+
+A skill is a name, a one-line description and instructions for one kind of request. Add them under **Tools → Skills**.
+People call one by typing `!name` and the rest of their message, on any platform, without mentioning the bot; the bot
+can also use one by itself. `!help` and `/help` list them. A skill is only text: it gives the bot no new access, and
+approvals and limits apply as usual.
+
+### Reply details and `!` commands
+
+Under each reply is one line about it. **Apps → Reply details** on the message (right-click or long-press) shows the
+rest: tokens, speed, timing, tools and settings. Only you see it.
+
+Where there are no slash commands, menus or reactions (Instagram), type the command instead: `!info` (or just `ℹ️`),
+`!tldr [count]`, `!translate <language> <text>`, `!reminders [id to cancel]`, `!roast [text]`, `!summary [text]`,
+`!help`, `!ftg`. These and their answers are kept out of what the bot reads as conversation.
+
 ### Messages between platforms
 
 Ask the bot to tell someone something ("tell carol on Instagram I'm late") and it sends it, headed with your name. No approval is needed. People can only reach whom they could reach themselves: on Discord, members and channels of servers they share with the bot; from another platform, channels open to everyone and server members. On Instagram, only people who already wrote to the bot, within 24 hours. Turn it off with "Send messages" under Tools.

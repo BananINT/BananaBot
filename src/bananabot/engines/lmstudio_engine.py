@@ -31,6 +31,7 @@ import base64
 import hashlib
 import inspect
 import io
+import json
 from typing import Any, Callable, Optional, get_type_hints
 
 import lmstudio as lms
@@ -40,7 +41,7 @@ from bananabot.config import config
 from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
 from bananabot.log import get_logger
 from bananabot.tool_guard import ToolGuard
-from bananabot.tool_runner import run_tool
+from bananabot.tool_runner import is_tool_failure, run_tool
 
 log = get_logger(__name__)
 
@@ -129,16 +130,27 @@ def _wrap_tool(
     """
     name = getattr(tool, "__name__", "tool")
 
+    def outcome(result: str, seconds: float | None, failed: bool) -> str:
+        if hasattr(acc, "tool_outcomes"):
+            acc.tool_outcomes.append((result, {"name": name, "seconds": seconds, "failed": failed}))
+        return result
+
     async def invoke(**kwargs: Any) -> str:
         if guard is not None and (notice := guard.refuse(name)) is not None:
-            return notice
+            return outcome(notice, None, True)
+        clock = getattr(acc, "tool_clock", None)
+        started = clock() if clock else 0.0
         res = await run_tool(tool, name, kwargs)
+        seconds = clock() - started if clock else None
+        failed = is_tool_failure(name, res)
         from bananabot.tools.file_collector import drain_all_pending_files
 
         tool_files = drain_all_pending_files()
         if tool_files and acc is not None and hasattr(acc, "record_tool_files"):
             await acc.record_tool_files(tool_files)
-        return guard.observe(name, kwargs, res, tool) if guard is not None else res
+        if guard is not None:
+            res = guard.observe(name, kwargs, res, tool)
+        return outcome(res, seconds, failed)
 
     invoke.__name__ = name
     # from_callable() raises on a tool with no docstring; every tool having
@@ -260,11 +272,11 @@ class _ActBridge:
         except Exception as exc:
             log.debug(f"Could not read an act() message: {exc}")
 
+    def on_round_start(self, round_index: int) -> None:
+        self._put(("round",))
+
     def on_round_completed(self, result: Any) -> None:
-        stats = getattr(result, "stats", None)
-        tokens = getattr(stats, "predicted_tokens_count", None) if stats else None
-        if tokens:
-            self._put(("tokens", tokens))
+        self._put(("completed", result))
 
     def done(self) -> None:
         self._put(_DONE)
@@ -272,6 +284,8 @@ class _ActBridge:
 
 class LMStudioEngine(InferenceEngine):
     """Native LM Studio backend via the `lmstudio` async SDK."""
+
+    display_name = "LM Studio"
 
     def reports_loaded_status(self) -> bool:
         return True
@@ -433,6 +447,7 @@ class LMStudioEngine(InferenceEngine):
                 "reason as its template dictates."
             )
 
+        acc.temperature = config.temperature
         chat = await self._build_chat(request, acc)
         model = await request.client.llm.model(request.model_id)
 
@@ -456,6 +471,7 @@ class LMStudioEngine(InferenceEngine):
         chat: Chat,
     ) -> None:
         """Single-turn prediction with no tools."""
+        acc.begin_round()
         stream = await model.respond_stream(
             chat, response_format=_structured_setting(request.response_format),
             config=_sampling() or None,
@@ -496,6 +512,8 @@ class LMStudioEngine(InferenceEngine):
 
         if not acc.timed_out:
             self._adopt_stats(acc, getattr(stream, "stats", None))
+            self._adopt_model(acc, getattr(stream, "model_info", None))
+        acc.end_round()
 
     async def _generate_with_tools(
         self,
@@ -528,6 +546,7 @@ class LMStudioEngine(InferenceEngine):
                 config=prediction_config or None,
                 on_prediction_fragment=bridge.on_fragment,
                 on_message=bridge.on_message,
+                on_round_start=bridge.on_round_start,
                 on_prediction_completed=bridge.on_round_completed,
             )
         )
@@ -579,9 +598,25 @@ class LMStudioEngine(InferenceEngine):
                 calls = event[1]
                 acc.record_calls(calls)
             elif kind == "result":
-                acc.record_result(event[1], event[2])
-            elif kind == "tokens":
-                acc.report_tokens(event[1])
+                self._record_act_result(acc, event[1], event[2])
+            elif kind == "round":
+                acc.begin_round()
+            elif kind == "completed":
+                result = event[1]
+                self._adopt_stats(acc, getattr(result, "stats", None), rate=False)
+                self._adopt_model(acc, getattr(result, "model_info", None))
+                acc.end_round()
+
+    @staticmethod
+    def _record_act_result(acc: StreamAccumulator, call_id: str, content: str) -> None:
+        # act() hands the tool's return back JSON-encoded. A result no tool run
+        # produced is the SDK refusing the call (unknown tool, bad arguments).
+        for i, (result, outcome) in enumerate(acc.tool_outcomes):
+            if content in (result, json.dumps(result, ensure_ascii=False)):
+                del acc.tool_outcomes[i]
+                acc.record_result(call_id, content, **outcome)
+                return
+        acc.record_result(call_id, content, failed=True)
 
     @staticmethod
     def _consume_fragment(acc: StreamAccumulator, fragment: Any) -> None:
@@ -609,11 +644,24 @@ class LMStudioEngine(InferenceEngine):
             acc.add_reply(content, tokens)
 
     @staticmethod
-    def _adopt_stats(acc: StreamAccumulator, stats: Any) -> None:
+    def _adopt_model(acc: StreamAccumulator, model_info: Any) -> None:
+        served = getattr(model_info, "identifier", None)
+        if isinstance(served, str) and served:
+            acc.served_model = served
+
+    @staticmethod
+    def _adopt_stats(acc: StreamAccumulator, stats: Any, *, rate: bool = True) -> None:
         """Prefer the server's prediction stats over anything counted here."""
         if stats is None:
             return
-        acc.report_tokens(getattr(stats, "predicted_tokens_count", 0) or 0)
-        rate = getattr(stats, "tokens_per_second", None)
-        if rate:
-            acc.reported_tokens_per_second = float(rate)
+        acc.report_usage(
+            input_tokens=getattr(stats, "prompt_tokens_count", None),
+            output_tokens=getattr(stats, "predicted_tokens_count", None),
+        )
+        stopped = getattr(stats, "stop_reason", None)
+        if isinstance(stopped, str):
+            acc.stop_reason = stopped
+        # One round's rate says nothing of a whole tool chain.
+        measured = getattr(stats, "tokens_per_second", None) if rate else None
+        if measured:
+            acc.reported_tokens_per_second = float(measured)

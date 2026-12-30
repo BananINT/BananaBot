@@ -17,6 +17,9 @@ messages per conversation (0 turns it off) and none older than
 stored — `text` is already the resolved `clean_content` — and neither are
 attachment bytes, only enough to download them again (their url).
 
+The same database holds `reply_details` (see reply_details.py): metadata only,
+so it is written even with recording off, and swept after the same days.
+
 The file lives beside the config (`messages.db`), i.e. in the persistent
 volume in the container. One connection is kept open and shared (under a
 lock) by the worker threads; it is reopened when the path changes, so a test
@@ -48,7 +51,7 @@ from bananabot.platform.model import (
 
 log = get_logger(__name__)
 
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
 
 # Retention is swept at most this often, process-wide. The per-conversation cap
 # is cheap (indexed) and applied on every insert; the age sweep scans.
@@ -170,6 +173,21 @@ def _migrate(conn: sqlite3.Connection) -> None:
             CREATE INDEX IF NOT EXISTS messages_age ON messages (created_at);
             """
         )
+    if current < 2:
+        conn.executescript(
+            """
+            CREATE TABLE IF NOT EXISTS reply_details (
+                message_id TEXT PRIMARY KEY,
+                conversation_id TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                data TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS reply_details_latest
+                ON reply_details (conversation_id, created_at);
+            CREATE INDEX IF NOT EXISTS reply_details_age ON reply_details (created_at);
+            """
+        )
+    if current < _SCHEMA_VERSION:
         conn.execute(f"PRAGMA user_version = {_SCHEMA_VERSION}")
         conn.commit()
 
@@ -271,10 +289,39 @@ ON CONFLICT (conversation_id, message_id) DO UPDATE SET
 # after the delete event must not resurrect the message.
 
 
-def _record_sync(messages: list[Message], per_conversation: int, retention_days: int) -> None:
+# `deleted` is 2 for a hidden message: left out like a deleted one, and told
+# apart from it here. A hidden message of ours can be read back from the platform under another id
+# (nothing says the id a send returned is the one its history uses), so the
+# copy is recognised by its text: the whole of it, or a piece the platform cut
+# it into. The minimum length keeps a short real reply from matching by chance.
+_ECHO_SECONDS = 300
+_ECHO_PIECE_CHARS = 20
+
+
+def _is_hidden_echo(conn: sqlite3.Connection, m: Message) -> bool:
+    text = m.text.strip()
+    if m.raw is None or not m.author.is_bot or not text:
+        return False  # not one of ours read back from a platform
+    if conn.execute(
+        "SELECT 1 FROM messages WHERE conversation_id = ? AND message_id = ?",
+        (m.conversation.id, m.id),
+    ).fetchone():
+        return False
+    return conn.execute(
+        "SELECT 1 FROM messages WHERE conversation_id = ? AND author_id = ? AND deleted = 2 "
+        "AND ABS(created_at - ?) < ? AND (text = ? OR (length(?) >= ? AND instr(text, ?) > 0))",
+        (m.conversation.id, m.author.id, _ts(m.created_at), _ECHO_SECONDS,
+         text, text, _ECHO_PIECE_CHARS, text),
+    ).fetchone() is not None
+
+
+def _record_sync(
+    messages: list[Message], per_conversation: int, retention_days: int, hidden: bool = False
+) -> None:
     global _last_age_sweep
     with _db() as conn, conn:
         for m in messages:
+            hide = hidden or _is_hidden_echo(conn, m)
             conn.execute(
                 _UPSERT,
                 (
@@ -295,6 +342,11 @@ def _record_sync(messages: list[Message], per_conversation: int, retention_days:
                     _ts(m.edited_at),
                 ),
             )
+            if hide:
+                conn.execute(
+                    "UPDATE messages SET deleted = 2 WHERE conversation_id = ? AND message_id = ?",
+                    (m.conversation.id, m.id),
+                )
         for cid in {m.conversation.id for m in messages}:
             conn.execute(
                 """
@@ -308,10 +360,14 @@ def _record_sync(messages: list[Message], per_conversation: int, retention_days:
         now = time.time()
         if now - _last_age_sweep >= _AGE_SWEEP_SECONDS:
             _last_age_sweep = now
-            conn.execute(
-                "DELETE FROM messages WHERE created_at < ?",
-                (now - retention_days * 86400,),
-            )
+            _sweep_ages(conn, retention_days)
+
+
+def _sweep_ages(conn: sqlite3.Connection, retention_days: int) -> int:
+    """Delete what is past the retention; returns how many messages went."""
+    cutoff = (time.time() - retention_days * 86400,)
+    conn.execute("DELETE FROM reply_details WHERE created_at < ?", cutoff)
+    return conn.execute("DELETE FROM messages WHERE created_at < ?", cutoff).rowcount
 
 
 def _update_sync(sql: str, params: tuple) -> None:
@@ -358,11 +414,7 @@ def _sweep_sync(retention_days: int) -> int:
     if not os.path.exists(db_path()):
         return 0  # never create the file just to sweep it
     with _db() as conn, conn:
-        cur = conn.execute(
-            "DELETE FROM messages WHERE created_at < ?",
-            (time.time() - retention_days * 86400,),
-        )
-        return cur.rowcount
+        return _sweep_ages(conn, retention_days)
 
 
 async def sweep() -> int:
@@ -382,12 +434,13 @@ def enabled() -> bool:
     return config.message_record_per_conversation > 0
 
 
-async def record(message: Message) -> None:
-    """Insert or update one message."""
-    await record_many([message])
+async def record(message: Message, *, hidden: bool = False) -> None:
+    """Insert or update one message. A `hidden` one (a command, or its answer)
+    is never read back, not even when the platform delivers it again."""
+    await record_many([message], hidden=hidden)
 
 
-async def record_many(messages: Iterable[Message]) -> None:
+async def record_many(messages: Iterable[Message], *, hidden: bool = False) -> None:
     messages = list(messages)
     if not messages or not enabled():
         return
@@ -397,6 +450,7 @@ async def record_many(messages: Iterable[Message]) -> None:
             messages,
             config.message_record_per_conversation,
             config.message_record_retention_days,
+            hidden,
         )
     except Exception as exc:
         _failed(f"Message record: could not store {len(messages)} message(s)", exc)

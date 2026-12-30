@@ -42,7 +42,7 @@ from bananabot.engines.tool_history import shorten_old_results
 from bananabot.tool_calls import parse_arguments, resolve_call
 from bananabot.tool_guard import ToolGuard
 from bananabot.tool_offer import ToolOffer
-from bananabot.tool_runner import run_tool
+from bananabot.tool_runner import is_tool_failure, run_tool
 
 log = get_logger(__name__)
 
@@ -88,6 +88,8 @@ def _new_client() -> AsyncAnthropic:
 
 class AnthropicEngine(InferenceEngine):
     """Anthropic's Messages API."""
+
+    display_name = "Anthropic"
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
@@ -245,7 +247,7 @@ class AnthropicEngine(InferenceEngine):
                 # The tool's own name from here on, so the results teach it.
                 tool_name = getattr(tool_fn, "__name__", call["name"])
                 if (output := guard.refuse(tool_name)) is not None:
-                    acc.record_result(call["id"], output)
+                    acc.record_result(call["id"], output, name=tool_name, failed=True)
                     results.append(
                         {
                             "type": "tool_result",
@@ -256,7 +258,10 @@ class AnthropicEngine(InferenceEngine):
                     continue
 
                 state.offer(tool_fn)
+                started = acc.tool_clock()
                 output = await run_tool(tool_fn, tool_name, args, offered=tool_map)
+                seconds = acc.tool_clock() - started
+                failed = tool_fn is None or is_tool_failure(tool_name, output)
                 state.offer(*tool_offer.take_loaded())
 
                 from bananabot.tools.file_collector import drain_all_pending_files
@@ -272,7 +277,7 @@ class AnthropicEngine(InferenceEngine):
                         if (t.get("name") if isinstance(t, dict) else getattr(t, "name", "")) != tool_name
                     ] or None
 
-                acc.record_result(call["id"], output)
+                acc.record_result(call["id"], output, name=tool_name, seconds=seconds, failed=failed)
                 results.append(
                     {
                         "type": "tool_result",
@@ -350,9 +355,13 @@ class AnthropicEngine(InferenceEngine):
         A round that fails before producing anything is re-sent
         (engines.retry_empty_round).
         """
-        return await retry_empty_round(
-            acc, lambda: self._run_round_once(acc, messages, system, state)
-        )
+        acc.begin_round()
+        try:
+            return await retry_empty_round(
+                acc, lambda: self._run_round_once(acc, messages, system, state)
+            )
+        finally:
+            acc.end_round()
 
     async def _run_round_once(
         self,
@@ -531,7 +540,21 @@ async def _consume_event(event: Any, acc: StreamAccumulator, blocks: "_BlockTrac
     """Route one stream event into the accumulator."""
     kind = getattr(event, "type", "")
 
-    if kind == "content_block_start":
+    if kind == "message_start":
+        message = getattr(event, "message", None)
+        served = getattr(message, "model", None)
+        if isinstance(served, str) and served:
+            acc.served_model = served
+        # input_tokens leaves out what was read from or written to the cache.
+        usage = getattr(message, "usage", None)
+        fresh, read, written = (
+            getattr(usage, name, None)
+            for name in ("input_tokens", "cache_read_input_tokens", "cache_creation_input_tokens")
+        )
+        if isinstance(fresh, int):
+            acc.report_usage(input_tokens=fresh + (read or 0) + (written or 0), cached_tokens=read)
+
+    elif kind == "content_block_start":
         blocks.start(event.index, event.content_block)
         if getattr(event.content_block, "type", "") == "thinking":
             acc.begin_reasoning()
@@ -547,6 +570,7 @@ async def _consume_event(event: Any, acc: StreamAccumulator, blocks: "_BlockTrac
             acc.add_reasoning(delta.thinking)
         elif delta_type == "input_json_delta":
             blocks.add_json(event.index, delta.partial_json)
+            acc.add_arguments(delta.partial_json)
         await acc.push()
 
     elif kind == "content_block_stop":
@@ -554,10 +578,11 @@ async def _consume_event(event: Any, acc: StreamAccumulator, blocks: "_BlockTrac
             acc.end_reasoning()
 
     elif kind == "message_delta":
-        # Carries the authoritative output token count for the turn.
+        # Carries the authoritative output token count for the turn (a
+        # running total, so the last one is the count).
         usage = getattr(event, "usage", None)
         if usage is not None:
-            acc.report_tokens(getattr(usage, "output_tokens", 0) or 0)
+            acc.report_usage(output_tokens=getattr(usage, "output_tokens", None))
         stop_reason = getattr(getattr(event, "delta", None), "stop_reason", None)
         if stop_reason == "max_tokens":
             acc.finish_reason = "length"

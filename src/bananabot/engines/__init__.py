@@ -37,6 +37,7 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable, NamedTuple, Optional
 from bananabot.config import config
 from bananabot.helpers import frame_index
 from bananabot.log import get_logger
+from bananabot.reply_details import ReplyDetails, tools_from_events
 
 log = get_logger(__name__)
 
@@ -80,6 +81,7 @@ class GenerationResult(NamedTuple):
     reasoning: str
     tool_events: list[dict]
     finish_reason: Optional[str] = None
+    details: Optional[ReplyDetails] = None
 
 
 @dataclass
@@ -216,6 +218,36 @@ async def retry_empty_round(acc: "StreamAccumulator", run: Callable[[], Awaitabl
             await asyncio.sleep(delay)
 
 
+@dataclass
+class ModelRound:
+    """One model round: what the backend reported for it (None: it didn't) and
+    what was seen streaming, to estimate the rest."""
+
+    first_output: float | None = None
+    last_output: float | None = None
+    ended: float | None = None
+    input_tokens: int | None = None
+    cached_tokens: int | None = None
+    output_tokens: int | None = None
+    thinking_tokens: int | None = None
+    streamed_tokens: int = 0
+    reply_chars: int = 0
+    reasoning_chars: int = 0
+    argument_chars: int = 0
+
+    @property
+    def output(self) -> int:
+        if self.output_tokens is not None:
+            return self.output_tokens
+        # Tool-call arguments stream without a token tally of their own.
+        return self.streamed_tokens + self.argument_chars // 4
+
+    @property
+    def reasoning_share(self) -> float:
+        total = self.reply_chars + self.reasoning_chars + self.argument_chars
+        return self.reasoning_chars / total if total else 0.0
+
+
 class StreamAccumulator:
     """The running state of one in-flight generation.
 
@@ -270,11 +302,19 @@ class StreamAccumulator:
         # (repeated_tail); engines end the stream when they see it.
         self.looping = False
         self._next_loop_check = LOOP_CHECK_EVERY
-        # Authoritative counts/rates, where the backend supplies them —
-        # LM Studio's per-fragment `tokensCount` and prediction stats, or an
-        # OpenAI-compatible server's `usage` chunk. These win at finalize.
-        self.reported_token_count: int = 0
+        # Authoritative counts/rates, where the backend supplies them (per
+        # round in `rounds`). These win at finalize.
         self.reported_tokens_per_second: float | None = None
+        self.rounds: list[ModelRound] = []
+        # What the backend says about the request, for the reply's details.
+        self.served_model: str | None = None
+        self.temperature: float | None = None
+        self.stop_reason: str | None = None
+        # Time spent waiting for a human, kept out of tool durations.
+        self.paused: Callable[[], float] = lambda: 0.0
+        # LM Studio's act(): how each tool run turned out, by the result text
+        # the SDK will hand back, which is all the two have in common.
+        self.tool_outcomes: list[tuple[str, dict]] = []
         self._state = "writing"
         self._flushed_reasoning = 0
         self._last_update = time.monotonic()
@@ -284,13 +324,72 @@ class StreamAccumulator:
     def elapsed(self) -> float:
         return time.monotonic() - self._started
 
+    # ── Rounds ────────────────────────────────────────────────────────────
+
+    def begin_round(self) -> None:
+        self.rounds.append(ModelRound())
+
+    def end_round(self) -> None:
+        if self.rounds:
+            self.rounds[-1].ended = time.monotonic()
+
+    @property
+    def _round(self) -> ModelRound:
+        if not self.rounds:
+            self.begin_round()
+        return self.rounds[-1]
+
+    def _output(self, tokens: int = 0) -> ModelRound:
+        """Note that the model produced something just now."""
+        current = self._round
+        now = time.monotonic()
+        if current.first_output is None:
+            current.first_output = now
+        current.last_output = now
+        current.streamed_tokens += max(tokens, 0)
+        self.token_count += max(tokens, 0)
+        return current
+
+    def report_usage(
+        self,
+        *,
+        input_tokens: int | None = None,
+        cached_tokens: int | None = None,
+        output_tokens: int | None = None,
+        thinking_tokens: int | None = None,
+    ) -> None:
+        """Record the backend's counts for the current round.
+
+        The last report wins: some servers send running totals on several
+        chunks, and adding them up would count the round many times.
+        """
+        for name, value in (
+            ("input_tokens", input_tokens), ("cached_tokens", cached_tokens),
+            ("output_tokens", output_tokens), ("thinking_tokens", thinking_tokens),
+        ):
+            if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                continue
+            # A round with no input or output tokens means "not counted".
+            if value or name in ("cached_tokens", "thinking_tokens"):
+                setattr(self._round, name, value)
+
+    @property
+    def output_total(self) -> int:
+        return sum(r.output for r in self.rounds)
+
     # ── Ingest ────────────────────────────────────────────────────────────
 
-    def add_reply(self, text: str, tokens: int = 1) -> None:
+    def count_reply(self, text: str, tokens: int = 1) -> None:
+        """Count reply text as it streams, for an engine that holds it back
+        before showing it (then `add_reply(..., counted=True)`)."""
+        self._output(tokens).reply_chars += len(text)
+
+    def add_reply(self, text: str, tokens: int = 1, *, counted: bool = False) -> None:
         if not text:
             return
         self.reply += text
-        self.token_count += max(tokens, 0)
+        if not counted:
+            self.count_reply(text, tokens)
         if self.reply.strip():
             self._state = "writing"
         self._check_loop()
@@ -299,7 +398,7 @@ class StreamAccumulator:
         if not text:
             return
         self.reasoning += text
-        self.token_count += max(tokens, 0)
+        self._output(tokens).reasoning_chars += len(text)
         self._state = "animation"
         self._check_loop()
 
@@ -322,23 +421,17 @@ class StreamAccumulator:
 
     def begin_reasoning(self, tokens: int = 0) -> None:
         """The model opened its reasoning channel, with no text yet."""
-        self.token_count += max(tokens, 0)
+        self._output(tokens)
         self._state = "animation"
 
     def end_reasoning(self) -> None:
         """The model closed its reasoning channel; back to reply text."""
         self._state = "writing"
 
-    def report_tokens(self, count: int) -> None:
-        """Record a real token count from the backend for one round.
-
-        Kept apart from `token_count` rather than folded into it: the
-        estimate is still being tallied per fragment as the round streams, so
-        adding to the same counter would double-count every round that
-        reports usage.
-        """
-        if isinstance(count, int) and count > 0:
-            self.reported_token_count += count
+    def add_arguments(self, text: str) -> None:
+        """A piece of a tool call's arguments: output, though not shown."""
+        if isinstance(text, str) and text:
+            self._output().argument_chars += len(text)
 
     # ── Trace ─────────────────────────────────────────────────────────────
 
@@ -381,10 +474,76 @@ class StreamAccumulator:
                 }
             )
 
-    def record_result(self, call_id: str, content: str) -> None:
-        self.tool_events.append(
-            {"type": "result", "id": call_id or "unknown", "content": content}
+    def record_result(
+        self,
+        call_id: str,
+        content: str,
+        *,
+        name: str | None = None,
+        seconds: float | None = None,
+        failed: bool | None = None,
+    ) -> None:
+        event = {"type": "result", "id": call_id or "unknown", "content": content}
+        for key, value in (("name", name), ("seconds", seconds), ("failed", failed)):
+            if value is not None:
+                event[key] = value
+        self.tool_events.append(event)
+
+    def tool_clock(self) -> float:
+        """A clock for timing tools that stops while a human is being asked."""
+        return time.monotonic() - self.paused()
+
+    def details(self) -> ReplyDetails:
+        """What this generation can say about itself. The engine and the
+        request fill in the rest (see reply_details.ReplyDetails)."""
+        rounds = self.rounds
+        output = self.output_total or None
+        thinking, estimated = self._thinking_tokens()
+        last = rounds[-1] if rounds else ModelRound()
+        firsts = [r.first_output for r in rounds if r.first_output is not None]
+        spans = [
+            (r.ended or r.last_output) - r.first_output
+            for r in rounds if r.first_output is not None
+        ]
+        # Reasoning that was counted but never streamed happened before the
+        # first token we saw, so the streaming time doesn't cover it.
+        hidden = any(r.thinking_tokens and not r.reasoning_chars for r in rounds) and not self.reasoning
+        return ReplyDetails(
+            served_model=self.served_model,
+            input_tokens=last.input_tokens,
+            cached_tokens=last.cached_tokens,
+            thinking_tokens=thinking,
+            thinking_estimated=estimated,
+            output_tokens=output,
+            output_estimated=output is not None and any(r.output_tokens is None for r in rounds),
+            first_token_seconds=min(firsts) - self._started if firsts else None,
+            generation_seconds=sum(spans) if spans and not hidden else None,
+            reported_tps=self.reported_tokens_per_second if len(rounds) <= 1 else None,
+            tools=tools_from_events(self.tool_events),
+            rounds=len(rounds) or None,
+            temperature=self.temperature,
+            stop_reason=self.stop_reason or self.finish_reason,
+            used_vision=self.used_vision,
+            reasoned=bool(self.reasoning.strip()) or thinking is not None,
         )
+
+    def _thinking_tokens(self) -> tuple[int | None, bool]:
+        """(tokens spent reasoning, whether any of it is our estimate)."""
+        thought = [r for r in self.rounds if r.reasoning_chars or r.thinking_tokens]
+        if thought:
+            total, estimated = 0.0, False
+            for r in thought:
+                if r.thinking_tokens:
+                    total += r.thinking_tokens
+                else:
+                    total += r.output * r.reasoning_share
+                    estimated = True
+            return round(total) or None, estimated
+        if not self.reasoning.strip():
+            return None, False
+        # Reasoning written inline in the reply, lifted out afterwards.
+        share = len(self.reasoning) / (len(self.reasoning) + len(self.reply))
+        return round(self.output_total * share) or None, True
 
     async def record_tool_files(self, files: list[tuple[str, bytes]]) -> None:
         """Record file attachments produced by a tool and notify the live view to attach and split."""
@@ -455,6 +614,9 @@ class StreamAccumulator:
 
 class InferenceEngine(abc.ABC):
     """Everything the rest of the bot needs from an inference backend."""
+
+    # What a reply's details call this backend.
+    display_name: str = ""
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
@@ -662,6 +824,7 @@ class InferenceEngine(abc.ABC):
             on_file_attachments=on_file_attachments,
             update_interval=update_interval,
         )
+        acc.paused = lambda: _paused_seconds(channel_id)
 
         try:
             await self._generate(request, acc)
@@ -727,10 +890,16 @@ class InferenceEngine(abc.ABC):
         if not acc.reply.strip() and not acc.reasoning.strip():
             log.warning(f"Model {acc.model_id} returned an empty response.")
 
-        tokens = acc.reported_token_count or acc.token_count
+        # Per round: a reported count where there is one, the estimate where not.
+        tokens = acc.output_total or acc.token_count
         tps = acc.reported_tokens_per_second
         if tps is None:
             tps = tokens / acc.elapsed if acc.elapsed > 0 else 0.0
+
+        details = acc.details()
+        details.requested_model = acc.model_id
+        details.backend = self.display_name or None
+        details.thinking_enabled = request.enable_thinking
 
         return GenerationResult(
             reply=acc.reply,
@@ -741,6 +910,7 @@ class InferenceEngine(abc.ABC):
             reasoning=acc.reasoning,
             tool_events=acc.tool_events,
             finish_reason=acc.finish_reason,
+            details=details,
         )
 
     # ── Cancellation plumbing ─────────────────────────────────────────────
@@ -773,11 +943,18 @@ class InferenceEngine(abc.ABC):
 
         tag = capability_badges(
             result.used_vision, result.reasoning, result.tool_events
-        )
+        ) or "💬"
         log.info(
             f"{tag} [{request.username}] → {result.model} "
             f"({result.token_count} tokens, {result.tokens_per_second:.1f} tps)"
         )
+
+
+def _paused_seconds(channel_id: int | None) -> float:
+    from bananabot.generation import active_op_for
+
+    op = active_op_for(channel_id)
+    return op.paused_seconds if op else 0.0
 
 
 # ── Registry ──────────────────────────────────────────────────────────────────

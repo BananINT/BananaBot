@@ -9,23 +9,16 @@ from discord.ext import commands
 
 from bananabot.config import config
 from bananabot.helpers import ensure_closed_markdown, get_footer_text, lms_error_msg
+from bananabot import reply_details
 from bananabot.context import ChatMessage
 from bananabot.generation import run_managed_request
 from bananabot.command_params import SHARED_DESCRIBES
 from bananabot.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
+from bananabot.prompts import TRANSLATE_PROMPT
 from bananabot.platform.discord.reply import DiscordReplySink
 
 log = get_logger(__name__)
-
-# {LANGUAGE} is filled in with the target language. The output rules are the
-# whole prompt: a translation with a preamble ("Sure, here is the French:") is
-# unusable, because the caller pastes what comes back.
-TRANSLATE_PROMPT = (
-    "Translate the text into {LANGUAGE}. Output the raw translation directly. "
-    "Preserve the original tone and formatting."
-)
-
 
 class TranslateCog(commands.Cog):
     def __init__(self, bot: commands.Bot) -> None:
@@ -93,10 +86,10 @@ class TranslateCog(commands.Cog):
                         value=prefix + ensure_closed_markdown(reply[:config.max_discord_embed_length]),
                         inline=False,
                     )
-                    .set_footer(text=get_footer_text(model, used_vision, "", tokens, tps, reasoning, used_tools) or None)
+                    .set_footer(text=get_footer_text(model, used_vision, "", tokens, reasoning, used_tools, details=reply_details.current()) or None)
                 )
 
-                await interaction.edit_original_response(embeds=[embed])
+                reply_details.note_sent(await interaction.edit_original_response(embeds=[embed]))
 
             await run_managed_request(
                 sink=DiscordReplySink.from_target(self.bot, interaction),

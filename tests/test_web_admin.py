@@ -1497,3 +1497,53 @@ async def test_host_restart_ends_the_process_the_way_docker_does(monkeypatch):
     assert sent == []  # the answer goes out first
     await asyncio.sleep(0.02)
     assert sent == [(host_module.os.getpid(), signal.SIGTERM)]
+
+
+# ── Skills ────────────────────────────────────────────────────────────────────
+
+async def test_skills_card_add_edit_switch_and_delete(client):
+    from bananabot import skills
+
+    csrf = await _login(client)
+    assert "None added yet." in await (await client.get("/tools")).text()
+    assert 'action="/tools/skill/save"' in await (await client.get("/tools/skill/edit")).text()
+
+    fields = {"name": "recap", "description": "<script>x</script>", "instructions": "a\r\n</textarea><b>"}
+    assert (await _post(client, "/tools/skill/save", csrf, **fields)).headers["Location"] == "/tools"
+    assert skills.get_skill("recap").instructions == "a\n</textarea><b>"
+    for path in ("/tools", "/tools/skill/edit?name=recap"):
+        page = await (await client.get(path)).text()
+        assert "<script>x" not in page and "&lt;script&gt;x" in page and "</textarea><b>" not in page
+
+    await _post(client, "/tools/skill", csrf, name="recap", value="off")
+    assert not skills.get_skill("recap").enabled
+    await _post(client, "/tools/skill/save", csrf, editing="1", name="recap", description="d", instructions="new")
+    assert skills.get_skill("recap") == skills.Skill("recap", "d", "new", False)
+
+    for path, extra in (("/tools/skill", {"value": "on"}), ("/tools/skill/save", fields), ("/tools/skill/delete", {})):
+        assert (await _post(client, path, "wrong", **{"name": "recap", **extra})).status == 403
+    page = await (await client.get("/tools/skill/edit?name=recap")).text()
+    assert 'data-confirm="confirm-delete"' in page and '<dialog id="confirm-delete"' in page
+    await _post(client, "/tools/skill/delete", csrf, name="recap")
+    assert skills.list_skills() == []
+
+
+async def test_skills_refused_form_keeps_what_was_typed(client, monkeypatch):
+    from bananabot import persisted_state, skills
+
+    csrf = await _login(client)
+    typed = {"name": "help", "description": "Mine", "instructions": "Long text"}
+    resp = await _post(client, "/tools/skill/save", csrf, **typed)
+    assert resp.headers["Location"] == "/tools/skill/edit"
+    page = await (await client.get("/tools/skill/edit")).text()
+    assert "!help is a command of the bot" in page and "Long text" in page and 'value="Mine"' in page
+
+    def fail(*_a, **_k):
+        raise persisted_state.SaveFailed("Disk is full.")
+
+    monkeypatch.setattr(skills, "modify_checked", fail)
+    await _post(client, "/tools/skill/save", csrf, **{**typed, "name": "recap"})
+    page = await (await client.get("/tools/skill/edit")).text()
+    assert "Disk is full." in page and "Long text" in page
+    await _post(client, "/tools/skill/delete", csrf, name="recap")
+    assert "Disk is full." in await (await client.get("/tools")).text()

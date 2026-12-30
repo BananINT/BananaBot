@@ -83,6 +83,8 @@ class _CancelHandle:
 class UnslothEngine(OpenAIEngine):
     """Unsloth Studio: the OpenAI-compatible API plus its own admin endpoints."""
 
+    display_name = "Unsloth Studio"
+
     def reports_loaded_status(self) -> bool:
         return True
 
