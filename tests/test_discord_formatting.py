@@ -381,7 +381,7 @@ def test_get_footer_text_with_persona():
     # 1. With Persona dataclass
     footer_default = get_footer_text("gpt-4o", tokens=120, persona=DEFAULT_PERSONA)
     assert "gpt-4o" in footer_default
-    assert "BananaBot Default" not in footer_default  # the default goes unsaid
+    assert DEFAULT_PERSONA.display_label in footer_default
     assert "120 tok" in footer_default
 
     footer_serious = get_footer_text("claude-3-5", tokens=250, persona=SERIOUS_PERSONA)

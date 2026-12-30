@@ -11,13 +11,13 @@ Three parts, one operator. The chat stays compact, details open on demand, and
 | Details card | every number and setting of the generation, never content |
 | Trace thread | reasoning, tool arguments and results (unchanged) |
 
-Footer: `💭 gemma-4-E4B • 🧰 WebSearch ×3, Bash +1 • 838 tok (💭 610)`
+Footer: `💭 gemma-4-E4B • 🍌 BananaBot Default • 🧰 WebSearch ×3, Bash +1 • 838 tok (💭 610)`
 
 - Tools in order of first use, repeats as `×N`, at most three names, then `+N`
   for the other distinct tools. `(N failed)` only when calls failed.
 - `🧰` only when a tool was called; thinking and commentary don't count.
 - `~` marks a number we estimated instead of one the backend reported.
-- The persona shows only when it isn't the default. Speed and time are in the card.
+- The persona follows the model, the default one too. Speed and time are in the card.
 
 Collected per reply: model asked for and model that answered, backend, persona,
 input / cached / thinking / output tokens, queue wait, time to first token,

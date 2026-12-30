@@ -322,7 +322,7 @@ def test_footer_estimates_persona_and_note():
     assert get_footer_text("m", True, "Reacted by Bo", details=details) == (
         "👁️ m • ~10 tok (💭 ~4) • Reacted by Bo"
     )
-    assert get_footer_text("m", tokens=5, persona=DEFAULT_PERSONA) == "💬 m • 5 tok"
+    assert get_footer_text("m", tokens=5, persona=DEFAULT_PERSONA) == f"💬 m • {DEFAULT_PERSONA.display_label} • 5 tok"
     assert SERIOUS_PERSONA.display_label in get_footer_text("m", persona=SERIOUS_PERSONA)
     assert get_footer_text("m", details=ReplyDetails()) == "💬 m"
     assert get_footer_text("m", details=ReplyDetails(output_tokens=1, thinking_tokens=0)) == "💬 m • 1 tok"

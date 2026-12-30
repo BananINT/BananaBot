@@ -149,9 +149,9 @@ class BanterCog(commands.Cog):
 
             from bananabot.persona_manager import resolve_persona
 
-            active_persona = resolve_persona().system_prompt
+            active_persona = resolve_persona()
             system_prompt = system_block(
-                f"{active_persona}\n\n{POPIN_RULES}\n{random.choice(POPIN_ANGLES)}",
+                f"{active_persona.system_prompt}\n\n{POPIN_RULES}\n{random.choice(POPIN_ANGLES)}",
                 self.bot.user.display_name,
             )
 
@@ -164,6 +164,7 @@ class BanterCog(commands.Cog):
                 )),
                 system_prompt=system_prompt,
                 messages=user_messages,
+                persona=active_persona,
                 tools=[],
             )
         except asyncio.CancelledError:

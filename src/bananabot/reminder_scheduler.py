@@ -173,10 +173,10 @@ async def _deliver_with_model(adapter, sink, reminder: reminders.Reminder) -> No
     from bananabot.tools import get_all_tools
 
     tools = get_all_tools(adapter=adapter)
-    persona = resolve_persona().system_prompt
+    persona = resolve_persona()
     bot_name = getattr(sink, "bot_name", "") or adapter.self_user.name
     system_prompt = with_tool_guidance(
-        system_block(f"{persona}\n\n{DELIVERY_RULES}", bot_name, adapter.limits.markdown),
+        system_block(f"{persona.system_prompt}\n\n{DELIVERY_RULES}", bot_name, adapter.limits.markdown),
         tools,
     )
     log.info(f"Delivering reminder #{reminder.id} to {reminder.channel_id}")
@@ -185,6 +185,7 @@ async def _deliver_with_model(adapter, sink, reminder: reminders.Reminder) -> No
             sink=sink,
             system_prompt=system_prompt,
             messages=[ChatMessage(role="user", content=delivery_prompt(reminder))],
+            persona=persona,
             header=f"⏰ {_who(adapter, reminder)}",
             tools=tools,
         )

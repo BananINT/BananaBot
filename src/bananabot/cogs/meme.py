@@ -214,6 +214,7 @@ class MemeCog(commands.Cog):
         await run_managed_request(
             sink=DiscordReplySink.from_target(self.bot, interaction),
             system_prompt=sys_prompt,
+            persona=resolved_persona,
             messages=user_messages,
             extra_info="",
             tools=tools,

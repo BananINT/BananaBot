@@ -81,9 +81,9 @@ class RemindersCog(commands.Cog):
         active_tools = get_all_tools(adapter=discord_adapter_for(self.bot))
         from bananabot.persona_manager import resolve_persona
 
-        active_persona = resolve_persona().system_prompt
+        active_persona = resolve_persona()
         system_prompt = with_tool_guidance(
-            system_block(f"{active_persona}\n\n{reminder_scheduler.DELIVERY_RULES}", bot_name), active_tools
+            system_block(f"{active_persona.system_prompt}\n\n{reminder_scheduler.DELIVERY_RULES}", bot_name), active_tools
         )
 
         log.info(f"Delivering reminder #{reminder.id} to #{getattr(channel, 'name', '?')}")
@@ -96,6 +96,7 @@ class RemindersCog(commands.Cog):
                 )),
                 system_prompt=system_prompt,
                 messages=[ChatMessage(role="user", content=prompt)],
+                persona=active_persona,
                 # The ping, placed by the harness rather than by the model:
                 # a mention has to be exactly `<@id>` to notify anyone, and a
                 # model asked to write one produces the display name about as

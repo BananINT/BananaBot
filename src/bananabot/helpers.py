@@ -824,7 +824,7 @@ def get_footer_text(
         badges = "💬"
 
     parts = [f"{badges} {_footer_model(model, served)}".lstrip()]
-    if persona and not is_default_persona(persona):
+    if persona:
         persona_label = getattr(persona, "display_label", None) or str(persona).strip()
         if persona_label:
             parts.append(persona_label)
