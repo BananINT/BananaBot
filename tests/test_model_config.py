@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 
 
-from bananabot.config import config, load_config
+from bananabot.settings.config import config, load_config
 
 
 def test_defaults_ignore_the_environment(monkeypatch):
@@ -25,7 +25,7 @@ def test_defaults_ignore_the_environment(monkeypatch):
 
 
 def test_clearing_a_setting_restores_the_code_default(tmp_path, monkeypatch):
-    from bananabot import runtime_settings
+    from bananabot.settings import runtime_settings
 
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
     monkeypatch.setenv("TOOL_TIMEOUT_SECONDS", "77")
@@ -36,7 +36,7 @@ def test_clearing_a_setting_restores_the_code_default(tmp_path, monkeypatch):
 
 
 def test_a_saved_float_setting_may_be_a_whole_number(tmp_path, monkeypatch):
-    from bananabot import persisted_state, runtime_settings
+    from bananabot.settings import persisted_state, runtime_settings
 
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
     monkeypatch.setattr(config, "banter_chance", 0.015)
@@ -48,7 +48,7 @@ def test_a_saved_float_setting_may_be_a_whole_number(tmp_path, monkeypatch):
 
 def test_attachment_download_cap_can_be_disabled_in_saved_config(tmp_path, monkeypatch):
     import json
-    from bananabot import runtime_settings
+    from bananabot.settings import runtime_settings
 
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
     monkeypatch.setenv("MAX_ATTACHMENT_BYTES", "1")
@@ -68,7 +68,7 @@ def test_attachment_download_cap_can_be_disabled_in_saved_config(tmp_path, monke
 
 @pytest.mark.parametrize("value", [10 * 1024 * 1024, 500 * 1024 * 1024])
 def test_attachment_limit_saved_values_apply_immediately_and_reload(tmp_path, monkeypatch, value):
-    from bananabot import runtime_settings
+    from bananabot.settings import runtime_settings
 
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
     monkeypatch.setattr(config, "max_attachment_bytes", 100 * 1024 * 1024)
@@ -81,7 +81,7 @@ def test_attachment_limit_saved_values_apply_immediately_and_reload(tmp_path, mo
 
 @pytest.mark.parametrize("value", [-1, True, "bad", None])
 def test_attachment_limit_rejects_invalid_persisted_values(monkeypatch, value):
-    from bananabot import runtime_settings
+    from bananabot.settings import runtime_settings
 
     monkeypatch.setattr(config, "max_attachment_bytes", 100 * 1024 * 1024)
     monkeypatch.setattr(runtime_settings, "load_dict", lambda key: {"max_attachment_bytes": value})
@@ -90,7 +90,7 @@ def test_attachment_limit_rejects_invalid_persisted_values(monkeypatch, value):
 
 
 def test_attachment_limit_rejects_negative_admin_input(monkeypatch):
-    from bananabot import runtime_settings
+    from bananabot.settings import runtime_settings
 
     monkeypatch.setattr(config, "max_attachment_bytes", 100 * 1024 * 1024)
     assert runtime_settings.set_setting("max_attachment_bytes", "-1")
@@ -119,7 +119,7 @@ async def test_chat_model_selection_syncs_config(fresh_targets) -> None:
 
 def test_bindings_survive_a_restart(fresh_targets) -> None:
     """What is saved under model_targets is what load() applies."""
-    from bananabot.model_targets import Binding
+    from bananabot.models.model_targets import Binding
 
     fresh_targets._bindings = {"chat": Binding("default", "gemini-2.5-pro")}
     fresh_targets._save()

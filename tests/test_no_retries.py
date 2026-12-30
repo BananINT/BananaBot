@@ -8,8 +8,9 @@ import httpx
 import pytest
 from openai import BadRequestError
 
-from bananabot.context import ChatMessage
-from bananabot.engines import GenerationRequest, StreamAccumulator
+from bananabot.pipeline.context import ChatMessage
+from bananabot.interfaces.engine import GenerationRequest
+from bananabot.engines.stream import StreamAccumulator
 from bananabot.engines.openai_engine import OpenAIEngine, _Payload
 from bananabot.engines.anthropic_engine import AnthropicEngine, _RequestState, _new_client
 
@@ -24,7 +25,7 @@ def provider_error(status: int) -> httpx.HTTPStatusError:
 @pytest.mark.parametrize("failure", [ConnectionError("connection reset"), provider_error(429), provider_error(500)])
 async def test_generation_attempted_once_even_after_tools_and_partial_reply(monkeypatch, partial, failure):
     engine = OpenAIEngine()
-    monkeypatch.setattr("bananabot.generation.resolve_model", AsyncMock(return_value="test-model"))
+    monkeypatch.setattr("bananabot.pipeline.generation.resolve_model", AsyncMock(return_value="test-model"))
     calls = []
 
     async def generate(request, acc):
@@ -82,8 +83,8 @@ async def test_anthropic_rejected_thinking_is_not_resubmitted():
 
 
 async def test_image_rate_limit_is_not_resubmitted(monkeypatch):
-    from bananabot.config import Endpoint
-    from bananabot.model_backends import OpenAIImageBackend
+    from bananabot.settings.config import Endpoint
+    from bananabot.models.model_backends import OpenAIImageBackend
 
     backend = OpenAIImageBackend(Endpoint("openai", "api.openai.com", "https", "k"))
     request = AsyncMock(side_effect=provider_error(429))
@@ -107,8 +108,8 @@ async def test_sdk_clients_disable_automatic_retries():
 @pytest.mark.parametrize("emoji", ["▶️", "▶", "🔄"])
 async def test_old_resume_reactions_do_not_trigger_generation(monkeypatch, emoji):
     from types import SimpleNamespace
-    from bananabot.authorization import authorization_manager
-    from bananabot.cogs.reactions import ReactionsCog
+    from bananabot.access.authorization import authorization_manager
+    from bananabot.platform.discord.cogs.reactions import ReactionsCog
 
     bot = MagicMock()
     bot.user.id = 1
@@ -119,7 +120,7 @@ async def test_old_resume_reactions_do_not_trigger_generation(monkeypatch, emoji
 
 
 async def test_send_private_error_view_support():
-    from bananabot.helpers import send_private_error
+    from bananabot.rendering.helpers import send_private_error
 
     bot = MagicMock()
     mock_user = MagicMock()

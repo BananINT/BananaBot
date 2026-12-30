@@ -17,15 +17,15 @@ from __future__ import annotations
 import pytest
 
 
-from bananabot import mcp_client  # noqa: E402
-from bananabot.mcp_client import (  # noqa: E402
+from bananabot.mcp_servers import mcp_client  # noqa: E402
+from bananabot.mcp_servers.mcp_client import (  # noqa: E402
     McpSelectionError,
-    McpServerConfig,
     get_mcp_tools,
     list_mcp_servers,
     resolve_mcp_selection,
     selectable_mcp_servers,
 )
+from bananabot.interfaces.tools import McpServerConfig  # noqa: E402
 
 
 class FakeTool:

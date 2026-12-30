@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from bananabot.services import SERVICES, get_service_url, is_default, is_reachable, set_service_url
+from bananabot.workers.services import SERVICES, get_service_url, is_default, is_reachable, set_service_url
 
 
 @pytest.fixture(autouse=True)
@@ -29,7 +29,7 @@ def test_defaults_are_the_compose_services():
 
 
 def test_url_persists_and_clears_to_default():
-    from bananabot.persisted_state import load_dict
+    from bananabot.settings.persisted_state import load_dict
 
     set_service_url("ocr", " http://gpu-box:9000/ ")
     assert get_service_url("ocr") == "http://gpu-box:9000"
@@ -42,7 +42,7 @@ def test_url_persists_and_clears_to_default():
 
 
 def test_setting_the_default_stores_nothing():
-    from bananabot.persisted_state import load_dict
+    from bananabot.settings.persisted_state import load_dict
 
     set_service_url("piper", "http://piper:8000/")
     assert load_dict("service_urls") == {}
@@ -79,7 +79,7 @@ async def test_is_reachable():
 
 @pytest.mark.asyncio
 async def test_launch_browser_connects_to_the_worker():
-    from bananabot.browser import CHROMIUM_ARGS, launch_browser
+    from bananabot.workers.browser import CHROMIUM_ARGS, launch_browser
 
     p = MagicMock()
     p.chromium.connect = AsyncMock(return_value="browser")
@@ -92,7 +92,7 @@ async def test_launch_browser_connects_to_the_worker():
 
 @pytest.mark.asyncio
 async def test_launch_browser_names_the_worker_when_it_is_down():
-    from bananabot.browser import launch_browser
+    from bananabot.workers.browser import launch_browser
 
     p = MagicMock()
     p.chromium.connect = AsyncMock(side_effect=Exception("ECONNREFUSED"))

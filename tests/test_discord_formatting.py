@@ -5,8 +5,8 @@ from datetime import datetime, timezone
 
 import pytest
 
-from bananabot.context import clean_bot_message
-from bananabot.helpers import (
+from bananabot.pipeline.context import clean_bot_message
+from bananabot.rendering.helpers import (
     FOOTER_DELIMITER,
     ensure_closed_markdown,
     get_footer_text,
@@ -376,7 +376,7 @@ def test_token_limit_notice_without_attribution_footer_is_stripped(notice):
 
 
 def test_get_footer_text_with_persona():
-    from bananabot.persona_manager import DEFAULT_PERSONA, SERIOUS_PERSONA
+    from bananabot.knowledge.persona_manager import DEFAULT_PERSONA, SERIOUS_PERSONA
 
     # 1. With Persona dataclass
     footer_default = get_footer_text("gpt-4o", tokens=120, persona=DEFAULT_PERSONA)

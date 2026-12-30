@@ -7,8 +7,8 @@ import os
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from bananabot import persisted_state
-from bananabot import account
+from bananabot.settings import persisted_state
+from bananabot.access import account
 from bananabot.admin import cli, web, web_settings
 
 PASSWORD = "correct horse battery staple"
@@ -152,7 +152,7 @@ def test_concurrent_saves_keep_every_key(isolated):
 
 
 def test_port_warning_only_in_a_container_off_the_published_port(monkeypatch, capsys):
-    from bananabot.config import config
+    from bananabot.settings.config import config
 
     monkeypatch.setattr(web_settings, "_is_container", lambda: True)
     monkeypatch.setattr(config, "web_admin_port", web_settings.COMPOSE_PORT)

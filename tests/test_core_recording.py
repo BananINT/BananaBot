@@ -6,11 +6,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bananabot import core
-from bananabot.config import config
+from bananabot.pipeline import core
+from bananabot.settings.config import config
 from bananabot.platform import record
-from bananabot.platform.adapter import Content
-from bananabot.platform.reply import SentMessage, recording
+from bananabot.interfaces.adapter import Content
+from bananabot.interfaces.reply import SentMessage
+from bananabot.platform.reply_recording import recording
+from bananabot.platform.reply_recording import _flushes, drain_recordings
 from fakes import ALICE, BOT, CONV, DM, FakeAdapter, NoHistoryAdapter, msg
 
 
@@ -48,7 +50,7 @@ async def test_recording_off_records_nothing(monkeypatch):
 
 
 async def test_our_replies_are_recorded_with_their_final_text(monkeypatch):
-    monkeypatch.setattr("bananabot.platform.reply.EDIT_WRITE_SECONDS", 0.05)
+    monkeypatch.setattr("bananabot.platform.reply_recording.EDIT_WRITE_SECONDS", 0.05)
     class EditableSink(NoHistoryAdapter().sink.__class__):
         async def edit(self, sent, content):
             return SentMessage(sent.ref, content)
@@ -90,7 +92,7 @@ async def test_the_rate_limit_notice_is_recorded_too(monkeypatch):
 
 
 async def test_drain_recordings_writes_pending_edits_at_once(monkeypatch):
-    from bananabot.platform import reply
+    from bananabot.platform import reply_recording as reply
 
     monkeypatch.setattr(reply, "EDIT_WRITE_SECONDS", 60.0)  # would never fire in the test
 
@@ -104,12 +106,12 @@ async def test_drain_recordings_writes_pending_edits_at_once(monkeypatch):
     await sink.edit(first, Content("the final text"))
     texts = {m.id: m.text for m in await record.recent(CONV.id, 50)}
     assert texts[first.ref.id] == "draft"  # the edit is still waiting
-    assert reply._flushes
+    assert _flushes
 
-    await asyncio.wait_for(reply.drain_recordings(), 2)
+    await asyncio.wait_for(drain_recordings(), 2)
 
     texts = {m.id: m.text for m in await record.recent(CONV.id, 50)}
     assert texts[first.ref.id] == "the final text"
     await asyncio.sleep(0)
-    assert not reply._flushes
-    await reply.drain_recordings()  # nothing pending: a no-op
+    assert not _flushes
+    await drain_recordings()  # nothing pending: a no-op

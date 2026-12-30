@@ -1,8 +1,8 @@
 """How the platform catalogue (platform/catalog.py) sees Discord."""
 from __future__ import annotations
 
-from bananabot.platform.adapter import PlatformAdapter
-from bananabot.platform.catalog import CredentialSpec, PlatformSpec
+from bananabot.interfaces.adapter import PlatformAdapter
+from bananabot.interfaces.platform_spec import CredentialSpec, PlatformSpec
 from bananabot.platform.discord import PLATFORM
 
 # Set on the admin page's Social page.
@@ -12,7 +12,7 @@ MISSING_TOKEN = "No Discord bot token is configured; set it on the admin page's 
 
 
 def _build() -> PlatformAdapter:
-    from bananabot.main import create_discord_adapter
+    from bananabot.platform.discord.bot import create_discord_adapter
 
     return create_discord_adapter()
 

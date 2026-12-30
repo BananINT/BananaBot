@@ -30,8 +30,8 @@ import pytest
 from aiohttp import web
 
 
-import bananabot.attachments as attachments  # noqa: E402
-from bananabot.context import ChatMessage  # noqa: E402
+import bananabot.pipeline.attachments as attachments  # noqa: E402
+from bananabot.pipeline.context import ChatMessage  # noqa: E402
 from bananabot.engines.payloads import prepare_image  # noqa: E402
 from bananabot.engines.openai_engine import (  # noqa: E402
     _format_message,

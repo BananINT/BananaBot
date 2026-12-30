@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any
 
 from bananabot.log import get_logger
-from bananabot.config import config
+from bananabot.settings.config import config
 
 log = get_logger(__name__)
 

@@ -6,8 +6,8 @@ image server, so by default they must be the same object.
 """
 from __future__ import annotations
 
-from bananabot import config as config_module
-from bananabot.config import Endpoint, _split_scheme, load_config
+from bananabot.settings import config as config_module
+from bananabot.settings.config import Endpoint, _split_scheme, load_config
 
 
 def test_urls() -> None:

@@ -4,7 +4,7 @@ inline math conversion, and raw table encapsulation.
 """
 from __future__ import annotations
 
-from bananabot.output_pipeline import (
+from bananabot.rendering.output_pipeline import (
     InlineMathTransformer,
     MarkdownTableInterceptor,
     OutputPipeline,
@@ -140,7 +140,7 @@ def test_output_pipeline_extensibility():
 
 
 def test_harness_tag_stripper():
-    from bananabot.output_pipeline import default_pipeline
+    from bananabot.rendering.output_pipeline import default_pipeline
 
     raw_text = (
         "29/09/2026 12:55\n"
@@ -155,7 +155,7 @@ def test_harness_tag_stripper():
 
 
 def test_code_tag_transformer_converts_code_tags():
-    from bananabot.output_pipeline import default_pipeline
+    from bananabot.rendering.output_pipeline import default_pipeline
 
     text = "Here is the code:\n<CODE python>\ndef foo():\n    return 42\n</CODE>\nDone!"
     cleaned = default_pipeline.transform_text(text)
@@ -165,7 +165,7 @@ def test_code_tag_transformer_converts_code_tags():
 
 
 def test_code_tag_transformer_without_language():
-    from bananabot.output_pipeline import default_pipeline
+    from bananabot.rendering.output_pipeline import default_pipeline
 
     text = "<CODE>\nx = 1\n</CODE>"
     cleaned = default_pipeline.transform_text(text)
@@ -173,7 +173,7 @@ def test_code_tag_transformer_without_language():
 
 
 def test_code_tag_transformer_protects_inline_and_fenced_blocks():
-    from bananabot.output_pipeline import default_pipeline
+    from bananabot.rendering.output_pipeline import default_pipeline
 
     text = (
         "Inline `<CODE>` should stay as-is.\n"
@@ -190,7 +190,7 @@ def test_code_tag_transformer_protects_inline_and_fenced_blocks():
 
 
 def test_code_tag_stripper_removes_empty_or_stray_tags():
-    from bananabot.output_pipeline import default_pipeline
+    from bananabot.rendering.output_pipeline import default_pipeline
 
     text = "Intro\n<CODE></CODE>\n<CODE python></CODE>\n</CODE>\nOutro"
     cleaned = default_pipeline.transform_text(text)
@@ -201,7 +201,7 @@ def test_code_tag_stripper_removes_empty_or_stray_tags():
 
 
 def test_markdown_image_transformer():
-    from bananabot.output_pipeline import default_pipeline
+    from bananabot.rendering.output_pipeline import default_pipeline
 
     text = "Look at this: ![cute dog](https://example.com/dog.png) and ![](https://example.com/cat.png)"
     res = default_pipeline.transform_text(text)
@@ -211,7 +211,7 @@ def test_markdown_image_transformer():
 
 
 def test_markdown_image_transformer_protects_code_blocks():
-    from bananabot.output_pipeline import default_pipeline
+    from bananabot.rendering.output_pipeline import default_pipeline
 
     text = "Code block:\n```markdown\n![keep](https://example.com/pic.png)\n```\n`![keep2](url)`"
     res = default_pipeline.transform_text(text)
@@ -220,7 +220,7 @@ def test_markdown_image_transformer_protects_code_blocks():
 
 
 def test_html_tag_transformer():
-    from bananabot.output_pipeline import default_pipeline
+    from bananabot.rendering.output_pipeline import default_pipeline
 
     text = "Here is <b>bold</b>, <i>italic</i>, and <code>print(1)</code>.<br><div>New line</div>"
     res = default_pipeline.transform_text(text)
@@ -232,7 +232,7 @@ def test_html_tag_transformer():
 
 
 def test_html_tag_transformer_preserves_discord_tags():
-    from bananabot.output_pipeline import default_pipeline
+    from bananabot.rendering.output_pipeline import default_pipeline
 
     text = "Hello <@123456789> in <#987654321> at <t:1234567890:R>"
     res = default_pipeline.transform_text(text)
@@ -240,7 +240,7 @@ def test_html_tag_transformer_preserves_discord_tags():
 
 
 def test_expanded_harness_tag_stripper():
-    from bananabot.output_pipeline import default_pipeline
+    from bananabot.rendering.output_pipeline import default_pipeline
 
     text = (
         "<M 12 BananaBot>Actual response here</M>\n"
@@ -263,7 +263,7 @@ def test_expanded_harness_tag_stripper():
 
 
 def test_speaker_prefix_stripper():
-    from bananabot.output_pipeline import default_pipeline
+    from bananabot.rendering.output_pipeline import default_pipeline
 
     samples = [
         ("BananaBot: Here is the answer.", "Here is the answer."),
@@ -276,7 +276,7 @@ def test_speaker_prefix_stripper():
 
 
 def test_markdown_heading_transformer_clamps_h4_to_h3():
-    from bananabot.output_pipeline import default_pipeline
+    from bananabot.rendering.output_pipeline import default_pipeline
 
     text = (
         "🔥 TUTO ULTIME : Installer un projet GitHub via les Releases (la méthode Pro)\n"
@@ -296,7 +296,7 @@ def test_markdown_heading_transformer_clamps_h4_to_h3():
 
 
 def test_markdown_heading_transformer_clamps_deep_headings():
-    from bananabot.output_pipeline import default_pipeline
+    from bananabot.rendering.output_pipeline import default_pipeline
 
     text = (
         "# Level 1\n"
@@ -319,7 +319,7 @@ def test_markdown_heading_transformer_clamps_deep_headings():
 
 
 def test_markdown_heading_transformer_protects_code_blocks_and_inline_code():
-    from bananabot.output_pipeline import default_pipeline
+    from bananabot.rendering.output_pipeline import default_pipeline
 
     text = (
         "Outside heading:\n"
@@ -337,7 +337,7 @@ def test_markdown_heading_transformer_protects_code_blocks_and_inline_code():
 
 
 def test_html_tag_transformer_headings():
-    from bananabot.output_pipeline import default_pipeline
+    from bananabot.rendering.output_pipeline import default_pipeline
 
     text = "<h1>Main</h1>\n<h2>Sub</h2>\n<h4>Deep</h4>"
     res = default_pipeline.transform_text(text)

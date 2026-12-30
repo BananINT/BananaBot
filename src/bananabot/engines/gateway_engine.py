@@ -7,7 +7,7 @@ import sys
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from bananabot.config import config
+from bananabot.settings.config import config
 from bananabot.engines.openai_engine import OpenAIEngine
 from bananabot.log import get_logger
 

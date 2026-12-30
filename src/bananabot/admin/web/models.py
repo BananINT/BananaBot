@@ -30,7 +30,7 @@ def _client(request: web.Request) -> Any:
 
 def _selected_provider(kind: str) -> str:
     """What the provider select shows as chosen, as in the Discord panel."""
-    from bananabot.model_targets import is_local_speech, targets
+    from bananabot.models.model_targets import is_local_speech, targets
 
     if kind == "speech" and is_local_speech():
         return "piper"
@@ -39,9 +39,9 @@ def _selected_provider(kind: str) -> str:
 
 def _provider_choices(kind: str, selected: str) -> list[tuple[str, str]]:
     """(value, label) of every provider that can do one job, by plain name."""
-    from bananabot.model_kinds import can_serve
-    from bananabot.model_targets import DEFAULT, INHERIT, targets
-    from bananabot.provider_manager import list_providers
+    from bananabot.models.model_kinds import can_serve
+    from bananabot.models.model_targets import DEFAULT, INHERIT, targets
+    from bananabot.models.provider_manager import list_providers
 
     choices: list[tuple[str, str]] = []
     if kind == "speech":
@@ -65,7 +65,7 @@ def _model_picker(kind: str, current: str | None, client: Any, *, automatic: boo
     like the Discord panel's prefix groups, and a details block for a name
     that is not in the catalog. With no catalog it is just the text field.
     Where the server can choose (`automatic`), choosing nothing means that."""
-    from bananabot.model_cache import model_cache
+    from bananabot.models.model_cache import model_cache
 
     typed = (
         '<div class=field><label for="custom-{k}">{label}</label>'
@@ -115,12 +115,12 @@ def _summary(info: Any, local: bool) -> tuple[str, str]:
     """(the model in use, where it runs) for a closed row; the model is "" when none is set.
     Left to the server, the second part also says what it was last seen running."""
     if local:
-        from bananabot import audio_state
+        from bananabot.audio import audio_state
         from bananabot.tools.speech_tools import VOICES
 
         voice = audio_state.get_default_voice()
         return (VOICES[voice].label if voice in VOICES else voice), "Piper, local voices"
-    from bananabot.model_targets import targets
+    from bananabot.models.model_targets import targets
 
     where = "Same provider as chat" if info.inherited else info.provider.name
     if targets[info.kind].automatic:
@@ -130,7 +130,7 @@ def _summary(info: Any, local: bool) -> tuple[str, str]:
 
 def _target_row(session: Session, kind: str, client: Any, opened: bool) -> str:
     """One job of the bot: what serves it, opening to the controls that change it."""
-    from bananabot.model_targets import AUTOMATIC_KINDS, is_local_speech, targets
+    from bananabot.models.model_targets import AUTOMATIC_KINDS, is_local_speech, targets
 
     label, purpose = _JOBS[kind]
     info = targets.info(kind)
@@ -179,7 +179,7 @@ def _target_row(session: Session, kind: str, client: Any, opened: bool) -> str:
 
 def _used_by(provider_id: str) -> str:
     """The jobs a provider serves now, as "Used for chat, images"."""
-    from bananabot.model_targets import TARGET_KINDS, is_local_speech, targets
+    from bananabot.models.model_targets import TARGET_KINDS, is_local_speech, targets
 
     jobs = [
         _JOBS[kind][0].lower() for kind in TARGET_KINDS
@@ -189,7 +189,7 @@ def _used_by(provider_id: str) -> str:
 
 
 def _providers_section() -> str:
-    from bananabot.provider_manager import list_providers
+    from bananabot.models.provider_manager import list_providers
 
     rows = []
     for p in list_providers():
@@ -213,7 +213,7 @@ def _providers_section() -> str:
 
 
 async def models_page(request: web.Request) -> web.Response:
-    from bananabot.model_targets import TARGET_KINDS
+    from bananabot.models.model_targets import TARGET_KINDS
 
     session: Session = request[REQ_SESSION]
     client = _client(request)
@@ -241,15 +241,15 @@ def _report(request: web.Request, ok: bool, message: str) -> None:
 
 
 def _valid_kind(request_data: Any) -> str | None:
-    from bananabot.model_targets import TARGET_KINDS
+    from bananabot.models.model_targets import TARGET_KINDS
 
     kind = _field(request_data, "kind")
     return kind if kind in TARGET_KINDS else None
 
 
 async def models_provider(request: web.Request) -> web.Response:
-    from bananabot import audio_state
-    from bananabot.model_targets import targets
+    from bananabot.audio import audio_state
+    from bananabot.models.model_targets import targets
 
     data = await request.post()
     kind = _valid_kind(data)
@@ -273,7 +273,7 @@ async def models_provider(request: web.Request) -> web.Response:
 
 
 async def models_select(request: web.Request) -> web.Response:
-    from bananabot.model_targets import targets
+    from bananabot.models.model_targets import targets
 
     data = await request.post()
     kind = _valid_kind(data)
@@ -292,7 +292,7 @@ async def models_select(request: web.Request) -> web.Response:
 
 
 async def models_clear(request: web.Request) -> web.Response:
-    from bananabot.model_targets import targets
+    from bananabot.models.model_targets import targets
 
     data = await request.post()
     kind = _valid_kind(data)
@@ -305,7 +305,7 @@ async def models_clear(request: web.Request) -> web.Response:
 
 
 async def models_refresh(request: web.Request) -> web.Response:
-    from bananabot.model_cache import model_cache
+    from bananabot.models.model_cache import model_cache
 
     data = await request.post()
     kind = _valid_kind(data)
@@ -321,7 +321,7 @@ async def models_refresh(request: web.Request) -> web.Response:
 
 
 async def models_test(request: web.Request) -> web.Response:
-    from bananabot import model_targets
+    from bananabot.models import model_targets
 
     data = await request.post()
     kind = _valid_kind(data)
@@ -344,7 +344,7 @@ async def providers_page(request: web.Request) -> web.Response:
 
 async def provider_edit(request: web.Request) -> web.Response:
     from bananabot.engines import _ENGINES
-    from bananabot.provider_manager import get_provider
+    from bananabot.models.provider_manager import get_provider
 
     session: Session = request[REQ_SESSION]
     pid = request.query.get("id", "")
@@ -408,8 +408,8 @@ async def provider_edit(request: web.Request) -> web.Response:
 
 async def provider_save(request: web.Request) -> web.Response:
     from bananabot.engines import _ENGINES
-    from bananabot.model_targets import targets
-    from bananabot.provider_manager import get_provider, save_custom_provider
+    from bananabot.models.model_targets import targets
+    from bananabot.models.provider_manager import get_provider, save_custom_provider
 
     data = await request.post()
     slug = _field(data, "id").strip()
@@ -450,8 +450,8 @@ async def provider_save(request: web.Request) -> web.Response:
 
 
 async def provider_delete(request: web.Request) -> web.Response:
-    from bananabot.model_targets import targets
-    from bananabot.provider_manager import delete_custom_provider
+    from bananabot.models.model_targets import targets
+    from bananabot.models.provider_manager import delete_custom_provider
 
     data = await request.post()
     pid = _field(data, "id")

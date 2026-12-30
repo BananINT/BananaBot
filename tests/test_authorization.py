@@ -10,12 +10,8 @@ import pytest
 
 
 from bananabot.platform.discord.adapter import discord_adapter_for
-from bananabot.authorization import (
-    AuthorizableAction,
-    AuthorizationManager,
-    AuthorizationPolicy,
-    SandboxNetworkPolicy,
-)
+from bananabot.interfaces.authorization import AuthorizableAction, AuthorizationPolicy
+from bananabot.access.authorization import AuthorizationManager, SandboxNetworkPolicy
 
 
 def test_sandbox_network_policy_common_vs_uncommon() -> None:
@@ -376,7 +372,7 @@ async def test_sandbox_proxy_only_reaches_public_addresses(answers, expected, mo
 
 @pytest.mark.asyncio
 async def test_sandbox_client_streaming_execute_with_auth_request() -> None:
-    from bananabot.sandbox_client import SandboxClient
+    from bananabot.workers.sandbox_client import SandboxClient
 
     client = SandboxClient(base_url="http://mock:8000")
 

@@ -10,7 +10,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 
-from bananabot.engines import GenerationRequest, StreamAccumulator
+from bananabot.interfaces.engine import GenerationRequest
+from bananabot.engines.stream import StreamAccumulator
 from bananabot.engines.openai_engine import OpenAIEngine, _Payload
 
 

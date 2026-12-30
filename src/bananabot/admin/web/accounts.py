@@ -16,13 +16,14 @@ from bananabot.admin.web.layout import (
     _button, _card, _chip, _confirm_dialog, _field, _link_button, _page, _post_form, _redirect, _row, e,
 )
 from bananabot.platform import accounts, catalog
+from bananabot.interfaces.platform_spec import Account, PlatformSpec
 
 
 def account_path(platform: str) -> str:
     return f"/social/accounts/{platform}"
 
 
-def _spec(request: web.Request) -> catalog.PlatformSpec:
+def _spec(request: web.Request) -> PlatformSpec:
     spec = catalog.spec_for(request.match_info["platform"])
     if spec is None or spec.accounts is None:
         raise web.HTTPNotFound()
@@ -33,7 +34,7 @@ def _day(timestamp: float) -> str:
     return datetime.fromtimestamp(timestamp, timezone.utc).strftime("%d %b %Y") if timestamp else "unknown"
 
 
-def _prepare_card(spec: catalog.PlatformSpec, connected: bool) -> str:
+def _prepare_card(spec: PlatformSpec, connected: bool) -> str:
     rows = []
     for number, step in enumerate(spec.accounts.steps, 1):
         link = (
@@ -49,7 +50,7 @@ def _prepare_card(spec: catalog.PlatformSpec, connected: bool) -> str:
     return _card(f"Prepare your {spec.label} account", body, icon="construction")
 
 
-def _connect_card(session: Session, spec: catalog.PlatformSpec, connected: bool) -> str:
+def _connect_card(session: Session, spec: PlatformSpec, connected: bool) -> str:
     form = _post_form(
         session, f"{account_path(spec.name)}/connect",
         f'<input type=password id=account-secret name=secret required autocomplete=new-password autocapitalize=none '
@@ -65,7 +66,7 @@ def _connect_card(session: Session, spec: catalog.PlatformSpec, connected: bool)
     return _card(title, _row(spec.accounts.secret_label, support, form, icon="lock", label_for="account-secret"), icon="add")
 
 
-def _choose_card(session: Session, spec: catalog.PlatformSpec, connected: list[accounts.Account]) -> str:
+def _choose_card(session: Session, spec: PlatformSpec, connected: list[Account]) -> str:
     if not connected:
         return _card("Choose the account", "<p class=support>Connected accounts appear here.</p>", icon="group")
     rows = []
@@ -86,7 +87,7 @@ def _choose_card(session: Session, spec: catalog.PlatformSpec, connected: list[a
     return _card("Choose the account", hint + "".join(rows), icon="group")
 
 
-def _people_card(session: Session, spec: catalog.PlatformSpec, people: list[str]) -> str:
+def _people_card(session: Session, spec: PlatformSpec, people: list[str]) -> str:
     form = _post_form(
         session, f"{account_path(spec.name)}/people",
         '<div class=field><label for=account-people>Usernames, separated by spaces or new lines</label>'
@@ -101,7 +102,7 @@ def _people_card(session: Session, spec: catalog.PlatformSpec, people: list[str]
     return _card("Who gets an answer", state + form, icon="lock")
 
 
-def _enable_card(session: Session, spec: catalog.PlatformSpec, ready: bool) -> str:
+def _enable_card(session: Session, spec: PlatformSpec, ready: bool) -> str:
     on = spec.name in catalog.enabled_platforms()
     state = catalog.platform_state(spec.name)
     support = "It is on. Restart the bot to apply a change of account." if on else "Starts at the next restart of the bot."

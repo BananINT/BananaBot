@@ -2,7 +2,7 @@
 anthropic_engine.py — Claude, via the Anthropic Messages API.
 
 The first backend here that isn't OpenAI-shaped, so it subclasses
-`InferenceEngine` directly rather than `OpenAIEngine`. What differs is the
+`BaseEngine` directly rather than `OpenAIEngine`. What differs is the
 whole wire format, not a few fields:
 
   - **System prompt** is a top-level `system` parameter, not a message.
@@ -19,7 +19,7 @@ whole wire format, not a few fields:
 
 Everything above that — accumulating the reply, throttling live updates,
 ordering the tool trace, the idle-stall detector, token accounting —
-is inherited from `engines.StreamAccumulator` unchanged, which is the point
+is inherited from `engines.stream.StreamAccumulator` unchanged, which is the point
 of the base class carrying it.
 
 Configured like every other backend, as a provider on the dashboard: the
@@ -33,16 +33,18 @@ from typing import Any, Callable, Optional
 
 from anthropic import AsyncAnthropic
 
-from bananabot.config import config
-from bananabot.context import ImageSegment
+from bananabot.settings.config import config
+from bananabot.pipeline.context import ImageSegment
 from bananabot.engines.payloads import describe_tool, prepare_image
-from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator, retry_empty_round
+from bananabot.interfaces.engine import GenerationRequest
+from bananabot.engines.stream import StreamAccumulator, retry_empty_round
 from bananabot.log import get_logger
 from bananabot.engines.tool_history import shorten_old_results
-from bananabot.tool_calls import parse_arguments, resolve_call
-from bananabot.tool_guard import ToolGuard
-from bananabot.tool_offer import ToolOffer
-from bananabot.tool_runner import is_tool_failure, run_tool
+from bananabot.tool_runtime.tool_calls import parse_arguments, resolve_call
+from bananabot.tool_runtime.tool_guard import ToolGuard
+from bananabot.tool_runtime.tool_offer import ToolOffer
+from bananabot.tool_runtime.tool_runner import is_tool_failure, run_tool
+from bananabot.engines.base import BaseEngine
 
 log = get_logger(__name__)
 
@@ -86,7 +88,7 @@ def _new_client() -> AsyncAnthropic:
     return AsyncAnthropic(**kwargs)
 
 
-class AnthropicEngine(InferenceEngine):
+class AnthropicEngine(BaseEngine):
     """Anthropic's Messages API."""
 
     display_name = "Anthropic"

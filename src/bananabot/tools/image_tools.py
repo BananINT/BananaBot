@@ -39,9 +39,9 @@ from urllib.parse import unquote, urlparse
 import aiohttp
 import httpx
 
-from bananabot.google_drive import direct_url
+from bananabot.network.google_drive import direct_url
 from bananabot.log import get_logger
-from bananabot.network_safety import UnsafeURL, get_public
+from bananabot.network.network_safety import UnsafeURL, get_public
 from bananabot.platform.capabilities import sends_files
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
@@ -92,7 +92,7 @@ def generate_timeout_seconds() -> float:
     TOOL_TIMEOUT_SECONDS, which is sized for a web fetch. A first render
     after a cold load is minutes: the model weights come off disk, and the
     first pass builds the CUDA graphs."""
-    from bananabot.config import config
+    from bananabot.settings.config import config
 
     return float(config.image_timeout_seconds) + _TOOL_MARGIN_SECONDS
 
@@ -143,8 +143,8 @@ async def generate_image(prompt: str, size: ImageSize = DEFAULT_SIZE) -> str:
         prompt: Detailed visual description in English of what to draw.
         size: Pixel dimensions (e.g. '1024x1024', '1280x768', '768x1280') or aspect preset ('landscape', 'portrait', 'square').
     """
-    from bananabot.engines import ImageModelNotLoaded
-    from bananabot.model_targets import targets
+    from bananabot.interfaces.engine import ImageModelNotLoaded
+    from bananabot.models.model_targets import targets
 
     backend = targets["image"].backend
     if backend is None:
@@ -176,7 +176,7 @@ async def generate_image(prompt: str, size: ImageSize = DEFAULT_SIZE) -> str:
     except httpx.TimeoutException:
         # httpx's timeout errors carry no message, so the generic branch
         # below told the model nothing ("Error generating the image: ").
-        from bananabot.config import config
+        from bananabot.settings.config import config
 
         log.warning(f"Image generation timed out after {config.image_timeout_seconds}s.")
         return (

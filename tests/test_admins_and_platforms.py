@@ -8,12 +8,14 @@ from types import SimpleNamespace
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from bananabot import bootstrap, permissions, persisted_state
-from bananabot import account
+from bananabot import bootstrap
+from bananabot.settings import persisted_state
+from bananabot.access import account
 from bananabot.admin import web, web_settings
 from bananabot.platform import catalog, registry
-from bananabot.platform.adapter import AdapterNeedsSetup
-from bananabot.platform.catalog import CredentialSpec, PlatformSpec
+from bananabot.interfaces.adapter import AdapterNeedsSetup
+from bananabot.interfaces.platform_spec import CredentialSpec, PlatformSpec
+from bananabot.interfaces.errors import SaveFailed
 
 TOKEN = "test-token-0123456789-abcdefghijklmnopqrstuvwxyz"
 SECRET = "SECRET-bot-token-abc123.xyz"
@@ -38,7 +40,7 @@ def telegram(monkeypatch):
 # ── Admins ────────────────────────────────────────────────────────────────────
 
 def test_no_admins_by_default():
-    assert not permissions.is_admin(1) and not permissions.is_admin("discord:1")
+    assert not account.is_admin(1) and not account.is_admin("discord:1")
 
 
 def test_link_code_works_once_for_whoever_sends_it():
@@ -46,10 +48,10 @@ def test_link_code_works_once_for_whoever_sends_it():
     code = account.new_link_code()
     assert not account.redeem_link_code("WRONGCODE2", "discord:1")
     assert account.redeem_link_code(f" {code.lower()} ", "instagram:9", "me")
-    assert permissions.is_admin("instagram:9") and not permissions.is_admin("discord:9")
+    assert account.is_admin("instagram:9") and not account.is_admin("discord:9")
     assert not account.redeem_link_code(code, "discord:1")
     account.unlink("instagram:9")
-    assert not permissions.is_admin("instagram:9")
+    assert not account.is_admin("instagram:9")
     with pytest.raises(ValueError):
         account.unlink("instagram:9")
 
@@ -73,7 +75,7 @@ def test_a_failed_save_is_reported_not_swallowed(monkeypatch):
         lambda: catalog.clear_credential("discord", "token"),
         lambda: catalog.set_platform_enabled("discord", True),
     ):
-        with pytest.raises(persisted_state.SaveFailed):
+        with pytest.raises(SaveFailed):
             call()
 
 
@@ -365,7 +367,7 @@ def test_an_unparseable_config_is_never_overwritten(telegram):
         lambda: catalog.set_credential("discord", "token", SECRET),
         lambda: persisted_state.save_checked("k", "v"),
     ):
-        with pytest.raises(persisted_state.SaveFailed):
+        with pytest.raises(SaveFailed):
             call()
     persisted_state.save_str("k", "v")  # the unchecked saves refuse too (logged)
     assert open(path).read() == "{ not json"
@@ -396,6 +398,6 @@ def test_an_empty_config_file_still_takes_saves(tmp_path):
 def test_remove_checked_fails_on_an_unreadable_file(tmp_path):
     persisted_state.save_checked("some_key", "v")
     (tmp_path / "config.json").write_text("{not json")
-    with pytest.raises(persisted_state.SaveFailed):
+    with pytest.raises(SaveFailed):
         persisted_state.remove_checked("some_key")
     assert (tmp_path / "config.json").read_text() == "{not json"

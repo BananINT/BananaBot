@@ -17,14 +17,12 @@ from __future__ import annotations
 import pytest
 
 
-from bananabot.engines import (  # noqa: E402
-    GenerationRequest,
-    InferenceEngine,
-    StreamAccumulator,
-)
+from bananabot.interfaces.engine import GenerationRequest  # noqa: E402
+from bananabot.engines.stream import StreamAccumulator  # noqa: E402
+from bananabot.engines.base import BaseEngine
 
 
-class _StubEngine(InferenceEngine):
+class _StubEngine(BaseEngine):
     """Just enough engine to reach `_finalize`, which is what's under test."""
 
     async def create_client(self): ...

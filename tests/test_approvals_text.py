@@ -10,10 +10,11 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 
-from bananabot.authorization import AuthorizableAction, AuthorizationManager
-from bananabot.platform.adapter import Content
+from bananabot.interfaces.authorization import AuthorizableAction
+from bananabot.access.authorization import AuthorizationManager
+from bananabot.interfaces.adapter import Content
 from bananabot.platform.discord.adapter import discord_adapter_for
-from bananabot.platform.model import Conversation, MessageRef
+from bananabot.interfaces.messages import Conversation, MessageRef
 
 CONV = "matrix:!room"
 
@@ -194,9 +195,9 @@ class ReactingAdapter(FakeAdapter):
 async def test_non_discord_adapter_with_reactions_gets_its_text_answer(monkeypatch) -> None:
     from datetime import datetime, timezone
 
-    from bananabot import core
-    from bananabot.authorization import authorization_manager
-    from bananabot.platform.model import Message, User
+    from bananabot.pipeline import core
+    from bananabot.access.authorization import authorization_manager
+    from bananabot.interfaces.messages import Message, User
 
     adapter = ReactingAdapter()
     adapter.self_user = User("matrix:bot", "bot", True)

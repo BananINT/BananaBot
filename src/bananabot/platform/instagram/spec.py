@@ -2,9 +2,9 @@
 steps its onboarding page walks through."""
 from __future__ import annotations
 
-from bananabot.platform.accounts import AccountInfo, AccountSetup, SetupStep
-from bananabot.platform.adapter import PlatformAdapter
-from bananabot.platform.catalog import PlatformSpec
+from bananabot.interfaces.platform_spec import AccountInfo, AccountSetup, SetupStep
+from bananabot.interfaces.adapter import PlatformAdapter
+from bananabot.interfaces.platform_spec import PlatformSpec
 from bananabot.platform.instagram import PLATFORM
 
 

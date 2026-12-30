@@ -30,7 +30,7 @@ import pytest
 
 
 from bananabot.platform.discord.convert import to_message
-from bananabot.context import (  # noqa: E402
+from bananabot.pipeline.context import (  # noqa: E402
     DEFAULT_AMBIENT_MESSAGES,
     Blob,
     ChatMessage,
@@ -301,7 +301,7 @@ def test_a_squeezed_code_block_leaves_nothing_behind():
     count, and a rule that stopped at the count left that fragment as a line of
     its own — harness prose in a turn attributed to the model, in place of the
     code it actually wrote."""
-    from bananabot.helpers import render_code_squeeze
+    from bananabot.rendering.helpers import render_code_squeeze
 
     line = render_code_squeeze("python", "def foo():\n    return 1\n" * 20)
     line += " — attached as `snippet-1.py`"
@@ -356,7 +356,7 @@ async def test_a_message_that_is_only_our_name_drops_out_of_the_window():
 
 
 async def test_footer_only_discord_page_is_omitted_from_history():
-    from bananabot.helpers import get_message_footer
+    from bananabot.rendering.helpers import get_message_footer
 
     footer = get_message_footer("org/model", tokens=120, reasoning="thought").lstrip("\n")
     channel = FakeChannel([
@@ -722,7 +722,7 @@ async def test_scroll_back_attachments_are_named_but_not_read_by_default():
         reads.append(attachments)
         return []
 
-    import bananabot.attachments as attachments_module
+    import bananabot.pipeline.attachments as attachments_module
 
     real = attachments_module.attachment_blobs
     attachments_module.attachment_blobs = _never
@@ -758,7 +758,7 @@ async def test_our_own_snippet_comes_back_as_code():
         ]
     )
 
-    import bananabot.attachments as attachments_module
+    import bananabot.pipeline.attachments as attachments_module
 
     fetched = []
 
@@ -1023,7 +1023,7 @@ async def test_cancelled_bot_messages_are_excluded_from_conversation_history():
 
 def test_fit_messages_to_context_when_unbounded():
     """When context_length is None, messages are passed through untouched without trimming."""
-    from bananabot.context import fit_messages_to_context, ChatMessage
+    from bananabot.pipeline.context import fit_messages_to_context, ChatMessage
     msgs = [ChatMessage("user", "Hello 1"), ChatMessage("user", "Hello 2")]
     fitted = fit_messages_to_context(
         system_prompt="sys",
@@ -1050,7 +1050,7 @@ async def test_build_conversation_ambient_zero_disables_rolling_window():
 
 async def test_build_conversation_default_context_messages_setting():
     """build_conversation without ambient inherits config.default_context_messages."""
-    from bananabot.config import config
+    from bananabot.settings.config import config
     orig = config.default_context_messages
     try:
         channel = FakeChannel([

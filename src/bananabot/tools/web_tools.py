@@ -24,14 +24,14 @@ import aiohttp
 from ddgs import DDGS
 import trafilatura
 
-from bananabot import google_drive
-from bananabot.config import config
-from bananabot.context import neutralise_tags, tag, truncate
-from bananabot.flags import is_external_web_fallback_enabled
+from bananabot.network import google_drive
+from bananabot.settings.config import config
+from bananabot.pipeline.context import neutralise_tags, tag, truncate
+from bananabot.settings.flags import is_external_web_fallback_enabled
 from bananabot.log import get_logger
-from bananabot.network_safety import UnsafeURL, get_public, validate_public_url
-from bananabot.outbound_proxy import aiohttp_session, pick_proxy, playwright_proxy
-from bananabot.tool_runner import result_limit
+from bananabot.network.network_safety import UnsafeURL, get_public, validate_public_url
+from bananabot.network.outbound_proxy import aiohttp_session, pick_proxy, playwright_proxy
+from bananabot.tool_runtime.tool_runner import result_limit
 
 log = get_logger(__name__)
 
@@ -408,7 +408,7 @@ async def _fetch_via_playwright(url: str, timeout_seconds: int = 15) -> str | No
     try:
         from playwright.async_api import async_playwright
 
-        from bananabot.browser import launch_browser
+        from bananabot.workers.browser import launch_browser
 
         async with async_playwright() as p:
             browser = await launch_browser(p)
@@ -825,7 +825,7 @@ async def WebFetch(
             pdf_text, num_pages = _extract_pdf_text(pdf_bytes)
             if not pdf_text and num_pages:
                 # No text layer: a scan. OCR only as far as this read can show.
-                from bananabot.ocr_client import transcribe_pdf
+                from bananabot.workers.ocr_client import transcribe_pdf
 
                 ocr_pages = await asyncio.to_thread(transcribe_pdf, pdf_bytes, current_offset + limit)
                 pdf_text = "\n\n".join(

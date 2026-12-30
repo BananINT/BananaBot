@@ -9,9 +9,9 @@ import aiohttp
 import pytest
 from aiohttp.test_utils import TestServer
 
-from bananabot.platform.model import Conversation
-from bananabot.platform.request import RequestContext, bind_request
-from bananabot.sandbox_client import SandboxClient
+from bananabot.interfaces.messages import Conversation
+from bananabot.interfaces.request import RequestContext, bind_request
+from bananabot.workers.sandbox_client import SandboxClient
 from bananabot.tools import sandbox_tools
 from bananabot.tools.sandbox_tools import Bash, Edit, Glob, Grep, Read, Write, open_workspace
 from test_sandbox import server_module

@@ -40,7 +40,7 @@ from .poll_tools import create_poll
 from .skill_tools import Skill
 from .families import enabled_tools
 from bananabot.platform.capabilities import supported_tools
-from bananabot.mcp_client import get_mcp_tools
+from bananabot.mcp_servers.mcp_client import get_mcp_tools
 
 # Every built-in tool, grouped into the families the dashboard toggles by
 # name (families.py). Order matters more than it looks within and

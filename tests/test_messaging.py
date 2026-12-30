@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import pytest
 
 from bananabot.platform import record, registry
-from bananabot.platform.adapter import Limits
+from bananabot.interfaces.adapter import Limits
 from bananabot.platform.discord.adapter import DiscordAdapter
-from bananabot.platform.model import Conversation, Message, MessageRef, User
-from bananabot.platform.request import RequestContext, bind_request
+from bananabot.interfaces.messages import Conversation, Message, MessageRef, User
+from bananabot.interfaces.request import RequestContext, bind_request
 from bananabot.tools.messaging_tools import send_message
 
 ALICE = User("discord:1", "Alice")
@@ -158,6 +158,6 @@ async def test_what_cannot_be_sent_says_why(discord_world, insta):
 
 
 def test_the_bot_never_pings_everyone():
-    from bananabot.main import BananaBot
+    from bananabot.platform.discord.bot import BananaBot
 
     assert "everyone" not in BananaBot().allowed_mentions.to_dict()["parse"]

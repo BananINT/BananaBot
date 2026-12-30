@@ -5,9 +5,11 @@ import asyncio
 
 import pytest
 
-from bananabot import bootstrap, llm_client
+from bananabot import bootstrap
+from bananabot.engines import llm_client
 from bananabot.platform import registry
-from bananabot.platform.adapter import AdapterNeedsSetup, AdapterStartError
+from bananabot.interfaces.adapter import AdapterNeedsSetup, AdapterStartError
+from bananabot.interfaces.platform_spec import PlatformSpec
 from fakes import NoHistoryAdapter
 
 _real_start_services = bootstrap._start_services
@@ -44,7 +46,9 @@ def web_up(monkeypatch):
 @pytest.fixture
 def life(monkeypatch):
     """The process-wide pieces `run` owns, replaced by recorders."""
-    from bananabot import attachments, mcp_client, reminder_scheduler
+    from bananabot.pipeline import attachments
+    from bananabot.mcp_servers import mcp_client
+    from bananabot.reminders import reminder_scheduler
     from bananabot.engines import engine
 
     class Log(list):
@@ -247,7 +251,7 @@ def test_run_adapters_builds_from_the_factory_table(monkeypatch, life):
     from bananabot.platform import catalog
 
     monkeypatch.setitem(
-        catalog.specs(), "fake", catalog.PlatformSpec("fake", "Fake", lambda: adapter)
+        catalog.specs(), "fake", PlatformSpec("fake", "Fake", lambda: adapter)
     )
     bootstrap.run_adapters(("fake",))
     assert "start returned" in log and "close_client" in log
@@ -270,7 +274,7 @@ async def test_the_client_closed_is_the_current_one_after_an_engine_switch(life)
 
 
 async def test_a_failing_init_still_closes_the_client_and_mcp(life, monkeypatch):
-    from bananabot import mcp_client
+    from bananabot.mcp_servers import mcp_client
 
     log, client = life
 
@@ -307,7 +311,7 @@ async def test_a_hung_adapter_stop_does_not_hang_shutdown(life, monkeypatch):
 
 
 async def test_a_hung_mcp_shutdown_does_not_hang_shutdown(life, monkeypatch):
-    from bananabot import mcp_client
+    from bananabot.mcp_servers import mcp_client
 
     log, _ = life
     monkeypatch.setattr(bootstrap, "SHUTDOWN_BUDGET_SECONDS", 0.3)
@@ -375,7 +379,7 @@ async def test_a_slow_adapter_stop_is_left_running_not_cancelled(life, monkeypat
 
 
 async def test_hung_steps_share_one_shutdown_budget(life, monkeypatch):
-    from bananabot import mcp_client
+    from bananabot.mcp_servers import mcp_client
 
     log, _ = life
     monkeypatch.setattr(bootstrap, "SHUTDOWN_BUDGET_SECONDS", 0.5)
@@ -411,7 +415,7 @@ async def test_mcp_shutdown_runs_in_the_task_that_entered_its_cancel_scopes(life
     import anyio
     from contextlib import AsyncExitStack
 
-    from bananabot import mcp_client
+    from bananabot.mcp_servers import mcp_client
     from bananabot.platform import record
 
     log, _ = life
@@ -459,7 +463,7 @@ async def test_services_start_with_the_client_and_stop_without_discord(life, mon
     """The capability report and catalog warm-up are bootstrap's: started with
     the process's client, cancelled at shutdown, and no Discord bot involved."""
     from bananabot.engines import engine
-    from bananabot.model_cache import model_cache
+    from bananabot.models.model_cache import model_cache
 
     log, client = life
     seen: dict = {}
@@ -601,8 +605,8 @@ def test_a_factory_that_raises_does_not_stop_the_other_platforms(monkeypatch):
     def boom():
         raise RuntimeError("cannot build")
 
-    monkeypatch.setitem(catalog.specs(), "bad", catalog.PlatformSpec("bad", "Bad", boom))
-    monkeypatch.setitem(catalog.specs(), "good", catalog.PlatformSpec("good", "Good", lambda: good))
+    monkeypatch.setitem(catalog.specs(), "bad", PlatformSpec("bad", "Bad", boom))
+    monkeypatch.setitem(catalog.specs(), "good", PlatformSpec("good", "Good", lambda: good))
     assert bootstrap.build_adapters(["bad", "good"]) == [good]
     state = registry.platform_state("bad")
     assert state.kind == "failed" and "cannot build" in state.reason

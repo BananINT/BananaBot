@@ -11,9 +11,10 @@ from types import SimpleNamespace
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
-from bananabot import persisted_state, runtime_settings
-from bananabot import account
+from bananabot.settings import persisted_state, runtime_settings
+from bananabot.access import account
 from bananabot.admin import registry, web, web_settings
+from bananabot.interfaces.errors import SaveFailed
 
 TOKEN = "test-token-0123456789-abcdefghijklmnopqrstuvwxyz"
 
@@ -22,7 +23,7 @@ TOKEN = "test-token-0123456789-abcdefghijklmnopqrstuvwxyz"
 def isolated(tmp_path, monkeypatch):
     """A private config file and personas dir, and a known login token."""
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
-    monkeypatch.setattr("bananabot.persona_manager.PERSONAS_DIR", str(tmp_path / "personas"))
+    monkeypatch.setattr("bananabot.knowledge.persona_manager.PERSONAS_DIR", str(tmp_path / "personas"))
     web_settings.reset_cache()
     account.reset_cache()
     account.create("admin", TOKEN)
@@ -225,8 +226,8 @@ async def test_static_post_is_not_allowed(client):
 
 
 async def _all_pages(client):
-    from bananabot.persona_manager import save_custom_persona
-    from bananabot.provider_manager import save_custom_provider
+    from bananabot.knowledge.persona_manager import save_custom_persona
+    from bananabot.models.provider_manager import save_custom_provider
 
     save_custom_persona("pg1", "Pg", "d", "prompt", "🎭")
     save_custom_provider(id="pg_box", name="PgBox", engine="openai", host="http://10.0.0.5:1234", api_key="")
@@ -384,7 +385,7 @@ async def test_thinking_mode_and_lockdown(client):
 
 
 async def test_persona_prompt_is_escaped(client):
-    from bananabot.persona_manager import save_custom_persona
+    from bananabot.knowledge.persona_manager import save_custom_persona
 
     save_custom_persona("xss", "<b>Name</b>", "<i>d</i>", "<script>alert(1)</script>", "🎭")
     await _login(client)
@@ -396,7 +397,7 @@ async def test_persona_prompt_is_escaped(client):
 
 
 async def test_persona_create_default_delete(client):
-    from bananabot import persona_manager as pm
+    from bananabot.knowledge import persona_manager as pm
 
     csrf = await _login(client)
     await _post(client, "/personas/save", csrf, id="web1", name="Web", description="d", system_prompt="be web", icon="🕸️")
@@ -410,7 +411,7 @@ async def test_persona_create_default_delete(client):
 
 
 async def test_provider_blank_api_key_keeps_old_and_never_rendered(client, fresh_targets):
-    from bananabot.provider_manager import get_provider, save_custom_provider
+    from bananabot.models.provider_manager import get_provider, save_custom_provider
 
     secret = "sk-very-secret-key-123"
     save_custom_provider(id="lan_box", name="LAN", engine="openai", host="http://10.0.0.5:1234", api_key=secret)
@@ -480,7 +481,7 @@ async def test_provider_assign_calls_targets_and_validates(client, fresh_targets
 
 
 async def test_speech_provider_sets_backend(client, fresh_targets, monkeypatch):
-    from bananabot import audio_state
+    from bananabot.audio import audio_state
 
     calls, backends = [], []
 
@@ -498,7 +499,7 @@ async def test_speech_provider_sets_backend(client, fresh_targets, monkeypatch):
 
 
 def _fake_groups(monkeypatch, current="openai/gpt-4o"):
-    from bananabot.model_cache import model_cache
+    from bananabot.models.model_cache import model_cache
 
     models = ["openai/gpt-4o", "openai/gpt-4o-mini", "anthropic/claude-x", "local-combo"]
     monkeypatch.setattr(model_cache, "get_cached_available_sync", lambda kind="chat", client=None: models)
@@ -509,7 +510,7 @@ def _fake_groups(monkeypatch, current="openai/gpt-4o"):
 
 
 async def test_model_picker_renders_optgroups_and_marks_current(client, fresh_targets, monkeypatch):
-    from bananabot.model_targets import Binding
+    from bananabot.models.model_targets import Binding
 
     _fake_groups(monkeypatch)
     fresh_targets._bindings["chat"] = Binding("default", "openai/gpt-4o")
@@ -524,7 +525,7 @@ async def test_model_picker_renders_optgroups_and_marks_current(client, fresh_ta
 
 
 async def test_no_model_chosen_shows_automatic_and_what_the_server_runs(client, fresh_targets, monkeypatch):
-    from bananabot.model_targets import Binding
+    from bananabot.models.model_targets import Binding
 
     _fake_groups(monkeypatch)
     fresh_targets._bindings["chat"] = Binding("default", "openai/gpt-4o")
@@ -541,7 +542,7 @@ async def test_no_model_chosen_shows_automatic_and_what_the_server_runs(client, 
 
 
 async def test_empty_catalog_shows_text_input_and_typed_name_wins(client, fresh_targets, monkeypatch):
-    from bananabot.model_cache import model_cache
+    from bananabot.models.model_cache import model_cache
 
     monkeypatch.setattr(model_cache, "get_cached_available_sync", lambda kind="chat", client=None: [])
     csrf = await _login(client)
@@ -563,7 +564,7 @@ async def test_empty_catalog_shows_text_input_and_typed_name_wins(client, fresh_
 
 
 async def test_test_connection_flashes_result(client, fresh_targets, monkeypatch):
-    from bananabot import model_targets
+    from bananabot.models import model_targets
 
     async def fake_test(kind):
         return (kind != "music", f"{kind} says hi <b>")
@@ -580,8 +581,8 @@ async def test_test_connection_flashes_result(client, fresh_targets, monkeypatch
 
 
 async def test_provider_save_keeps_old_provider_when_save_fails(client, fresh_targets, monkeypatch):
-    from bananabot import provider_manager
-    from bananabot.provider_manager import get_provider, save_custom_provider
+    from bananabot.models import provider_manager
+    from bananabot.models.provider_manager import get_provider, save_custom_provider
 
     save_custom_provider(id="keep_me", name="Keep", engine="openai", host="http://10.0.0.5:1", default_model="m1")
     csrf = await _login(client)
@@ -607,7 +608,7 @@ async def test_provider_save_keeps_old_provider_when_save_fails(client, fresh_ta
 
 
 async def test_each_job_is_one_row_and_the_one_just_used_stays_open(client, fresh_targets, monkeypatch):
-    from bananabot import model_targets
+    from bananabot.models import model_targets
 
     async def fake_test(kind):
         return (True, "Works at http://x")
@@ -630,9 +631,9 @@ async def test_each_job_is_one_row_and_the_one_just_used_stays_open(client, fres
 
 
 async def test_models_rows_say_what_serves_each_job(client, fresh_targets, monkeypatch):
-    from bananabot import audio_state
-    from bananabot.model_targets import Binding
-    from bananabot.provider_manager import save_custom_provider
+    from bananabot.audio import audio_state
+    from bananabot.models.model_targets import Binding
+    from bananabot.models.provider_manager import save_custom_provider
 
     save_custom_provider(id="lan_box", name="LAN", engine="openai", host="http://10.0.0.5:1")
     fresh_targets._bindings["music"] = Binding("lan_box", None)
@@ -648,7 +649,7 @@ async def test_models_rows_say_what_serves_each_job(client, fresh_targets, monke
 
 
 async def test_speech_voice_routes(client, fresh_targets):
-    from bananabot import audio_state
+    from bananabot.audio import audio_state
 
     csrf = await _login(client)
     audio_state.set_speech_backend("piper")
@@ -800,7 +801,7 @@ async def test_repeated_buttons_say_what_they_act_on(client):
 
 
 async def test_a_built_in_persona_can_be_copied_not_edited(client):
-    from bananabot import persona_manager as pm
+    from bananabot.knowledge import persona_manager as pm
 
     await _login(client)
     page = await (await client.get("/personas")).text()
@@ -826,7 +827,7 @@ async def test_overview_state_follows_lockdown_platform_and_model(client, fresh_
 
 
 async def test_live_reports_activity_apart_from_the_reload_key(client, monkeypatch):
-    from bananabot import generation
+    from bananabot.pipeline import generation
 
     await _login(client)
     before = await (await client.get("/live")).json()
@@ -995,7 +996,7 @@ def test_plain_label_strips_leading_symbols():
 
 @pytest.fixture
 def mcp(monkeypatch):
-    from bananabot import mcp_client
+    from bananabot.mcp_servers import mcp_client
 
     mgr = mcp_client.mcp_manager
     monkeypatch.setattr(mgr, "configs", {})
@@ -1169,7 +1170,7 @@ async def test_a_tool_group_says_where_it_cannot_work(client, mcp, monkeypatch):
 
 
 async def test_proxies_save_error_and_masking(client, mcp):
-    from bananabot.outbound_proxy import proxies
+    from bananabot.network.outbound_proxy import proxies
 
     csrf = await _login(client)
     await _post(client, "/settings/proxies", csrf, proxies="not a proxy")
@@ -1190,7 +1191,7 @@ async def test_proxies_save_error_and_masking(client, mcp):
 
 
 async def test_music_library_choices(client, mcp):
-    from bananabot.config import DEFAULT_MUSIC_MANIFEST_URL
+    from bananabot.settings.config import DEFAULT_MUSIC_MANIFEST_URL
     from bananabot.tools.music_tools import LOCAL, get_music_library
 
     csrf = await _login(client)
@@ -1211,7 +1212,7 @@ async def test_music_library_choices(client, mcp):
 
 @pytest.fixture
 def workers(monkeypatch):
-    from bananabot import services
+    from bananabot.workers import services
 
     async def reachable(key):
         return key != "ocr"
@@ -1253,7 +1254,7 @@ class FakeHost:
 
 
 async def test_diagnostics_with_fake_bot(workers, monkeypatch):
-    from bananabot import generation
+    from bananabot.pipeline import generation
 
     monkeypatch.setattr(generation, "active_ops", {"c1": object(), "c2": object()})
     host = FakeHost(start_time=__import__("time").time() - 3700, latency=0.0421)
@@ -1281,7 +1282,7 @@ async def test_diagnostics_is_capped_when_a_worker_hangs(monkeypatch):
     import asyncio
     import time
 
-    from bananabot import services
+    from bananabot.workers import services
     from bananabot.admin.web import overview as overview_module
 
     async def hang(key):
@@ -1297,7 +1298,7 @@ async def test_diagnostics_is_capped_when_a_worker_hangs(monkeypatch):
 
 
 async def test_abort_all_cancels_each_operation(client, monkeypatch):
-    from bananabot import generation
+    from bananabot.pipeline import generation
 
     calls = []
 
@@ -1332,7 +1333,7 @@ async def test_admin_app_works_with_no_platform_and_no_discord(monkeypatch):
 
 
 async def test_worker_urls_set_and_clear(client, workers):
-    from bananabot import services
+    from bananabot.workers import services
 
     csrf = await _login(client)
     await _post(client, "/settings/workers", csrf, worker_ocr="http://10.0.0.9:9000/", worker_browser="ws://b:1/",
@@ -1370,7 +1371,7 @@ async def _refused(client, csrf, path, form, **fields):
 
 
 async def test_a_refused_persona_comes_back_with_its_text(client):
-    from bananabot import persona_manager as pm
+    from bananabot.knowledge import persona_manager as pm
 
     csrf = await _login(client)
     page = await _refused(client, csrf, "/personas/save", "/personas/edit",
@@ -1384,8 +1385,8 @@ async def test_a_refused_persona_comes_back_with_its_text(client):
 
 
 async def test_a_new_persona_or_provider_cannot_replace_one_with_its_id(client, fresh_targets):
-    from bananabot import persona_manager as pm
-    from bananabot.provider_manager import get_provider, save_custom_provider
+    from bananabot.knowledge import persona_manager as pm
+    from bananabot.models.provider_manager import get_provider, save_custom_provider
 
     pm.save_custom_persona("taken", "Old", "d", "old prompt", "🎭")
     save_custom_provider(id="taken", name="Old", engine="openai", host="http://10.0.0.5:1")
@@ -1399,7 +1400,7 @@ async def test_a_new_persona_or_provider_cannot_replace_one_with_its_id(client, 
 
 
 async def test_a_refused_provider_says_which_field_and_never_returns_the_key(client, fresh_targets):
-    from bananabot.provider_manager import get_provider
+    from bananabot.models.provider_manager import get_provider
 
     csrf = await _login(client)
     page = await _refused(client, csrf, "/providers/save", "/providers/edit",
@@ -1441,7 +1442,7 @@ async def test_the_account_form_says_what_happened(client):
 # ── Voice page, tool groups, restart ──────────────────────────────────────────
 
 async def test_personas_in_chat_and_in_calls_are_chosen_together(client):
-    from bananabot import persona_manager as pm
+    from bananabot.knowledge import persona_manager as pm
 
     csrf = await _login(client)
     try:
@@ -1502,7 +1503,7 @@ async def test_host_restart_ends_the_process_the_way_docker_does(monkeypatch):
 # ── Skills ────────────────────────────────────────────────────────────────────
 
 async def test_skills_card_add_edit_switch_and_delete(client):
-    from bananabot import skills
+    from bananabot.knowledge import skills
 
     csrf = await _login(client)
     assert "None added yet." in await (await client.get("/tools")).text()
@@ -1529,7 +1530,7 @@ async def test_skills_card_add_edit_switch_and_delete(client):
 
 
 async def test_skills_refused_form_keeps_what_was_typed(client, monkeypatch):
-    from bananabot import persisted_state, skills
+    from bananabot.knowledge import skills
 
     csrf = await _login(client)
     typed = {"name": "help", "description": "Mine", "instructions": "Long text"}
@@ -1539,7 +1540,7 @@ async def test_skills_refused_form_keeps_what_was_typed(client, monkeypatch):
     assert "!help is a command of the bot" in page and "Long text" in page and 'value="Mine"' in page
 
     def fail(*_a, **_k):
-        raise persisted_state.SaveFailed("Disk is full.")
+        raise SaveFailed("Disk is full.")
 
     monkeypatch.setattr(skills, "modify_checked", fail)
     await _post(client, "/tools/skill/save", csrf, **{**typed, "name": "recap"})

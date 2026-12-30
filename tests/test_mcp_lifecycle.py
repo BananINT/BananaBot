@@ -13,8 +13,11 @@ from pathlib import Path
 import anyio
 import pytest
 
-from bananabot import bootstrap, llm_client, mcp_client
-from bananabot.mcp_client import McpManager, McpServerConfig, _is_closed_error
+from bananabot import bootstrap
+from bananabot.engines import llm_client
+from bananabot.mcp_servers import mcp_client
+from bananabot.mcp_servers.mcp_client import McpManager, _is_closed_error
+from bananabot.interfaces.tools import McpServerConfig
 
 SERVERS = Path(__file__).parent / "mcp_servers"
 
@@ -194,7 +197,8 @@ async def test_shutdown_stays_inside_its_timeout_with_a_stubborn_server():
 
 async def test_a_hung_adapter_and_a_stubborn_mcp_server_keep_the_shutdown_in_budget(monkeypatch):
     """Whole shutdown within the budget, and the message record is still closed."""
-    from bananabot import attachments, reminder_scheduler
+    from bananabot.pipeline import attachments
+    from bananabot.reminders import reminder_scheduler
     from bananabot.admin.web.service import WebAdminService
     from bananabot.engines import engine
     from bananabot.platform import record

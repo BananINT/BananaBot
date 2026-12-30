@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bananabot import command_gate
+from bananabot.platform.discord import command_gate
 
 
 def _interaction():
@@ -36,7 +36,7 @@ async def test_the_gate(monkeypatch):
 async def test_speaking_commands_ask_the_gate(monkeypatch, cog, command, args):
     import importlib
 
-    module = importlib.import_module(f"bananabot.cogs.{cog}")
+    module = importlib.import_module(f"bananabot.platform.discord.cogs.{cog}")
     monkeypatch.setattr(module, "refused", AsyncMock(return_value=True))
     instance = getattr(module, {"speech": "SpeechCog", "voice": "VoiceCog"}[cog])(SimpleNamespace())
     there = _interaction()

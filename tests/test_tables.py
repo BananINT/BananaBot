@@ -6,12 +6,12 @@ from __future__ import annotations
 import pytest
 
 
-from bananabot.context import _SNIPPET, _language_for, clean_bot_message
-from bananabot.diagrams import image_name
-from bananabot.helpers import render_table_squeeze
+from bananabot.pipeline.context import _SNIPPET, _language_for, clean_bot_message
+from bananabot.rendering.diagrams import image_name
+from bananabot.rendering.helpers import render_table_squeeze
 from bananabot.platform.discord.reply import DiscordReplySink
-from bananabot.live_view import LiveView, render_kind
-from bananabot.tables import parse_markdown_table, render_table
+from bananabot.pipeline.live_view import LiveView, render_kind
+from bananabot.rendering.tables import parse_markdown_table, render_table
 
 TABLE_MD = """
 | Fruit | Quantity | Price |
@@ -300,7 +300,7 @@ async def test_raw_markdown_table_streaming_across_chunks():
 
 @pytest.mark.asyncio
 async def test_table_rendering_disabled_keeps_raw_block():
-    from bananabot.flags import set_table_rendering_enabled
+    from bananabot.settings.flags import set_table_rendering_enabled
 
     set_table_rendering_enabled(False)
     try:
@@ -318,7 +318,7 @@ async def test_table_rendering_disabled_keeps_raw_block():
 
 @pytest.mark.asyncio
 async def test_table_text_disabled_omits_code_block():
-    from bananabot.flags import set_table_text_enabled
+    from bananabot.settings.flags import set_table_text_enabled
 
     set_table_text_enabled(False)
     try:
@@ -499,7 +499,7 @@ async def test_table_rich_formatting_code_strike_underline_italic():
 @pytest.mark.asyncio
 async def test_table_rich_span_parsing_helpers():
     """Unit test the formatting span parser directly for all markdown and HTML tags."""
-    from bananabot.tables import StyleState, _parse_formatting_spans
+    from bananabot.rendering.tables import StyleState, _parse_formatting_spans
 
     text = "Hello `code` **bold** *italic* ~~strike~~ __underline__"
     spans = _parse_formatting_spans(text, StyleState())

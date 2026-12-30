@@ -5,8 +5,8 @@ import asyncio
 
 import pytest
 
-from bananabot import google_drive
-from bananabot.google_drive import direct_url, folder_id, list_folder
+from bananabot.network import google_drive
+from bananabot.network.google_drive import direct_url, folder_id, list_folder
 
 ROOT, SUB, LOCKED = "root0000000000", "sub00000000000", "locked00000000"
 

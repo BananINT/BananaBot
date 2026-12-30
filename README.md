@@ -126,3 +126,7 @@ To stop the stack:
 ```bash
 docker compose down
 ```
+
+## Contributing
+
+Read [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) before changing the code: how it is laid out, where the contracts are, and the rules for abstractions and comments.

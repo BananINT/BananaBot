@@ -7,9 +7,9 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 
-from bananabot.platform.adapter import Content, Limits
-from bananabot.platform.model import Conversation, Message, MessageRef, User
-from bananabot.platform.reply import ReplySink, SentMessage
+from bananabot.interfaces.adapter import Content, Limits
+from bananabot.interfaces.messages import Conversation, Message, MessageRef, User
+from bananabot.interfaces.reply import ReplySink, SentMessage
 
 T0 = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1)
 CONV = Conversation("fake:room", "group", None, "room")

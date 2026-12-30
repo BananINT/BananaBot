@@ -37,7 +37,7 @@ from typing import Any, Callable, Literal
 import discord
 
 from bananabot.platform.capabilities import only_on, requires
-from bananabot.context import named_blob, tag, truncate
+from bananabot.pipeline.context import named_blob, tag, truncate
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -469,7 +469,7 @@ CATCH_UP_SERVER_DEPTH = 200  # per channel, for channel="all"
 
 
 def _catch_up_budget() -> int:
-    from bananabot.config import config
+    from bananabot.settings.config import config
 
     length = config.context_length
     if length and length > 0:

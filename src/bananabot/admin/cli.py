@@ -18,10 +18,11 @@ import logging
 import os
 import sys
 
-from bananabot import persisted_state, runtime_settings
-from bananabot import account
+from bananabot.settings import persisted_state, runtime_settings
+from bananabot.access import account
 from bananabot.admin import web_settings
-from bananabot.config import _is_container
+from bananabot.settings.config import _is_container
+from bananabot.interfaces.errors import SaveFailed
 
 
 def _build_parser() -> argparse.ArgumentParser:
@@ -93,7 +94,7 @@ def main(argv: list[str] | None = None) -> int:
             print(f"Web admin {'enabled' if args.enable else 'disabled'}.")
         else:
             _print_status()
-    except persisted_state.SaveFailed as exc:
+    except SaveFailed as exc:
         return _error(str(exc))
     return 0
 

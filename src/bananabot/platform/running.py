@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from typing import Any
 
-from bananabot.platform.adapter import Limits
+from bananabot.interfaces.adapter import Limits
 
 
 @dataclass(frozen=True)

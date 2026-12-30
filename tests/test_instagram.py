@@ -12,12 +12,13 @@ import pytest
 from aiohttp import web as aioweb
 from aiohttp.test_utils import TestClient, TestServer
 
-from bananabot import bootstrap, persisted_state
-from bananabot import account as admin_account
+from bananabot import bootstrap
+from bananabot.settings import persisted_state
+from bananabot.access import account as admin_account
 from bananabot.admin import web, web_settings
 from bananabot.platform import accounts, catalog, record, registry
-from bananabot.platform.accounts import AccountInfo
-from bananabot.platform.adapter import AdapterNeedsSetup, AdapterStartError, Content, OutgoingFile
+from bananabot.interfaces.platform_spec import AccountInfo
+from bananabot.interfaces.adapter import AdapterNeedsSetup, AdapterStartError, Content, OutgoingFile
 from bananabot.platform.instagram import adapter as adapter_module
 from bananabot.platform.instagram import api as api_module
 from bananabot.platform.instagram.adapter import InstagramAdapter, SendError
@@ -139,7 +140,7 @@ def handled(monkeypatch):
     async def handle(adapter, message):
         got.append(message)
 
-    monkeypatch.setattr("bananabot.core.handle_message", handle)
+    monkeypatch.setattr("bananabot.pipeline.core.handle_message", handle)
     return got
 
 
@@ -242,7 +243,7 @@ async def test_the_shared_gates_answer_through_the_sink(meta, account, monkeypat
             assert ctx.platform == "instagram"
         await sink.send_first(Content(f"re: {message.text}"))
 
-    monkeypatch.setattr("bananabot.answer.answer_message", answer)
+    monkeypatch.setattr("bananabot.pipeline.answer.answer_message", answer)
     async with running():
         meta.now += timedelta(seconds=30)
         meta.say("alice", "ping")
@@ -354,7 +355,7 @@ async def test_files_are_named_and_a_closed_window_is_explained(meta, account):
 
 
 def _message():
-    from bananabot.platform.model import Message, User
+    from bananabot.interfaces.messages import Message, User
 
     return Message("instagram:1", conversation_for(ALICE, "alice"), User(f"instagram:{ALICE}", "alice"), "hi",
                    datetime.now(timezone.utc))

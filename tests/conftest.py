@@ -19,7 +19,7 @@ import pytest
 def link_admin(tmp_path, monkeypatch):
     """`link_admin("discord:1", ...)`: these chats are the admin's, in a config
     file of the test's own."""
-    from bananabot import persisted_state
+    from bananabot.settings import persisted_state
 
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "admin-config.json"))
     return lambda *ids: persisted_state.save_dict("admin_chats", dict.fromkeys(ids, "Boss"))
@@ -49,7 +49,7 @@ def _mcp_commands_run_here(request, monkeypatch):
     """The tests' own MCP servers are started directly: there is no worker."""
     if request.module.__name__.endswith("test_mcp_worker"):
         return
-    from bananabot import mcp_client
+    from bananabot.mcp_servers import mcp_client
 
     def start(name, config, stopped):
         from mcp.client import stdio
@@ -81,10 +81,10 @@ def _isolated_message_record(tmp_path, monkeypatch):
 def fresh_targets(monkeypatch):
     """model_targets with every binding at its default, and no network:
     catalog refreshes and reachability checks are stubbed out."""
-    from bananabot import model_targets
-    from bananabot.config import config
+    from bananabot.models import model_targets
+    from bananabot.settings.config import config
     from bananabot.engines import get_engine, set_active_engine
-    from bananabot.llm_client import llm_client, set_llm_client
+    from bananabot.engines.llm_client import llm_client, set_llm_client
 
     saved_client = llm_client()
     targets = model_targets.targets
@@ -127,7 +127,7 @@ def pytest_addoption(parser):
 
 @pytest.fixture
 async def browser_worker(request):
-    from bananabot.services import is_reachable, set_service_url
+    from bananabot.workers.services import is_reachable, set_service_url
 
     set_service_url("browser", request.config.getoption("--browser-worker"))
     if not await is_reachable("browser"):

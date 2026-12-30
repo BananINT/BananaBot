@@ -8,9 +8,9 @@ import io
 from PIL import Image
 import pytest
 
-from bananabot.tables import compute_table_scale, render_table
-from bananabot.diagrams import compute_diagram_scale, _post_process_diagram
-from bananabot.latex import compute_latex_params, _post_process_latex
+from bananabot.rendering.tables import compute_table_scale, render_table
+from bananabot.rendering.diagrams import compute_diagram_scale, _post_process_diagram
+from bananabot.rendering.latex import compute_latex_params, _post_process_latex
 
 
 def test_table_complexity_scaling():

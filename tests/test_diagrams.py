@@ -21,12 +21,12 @@ from unittest.mock import AsyncMock
 import pytest
 
 
-from bananabot.context import _SNIPPET, _language_for, clean_bot_message  # noqa: E402
-from bananabot.diagrams import image_name, render_mermaid, sanitize_mermaid_source  # noqa: E402
-from bananabot.helpers import render_math_squeeze  # noqa: E402
-from bananabot.latex import render_latex  # noqa: E402
+from bananabot.pipeline.context import _SNIPPET, _language_for, clean_bot_message  # noqa: E402
+from bananabot.rendering.diagrams import image_name, render_mermaid, sanitize_mermaid_source  # noqa: E402
+from bananabot.rendering.helpers import render_math_squeeze  # noqa: E402
+from bananabot.rendering.latex import render_latex  # noqa: E402
 from bananabot.platform.discord.reply import DiscordReplySink
-from bananabot.live_view import CHUNK_LIMIT, LiveView, render_kind  # noqa: E402
+from bananabot.pipeline.live_view import CHUNK_LIMIT, LiveView, render_kind  # noqa: E402
 
 DIAGRAM = "```mermaid\ngraph TD\n  A[User] --> B[Bot]\n```"
 FORMULA = "$$E = mc^2$$"
@@ -116,7 +116,7 @@ async def test_the_source_is_replaced_by_its_picture():
 
 async def test_a_short_diagram_is_squeezed_too():
     """When text is disabled, the code block is omitted so it just shows the image."""
-    from bananabot.flags import set_mermaid_text_enabled
+    from bananabot.settings.flags import set_mermaid_text_enabled
 
     set_mermaid_text_enabled(False)
     try:
@@ -362,7 +362,7 @@ async def test_an_empty_formula_renders_nothing():
 
 
 async def test_mermaid_rendering_disabled_keeps_raw_block():
-    from bananabot.flags import set_mermaid_rendering_enabled
+    from bananabot.settings.flags import set_mermaid_rendering_enabled
 
     set_mermaid_rendering_enabled(False)
     try:
@@ -380,7 +380,7 @@ async def test_mermaid_rendering_disabled_keeps_raw_block():
 
 
 async def test_math_rendering_disabled_keeps_raw_block():
-    from bananabot.flags import set_math_rendering_enabled
+    from bananabot.settings.flags import set_math_rendering_enabled
 
     set_math_rendering_enabled(False)
     try:
@@ -397,7 +397,7 @@ async def test_math_rendering_disabled_keeps_raw_block():
 
 
 async def test_formula_text_disabled_omits_code_block():
-    from bananabot.flags import set_math_text_enabled
+    from bananabot.settings.flags import set_math_text_enabled
 
     set_math_text_enabled(False)
     try:
@@ -416,7 +416,7 @@ async def test_formula_text_disabled_omits_code_block():
 
 
 def test_mermaid_dark_mode_directive():
-    from bananabot.diagrams import _DARK_DIRECTIVE
+    from bananabot.rendering.diagrams import _DARK_DIRECTIVE
 
     assert "#313338" in _DARK_DIRECTIVE
     assert "'darkMode': true" in _DARK_DIRECTIVE
@@ -443,7 +443,7 @@ async def test_render_mermaid_handles_empty_exception_safely(monkeypatch):
     def mock_err(*args, **kwargs):
         raise httpx.ConnectError("")
 
-    monkeypatch.setattr("bananabot.diagrams._render_via_playwright", AsyncMock(return_value=None))
+    monkeypatch.setattr("bananabot.rendering.diagrams._render_via_playwright", AsyncMock(return_value=None))
     monkeypatch.setattr(httpx.AsyncClient, "get", mock_err)
     result = await render_mermaid("graph TD\n  A --> B")
     assert result is None
@@ -484,7 +484,7 @@ async def test_render_mermaid_local_and_fallback(monkeypatch):
     async def mock_pw_success(source):
         return tiny_png
 
-    monkeypatch.setattr("bananabot.diagrams._render_via_playwright", mock_pw_success)
+    monkeypatch.setattr("bananabot.rendering.diagrams._render_via_playwright", mock_pw_success)
     result = await render_mermaid("graph TD\n  A[🚀 Start] --> B[🎉 Done]")
     assert result is not None
     assert result.startswith(b"\x89PNG")
@@ -513,7 +513,7 @@ async def test_render_mermaid_local_and_fallback(monkeypatch):
         assert data.get("mermaid", {}).get("theme") == "dark"
         return httpx.Response(status_code=200, content=tiny_png)
 
-    monkeypatch.setattr("bananabot.diagrams._render_via_playwright", mock_pw_fail)
+    monkeypatch.setattr("bananabot.rendering.diagrams._render_via_playwright", mock_pw_fail)
     monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
 
     result_fallback = await render_mermaid("graph TD\n  A --> B")
@@ -528,7 +528,7 @@ async def test_render_latex_handles_empty_exception_safely(monkeypatch):
     def mock_get(*args, **kwargs):
         raise httpx.ConnectError("")
 
-    monkeypatch.setattr("bananabot.latex._render_via_playwright", AsyncMock(return_value=None))
+    monkeypatch.setattr("bananabot.rendering.latex._render_via_playwright", AsyncMock(return_value=None))
     monkeypatch.setattr(httpx.AsyncClient, "get", mock_get)
     result = await render_latex("x^2 + y^2 = z^2")
     assert result is None

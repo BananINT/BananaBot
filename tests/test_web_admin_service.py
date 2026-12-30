@@ -6,7 +6,7 @@ import os
 import socket
 import pytest
 
-from bananabot import persisted_state
+from bananabot.settings import persisted_state
 from bananabot.admin import web_settings
 from bananabot.admin.web.host import AdminHost
 from bananabot.admin.web.service import WebAdminService

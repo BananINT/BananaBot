@@ -6,8 +6,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 
-from bananabot.expressions import evaluate
-from bananabot.network_safety import UnsafeURL, validate_public_url
+from bananabot.rendering.expressions import evaluate
+from bananabot.network.network_safety import UnsafeURL, validate_public_url
 from bananabot.tools.chart_tools import _eval_surface_formula, render_chart
 from bananabot.tools.image_tools import start_collecting, take_pending
 

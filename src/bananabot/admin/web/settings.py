@@ -13,7 +13,7 @@ from bananabot.admin.web.layout import (
 
 
 def _workers_card(session: Session, draft: Draft) -> str:
-    from bananabot import services
+    from bananabot.workers import services
 
     fields = "".join(
         _text_input(
@@ -35,7 +35,7 @@ def _workers_card(session: Session, draft: Draft) -> str:
 
 
 def _proxies_card(session: Session, draft: Draft) -> str:
-    from bananabot.outbound_proxy import shown_proxies
+    from bananabot.network.outbound_proxy import shown_proxies
 
     form = _post_form(
         session, "/settings/proxies",
@@ -130,7 +130,7 @@ async def thinking_post(request: web.Request) -> web.Response:
 
 
 async def workers_post(request: web.Request) -> web.Response:
-    from bananabot import services
+    from bananabot.workers import services
 
     data = await request.post()
     errors = {}
@@ -149,7 +149,7 @@ async def workers_post(request: web.Request) -> web.Response:
 
 
 async def proxies_post(request: web.Request) -> web.Response:
-    from bananabot.outbound_proxy import set_proxies
+    from bananabot.network.outbound_proxy import set_proxies
 
     data = await request.post()
     if error := set_proxies(_field(data, "proxies")):

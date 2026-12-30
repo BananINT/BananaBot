@@ -9,7 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from bananabot.model_cache import ModelCatalogCache
+from bananabot.models.model_cache import ModelCatalogCache
 
 
 def _serving(backend=None, active=None):
@@ -209,7 +209,7 @@ async def test_refresh_fills_the_cache_for_a_render(test_cache):
 @pytest.mark.asyncio
 async def test_admin_cog_model_autocomplete():
     """AdminCog.model_autocomplete calls model_cache.search_models and returns app_commands.Choice."""
-    from bananabot.cogs.admin import AdminCog
+    from bananabot.platform.discord.cogs.admin import AdminCog
 
     bot = MagicMock()
     cog = AdminCog(bot)
@@ -218,8 +218,8 @@ async def test_admin_cog_model_autocomplete():
     interaction.user.id = 1
     interaction.namespace.slot = "chat"
 
-    with patch("bananabot.cogs.admin.is_admin", return_value=True), \
-         patch("bananabot.model_cache.model_cache.search_models", new_callable=AsyncMock) as mock_search:
+    with patch("bananabot.platform.discord.cogs.admin.is_admin", return_value=True), \
+         patch("bananabot.models.model_cache.model_cache.search_models", new_callable=AsyncMock) as mock_search:
         mock_search.return_value = [("⭐ Active: gpt-4o", "openai/gpt-4o")]
         choices = await cog.model_autocomplete(interaction, current="gpt")
         assert len(choices) == 1

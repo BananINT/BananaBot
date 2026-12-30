@@ -16,7 +16,7 @@ import json
 from typing import Annotated, Literal
 
 
-from bananabot.context import _estimate_tool_tokens, estimate_tokens  # noqa: E402
+from bananabot.pipeline.context import _estimate_tool_tokens, estimate_tokens  # noqa: E402
 from bananabot.engines.payloads import describe_tool, strip_args_section  # noqa: E402
 
 

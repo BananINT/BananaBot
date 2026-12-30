@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from bananabot.answer import build_tool_guidance
+from bananabot.pipeline.answer import build_tool_guidance
 from bananabot.engines.payloads import describe_tool
-from bananabot.platform.adapter import Limits
+from bananabot.interfaces.adapter import Limits
 from bananabot.platform.capabilities import (
     CAPABILITIES,
     capabilities_of,
@@ -16,8 +16,9 @@ from bananabot.platform.capabilities import (
 )
 from bananabot.platform.discord.adapter import DiscordAdapter
 from bananabot.platform.discord.request import bind_discord
-from bananabot.platform.model import Conversation
-from bananabot.platform.request import RequestContext, bind_request, upload_limit
+from bananabot.interfaces.messages import Conversation
+from bananabot.interfaces.request import RequestContext, bind_request
+from bananabot.platform.request import upload_limit
 from bananabot.tools import ALL_TOOLS, TOOL_FAMILIES, get_all_tools
 from bananabot.tools.families import voice_tools
 from bananabot.tools.meme_tools import is_current_channel_nsfw

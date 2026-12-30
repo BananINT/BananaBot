@@ -210,7 +210,7 @@ def test_explicit_template_shows_only_that_template():
 @pytest.mark.asyncio
 async def test_meme_template_autocomplete():
     from unittest.mock import MagicMock
-    from bananabot.cogs.meme import meme_template_autocomplete
+    from bananabot.platform.discord.cogs.meme import meme_template_autocomplete
 
     mock_interaction = MagicMock()
     all_choices = await meme_template_autocomplete(mock_interaction, "")

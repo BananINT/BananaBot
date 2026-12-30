@@ -15,8 +15,8 @@ from bananabot.admin.web.layout import (
 
 def _voice_row(session: Session) -> str:
     """The voice it speaks with: a Piper voice, or the provider's name for one."""
-    from bananabot import audio_state
-    from bananabot.model_targets import is_local_speech
+    from bananabot.audio import audio_state
+    from bananabot.models.model_targets import is_local_speech
 
     if is_local_speech():
         from bananabot.tools.speech_tools import VOICES
@@ -42,7 +42,7 @@ def _voice_row(session: Session) -> str:
 
 
 def _engine_row(kind: str, label: str) -> str:
-    from bananabot.model_targets import is_local_speech, targets
+    from bananabot.models.model_targets import is_local_speech, targets
 
     info = targets.info(kind)
     if kind == "speech" and is_local_speech():
@@ -53,7 +53,7 @@ def _engine_row(kind: str, label: str) -> str:
 
 
 def _persona_row() -> str:
-    from bananabot import persona_manager as pm
+    from bananabot.knowledge import persona_manager as pm
 
     chosen = pm.get_persona(pm.get_voice_persona_id())
     return _row("Persona in calls", e(chosen.name) if chosen else "Same as in chat", _link_button("Change", "/personas"),
@@ -96,7 +96,7 @@ async def voice_page(request: web.Request) -> web.Response:
 
 
 async def voice_post(request: web.Request) -> web.Response:
-    from bananabot import audio_state
+    from bananabot.audio import audio_state
 
     try:
         audio_state.set_default_voice(_field(await request.post(), "voice"))
@@ -107,7 +107,7 @@ async def voice_post(request: web.Request) -> web.Response:
 
 
 async def provider_voice_post(request: web.Request) -> web.Response:
-    from bananabot import audio_state
+    from bananabot.audio import audio_state
 
     audio_state.set_provider_voice(_field(await request.post(), "voice")[:100])
     _flash(request, "ok", "Voice saved.")

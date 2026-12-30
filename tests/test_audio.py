@@ -14,9 +14,10 @@ import numpy as np
 import openai
 import pytest
 
-from bananabot import attachments, audio
-from bananabot.config import config
-from bananabot.context import named_blob
+from bananabot.pipeline import attachments
+from bananabot.audio import audio
+from bananabot.settings.config import config
+from bananabot.pipeline.context import named_blob
 from bananabot.tools import audio_tools
 
 
@@ -113,12 +114,12 @@ async def test_transcribe_failure_is_an_audio_error() -> None:
 
 @pytest.mark.asyncio
 async def test_transcription_target_dedicated_and_inherit(fresh_targets) -> None:
-    from bananabot.provider_manager import delete_custom_provider, save_custom_provider
+    from bananabot.models.provider_manager import delete_custom_provider, save_custom_provider
 
     assert fresh_targets["transcription"].inherited is True
     save_custom_provider("whisper_box", "Whisper", "openai", "http://whisper-box:8000", api_key="stt-key")
     try:
-        with patch("bananabot.audio.reset_transcription_client") as mock_reset:
+        with patch("bananabot.audio.audio.reset_transcription_client") as mock_reset:
             success, msg = await fresh_targets.assign_provider("transcription", "whisper_box")
             assert success is True
             success, msg = await fresh_targets.select_model("transcription", "Systran/faster-whisper-small")
@@ -156,7 +157,7 @@ def test_scrollback_audio_is_named_as_audio() -> None:
 async def test_voice_message_becomes_a_transcript(monkeypatch) -> None:
     monkeypatch.setattr(attachments, "_download", lambda a: asyncio.sleep(0, result=_tone(1.0)))
     transcript = audio.Transcript("fr", 1.0, False, [audio.Segment(0, 1, "salut")])
-    with patch("bananabot.audio.transcribe", AsyncMock(return_value=transcript)):
+    with patch("bananabot.audio.audio.transcribe", AsyncMock(return_value=transcript)):
         blobs = await attachments.process_attachment(_FakeAttachment("voice-message.ogg", "audio/ogg"))
     assert [b.kind for b in blobs] == ["AUDIO_TEXT"]
     assert "salut" in blobs[0].text and "language: fr" in blobs[0].text
@@ -166,8 +167,8 @@ async def test_voice_message_becomes_a_transcript(monkeypatch) -> None:
 async def test_transcription_can_be_turned_off(monkeypatch) -> None:
     monkeypatch.setattr(attachments, "_download", lambda a: asyncio.sleep(0, result=_tone(1.0)))
     transcribe = AsyncMock()
-    with patch("bananabot.audio_state.is_transcription_enabled", return_value=False), \
-         patch("bananabot.audio.transcribe", transcribe):
+    with patch("bananabot.audio.audio_state.is_transcription_enabled", return_value=False), \
+         patch("bananabot.audio.audio.transcribe", transcribe):
         blobs = await attachments.process_attachment(_FakeAttachment("voice-message.ogg", "audio/ogg"))
     assert not transcribe.called
     assert blobs[0].kind == "AUDIO" and "turned off" in blobs[0].text
@@ -176,7 +177,7 @@ async def test_transcription_can_be_turned_off(monkeypatch) -> None:
 @pytest.mark.asyncio
 async def test_unreachable_transcription_is_reported(monkeypatch) -> None:
     monkeypatch.setattr(attachments, "_download", lambda a: asyncio.sleep(0, result=_tone(1.0)))
-    with patch("bananabot.audio.transcribe", AsyncMock(side_effect=audio.AudioError("service down"))):
+    with patch("bananabot.audio.audio.transcribe", AsyncMock(side_effect=audio.AudioError("service down"))):
         blobs = await attachments.process_attachment(_FakeAttachment("voice-message.ogg", "audio/ogg"))
     assert blobs[0].kind == "AUDIO" and "service down" in blobs[0].text
 
@@ -205,7 +206,7 @@ async def test_transcribe_audio_tool_tags_the_result() -> None:
 
 @pytest.mark.asyncio
 async def test_voice_queue_plays_in_order() -> None:
-    from bananabot import voice_player
+    from bananabot.platform.discord.voice import voice_player
 
     played = []
 
@@ -284,9 +285,9 @@ async def test_provider_backend_speaks_with_effect_voices() -> None:
     from bananabot.tools import speech_tools
 
     provider = AsyncMock(return_value=_wav())
-    with patch("bananabot.audio_state.get_speech_backend", return_value="provider"), \
-         patch("bananabot.audio_state.get_provider_voice", return_value="alloy"), \
-         patch("bananabot.audio.synthesize_with_provider", provider):
+    with patch("bananabot.audio.audio_state.get_speech_backend", return_value="provider"), \
+         patch("bananabot.audio.audio_state.get_provider_voice", return_value="alloy"), \
+         patch("bananabot.audio.audio.synthesize_with_provider", provider):
         data = await speech_tools.synthesize_speech("salut", "chipmunk")
     # Chipmunk is pitch 1.6: asked 1/1.6 as fast, then played back 1.6x.
     assert provider.call_args.kwargs["speed"] == pytest.approx(1 / 1.6)
@@ -298,8 +299,8 @@ async def test_provider_backend_speaks_with_effect_voices() -> None:
 async def test_provider_failure_falls_back_to_piper() -> None:
     from bananabot.tools import speech_tools
 
-    with patch("bananabot.audio_state.get_speech_backend", return_value="provider"), \
-         patch("bananabot.audio.synthesize_with_provider", AsyncMock(side_effect=audio.AudioError("down"))), \
+    with patch("bananabot.audio.audio_state.get_speech_backend", return_value="provider"), \
+         patch("bananabot.audio.audio.synthesize_with_provider", AsyncMock(side_effect=audio.AudioError("down"))), \
          patch.object(speech_tools, "_synthesize_sync", return_value=b"piper") as piper:
         assert await speech_tools.synthesize_speech("salut") == b"piper"
     assert piper.called
@@ -310,8 +311,8 @@ async def test_robot_voices_skip_the_provider() -> None:
     from bananabot.tools import speech_tools
 
     provider = AsyncMock(return_value=_wav())
-    with patch("bananabot.audio_state.get_speech_backend", return_value="provider"), \
-         patch("bananabot.audio.synthesize_with_provider", provider), \
+    with patch("bananabot.audio.audio_state.get_speech_backend", return_value="provider"), \
+         patch("bananabot.audio.audio.synthesize_with_provider", provider), \
          patch.object(speech_tools, "_synthesize_sync", return_value=b"piper"):
         assert await speech_tools.synthesize_speech("salut", "bonzi_tom") == b"piper"
     provider.assert_not_called()
@@ -320,18 +321,18 @@ async def test_robot_voices_skip_the_provider() -> None:
 def test_default_voice_is_the_admins() -> None:
     from bananabot.tools.speech_tools import VOICES, resolve_voice
 
-    with patch("bananabot.audio_state.get_default_voice", return_value="ryan"):
+    with patch("bananabot.audio.audio_state.get_default_voice", return_value="ryan"):
         assert resolve_voice(None) is VOICES["ryan"]
         assert resolve_voice("siwis") is VOICES["siwis"]
 
 
 @pytest.mark.asyncio
 async def test_speech_target_dedicated_and_reset(fresh_targets) -> None:
-    from bananabot.provider_manager import delete_custom_provider, save_custom_provider
+    from bananabot.models.provider_manager import delete_custom_provider, save_custom_provider
 
     save_custom_provider("kokoro_box", "Kokoro", "openai", "http://kokoro:8880")
     try:
-        with patch("bananabot.audio.reset_speech_client") as mock_reset:
+        with patch("bananabot.audio.audio.reset_speech_client") as mock_reset:
             success, _ = await fresh_targets.assign_provider("speech", "kokoro_box")
             assert success
             success, _ = await fresh_targets.select_model("speech", "kokoro")
@@ -360,8 +361,8 @@ def test_speakable_strips_markup() -> None:
 
 @pytest.mark.asyncio
 async def test_spoken_reply_skips_the_footer() -> None:
-    from bananabot import generation
-    from bananabot.helpers import FOOTER_DELIMITER
+    from bananabot.pipeline import generation
+    from bananabot.rendering.helpers import FOOTER_DELIMITER
 
     synth = AsyncMock(return_value=b"wav")
     with patch("bananabot.tools.speech_tools.synthesize_speech", synth):
@@ -381,10 +382,10 @@ def _buttons(container):
 
 
 def test_audio_settings_clear_to_code_defaults() -> None:
-    from bananabot import runtime_settings
+    from bananabot.settings import runtime_settings
 
-    with patch("bananabot.runtime_settings.save_dict"), \
-         patch("bananabot.runtime_settings.load_dict", return_value={}):
+    with patch("bananabot.settings.runtime_settings.save_dict"), \
+         patch("bananabot.settings.runtime_settings.load_dict", return_value={}):
         assert runtime_settings.set_setting("voice_volume_percent", "150") == ""
         assert config.voice_volume_percent == 150
         assert runtime_settings.set_setting("voice_volume_percent", "300")  # out of range
@@ -476,7 +477,7 @@ def _discord_packet(key: bytes, payload: bytes, ssrc: int = 1234, seq: int = 7, 
 
 
 def test_rtp_parse_and_decrypt_round_trip() -> None:
-    from bananabot.voice_receive import decrypt_xchacha20_rtpsize, parse_rtp
+    from bananabot.platform.discord.voice.voice_receive import decrypt_xchacha20_rtpsize, parse_rtp
 
     key = bytes(range(32))
     packet = _discord_packet(key, b"opus-frame")
@@ -490,7 +491,7 @@ def test_rtp_parse_and_decrypt_round_trip() -> None:
 def _receiving_client(key: bytes, dave=None):
     import threading
 
-    from bananabot.voice_receive import ReceivingVoiceClient
+    from bananabot.platform.discord.voice.voice_receive import ReceivingVoiceClient
 
     vc = object.__new__(ReceivingVoiceClient)
     vc.ssrc_users, vc._speakers, vc._speakers_lock = {}, {}, threading.Lock()
@@ -549,7 +550,7 @@ async def test_dave_frames_are_decrypted_per_sender() -> None:
 
 
 def _live_session(humans: int = 1):
-    from bananabot.live_session import LiveSession
+    from bananabot.platform.discord.voice.live_session import LiveSession
 
     members = [SimpleNamespace(bot=False, display_name=f"h{i}") for i in range(humans)]
     guild = SimpleNamespace(id=7, name="g", me=SimpleNamespace(display_name="BananaBot"),
@@ -576,7 +577,7 @@ def _fake_generate(reply: str):
 
 @pytest.mark.asyncio
 async def test_live_clips_jump_ahead_of_music() -> None:
-    from bananabot import voice_player
+    from bananabot.platform.discord.voice import voice_player
 
     vc = MagicMock()
     vc.guild = SimpleNamespace(id=99, name="g")
@@ -585,7 +586,7 @@ async def test_live_clips_jump_ahead_of_music() -> None:
     vc.is_playing.return_value = True
     player = voice_player.player_for(vc.guild)
     player.current = voice_player.Clip("song 0", [b"x"])
-    with patch("bananabot.voice_player.opus_packets", return_value=([b"x"], False)):
+    with patch("bananabot.platform.discord.voice.voice_player.opus_packets", return_value=([b"x"], False)):
         await voice_player.enqueue(vc, "song 1", b"")
         await voice_player.enqueue(vc, "song 2", b"")
         await voice_player.enqueue(vc, "live a", b"", live=True)
@@ -599,7 +600,7 @@ async def test_voice_commands_serialize_with_live() -> None:
     from discord.ext import commands
 
     bot = commands.Bot(command_prefix="!", intents=discord.Intents.default())
-    await bot.load_extension("bananabot.cogs.voice")
+    await bot.load_extension("bananabot.platform.discord.cogs.voice")
     voice = next(c.to_dict(bot.tree) for c in bot.tree.get_commands() if c.name == "voice")
     assert {"live", "join", "say", "play", "skip", "stop", "queue", "leave"} == {o["name"] for o in voice["options"]}
 
@@ -694,7 +695,7 @@ async def test_voice_say_and_play_offer_every_effect() -> None:
     from discord.ext import commands
 
     bot = commands.Bot(command_prefix="!", intents=discord.Intents.default())
-    await bot.load_extension("bananabot.cogs.voice")
+    await bot.load_extension("bananabot.platform.discord.cogs.voice")
     voice = next(c.to_dict(bot.tree) for c in bot.tree.get_commands() if c.name == "voice")
     for sub in ("say", "play"):
         options = next(o for o in voice["options"] if o["name"] == sub)["options"]
@@ -727,21 +728,21 @@ def _items(container):
 
 @pytest.mark.asyncio
 async def test_speech_test_button_tests_piper_when_local() -> None:
-    from bananabot.model_targets import test_target
+    from bananabot.models.model_targets import test_target
 
-    with patch("bananabot.audio_state.get_speech_backend", return_value="piper"), \
+    with patch("bananabot.audio.audio_state.get_speech_backend", return_value="piper"), \
          patch("bananabot.tools.speech_tools.test_piper_probe", AsyncMock(return_value=(True, "piper ok"))):
         assert await test_target("speech") == (True, "piper ok")
 
 
 def test_voice_persona_overrides_then_follows_the_default() -> None:
-    from bananabot import persona_manager
+    from bananabot.knowledge import persona_manager
 
-    with patch("bananabot.persona_manager.load_str", return_value="nope-not-a-persona"):
+    with patch("bananabot.knowledge.persona_manager.load_str", return_value="nope-not-a-persona"):
         assert persona_manager.get_voice_persona_id() is None
         assert persona_manager.resolve_voice_persona().id == persona_manager.resolve_persona().id
     other = next(p for p in persona_manager.list_personas() if p.id != persona_manager.get_global_default_persona_id())
-    with patch("bananabot.persona_manager.load_str", side_effect=lambda key, default="": other.id if key == "voice_persona" else default):
+    with patch("bananabot.knowledge.persona_manager.load_str", side_effect=lambda key, default="": other.id if key == "voice_persona" else default):
         assert persona_manager.resolve_voice_persona().id == other.id
 
 
@@ -789,8 +790,8 @@ def _utterance(user: int = 42):
 
 
 async def _run_turn(session, batch, answer, transcripts):
-    with patch("bananabot.audio.transcribe_samples", AsyncMock(side_effect=transcripts)) as stt, \
-         patch("bananabot.rate_limiter.check_rate_limit", AsyncMock(return_value=(True, 0))), \
+    with patch("bananabot.audio.audio.transcribe_samples", AsyncMock(side_effect=transcripts)) as stt, \
+         patch("bananabot.access.rate_limiter.check_rate_limit", AsyncMock(return_value=(True, 0))), \
          patch.object(session, "_answer", answer), patch.object(session, "_mirror"):
         await session._turn(batch)
     return stt
@@ -820,7 +821,7 @@ def test_too_little_voice_is_not_a_turn() -> None:
 def test_talking_over_the_bot_cuts_it_off() -> None:
     session = _live_session()
     with patch.object(session, "bot_is_speaking", return_value=True), \
-         patch("bananabot.voice_player.interrupt_live") as interrupt:
+         patch("bananabot.platform.discord.voice.voice_player.interrupt_live") as interrupt:
         for frame in _speech(0.2):
             session._on_audio(42, frame)
         assert not interrupt.called  # a cough's worth isn't an interruption
@@ -842,7 +843,7 @@ async def test_every_line_goes_in_and_the_model_decides() -> None:
 def test_the_prompt_is_persona_then_context() -> None:
     session = _live_session()
     persona = SimpleNamespace(system_prompt="You are a pirate.")
-    with patch("bananabot.persona_manager.resolve_voice_persona", return_value=persona):
+    with patch("bananabot.knowledge.persona_manager.resolve_voice_persona", return_value=persona):
         prompt = session._system_prompt()
     assert prompt.startswith("PERSONA:\nYou are a pirate.\n\nCONTEXT:\n")
     assert "HISTORY:" not in prompt and "PASS" not in prompt and "<M" not in prompt
@@ -852,7 +853,7 @@ async def _answer_with(session, reply: str, *, before_speaking=None):
     spoken = []
 
     async def enqueue(vc, label, data, *, live=False, text="", queued=None):
-        from bananabot.voice_player import Clip
+        from bananabot.platform.discord.voice.voice_player import Clip
 
         spoken.append(text)
         if queued is not None:
@@ -861,8 +862,8 @@ async def _answer_with(session, reply: str, *, before_speaking=None):
     async def synth(text, voice=None):
         return text.encode()
 
-    with patch("bananabot.generation.generate_response", _fake_generate(reply)), \
-         patch("bananabot.voice_player.enqueue", enqueue), \
+    with patch("bananabot.pipeline.generation.generate_response", _fake_generate(reply)), \
+         patch("bananabot.platform.discord.voice.voice_player.enqueue", enqueue), \
          patch("bananabot.tools.speech_tools.synthesize_speech", synth), \
          patch.object(session, "_system_prompt", return_value="sys"):
         clips, _ = await session._answer(before_speaking=before_speaking)
@@ -897,8 +898,8 @@ async def test_rate_limit_only_counts_spoken_turns() -> None:
 
 
 def test_an_interrupted_line_is_cut_where_it_stopped() -> None:
-    from bananabot.live_session import Turn
-    from bananabot.voice_player import Clip
+    from bananabot.platform.discord.voice.live_session import Turn
+    from bananabot.platform.discord.voice.voice_player import Clip
 
     first = Clip("live", [b"x"] * 10, live=True, text="Je pense que tu as tort.")
     second = Clip("live", [b"x"] * 10, live=True, text="Et voici pourquoi.")
@@ -910,7 +911,7 @@ def test_an_interrupted_line_is_cut_where_it_stopped() -> None:
 
 @pytest.mark.asyncio
 async def test_interrupt_live_stops_the_clip_and_drops_the_rest() -> None:
-    from bananabot import voice_player
+    from bananabot.platform.discord.voice import voice_player
 
     guild = SimpleNamespace(id=314, name="g", voice_client=None)
     player = voice_player.player_for(guild)
@@ -941,7 +942,7 @@ async def test_a_cut_off_reply_stops_generating() -> None:
     spoken = []
 
     async def enqueue(vc, label, data, *, live=False, text="", queued=None):
-        from bananabot.voice_player import Clip
+        from bananabot.platform.discord.voice.voice_player import Clip
 
         spoken.append(text)
         queued.append(Clip(label, [b"x"], live=True, text=text))
@@ -949,9 +950,9 @@ async def test_a_cut_off_reply_stops_generating() -> None:
     async def synth(text, voice=None):
         return b"wav"
 
-    with patch("bananabot.generation.generate_response", slow_generate), \
-         patch("bananabot.voice_player.enqueue", enqueue), \
-         patch("bananabot.voice_player.interrupt_live"), \
+    with patch("bananabot.pipeline.generation.generate_response", slow_generate), \
+         patch("bananabot.platform.discord.voice.voice_player.enqueue", enqueue), \
+         patch("bananabot.platform.discord.voice.voice_player.interrupt_live"), \
          patch("bananabot.tools.speech_tools.synthesize_speech", synth), \
          patch.object(session, "_system_prompt", return_value="sys"):
         answering = asyncio.create_task(session._answer())
@@ -978,11 +979,11 @@ async def test_hesitations_reach_the_model_in_the_sessions_language() -> None:
 def test_voice_tool_families_default_small_and_persist() -> None:
     from bananabot.tools import families
 
-    with patch("bananabot.persisted_state.load_dict", return_value={}):
+    with patch("bananabot.settings.persisted_state.load_dict", return_value={}):
         assert families.voice_families() == {"time", "math", "voice_channel"}
-    with patch("bananabot.persisted_state.load_dict", return_value={"enabled": []}):
+    with patch("bananabot.settings.persisted_state.load_dict", return_value={"enabled": []}):
         assert families.voice_families() == set()  # cleared is cleared, not the default
-    with patch("bananabot.persisted_state.save_dict") as save:
+    with patch("bananabot.settings.persisted_state.save_dict") as save:
         families.set_voice_families({"web_search", "time"})
     save.assert_called_once_with("voice_tool_families", {"enabled": ["time", "web_search"]})
 
@@ -992,7 +993,7 @@ def test_voice_tools_need_the_family_on_globally_and_never_include_mcp() -> None
 
     with patch.object(families, "voice_families", return_value={"time", "math"}), \
          patch.object(families, "_disabled_families", {"math"}), \
-         patch("bananabot.mcp_client.get_mcp_tools", side_effect=AssertionError("no MCP in voice")):
+         patch("bananabot.mcp_servers.mcp_client.get_mcp_tools", side_effect=AssertionError("no MCP in voice")):
         tools = families.voice_tools(TOOL_FAMILIES)
     assert tools == TOOL_FAMILIES["time"]
 
@@ -1010,7 +1011,7 @@ async def test_live_answers_with_voice_tools_as_the_speaker_and_posts_their_file
         return SimpleNamespace(reply="")
 
     sentinel = [lambda: None]
-    with patch("bananabot.generation.generate_response", gen), \
+    with patch("bananabot.pipeline.generation.generate_response", gen), \
          patch("bananabot.tools.families.voice_tools", return_value=sentinel), \
          patch("bananabot.tools.file_collector.drain_all_pending_files", return_value=[("chart.png", b"png")]), \
          patch.object(session, "_post_files") as post, \

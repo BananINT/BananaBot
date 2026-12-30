@@ -7,11 +7,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bananabot import core, flags
-from bananabot.platform.adapter import Limits
+from bananabot.pipeline import core
+from bananabot.settings import flags
+from bananabot.interfaces.adapter import Limits
 from bananabot.platform.discord.adapter import DiscordAdapter
 from bananabot.platform.discord.convert import to_message
-from bananabot.platform.model import Conversation, Message, User
+from bananabot.interfaces.messages import Conversation, Message, User
 
 ME = User("fake:1", "bot", True)
 DM = Conversation("fake:dm", "dm")
@@ -60,7 +61,7 @@ def msg(text="hi", *, conv=DM, author="fake:2", bot=False) -> Message:
 def _env(monkeypatch):
     monkeypatch.setattr(core, "check_rate_limit", AsyncMock(return_value=(True, 0)))
     monkeypatch.setattr(
-        "bananabot.authorization.authorization_manager.handle_text_reply",
+        "bananabot.access.authorization.authorization_manager.handle_text_reply",
         AsyncMock(return_value=False),
     )
     saved = flags.is_bot_replies_enabled()
@@ -114,7 +115,7 @@ async def test_rate_limited_human_is_told_bot_is_not(monkeypatch):
 
 async def test_pending_text_approval_consumes_the_reply(monkeypatch):
     consume = AsyncMock(return_value=True)
-    monkeypatch.setattr("bananabot.authorization.authorization_manager.handle_text_reply", consume)
+    monkeypatch.setattr("bananabot.access.authorization.authorization_manager.handle_text_reply", consume)
     handled, answer = await _run(FakeAdapter(), msg("yes"))
     assert not handled
     answer.assert_not_awaited()
@@ -123,7 +124,7 @@ async def test_pending_text_approval_consumes_the_reply(monkeypatch):
 
 async def test_text_commands_run_on_an_adapter_without_commands(monkeypatch):
     cancel = AsyncMock(return_value=True)
-    monkeypatch.setattr("bananabot.generation.cancel_active_op", cancel)
+    monkeypatch.setattr("bananabot.pipeline.generation.cancel_active_op", cancel)
     adapter = FakeAdapter()
     _, answer = await _run(adapter, msg("!ftg", conv=GROUP))
     answer.assert_not_awaited()
@@ -145,7 +146,7 @@ async def test_text_commands_are_inactive_only_for_names_the_platform_serves(mon
     from bananabot.platform import registry
 
     cancel = AsyncMock(return_value=True)
-    monkeypatch.setattr("bananabot.generation.cancel_active_op", cancel)
+    monkeypatch.setattr("bananabot.pipeline.generation.cancel_active_op", cancel)
     adapter = CommandedAdapter()
     registry.register(adapter)
     registry.set_native_commands(adapter.name, await adapter.register_commands(registered()))
@@ -171,7 +172,7 @@ async def test_discord_serves_every_neutral_command_through_its_cogs(monkeypatch
     from bananabot.platform import registry
 
     cancel = AsyncMock(return_value=True)
-    monkeypatch.setattr("bananabot.generation.cancel_active_op", cancel)
+    monkeypatch.setattr("bananabot.pipeline.generation.cancel_active_op", cancel)
     adapter = DiscordAdapter(SimpleNamespace(user=_me))
     served = await adapter.register_commands(registered())
     assert served == set(adapter.native_commands)

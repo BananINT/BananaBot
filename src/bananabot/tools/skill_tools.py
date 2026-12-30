@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Callable
 
-from bananabot.skills import enabled_skills
+from bananabot.knowledge.skills import enabled_skills
 
 
 async def Skill(name: str) -> str:

@@ -18,19 +18,19 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from bananabot import model_targets
-from bananabot.config import config
+from bananabot.models import model_targets
+from bananabot.settings.config import config
 from bananabot.engines import _EngineProxy, engine, get_engine, set_active_engine
 from bananabot.engines.omniroute_engine import OmniRouteEngine
 from bananabot.engines.openai_engine import OpenAIEngine
-from bananabot.model_backends import (
+from bananabot.models.model_backends import (
     CatalogBackend,
     ChatBackend,
     OpenAIImageBackend,
     UnslothImageBackend,
 )
-from bananabot.model_targets import DEFAULT, INHERIT, Binding
-from bananabot.provider_manager import delete_custom_provider, save_custom_provider
+from bananabot.models.model_targets import DEFAULT, INHERIT, Binding
+from bananabot.models.provider_manager import delete_custom_provider, save_custom_provider
 
 
 @pytest.fixture
@@ -73,7 +73,7 @@ async def test_image_provider_gets_its_own_backend(fresh_targets, unsloth_box) -
         calls.append((method, url))
         return {"data": [{"id": "unsloth/FLUX.1-schnell-GGUF"}]}
 
-    with patch("bananabot.model_backends._request", fake_request):
+    with patch("bananabot.models.model_backends._request", fake_request):
         assert await backend.list_available() == ["unsloth/FLUX.1-schnell-GGUF"]
         await backend.load("unsloth/FLUX.1-schnell-GGUF")
     assert calls == [
@@ -134,7 +134,7 @@ async def test_image_on_a_provider_that_cannot_draw(fresh_targets) -> None:
 
 async def test_assign_provider_refreshes_the_catalog_before_returning(fresh_targets, monkeypatch) -> None:
     """The panel re-renders straight after; the new list has to be there."""
-    from bananabot.model_cache import model_cache
+    from bananabot.models.model_cache import model_cache
 
     monkeypatch.undo()  # the real _refresh_catalogs
     monkeypatch.setattr(model_targets, "_reachability_note", AsyncMock(return_value=""))
@@ -152,7 +152,7 @@ async def test_chat_switch_cascades_only_to_inheriting_targets(fresh_targets) ->
     await fresh_targets.assign_provider("image", "openai")
     await fresh_targets.assign_provider("embedding", INHERIT)
 
-    with patch("bananabot.rag.reset_embedding_client") as reset_embeddings:
+    with patch("bananabot.knowledge.rag.reset_embedding_client") as reset_embeddings:
         await fresh_targets.assign_provider("chat", "omniroute")
 
     assert config.embeddings is config.chat
@@ -183,7 +183,7 @@ async def test_failed_chat_client_rolls_back(fresh_targets) -> None:
 # ── Engines and backends per target ───────────────────────────────────────────
 
 async def test_switch_chat_to_omniroute_swaps_engine_and_client(fresh_targets) -> None:
-    from bananabot.llm_client import llm_client, set_llm_client
+    from bananabot.engines.llm_client import llm_client, set_llm_client
 
     # Start from another engine, so the assignment is a real switch whatever
     # an earlier test left behind.
@@ -205,7 +205,7 @@ async def test_chat_engine_swap_needs_no_discord_bot(fresh_targets) -> None:
     """`_swap_chat_engine` works on the process-wide client alone: the new one
     replaces the old, which is closed, and the capability refresh is scheduled
     on the running loop."""
-    from bananabot.llm_client import llm_client, set_llm_client
+    from bananabot.engines.llm_client import llm_client, set_llm_client
 
     old_client = object()
     set_llm_client(old_client)
@@ -394,8 +394,8 @@ async def test_image_probe_uses_the_image_backend(fresh_targets) -> None:
 async def test_swap_waits_for_cancelled_operations_before_closing_the_old_client(fresh_targets) -> None:
     from types import SimpleNamespace
 
-    from bananabot import generation
-    from bananabot.llm_client import set_llm_client
+    from bananabot.pipeline import generation
+    from bananabot.engines.llm_client import set_llm_client
 
     order: list[str] = []
 
@@ -420,7 +420,7 @@ async def test_swap_waits_for_cancelled_operations_before_closing_the_old_client
 
 
 async def test_a_stale_capability_report_does_not_replace_the_new_engines(fresh_targets) -> None:
-    from bananabot import model_state
+    from bananabot.models import model_state
 
     old, new = get_engine("openai"), get_engine("omniroute")
     gate = asyncio.Event()

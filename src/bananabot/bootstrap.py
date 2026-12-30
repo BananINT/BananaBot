@@ -25,7 +25,7 @@ from typing import Sequence
 
 from bananabot.log import get_logger
 from bananabot.platform import catalog, registry
-from bananabot.platform.adapter import AdapterNeedsSetup, AdapterStartError, PlatformAdapter
+from bananabot.interfaces.adapter import AdapterNeedsSetup, AdapterStartError, PlatformAdapter
 
 log = get_logger(__name__)
 
@@ -170,7 +170,7 @@ async def _announce_commands(adapter: PlatformAdapter) -> None:
     failure nothing is recorded, so the core keeps failing closed."""
     from bananabot.commands import builtin  # noqa: F401 — registers the neutral commands
     from bananabot.commands.spec import registered
-    from bananabot.platform.capabilities import Commands
+    from bananabot.interfaces.capabilities import Commands
 
     if not isinstance(adapter, Commands):
         return
@@ -186,8 +186,8 @@ async def _start_services() -> list[asyncio.Task]:
     platform: the vision-capability report and the model catalog warm-up. They
     use the client current when they run, not the one startup created."""
     from bananabot.engines import engine
-    from bananabot.llm_client import llm_client
-    from bananabot.model_cache import model_cache
+    from bananabot.engines.llm_client import llm_client
+    from bananabot.models.model_cache import model_cache
 
     async def capabilities() -> None:
         await engine.refresh_model_capabilities(llm_client())
@@ -205,9 +205,9 @@ async def _start_services() -> list[asyncio.Task]:
 async def run(adapters: Sequence[PlatformAdapter]) -> None:
     """Run `adapters` until a signal, or until any of them stops."""
     from bananabot.engines import engine
-    from bananabot.llm_client import llm_client, set_llm_client
-    from bananabot.mcp_client import init_mcp
-    from bananabot.reminder_scheduler import scheduler
+    from bananabot.engines.llm_client import llm_client, set_llm_client
+    from bananabot.mcp_servers.mcp_client import init_mcp
+    from bananabot.reminders.reminder_scheduler import scheduler
 
     stop_requested = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -300,7 +300,7 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
             loop.remove_signal_handler(sig)
         log.info("Shutting down… Cancelling active streams.")
         from bananabot.platform import record
-        from bananabot.platform.reply import drain_recordings
+        from bananabot.platform.reply_recording import drain_recordings
 
         deadline = _Deadline()
         if sweeper is not None:
@@ -352,8 +352,8 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
         # The attachment downloader's shared session, closed here rather than
         # left to garbage collection so aiohttp doesn't warn about an
         # unclosed connector on every shutdown.
-        from bananabot.attachments import close_session
-        from bananabot.mcp_client import mcp_manager
+        from bananabot.pipeline.attachments import close_session
+        from bananabot.mcp_servers.mcp_client import mcp_manager
 
         await _quietly(
             "attachment session", close_session(), timeout=deadline.left(RECORD_RESERVE_SECONDS)
@@ -372,7 +372,7 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
 
 
 async def _cancel_streams() -> None:
-    from bananabot.generation import active_ops
+    from bananabot.pipeline.generation import active_ops
 
     for op in list(active_ops.values()):
         if op.stream:
@@ -400,7 +400,8 @@ def run_adapters(names: Sequence[str] | None = None) -> None:
 
 def main() -> None:
     # The overlays of persisted settings and model bindings apply on import.
-    from bananabot import model_targets, runtime_settings  # noqa: F401
+    from bananabot.models import model_targets  # noqa: F401
+    from bananabot.settings import runtime_settings  # noqa: F401
     from bananabot.engines import engine
 
     engine.configure()

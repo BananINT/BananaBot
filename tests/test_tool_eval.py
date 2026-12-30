@@ -33,7 +33,8 @@ def test_judging(call, right):
 async def test_a_run_counts_right_and_wrong_and_runs_nothing(monkeypatch, capsys, mode):
     from openai import AsyncOpenAI
 
-    from bananabot import engines, generation
+    from bananabot import engines
+    from bananabot.pipeline import generation
     from bananabot.engines.openai_engine import OpenAIEngine
 
     offered: list[set[str]] = []

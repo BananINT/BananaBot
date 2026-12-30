@@ -1,7 +1,7 @@
 """Old tool results are shortened once a tool chain gets long."""
 from __future__ import annotations
 
-from bananabot.config import config
+from bananabot.settings.config import config
 from bananabot.engines import tool_history
 from bananabot.engines.tool_history import KEEP_NEWEST, shorten_old_results
 

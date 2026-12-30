@@ -17,17 +17,17 @@ from unittest.mock import patch
 import httpx
 import pytest
 
-from bananabot.config import Endpoint
+from bananabot.settings.config import Endpoint
 from bananabot.engines.openai_engine import list_openai_models
 from bananabot.engines.unsloth_engine import UnslothEngine
-from bananabot.model_backends import (
+from bananabot.models.model_backends import (
     CatalogBackend,
     OpenAIImageBackend,
     UnslothImageBackend,
     _request,
     backend_for,
 )
-from bananabot.model_kinds import OTHER, can_serve, chat_ids, model_kinds
+from bananabot.models.model_kinds import OTHER, can_serve, chat_ids, model_kinds
 
 UNSLOTH_CATALOG = [
     {"id": "unsloth/Qwen3-8B-GGUF", "loaded": True, "quant": "Q4_K_M"},
@@ -65,7 +65,7 @@ def _fake_catalog(catalog, calls=None, responses=None):
             return {"data": catalog}
         return {}
 
-    return patch("bananabot.model_backends._request", fake)
+    return patch("bananabot.models.model_backends._request", fake)
 
 
 # ── What an entry says it is ──────────────────────────────────────────────────

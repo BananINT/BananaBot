@@ -28,8 +28,8 @@ import re
 import tempfile
 from typing import Any
 
-from bananabot.config import config
-from bananabot.context import neutralise_tags, tag, truncate
+from bananabot.settings.config import config
+from bananabot.pipeline.context import neutralise_tags, tag, truncate
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -128,7 +128,7 @@ def vtt_to_text(vtt: str) -> str:
     inline <c> timing tags; both come out, so a ten-minute video is a page of
     text rather than five.
     """
-    from bananabot.audio import format_seconds
+    from bananabot.audio.audio import format_seconds
 
     out: list[str] = []
     seen: set[str] = set()
@@ -203,8 +203,8 @@ def _transcript_section(label: str, body: str, find: str) -> str:
 async def _fetch_text(url: str, proxy: str | None) -> str | None:
     import aiohttp
 
-    from bananabot.network_safety import get_public
-    from bananabot.outbound_proxy import aiohttp_session
+    from bananabot.network.network_safety import get_public
+    from bananabot.network.outbound_proxy import aiohttp_session
 
     client, request_proxy = aiohttp_session(
         proxy, timeout=aiohttp.ClientTimeout(total=SUBTITLE_TIMEOUT_SECONDS)
@@ -222,7 +222,7 @@ async def _fetch_text(url: str, proxy: str | None) -> str | None:
 
 
 def _metadata(info: dict[str, Any]) -> str:
-    from bananabot.audio import format_seconds
+    from bananabot.audio.audio import format_seconds
 
     lines = []
     if title := info.get("title"):
@@ -267,10 +267,10 @@ async def watch_video(url: str, language: str = "", find: str = "") -> str:
         language: ISO code like "fr" or "en" of the speech, when you know it; empty to auto-detect.
         find: Words to locate in what is said ("when does he mention X"); returns only those moments, timestamped. Empty for the whole transcript.
     """
-    from bananabot.audio import AudioError, transcribe_cached
-    from bananabot.audio_state import is_transcription_enabled
-    from bananabot.network_safety import UnsafeURL, validate_public_url
-    from bananabot.outbound_proxy import pick_proxy
+    from bananabot.audio.audio import AudioError, transcribe_cached
+    from bananabot.audio.audio_state import is_transcription_enabled
+    from bananabot.network.network_safety import UnsafeURL, validate_public_url
+    from bananabot.network.outbound_proxy import pick_proxy
     from bananabot.tools.history_tools import ReloadedImage, _can_show_images, _collector
 
     url = (url or "").strip().strip("<>")
@@ -340,7 +340,7 @@ async def watch_video(url: str, language: str = "", find: str = "") -> str:
             notes.append("frames: the video couldn't be downloaded (or is over the size limit)")
         else:
             video_bytes, fmt_info = got
-            from bananabot.attachments import _sample_frames, _timestamp
+            from bananabot.pipeline.attachments import _sample_frames, _timestamp
 
             try:
                 stills = await asyncio.to_thread(_sample_frames, video_bytes)

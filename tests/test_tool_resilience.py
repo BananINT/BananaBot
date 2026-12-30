@@ -10,7 +10,7 @@ import httpx
 import pytest
 
 
-from bananabot.tool_runner import format_tool_error, run_tool
+from bananabot.tool_runtime.tool_runner import format_tool_error, run_tool
 
 
 def test_format_tool_error_connection_refused():
@@ -79,7 +79,7 @@ async def test_run_tool_missing():
 
 def test_payload_disable_tool():
     from bananabot.engines.openai_engine import _Payload
-    from bananabot.engines import GenerationRequest
+    from bananabot.interfaces.engine import GenerationRequest
 
     def dummy_tool_a():
         """Tool A docstring."""
@@ -119,7 +119,8 @@ def test_payload_disable_tool():
 @pytest.mark.asyncio
 async def test_circuit_breaker_in_openai_engine():
     from bananabot.engines.openai_engine import OpenAIEngine
-    from bananabot.engines import GenerationRequest, StreamAccumulator
+    from bananabot.interfaces.engine import GenerationRequest
+    from bananabot.engines.stream import StreamAccumulator
 
     engine = OpenAIEngine()
     failing_tool = MagicMock(side_effect=ConnectionError("Server unreachable"))
@@ -169,7 +170,7 @@ async def test_circuit_breaker_in_openai_engine():
 
 
 def test_is_tool_failure_classification():
-    from bananabot.tool_runner import is_tool_failure
+    from bananabot.tool_runtime.tool_runner import is_tool_failure
 
     # Sandbox successes
     assert is_tool_failure("Bash", "[Workspace: 'default' | Exit Code: 0 | Duration: 0.10s]\n\nSTDOUT:\nall good") is False
@@ -199,7 +200,8 @@ def test_is_tool_failure_classification():
 async def test_circuit_breaker_trips_on_sandbox_exit_code_failure():
     """Verify that OpenAIEngine's circuit breaker trips when Bash fails with non-zero exit codes."""
     from bananabot.engines.openai_engine import OpenAIEngine
-    from bananabot.engines import GenerationRequest, StreamAccumulator
+    from bananabot.interfaces.engine import GenerationRequest
+    from bananabot.engines.stream import StreamAccumulator
 
     engine = OpenAIEngine()
     failing_sandbox = AsyncMock(return_value="[Workspace: 'default' | Exit Code: 1 | Duration: 0.50s]\n\nSTDERR:\nerror")
@@ -251,7 +253,8 @@ async def test_circuit_breaker_trips_on_sandbox_exit_code_failure():
 @pytest.mark.asyncio
 async def test_openai_engine_asks_for_reply_when_tool_chain_ends_silent():
     from bananabot.engines.openai_engine import OpenAIEngine
-    from bananabot.engines import GenerationRequest, StreamAccumulator
+    from bananabot.interfaces.engine import GenerationRequest
+    from bananabot.engines.stream import StreamAccumulator
 
     engine = OpenAIEngine()
 
@@ -292,7 +295,8 @@ async def test_openai_engine_asks_for_reply_when_tool_chain_ends_silent():
 @pytest.mark.asyncio
 async def test_openai_engine_no_extra_round_without_tools():
     from bananabot.engines.openai_engine import OpenAIEngine
-    from bananabot.engines import GenerationRequest, StreamAccumulator
+    from bananabot.interfaces.engine import GenerationRequest
+    from bananabot.engines.stream import StreamAccumulator
 
     engine = OpenAIEngine()
     req = GenerationRequest(

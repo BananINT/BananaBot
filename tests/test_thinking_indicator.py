@@ -23,8 +23,8 @@ import re
 from unittest.mock import patch
 
 
-from bananabot import helpers  # noqa: E402
-from bananabot.helpers import (  # noqa: E402
+from bananabot.rendering import helpers  # noqa: E402
+from bananabot.rendering.helpers import (  # noqa: E402
     _GLOW,
     _RESET,
     DOT_CYCLE,

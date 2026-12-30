@@ -8,7 +8,7 @@ import pytest
 
 from adapter_contract import CHECKS, ContractEnv
 from fakes import CONV, DM, FakeAdapter, NoHistoryAdapter, msg
-from bananabot.platform.model import Conversation, Message, User
+from bananabot.interfaces.messages import Conversation, Message, User
 
 
 # ── in-memory platforms ───────────────────────────────────────────────────────
@@ -154,7 +154,7 @@ async def test_adapter_contract(case: str, check: str):
 async def test_discord_login_failure_is_an_adapter_start_error():
     import discord
 
-    from bananabot.platform.adapter import AdapterStartError
+    from bananabot.interfaces.adapter import AdapterStartError
     from bananabot.platform.discord.adapter import DiscordAdapter
 
     closed: list[bool] = []
@@ -176,7 +176,7 @@ async def test_discord_login_failure_is_an_adapter_start_error():
 async def test_discord_missing_intent_is_an_adapter_start_error():
     import discord
 
-    from bananabot.platform.adapter import AdapterStartError
+    from bananabot.interfaces.adapter import AdapterStartError
     from bananabot.platform.discord.adapter import DiscordAdapter
 
     async def start(token):

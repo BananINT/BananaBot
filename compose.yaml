@@ -162,7 +162,7 @@ services:
   # ── Workers ──────────────────────────────────────────────────────────────
   # The heavy parts of the bot, each in its own image so the bot updates
   # without rebuilding them (and they without it). None publishes a port:
-  # the bot reaches each one by service name (src/bananabot/services.py).
+  # the bot reaches each one by service name (src/bananabot/workers/services.py).
 
   # PaddleOCR, for images and scanned PDFs. Its models are baked into the
   # image, so its network is internal: no way out to the internet at all.

@@ -10,7 +10,7 @@ from typing import Any
 
 from aiohttp import web
 
-from bananabot import account
+from bananabot.access import account
 from bananabot.admin import registry
 from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session, _flash
 from bananabot.admin.web.layout import (
@@ -27,7 +27,7 @@ REACHABILITY_BUDGET_SECONDS = 2.0
 def _live_key() -> str:
     """What an open page shows that changes by itself: approvals waiting for an
     answer, which chats are linked, and the bot's overall state."""
-    from bananabot.authorization import authorization_manager
+    from bananabot.access.authorization import authorization_manager
 
     waiting = [str(p.message_id) for p in authorization_manager.pending()]
     return "|".join([*waiting, "chats", *sorted(account.chats()), _state()[0]])
@@ -38,7 +38,7 @@ async def live(request: web.Request) -> web.Response:
 
 
 def _approvals_card(session: Session) -> str:
-    from bananabot.authorization import authorization_manager
+    from bananabot.access.authorization import authorization_manager
 
     rows = []
     for pending in authorization_manager.pending():
@@ -56,7 +56,7 @@ def _approvals_card(session: Session) -> str:
 
 
 async def approval_post(request: web.Request) -> web.Response:
-    from bananabot.authorization import authorization_manager
+    from bananabot.access.authorization import authorization_manager
 
     data = await request.post()
     answer = _field(data, "answer")
@@ -71,7 +71,7 @@ async def approval_post(request: web.Request) -> web.Response:
 
 def _next_steps_card() -> str:
     """What a new bot still needs; nothing once it is set up."""
-    from bananabot.model_targets import targets
+    from bananabot.models.model_targets import targets
     from bananabot.platform import registry as platforms
 
     steps = []
@@ -106,7 +106,7 @@ def _uptime(seconds: float) -> str:
 
 def _activity() -> str:
     """What the bot is doing now, in a few words; admin.js keeps it current."""
-    from bananabot import generation
+    from bananabot.pipeline import generation
 
     running = len(generation.active_ops)
     return f"{running} {'request' if running == 1 else 'requests'} in progress" if running else "Idle"
@@ -122,7 +122,7 @@ def _voice_calls(host: Any) -> str:
 
 def _state() -> tuple[str, str, str, str]:
     """(headline, why, icon, look) for the whole bot."""
-    from bananabot.model_targets import targets
+    from bananabot.models.model_targets import targets
     from bananabot.platform import registry as platforms
 
     if registry.is_locked():
@@ -179,7 +179,7 @@ def _state_card(session: Session, host: Any) -> str:
 
 
 def _connections_card(host: Any) -> str:
-    from bananabot.model_targets import targets
+    from bananabot.models.model_targets import targets
 
     rows = [
         _row(p.label, e(p.status), _chip("connected", "tonal") if p.connected else _chip("offline", "error"), icon="forum")
@@ -196,7 +196,7 @@ def _connections_card(host: Any) -> str:
 async def _worker_states() -> dict[str, bool | None]:
     """Whether each worker answers: checked in parallel, with 2 s in total.
     None means it did not answer in time."""
-    from bananabot import services
+    from bananabot.workers import services
 
     tasks = {key: asyncio.ensure_future(services.is_reachable(key)) for key in services.SERVICES}
     if tasks:
@@ -213,7 +213,7 @@ async def _worker_states() -> dict[str, bool | None]:
 
 def _knowledge_base() -> str:
     try:
-        from bananabot.rag import embedding_status
+        from bananabot.knowledge.rag import embedding_status
 
         info = embedding_status()
     except Exception:
@@ -225,8 +225,8 @@ def _knowledge_base() -> str:
 
 
 async def _services_card() -> str:
-    from bananabot import services
-    from bananabot.config import config
+    from bananabot.workers import services
+    from bananabot.settings.config import config
 
     states = await _worker_states()
     rows = []

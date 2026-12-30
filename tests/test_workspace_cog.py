@@ -6,9 +6,9 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
-from bananabot.cogs.admin import AdminCog
-from bananabot.cogs.knowledge import KnowledgeCog
-from bananabot.cogs.workspace import WorkspaceCog
+from bananabot.platform.discord.cogs.admin import AdminCog
+from bananabot.platform.discord.cogs.knowledge import KnowledgeCog
+from bananabot.platform.discord.cogs.workspace import WorkspaceCog
 import discord
 
 
@@ -54,7 +54,7 @@ async def test_workspace_commands_allow_admin(link_admin) -> None:
     cog = WorkspaceCog(bot)
     interaction = _make_mock_interaction(1)
 
-    with patch("bananabot.sandbox_client.sandbox_client.list_workspaces", new_callable=AsyncMock) as mock_list:
+    with patch("bananabot.workers.sandbox_client.sandbox_client.list_workspaces", new_callable=AsyncMock) as mock_list:
         mock_list.return_value = [{"name": "proj", "file_count": 2, "description": "my project"}]
         await cog.list_workspaces.callback(cog, interaction)
 

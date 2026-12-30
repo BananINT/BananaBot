@@ -77,7 +77,7 @@ def sanitize_subreddit(raw: str) -> str:
 def is_current_channel_nsfw() -> bool:
     """Whether the current conversation allows NSFW content; SFW when there is
     no conversation or the platform has no such notion."""
-    from bananabot.platform.request import current_request
+    from bananabot.interfaces.request import current_request
 
     conversation = current_request().conversation
     return bool(conversation.nsfw) if conversation is not None else False
@@ -553,7 +553,7 @@ def _build_meme_html(key: str, captions: dict[str, str]) -> str:
 async def render_meme(key: str, captions: dict[str, str]) -> bytes:
     """The meme as PNG bytes, every slot already resolved (see `_complete`)."""
     from playwright.async_api import async_playwright
-    from bananabot.browser import launch_browser
+    from bananabot.workers.browser import launch_browser
 
     w, h = _image_size(MEME_SPECS[key].file)
     async with async_playwright() as p:
@@ -572,7 +572,7 @@ def _template_key(template: Any) -> str:
 
 
 async def _create_meme(template: Any, captions: Any) -> str:
-    from bananabot.platform.request import current_request
+    from bananabot.interfaces.request import current_request
 
     key = _template_key(template)
     if key not in MEME_SPECS:

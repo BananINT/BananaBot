@@ -7,9 +7,9 @@ message, for clips in scroll-back.
 """
 from __future__ import annotations
 
-from bananabot.attachments import AttachmentError, VIDEO_EXTENSIONS, download_attachment_bytes
-from bananabot.audio import AudioError, is_audio_name, transcribe_cached
-from bananabot.context import neutralise_tags, tag, truncate
+from bananabot.pipeline.attachments import AttachmentError, VIDEO_EXTENSIONS, download_attachment_bytes
+from bananabot.audio.audio import AudioError, is_audio_name, transcribe_cached
+from bananabot.pipeline.context import neutralise_tags, tag, truncate
 from bananabot.log import get_logger
 from bananabot.platform.capabilities import only_on
 from bananabot.tools.attachment_lookup import Found, find_attachment, poster

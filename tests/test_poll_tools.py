@@ -13,8 +13,8 @@ import pytest
 
 
 from bananabot.platform.discord.adapter import DiscordAdapter, _parse_answer_emoji
-from bananabot.platform.model import Conversation, MessageRef, User
-from bananabot.platform.request import RequestContext, bind_request
+from bananabot.interfaces.messages import Conversation, MessageRef, User
+from bananabot.interfaces.request import RequestContext, bind_request
 from bananabot.tools.poll_tools import _snap_duration, create_poll
 
 CONV = Conversation("fake:1", "group")

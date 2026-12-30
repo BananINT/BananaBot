@@ -30,7 +30,7 @@ import httpx
 
 from bananabot.log import get_logger
 from bananabot.platform.capabilities import sends_files
-from bananabot.services import CONNECT_TIMEOUT_SECONDS, get_service_url
+from bananabot.workers.services import CONNECT_TIMEOUT_SECONDS, get_service_url
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
 log = get_logger(__name__)
@@ -114,7 +114,7 @@ def _hold(speech: SentSpeech) -> None:
 def resolve_voice(name: str | None) -> VoiceSpec | None:
     """The spec for a voice name, case- and space-insensitive; None if unknown.
     No name means the admin's default voice."""
-    from bananabot.audio_state import get_default_voice
+    from bananabot.audio.audio_state import get_default_voice
 
     key = (name or get_default_voice()).strip().lower().replace(" ", "_").replace("-", "_")
     return VOICES.get(key)
@@ -172,7 +172,7 @@ def _provider_wav(data: bytes, pitch: float) -> bytes:
     """
     import numpy as np
 
-    from bananabot.audio import decode
+    from bananabot.audio.audio import decode
 
     decoded = decode(data, rate=24_000, channels=1)
     pcm = (np.clip(decoded.samples[0], -1.0, 1.0) * 32767).astype("<i2").tobytes()
@@ -187,8 +187,8 @@ def _provider_wav(data: bytes, pitch: float) -> bytes:
 
 async def synthesize_speech(text: str, voice: str | None = None) -> bytes:
     """Synthesize text to WAV audio bytes asynchronously."""
-    from bananabot.audio import AudioError, synthesize_with_provider
-    from bananabot.audio_state import get_provider_voice, get_speech_backend
+    from bananabot.audio.audio import AudioError, synthesize_with_provider
+    from bananabot.audio.audio_state import get_provider_voice, get_speech_backend
 
     spec = resolve_voice(voice)
     if spec is None:
@@ -210,7 +210,7 @@ async def test_piper_probe() -> tuple[bool, str]:
     """Speak a line with the default Piper voice, for the admin panel's Test."""
     import time
 
-    from bananabot.audio_state import get_default_voice
+    from bananabot.audio.audio_state import get_default_voice
 
     voice = get_default_voice()
     start = time.perf_counter()

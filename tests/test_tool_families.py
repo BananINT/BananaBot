@@ -67,7 +67,7 @@ def test_is_family_enabled():
 
 
 def _image_backend(backend):
-    from bananabot import model_targets
+    from bananabot.models import model_targets
 
     return patch.object(model_targets.Target, "backend", property(lambda self: backend))
 

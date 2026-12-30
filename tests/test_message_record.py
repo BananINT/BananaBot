@@ -8,11 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from bananabot import context
-from bananabot.config import config
+from bananabot.pipeline import context
+from bananabot.settings.config import config
 from bananabot.platform import record
 from bananabot.platform.discord.convert import to_message
-from bananabot.platform.model import Attachment, Conversation, Message, User
+from bananabot.interfaces.messages import Attachment, Conversation, Message, User
 
 _T0 = datetime.now(timezone.utc).replace(microsecond=0) - timedelta(days=1)
 BOT = 4242
@@ -81,7 +81,7 @@ async def test_round_trip_keeps_everything_the_core_reads():
 
 
 async def test_attachment_fetch_downloads_by_url(monkeypatch):
-    from bananabot import attachments
+    from bananabot.pipeline import attachments
 
     seen = []
 
@@ -167,7 +167,7 @@ async def test_a_broken_database_never_raises(tmp_path):
 
 
 def test_settings_have_code_defaults():
-    from bananabot import runtime_settings as rs
+    from bananabot.settings import runtime_settings as rs
 
     for name in ("message_record_per_conversation", "message_record_retention_days"):
         assert name in rs._DEFAULTS_BY_ATTR
@@ -277,7 +277,7 @@ async def test_conversion_carries_extras_and_own_embeds_are_skipped():
 # ── The gateway cog ───────────────────────────────────────────────────────────
 
 async def test_cog_records_messages_edits_and_deletions():
-    from bananabot.cogs.record import RecordCog
+    from bananabot.platform.discord.cogs.record import RecordCog
 
     cog = RecordCog(SimpleNamespace(user=SimpleNamespace(id=BOT)))
     ch = _Channel(41)

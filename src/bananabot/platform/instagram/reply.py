@@ -6,10 +6,10 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Iterator
 
 from bananabot.log import get_logger
-from bananabot.platform.adapter import Content
-from bananabot.platform.model import Conversation, User
-from bananabot.platform.reply import ReplySink, SentMessage
-from bananabot.platform.request import RequestContext, bind_request
+from bananabot.interfaces.adapter import Content
+from bananabot.interfaces.messages import Conversation, User
+from bananabot.interfaces.reply import ReplySink, SentMessage
+from bananabot.interfaces.request import RequestContext, bind_request
 
 if TYPE_CHECKING:
     from bananabot.platform.instagram.adapter import InstagramAdapter

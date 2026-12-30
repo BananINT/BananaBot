@@ -28,17 +28,19 @@ from typing import Any, Callable, Optional
 
 from openai import AsyncOpenAI
 
-from bananabot.config import config
-from bananabot.context import ImageSegment
+from bananabot.settings.config import config
+from bananabot.pipeline.context import ImageSegment
 from bananabot.engines.payloads import describe_tool, prepare_image
-from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator, retry_empty_round
+from bananabot.interfaces.engine import GenerationRequest
+from bananabot.engines.stream import StreamAccumulator, retry_empty_round
 from bananabot.log import get_logger
-from bananabot.model_kinds import chat_ids
+from bananabot.models.model_kinds import chat_ids
 from bananabot.engines.tool_history import shorten_old_results
-from bananabot.tool_calls import parse_arguments, resolve_call
-from bananabot.tool_guard import ToolGuard
-from bananabot.tool_offer import ToolOffer
-from bananabot.tool_runner import is_tool_failure, run_tool
+from bananabot.tool_runtime.tool_calls import parse_arguments, resolve_call
+from bananabot.tool_runtime.tool_guard import ToolGuard
+from bananabot.tool_runtime.tool_offer import ToolOffer
+from bananabot.tool_runtime.tool_runner import is_tool_failure, run_tool
+from bananabot.engines.base import BaseEngine
 
 log = get_logger(__name__)
 
@@ -339,7 +341,7 @@ async def list_openai_models(client: Optional[AsyncOpenAI] = None) -> list[str]:
                 pass
 
 
-class OpenAIEngine(InferenceEngine):
+class OpenAIEngine(BaseEngine):
     """OpenAI-compatible REST backend (Unsloth, vLLM, llama.cpp, …)."""
 
     display_name = "OpenAI-compatible"
@@ -840,7 +842,7 @@ class OpenAIEngine(InferenceEngine):
         except Exception as exc:
             if not (payload.has_images and _is_image_refusal(exc)):
                 raise
-            from bananabot.model_state import mark_text_only
+            from bananabot.models.model_state import mark_text_only
 
             log.warning(
                 f"{acc.model_id} refused image input ({exc}); recording it as "
@@ -1002,8 +1004,8 @@ class _Payload:
         because a text-only chat template is the likeliest to choke on the
         list form.
         """
-        from bananabot.attachments import MAX_EXTRACTED_CHARS, _ocr_text
-        from bananabot.context import neutralise_tags, truncate
+        from bananabot.pipeline.attachments import MAX_EXTRACTED_CHARS, _ocr_text
+        from bananabot.pipeline.context import neutralise_tags, truncate
 
         for message in self.messages:
             content = message.get("content")

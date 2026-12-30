@@ -1,3 +1,8 @@
+# Before changing code
+
+- Read [README.md](README.md) for what the project is and how it runs, and the guide it links under **Contributing**, `docs/CONTRIBUTING.md`, for how the code is laid out and the rules it follows.
+- Start from the contracts in `src/bananabot/interfaces/`. Open an implementation only when the task is about it.
+
 # Configuration
 
 - Use BananaBot's existing persisted configuration in `data/config.json` for settings. Reuse `persisted_state.py` and `runtime_settings.py`, and expose user-editable settings through the existing admin panel.

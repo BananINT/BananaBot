@@ -5,13 +5,13 @@ from __future__ import annotations
 
 import pytest
 
-from bananabot.config import config
+from bananabot.settings.config import config
 from bananabot.engines.payloads import describe_tool
 from bananabot.tools.knowledge_tools import (
     attribution,
     create_knowledge_collection,
 )
-import bananabot.rag as rag
+import bananabot.knowledge.rag as rag
 
 
 @pytest.fixture(autouse=True)

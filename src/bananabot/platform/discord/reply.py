@@ -28,16 +28,11 @@ from typing import Any, Awaitable, Callable, Iterable, Iterator
 import discord
 
 from bananabot.log import get_logger
-from bananabot.platform.adapter import Content
+from bananabot.interfaces.adapter import Content
 from bananabot.platform.discord import PLATFORM
 from bananabot.platform.discord.convert import to_conversation
-from bananabot.platform.model import Conversation, MessageRef, User, make_id
-from bananabot.platform.reply import (
-    EmptyMessageRejected,
-    MessageGone,
-    ReplySink,
-    SentMessage,
-)
+from bananabot.interfaces.messages import Conversation, MessageRef, User, make_id
+from bananabot.interfaces.reply import EmptyMessageRejected, MessageGone, ReplySink, SentMessage
 
 log = get_logger(__name__)
 
@@ -286,7 +281,7 @@ class DiscordReplySink(ReplySink):
         return sent
 
     def format_outgoing(self, text: str) -> str:
-        from bananabot.helpers import resolve_discord_mentions
+        from bananabot.rendering.helpers import resolve_discord_mentions
 
         guild = self._guild
         if guild is None:
@@ -312,7 +307,7 @@ class DiscordReplySink(ReplySink):
     # ── Beyond the reply ──────────────────────────────────────────────────
 
     async def post_trace(self, first: SentMessage, name: str, text: str) -> None:
-        from bananabot.helpers import split_message
+        from bananabot.rendering.helpers import split_message
 
         thread = await first.raw.create_thread(name=name, auto_archive_duration=60)
         # Send logs in chunks if needed
@@ -320,7 +315,7 @@ class DiscordReplySink(ReplySink):
             await thread.send(content=chunk)
 
     async def notice_private(self, text: str) -> None:
-        from bananabot.helpers import send_private_error
+        from bananabot.rendering.helpers import send_private_error
 
         if self._is_interaction:
             await self.target.followup.send(text, ephemeral=True)
@@ -335,12 +330,12 @@ class DiscordReplySink(ReplySink):
             await self.target.followup.send(text, ephemeral=True)
 
     async def notify_cancelled(self, op: Any) -> None:
-        from bananabot.helpers import send_cancellation_dms
+        from bananabot.rendering.helpers import send_cancellation_dms
 
         await send_cancellation_dms(self.bot, op, self.channel)
 
     async def report_error(self, text: str, *, started: bool) -> None:
-        from bananabot.helpers import send_private_error
+        from bananabot.rendering.helpers import send_private_error
 
         if self._is_interaction:
             if not started:
@@ -354,7 +349,7 @@ class DiscordReplySink(ReplySink):
             )
 
     def environment_note(self) -> str:
-        from bananabot.context import environment_tag
+        from bananabot.pipeline.context import environment_tag
 
         # A ChannelTarget is not a thing environment_tag can read a channel
         # off, so it is handed the channel itself — the branch it already has

@@ -18,8 +18,8 @@ from unittest.mock import patch
 import pytest
 
 
-from bananabot import model_targets  # noqa: E402
-from bananabot.engines import ImageModelNotLoaded  # noqa: E402
+from bananabot.models import model_targets  # noqa: E402
+from bananabot.interfaces.engine import ImageModelNotLoaded  # noqa: E402
 from bananabot.tools import image_tools  # noqa: E402
 
 PNG = b"\x89PNG\r\n\x1a\n" + b"pretend this is pixels"
@@ -166,7 +166,7 @@ def test_the_tool_carries_its_own_timeout() -> None:
     """Without this the tool is dead on arrival: run_tool's default budget is
     TOOL_TIMEOUT_SECONDS (30s, sized for a web fetch) and a first render after
     a cold load takes minutes, so every image would come back 'abandoned'."""
-    from bananabot.config import config
+    from bananabot.settings.config import config
 
     declared = getattr(image_tools.generate_image, "__tool_timeout__", None)
     assert callable(declared)
@@ -184,7 +184,7 @@ async def test_a_timed_out_render_says_so(monkeypatch) -> None:
         async def generate(self, prompt, size):
             raise httpx.ReadTimeout("")
 
-    from bananabot.model_targets import targets
+    from bananabot.models.model_targets import targets
 
     monkeypatch.setattr(type(targets["image"]), "backend", property(lambda self: _Slow()))
     out = await image_tools.generate_image("a banana")
@@ -274,7 +274,7 @@ async def test_pictures_with_the_same_name_keep_apart(web) -> None:
 
 
 async def test_a_drive_link_is_downloaded_and_its_svg_recognised(web) -> None:
-    from bananabot.google_drive import direct_url
+    from bananabot.network.google_drive import direct_url
 
     link = "https://drive.google.com/file/d/abcdefghijklmnop/view"
     # Drive serves an SVG as a plain download.

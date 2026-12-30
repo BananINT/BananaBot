@@ -18,11 +18,12 @@ import pytest
 
 
 import bananabot.engines as engines_module  # noqa: E402
-from bananabot import generation  # noqa: E402
-from bananabot.model_targets import Binding  # noqa: E402
+from bananabot.pipeline import generation  # noqa: E402
+from bananabot.models.model_targets import Binding  # noqa: E402
 from bananabot.engines.anthropic_engine import AnthropicEngine  # noqa: E402
 from bananabot.engines.openai_engine import OpenAIEngine  # noqa: E402
 from bananabot.engines.unsloth_engine import UnslothEngine  # noqa: E402
+from bananabot.interfaces.engine import InferenceEngine
 
 
 class _FakeEngine:
@@ -57,14 +58,14 @@ def engine(monkeypatch, fresh_targets):
 
 def active(engine) -> str | None:
     """What the chat target currently believes is loaded."""
-    from bananabot.model_targets import targets
+    from bananabot.models.model_targets import targets
 
     return targets["chat"].active
 
 
 def set_active(model: str | None) -> None:
     """What /admin load and unload leave behind in the chat binding."""
-    from bananabot.model_targets import targets
+    from bananabot.models.model_targets import targets
 
     targets._set("chat", Binding("default", model))
 
@@ -151,7 +152,7 @@ def test_no_engine_nominates_a_model() -> None:
     before anything was loaded. Nothing may reintroduce it — on the loading
     backends it meant a first request pulling a model into VRAM by itself."""
     for cls in (
-        engines_module.InferenceEngine,
+        InferenceEngine,
         OpenAIEngine,
         UnslothEngine,
         AnthropicEngine,

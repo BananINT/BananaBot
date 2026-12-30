@@ -12,7 +12,7 @@ dependencies = [
     # for one. See attachments._sample_frames.
     "av>=18.1.0",
     # Discord's end-to-end voice encryption (DAVE), which discord.py refuses
-    # to join a voice channel without. See cogs/voice.py.
+    # to join a voice channel without. See platform/discord/cogs/voice.py.
     "davey>=0.1.7",
     "ddgs>=9.14.4",
     "discord-py>=2.4",

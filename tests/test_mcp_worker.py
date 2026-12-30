@@ -17,9 +17,11 @@ import httpx
 import pytest
 from aiohttp.test_utils import TestServer
 
-from bananabot import mcp_client, services
-from bananabot.field_error import FieldError
-from bananabot.mcp_client import McpManager, McpServerConfig
+from bananabot.mcp_servers import mcp_client
+from bananabot.workers import services
+from bananabot.interfaces.errors import FieldError
+from bananabot.mcp_servers.mcp_client import McpManager
+from bananabot.interfaces.tools import McpServerConfig
 
 ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location("mcp_worker_server", ROOT / "docker" / "mcp" / "server.py")
@@ -102,7 +104,7 @@ async def test_without_a_worker_nothing_is_run_here(tmp_path):
 
 
 async def test_deleting_a_server_removes_its_files(worker):
-    from bananabot.mcp_worker import forget_server
+    from bananabot.mcp_servers.mcp_worker import forget_server
 
     (worker / "gone" / "tmp").mkdir(parents=True)
     (worker / "kept").mkdir()

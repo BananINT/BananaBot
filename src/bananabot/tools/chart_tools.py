@@ -13,10 +13,10 @@ from typing import Any, Literal
 
 import httpx
 
-from bananabot.browser import launch_browser
-from bananabot.flags import is_external_chart_fallback_enabled
+from bananabot.workers.browser import launch_browser
+from bananabot.settings.flags import is_external_chart_fallback_enabled
 from bananabot.log import get_logger
-from bananabot.expressions import evaluate
+from bananabot.rendering.expressions import evaluate
 from bananabot.platform.capabilities import sends_files
 from bananabot.tools.image_tools import hold_image
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 
 
-from bananabot.thinking_state import (
+from bananabot.settings.thinking_state import (
     get_thinking_mode,
     resolve_enable_thinking,
     set_thinking_mode,
@@ -56,7 +56,7 @@ def test_admin_thinking_mode_through_the_registry():
 
 def test_admin_switch_show_thinking_trace():
     from bananabot.admin import registry
-    from bananabot.flags import is_show_thinking_enabled, set_show_thinking_enabled
+    from bananabot.settings.flags import is_show_thinking_enabled, set_show_thinking_enabled
 
     orig = is_show_thinking_enabled()
     switch = registry.find_switch("show_thinking")

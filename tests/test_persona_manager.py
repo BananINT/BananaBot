@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 
-from bananabot.persona_manager import (
+from bananabot.knowledge.persona_manager import (
     BUILTIN_PERSONAS,
     DEFAULT_PERSONA,
     DUMBASS_PERSONA,
@@ -53,7 +53,7 @@ def test_builtin_personas_loaded():
 
 
 def test_save_and_delete_custom_persona(tmp_path, monkeypatch):
-    monkeypatch.setattr("bananabot.persona_manager.PERSONAS_DIR", str(tmp_path))
+    monkeypatch.setattr("bananabot.knowledge.persona_manager.PERSONAS_DIR", str(tmp_path))
 
     # Save custom persona
     p = save_custom_persona(
@@ -103,7 +103,7 @@ def test_cannot_delete_or_overwrite_builtins():
 
 
 def test_resolution_precedence(tmp_path, monkeypatch):
-    monkeypatch.setattr("bananabot.persona_manager.PERSONAS_DIR", str(tmp_path))
+    monkeypatch.setattr("bananabot.knowledge.persona_manager.PERSONAS_DIR", str(tmp_path))
 
     save_custom_persona("coder_custom", "Coder", "desc", "prompt", "💻")
 

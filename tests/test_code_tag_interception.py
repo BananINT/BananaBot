@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 
 from bananabot.platform.discord.reply import DiscordReplySink
-from bananabot.live_view import LiveView
+from bananabot.pipeline.live_view import LiveView
 
 
 class _FakeMessage:

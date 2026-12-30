@@ -19,8 +19,8 @@ from __future__ import annotations
 from typing import Callable, NamedTuple
 
 from bananabot.log import get_logger
-from bananabot.persisted_state import load_disabled_set, save_disabled_set
-from bananabot.skills import enabled_skills
+from bananabot.settings.persisted_state import load_disabled_set, save_disabled_set
+from bananabot.knowledge.skills import enabled_skills
 from bananabot.tools.skill_tools import Skill, listing_skills
 
 log = get_logger(__name__)
@@ -82,7 +82,7 @@ class FamilyInfo(NamedTuple):
 
 def list_families(families: dict[str, list[Callable]]) -> list[FamilyInfo]:
     """Every known family, in the order `families` defines, with its state and availability."""
-    from bananabot.model_targets import targets
+    from bananabot.models.model_targets import targets
 
     can_draw = targets["image"].backend is not None
     can_compose = targets["music"].backend is not None
@@ -114,7 +114,7 @@ def set_family_enabled(name: str, enabled: bool) -> None:
 
 def enabled_tools(families: dict[str, list[Callable]]) -> list[Callable]:
     """Tools from every family the admin hasn't disabled and the active backend supports."""
-    from bananabot.model_targets import targets
+    from bananabot.models.model_targets import targets
 
     can_draw = targets["image"].backend is not None
     can_compose = targets["music"].backend is not None
@@ -144,7 +144,7 @@ DEFAULT_VOICE_FAMILIES = frozenset({"time", "math", "voice_channel"})
 
 
 def voice_families() -> set[str]:
-    from bananabot.persisted_state import load_dict
+    from bananabot.settings.persisted_state import load_dict
 
     stored = load_dict(_VOICE_KEY)
     names = stored.get("enabled") if isinstance(stored, dict) else None
@@ -157,7 +157,7 @@ def set_voice_family(name: str, enabled: bool) -> None:
 
 
 def set_voice_families(names: set[str]) -> None:
-    from bananabot.persisted_state import save_dict
+    from bananabot.settings.persisted_state import save_dict
 
     save_dict(_VOICE_KEY, {"enabled": sorted(names)})
     log.info(f"Voice tool families set to {sorted(names)} by admin.")

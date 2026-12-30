@@ -39,9 +39,9 @@ import time
 from datetime import datetime, timezone
 from typing import Iterable
 
-from bananabot.config import config
+from bananabot.settings.config import config
 from bananabot.log import get_logger
-from bananabot.platform.model import (
+from bananabot.interfaces.messages import (
     Attachment,
     Conversation,
     Message,
@@ -62,7 +62,7 @@ _last_age_sweep = 0.0
 # ── Connection ────────────────────────────────────────────────────────────────
 
 def db_path() -> str:
-    from bananabot import persisted_state
+    from bananabot.settings import persisted_state
 
     return os.path.join(os.path.dirname(persisted_state._config_path()), "messages.db")
 
@@ -228,7 +228,7 @@ def _attachment(data: dict) -> Attachment:
     capped download path as a live one (`attachments._download`)."""
 
     async def fetch() -> bytes:
-        from bananabot.attachments import _download
+        from bananabot.pipeline.attachments import _download
 
         return await _download(neutral)
 

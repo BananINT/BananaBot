@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from bananabot.platform.adapter import PlatformAdapter
+from bananabot.interfaces.adapter import PlatformAdapter
 
 
 class PlatformState(NamedTuple):

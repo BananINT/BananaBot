@@ -14,7 +14,7 @@ from typing import Any
 import discord
 
 from bananabot.platform.discord import PLATFORM
-from bananabot.platform.model import (
+from bananabot.interfaces.messages import (
     Attachment,
     Conversation,
     Message,
@@ -79,7 +79,7 @@ def to_attachment(attachment: Any) -> Attachment:
     neutral: Attachment
 
     async def fetch() -> bytes:
-        from bananabot.attachments import _download
+        from bananabot.pipeline.attachments import _download
 
         return await _download(neutral)
 

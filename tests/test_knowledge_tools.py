@@ -18,8 +18,8 @@ import sqlite3
 import pytest
 
 
-from bananabot import rag  # noqa: E402
-from bananabot.config import config  # noqa: E402
+from bananabot.knowledge import rag  # noqa: E402
+from bananabot.settings.config import config  # noqa: E402
 from bananabot.engines.payloads import describe_tool  # noqa: E402
 from bananabot.tools.knowledge_tools import (  # noqa: E402
     attribution,

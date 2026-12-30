@@ -29,7 +29,6 @@ from typing import (
     Any,
     Callable,
     Literal,
-    NamedTuple,
     Union,
     get_args,
     get_origin,
@@ -38,6 +37,7 @@ from typing import (
 )
 
 from bananabot.log import get_logger
+from bananabot.interfaces.tools import PreparedImage, ToolSchema
 
 log = get_logger(__name__)
 
@@ -52,14 +52,6 @@ _TYPE_TO_JSON_TYPE = {
     list: "array",
     dict: "object",
 }
-
-
-class ToolSchema(NamedTuple):
-    """A tool, in the form both APIs agree on."""
-
-    name: str
-    description: str
-    parameters: dict[str, Any]
 
 
 def json_schema_for_annotation(annotation: Any) -> dict[str, Any]:
@@ -285,11 +277,6 @@ def _derive_tool_schema(func: Callable) -> ToolSchema:
 
 
 # ── Images ────────────────────────────────────────────────────────────────────
-
-
-class PreparedImage(NamedTuple):
-    media_type: str
-    data: str  # base64, no data: prefix
 
 
 def prepare_image(b64: str) -> PreparedImage | None:

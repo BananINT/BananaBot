@@ -10,12 +10,13 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from bananabot import prompts, reminders, reply_details
-from bananabot.commands.spec import CommandContext, CommandSpec, ParamSpec, command_name, register, registered
+from bananabot.pipeline import prompts, reply_details
+from bananabot.reminders import reminders
+from bananabot.interfaces.commands import CommandContext, CommandSpec, ParamSpec
+from bananabot.commands.spec import command_name, register, registered
 from bananabot.log import get_logger
-from bananabot.platform.capabilities import History
-from bananabot.platform.model import Message, split_id
-from bananabot.skills import invocable_skills, quiet
+from bananabot.interfaces.messages import Message, split_id
+from bananabot.knowledge.skills import invocable_skills, quiet
 
 log = get_logger(__name__)
 
@@ -28,7 +29,7 @@ _REMINDERS_SHOWN = 25
 
 
 async def _ftg(ctx: CommandContext) -> None:
-    from bananabot.generation import cancel_active_op
+    from bananabot.pipeline.generation import cancel_active_op
 
     platform, native = split_id(ctx.message.author.id)
     # Abort bookkeeping predates namespaced ids and compares against the
@@ -53,7 +54,7 @@ async def _help(ctx: CommandContext) -> None:
 
 
 async def _link(ctx: CommandContext) -> None:
-    from bananabot import account
+    from bananabot.access import account
 
     # In private only: in a group anyone could read the code and send it first.
     if ctx.message.conversation.kind != "dm":
@@ -75,7 +76,7 @@ register(CommandSpec(
 
 
 async def _info(ctx: CommandContext) -> None:
-    from bananabot.details_card import card_text
+    from bananabot.rendering.details_card import card_text
 
     details = await reply_details.latest(ctx.message.conversation.id)
     await ctx.reply(card_text(details) if details else "I have no details for a reply here yet.")
@@ -85,9 +86,9 @@ async def _ask_model(ctx: CommandContext, system_prompt: str, request) -> None:
     """Answer with one model request through the platform's own reply path, so
     streaming, limits, lockdown, the footer and the details work as for chat.
     No tools, and the answer stays out of the history like the command."""
-    from bananabot.generation import run_managed_request
-    from bananabot.helpers import lms_error_msg
-    from bananabot.platform.reply import recording
+    from bananabot.pipeline.generation import run_managed_request
+    from bananabot.rendering.helpers import lms_error_msg
+    from bananabot.platform.reply_recording import recording
 
     sink = recording(ctx.adapter.reply_sink(ctx.message), ctx.adapter, hidden=True)
     try:
@@ -98,7 +99,7 @@ async def _ask_model(ctx: CommandContext, system_prompt: str, request) -> None:
 
 
 async def _tldr(ctx: CommandContext) -> None:
-    from bananabot.context import ChatMessage, channel_transcript, tag
+    from bananabot.pipeline.context import ChatMessage, channel_transcript, tag
 
     me = ctx.adapter.self_user
     transcript, lines = await channel_transcript(
@@ -114,7 +115,7 @@ async def _tldr(ctx: CommandContext) -> None:
 
 
 async def _translate(ctx: CommandContext) -> None:
-    from bananabot.context import ChatMessage
+    from bananabot.pipeline.context import ChatMessage
 
     await _ask_model(
         ctx,
@@ -125,8 +126,8 @@ async def _translate(ctx: CommandContext) -> None:
 
 async def _previous_message(ctx: CommandContext) -> Message | None:
     """The newest earlier message here that isn't a command, whoever wrote it."""
-    from bananabot.context import recent_messages, message_body
-    from bananabot.core import INFO_ALIASES
+    from bananabot.pipeline.context import recent_messages, message_body
+    from bananabot.pipeline.core import INFO_ALIASES
 
     me = ctx.adapter.self_user
     conversation = ctx.message.conversation
@@ -147,8 +148,8 @@ async def _previous_message(ctx: CommandContext) -> Message | None:
 async def _quoted_request(ctx: CommandContext, message: Message):
     """An earlier message as the whole request: its text and what its
     attachments hold (pictures, or their text for a model that can't see)."""
-    from bananabot.attachments import attachment_blobs
-    from bananabot.context import ChatMessage, message_body
+    from bananabot.pipeline.attachments import attachment_blobs
+    from bananabot.pipeline.context import ChatMessage, message_body
 
     me = ctx.adapter.self_user
     blobs = await attachment_blobs(message.attachments)
@@ -160,7 +161,7 @@ async def _quoted_request(ctx: CommandContext, message: Message):
 
 
 async def _on_message_or_text(ctx: CommandContext, system_prompt: str, verb: str) -> None:
-    from bananabot.context import ChatMessage
+    from bananabot.pipeline.context import ChatMessage
 
     if text := ctx.args.get("text"):
         request = ChatMessage(role="user", content=text)
@@ -189,7 +190,7 @@ def _when(timestamp: float) -> str:
 
 
 async def _reminders(ctx: CommandContext) -> None:
-    from bananabot import reminder_scheduler
+    from bananabot.reminders import reminder_scheduler
 
     user = ctx.message.author.id
     if (wanted := ctx.args.get("id")) is not None:

@@ -11,8 +11,8 @@ import pytest
 
 from bananabot.platform.discord.reply import ChannelTarget, DiscordReplySink
 
-from bananabot import flags
-from bananabot.helpers import format_thinking_trace
+from bananabot.settings import flags
+from bananabot.rendering.helpers import format_thinking_trace
 
 
 def test_format_thinking_trace_generation_order():
@@ -60,8 +60,8 @@ def test_admin_switches_reflect_discussion_trace_settings():
 def test_generate_response_signature_parity():
     """Ensure generation.generate_response keeps exact signature parity with InferenceEngine.generate_response."""
     import inspect
-    from bananabot import generation
-    from bananabot.engines import InferenceEngine
+    from bananabot.pipeline import generation
+    from bananabot.interfaces.engine import InferenceEngine
 
     wrapper_sig = inspect.signature(generation.generate_response)
     engine_sig = inspect.signature(InferenceEngine.generate_response)
@@ -82,8 +82,8 @@ def test_generate_response_signature_parity():
 @pytest.mark.asyncio
 async def test_generate_response_forwards_all_trace_options(monkeypatch):
     """Ensure generation.generate_response forwards show_artifacts, show_tools, show_thinking."""
-    from bananabot import generation
-    from bananabot.engines import GenerationResult
+    from bananabot.pipeline import generation
+    from bananabot.interfaces.engine import GenerationResult
     import bananabot.engines
 
     captured = {}
@@ -113,10 +113,10 @@ async def test_generate_response_forwards_all_trace_options(monkeypatch):
 @pytest.mark.parametrize("finish_reason", ["stop", "length", "max_tokens"])
 async def test_run_managed_request_calls_generate_response_end_to_end(monkeypatch, finish_reason):
     """Verify run_managed_request flows cleanly into generation.generate_response without TypeError."""
-    from bananabot import generation
+    from bananabot.pipeline import generation
     import bananabot.engines
-    from bananabot.context import ChatMessage
-    from bananabot.engines import GenerationResult
+    from bananabot.pipeline.context import ChatMessage
+    from bananabot.interfaces.engine import GenerationResult
 
     class _FakeMessage:
         def __init__(self, content: str = ""):
@@ -187,7 +187,7 @@ async def test_run_managed_request_calls_generate_response_end_to_end(monkeypatc
 
 def test_record_artifact_no_special_formatting():
     """Verify thinking artifacts do not use '> 💭 *...*' special formatting when shown."""
-    from bananabot.engines import StreamAccumulator
+    from bananabot.engines.stream import StreamAccumulator
 
     acc = StreamAccumulator("model", None, show_artifacts=True)
     acc.record_artifact("Thinking about database queries...")
@@ -205,9 +205,9 @@ def test_record_artifact_no_special_formatting():
 @pytest.mark.asyncio
 async def test_artifact_alone_does_not_trigger_thread(monkeypatch):
     """Verify that an artifact event alone does NOT trigger a thread to be created."""
-    from bananabot import generation
-    from bananabot.context import ChatMessage
-    from bananabot.engines import GenerationResult
+    from bananabot.pipeline import generation
+    from bananabot.pipeline.context import ChatMessage
+    from bananabot.interfaces.engine import GenerationResult
     import bananabot.engines
 
     created_threads = []
@@ -283,9 +283,9 @@ async def test_artifact_alone_does_not_trigger_thread(monkeypatch):
 @pytest.mark.asyncio
 async def test_thread_creation_includes_artifacts_in_place(monkeypatch):
     """Verify that when a thread is triggered by tools, artifacts appear in the thread in their right place."""
-    from bananabot import generation
-    from bananabot.context import ChatMessage
-    from bananabot.engines import GenerationResult
+    from bananabot.pipeline import generation
+    from bananabot.pipeline.context import ChatMessage
+    from bananabot.interfaces.engine import GenerationResult
     import bananabot.engines
 
     created_threads = []

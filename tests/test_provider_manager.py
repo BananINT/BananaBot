@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import pytest
 
-from bananabot.provider_manager import (
+from bananabot.models.provider_manager import (
     BUILTIN_PROVIDERS,
     delete_custom_provider,
     get_provider,
@@ -116,7 +116,7 @@ def test_empty_slug_validation() -> None:
 
 @pytest.mark.parametrize("host", ["not a url", "", "http://", "ftp://x", "http://h:port", "http://a b:1"])
 def test_an_address_that_cannot_work_is_refused_and_names_its_field(host):
-    from bananabot.field_error import FieldError
+    from bananabot.interfaces.errors import FieldError
 
     with pytest.raises(FieldError) as error:
         save_custom_provider(id="box", name="Box", engine="openai", host=host)

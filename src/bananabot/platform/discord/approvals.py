@@ -3,7 +3,7 @@ approvals.py — Discord's approval channel: a message the requester or admin
 answers with a ✅ / ❌ reaction.
 
 Moved verbatim from `authorization.py`; the calls, their order and the
-log lines are unchanged. Reactions are *received* by `cogs/reactions.py`,
+log lines are unchanged. Reactions are *received* by `platform/discord/cogs/reactions.py`,
 which calls `AuthorizationManager.handle_reaction`; this class only sends,
 rewrites and deletes the prompt.
 """
@@ -14,7 +14,7 @@ from typing import Any
 import discord
 
 from bananabot.log import get_logger
-from bananabot.platform.approvals import ApprovalChannel, Outcome
+from bananabot.interfaces.approvals import ApprovalChannel, Outcome
 
 log = get_logger(__name__)
 

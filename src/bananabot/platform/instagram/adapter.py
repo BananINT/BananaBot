@@ -25,11 +25,11 @@ from datetime import datetime, timedelta
 
 from bananabot.log import get_logger
 from bananabot.platform import accounts
-from bananabot.platform.adapter import AdapterNeedsSetup, AdapterStartError, Content, Limits
+from bananabot.interfaces.adapter import AdapterNeedsSetup, AdapterStartError, Content, Limits
 from bananabot.platform.instagram import PLATFORM
 from bananabot.platform.instagram.api import ApiError, InstagramApi
 from bananabot.platform.instagram.convert import MAX_TEXT_BYTES, conversation_for, split_text, to_message
-from bananabot.platform.model import Conversation, Message, MessageRef, User, make_id, split_id
+from bananabot.interfaces.messages import Conversation, Message, MessageRef, User, make_id, split_id
 
 log = get_logger(__name__)
 
@@ -213,7 +213,7 @@ class InstagramAdapter:
     def _handle(self, message: Message) -> None:
         """Run the shared gates in a task: an answer takes a while, and the
         "yes" that approves something has to be read meanwhile."""
-        from bananabot.core import handle_message
+        from bananabot.pipeline.core import handle_message
 
         async def run() -> None:
             try:

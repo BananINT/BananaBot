@@ -14,8 +14,9 @@ from types import SimpleNamespace
 import anyio
 import pytest
 
-from bananabot import mcp_client
-from bananabot.mcp_client import McpManager, McpServerConfig
+from bananabot.mcp_servers import mcp_client
+from bananabot.mcp_servers.mcp_client import McpManager
+from bananabot.interfaces.tools import McpServerConfig
 
 
 @pytest.fixture
@@ -139,7 +140,7 @@ async def test_a_spurious_cancel_while_connecting_is_an_error_not_a_cancel(monke
 
 
 async def test_init_mcp_survives_a_server_that_cannot_connect(monkeypatch):
-    from bananabot import persisted_state
+    from bananabot.settings import persisted_state
 
     manager = McpManager()
     monkeypatch.setattr(mcp_client, "mcp_manager", manager)
@@ -258,7 +259,7 @@ async def test_a_command_gets_longer_to_start_and_says_when_it_ran_out(monkeypat
     monkeypatch.setattr(mcp_client, "MCP_OP_TIMEOUT_SECONDS", 0.01)
     monkeypatch.setattr(mcp_client, "MCP_COMMAND_START_TIMEOUT_SECONDS", 1.0)
     manager = McpManager()
-    silent = mcp_client.McpServerConfig(command=sys.executable, args=["-c", "import time; time.sleep(60)"])
+    silent = McpServerConfig(command=sys.executable, args=["-c", "import time; time.sleep(60)"])
     await asyncio.wait_for(manager.connect_to_server("silent", silent), 20)
     assert manager.last_errors["silent"] == "it did not answer within 1 seconds"
     await asyncio.wait_for(manager.shutdown(timeout=3), 10)

@@ -11,9 +11,10 @@ import httpx
 import pytest
 from openai import APIStatusError, BadRequestError
 
-from bananabot import model_state
-from bananabot.context import ChatMessage, ImageSegment, TextSegment
-from bananabot.engines import GenerationRequest, StreamAccumulator
+from bananabot.models import model_state
+from bananabot.pipeline.context import ChatMessage, ImageSegment, TextSegment
+from bananabot.interfaces.engine import GenerationRequest
+from bananabot.engines.stream import StreamAccumulator
 from bananabot.engines import openai_engine
 from bananabot.engines.openai_engine import (
     OpenAIEngine,
@@ -183,7 +184,7 @@ async def test_image_refusal_resends_once_with_ocr_text(status, text):
     acc = StreamAccumulator("renamed-model", None)
     acc.used_vision = True
 
-    with patch("bananabot.attachments._ocr_text", return_value="SALE -50%"):
+    with patch("bananabot.pipeline.attachments._ocr_text", return_value="SALE -50%"):
         result = await OpenAIEngine()._open_stream(acc, payload)
 
     assert result is stream
@@ -215,7 +216,7 @@ async def test_image_refusal_twice_propagates():
     ])
     payload = _Payload(_image_request(client))
 
-    with patch("bananabot.attachments._ocr_text", return_value=""), pytest.raises(APIStatusError):
+    with patch("bananabot.pipeline.attachments._ocr_text", return_value=""), pytest.raises(APIStatusError):
         await OpenAIEngine()._open_stream(StreamAccumulator("renamed-model", None), payload)
     assert client.chat.completions.create.await_count == 2
     resent = client.chat.completions.create.await_args_list[1].kwargs["messages"]

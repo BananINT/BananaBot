@@ -9,11 +9,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from bananabot.platform.capabilities import VoiceChannels, requires
-from bananabot.config import config
+from bananabot.interfaces.capabilities import VoiceChannels
+from bananabot.platform.capabilities import requires
+from bananabot.settings.config import config
 from bananabot.log import get_logger
-from bananabot.platform.model import Conversation
-from bananabot.platform.request import current_request
+from bananabot.interfaces.messages import Conversation
+from bananabot.interfaces.request import current_request
 from bananabot.tools.music_tools import download_track, resolve_track
 from bananabot.tools.speech_tools import (
     MAX_SPEECH_CHARS,

@@ -19,13 +19,8 @@ from typing import Any, Iterable, Iterator, Optional
 import discord
 
 from bananabot.platform.discord import PLATFORM
-from bananabot.platform.model import User, make_id
-from bananabot.platform.request import (
-    RequestContext,
-    bind_request,
-    current_request,
-    is_bound,
-)
+from bananabot.interfaces.messages import User, make_id
+from bananabot.interfaces.request import RequestContext, bind_request, current_request, is_bound
 
 
 @dataclass
@@ -138,7 +133,7 @@ def note_messages(messages: Iterable[Any]) -> None:
 
 def history_body(message) -> str:
     """Use the same artifact and markup rules as the ambient conversation."""
-    from bananabot.context import _join_extras, clean_bot_message, neutralise_tags
+    from bananabot.pipeline.context import _join_extras, clean_bot_message, neutralise_tags
 
     h = handles()
     author = getattr(message, "author", None)

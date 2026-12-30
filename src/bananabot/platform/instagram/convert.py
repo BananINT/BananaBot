@@ -6,7 +6,7 @@ from typing import Any
 
 from bananabot.platform.instagram import PLATFORM
 from bananabot.platform.instagram.api import parse_time
-from bananabot.platform.model import Attachment, Conversation, Message, User, make_id
+from bananabot.interfaces.messages import Attachment, Conversation, Message, User, make_id
 
 # "Message text must be UTF-8 and be a 1000 bytes or less."
 MAX_TEXT_BYTES = 1000

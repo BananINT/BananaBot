@@ -9,8 +9,8 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 
-from bananabot.attachments import _handle_image, _handle_pdf, _ocr_text, _pdf_text
-from bananabot.services import SERVICES, set_service_url
+from bananabot.pipeline.attachments import _handle_image, _handle_pdf, _ocr_text, _pdf_text
+from bananabot.workers.services import SERVICES, set_service_url
 
 OCR_URL = SERVICES["ocr"].default
 
@@ -29,7 +29,7 @@ def _response(status: int, **kwargs) -> httpx.Response:
 def test_ocr_text_posts_bytes_to_worker():
     """_ocr_text sends the raw image bytes to the worker and returns its text."""
     response = _response(200, json={"text": "Bonjour le monde\nÉléphant d'Afrique"})
-    with patch("bananabot.ocr_client.httpx.post", return_value=response) as post:
+    with patch("bananabot.workers.ocr_client.httpx.post", return_value=response) as post:
         result = _ocr_text(b"png-bytes")
 
     assert result == "Bonjour le monde\nÉléphant d'Afrique"
@@ -39,19 +39,19 @@ def test_ocr_text_posts_bytes_to_worker():
 
 def test_ocr_text_worker_down_returns_empty():
     """A worker that isn't running costs the text, never the request."""
-    with patch("bananabot.ocr_client.httpx.post", side_effect=httpx.ConnectError("refused")):
+    with patch("bananabot.workers.ocr_client.httpx.post", side_effect=httpx.ConnectError("refused")):
         assert _ocr_text(b"png-bytes") == ""
 
 
 def test_ocr_text_worker_error_returns_empty():
     """A worker that rejects the image (e.g. unreadable bytes) yields ""."""
-    with patch("bananabot.ocr_client.httpx.post", return_value=_response(400, json={"error": "Unreadable"})):
+    with patch("bananabot.workers.ocr_client.httpx.post", return_value=_response(400, json={"error": "Unreadable"})):
         assert _ocr_text(b"not-an-image") == ""
 
 
 def test_ocr_text_uses_the_admins_worker():
     set_service_url("ocr", "http://gpu-box:9000/")
-    with patch("bananabot.ocr_client.httpx.post", side_effect=httpx.ConnectError("refused")) as post:
+    with patch("bananabot.workers.ocr_client.httpx.post", side_effect=httpx.ConnectError("refused")) as post:
         _ocr_text(b"png-bytes")
     assert post.call_args.args[0] == "http://gpu-box:9000/ocr"
 
@@ -83,13 +83,13 @@ def _pdf(text: str | None) -> bytes:
 
 
 def test_pdf_text_layer_skips_ocr():
-    with patch("bananabot.ocr_client.transcribe_pdf") as ocr:
+    with patch("bananabot.workers.ocr_client.transcribe_pdf") as ocr:
         assert _pdf_text(_pdf("Hello PDF")) == "Hello PDF"
     ocr.assert_not_called()
 
 
 def test_scanned_pdf_falls_back_to_ocr():
-    with patch("bananabot.ocr_client.transcribe_pdf", return_value=["Page one", "", "Page three"]) as ocr:
+    with patch("bananabot.workers.ocr_client.transcribe_pdf", return_value=["Page one", "", "Page three"]) as ocr:
         assert _pdf_text(_pdf(None), max_chars=500) == "Page one\nPage three"
     assert ocr.call_args.args[1] == 500
 
@@ -114,20 +114,20 @@ class _FakeStream:
 
 
 def test_transcribe_pdf_streams_pages_and_passes_max_chars():
-    from bananabot.ocr_client import transcribe_pdf
+    from bananabot.workers.ocr_client import transcribe_pdf
 
     lines = ['{"page": 1, "text": "Un"}', "", '{"page": 2, "text": ""}', '{"page": 3, "text": " Trois "}']
-    with patch("bananabot.ocr_client.httpx.stream", return_value=_FakeStream(lines)) as stream:
+    with patch("bananabot.workers.ocr_client.httpx.stream", return_value=_FakeStream(lines)) as stream:
         assert transcribe_pdf(b"%PDF", max_chars=2000) == ["Un", "", "Trois"]
     assert stream.call_args.args[:2] == ("POST", f"{OCR_URL}/ocr/pdf")
     assert stream.call_args.kwargs["params"] == {"max_chars": "2000"}
 
 
 def test_transcribe_pdf_keeps_pages_before_a_failure():
-    from bananabot.ocr_client import transcribe_pdf
+    from bananabot.workers.ocr_client import transcribe_pdf
 
     stream = _FakeStream(['{"page": 1, "text": "Un"}'], error=httpx.ReadTimeout("slow page"))
-    with patch("bananabot.ocr_client.httpx.stream", return_value=stream):
+    with patch("bananabot.workers.ocr_client.httpx.stream", return_value=stream):
         assert transcribe_pdf(b"%PDF") == ["Un"]
 
 
@@ -135,7 +135,7 @@ def test_transcribe_pdf_keeps_pages_before_a_failure():
 async def test_unreadable_scanned_pdf_says_so():
     fake_att = MagicMock()
     fake_att.filename = "scan.pdf"
-    with patch("bananabot.ocr_client.transcribe_pdf", return_value=[]):
+    with patch("bananabot.workers.ocr_client.transcribe_pdf", return_value=[]):
         blobs = await _handle_pdf(fake_att, _pdf(None))
     assert "OCR of its pages found none" in blobs[0].text
 
@@ -147,8 +147,8 @@ async def test_handle_image_vision_model_no_ocr():
     fake_att.filename = "chart.png"
     raw_bytes = b"fake-png-bytes"
 
-    with patch("bananabot.model_state.model_supports_vision", return_value=True):
-        with patch("bananabot.attachments._ocr_text") as mock_ocr:
+    with patch("bananabot.models.model_state.model_supports_vision", return_value=True):
+        with patch("bananabot.pipeline.attachments._ocr_text") as mock_ocr:
             blobs = await _handle_image(fake_att, raw_bytes)
             # OCR function must NEVER be called
             mock_ocr.assert_not_called()
@@ -165,8 +165,8 @@ async def test_handle_image_text_only_model_runs_ocr():
     fake_att.filename = "terminal.png"
     raw_bytes = b"fake-png-bytes"
 
-    with patch("bananabot.model_state.model_supports_vision", return_value=False):
-        with patch("bananabot.attachments._ocr_text", return_value="System ready"):
+    with patch("bananabot.models.model_state.model_supports_vision", return_value=False):
+        with patch("bananabot.pipeline.attachments._ocr_text", return_value="System ready"):
             blobs = await _handle_image(fake_att, raw_bytes)
 
     assert len(blobs) == 1

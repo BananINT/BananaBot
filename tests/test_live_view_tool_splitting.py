@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from bananabot.platform.discord.reply import DiscordReplySink
-from bananabot.live_view import LiveView
+from bananabot.pipeline.live_view import LiveView
 from bananabot.tools.file_collector import drain_all_pending_files
 from bananabot.tools.image_tools import hold_image, start_collecting as start_image_collecting
 from bananabot.tools.sandbox_tools import AttachedSandboxFile, _hold_file, start_collecting as start_sandbox_collecting
@@ -172,7 +172,7 @@ async def test_stream_accumulator_record_tool_files_drives_live_view():
         if state != "animation":
             await live.feed(partial)
 
-    from bananabot.engines import StreamAccumulator
+    from bananabot.engines.stream import StreamAccumulator
 
     acc = StreamAccumulator(
         model_id="test-model",

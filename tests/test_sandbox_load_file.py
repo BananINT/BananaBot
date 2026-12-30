@@ -59,7 +59,7 @@ async def test_sandbox_load_discord_file_by_id():
     fake_bytes = b"id,val\n1,100\n2,200\n"
 
     with bind(bot=None, channel=_channel(_msg(att))), \
-         patch("bananabot.attachments.download_attachment_bytes", new_callable=AsyncMock) as mock_dl, \
+         patch("bananabot.pipeline.attachments.download_attachment_bytes", new_callable=AsyncMock) as mock_dl, \
          patch("bananabot.tools.sandbox_tools.sandbox_client.upload_file", new_callable=AsyncMock) as mock_upload:
 
         mock_dl.return_value = fake_bytes
@@ -80,7 +80,7 @@ async def test_sandbox_load_discord_file_unique_name_with_destination():
     fake_py_code = b"import sys\nprint(sys.version)\n"
 
     with bind(bot=None, channel=_channel(_msg(att1), _msg(att2, msg_id=2))), \
-         patch("bananabot.attachments.download_attachment_bytes", new_callable=AsyncMock) as mock_dl, \
+         patch("bananabot.pipeline.attachments.download_attachment_bytes", new_callable=AsyncMock) as mock_dl, \
          patch("bananabot.tools.sandbox_tools.sandbox_client.upload_file", new_callable=AsyncMock) as mock_upload:
 
         mock_dl.return_value = fake_py_code
@@ -121,11 +121,11 @@ async def test_sandbox_load_discord_file_not_found():
     "Discord attachment download timed out",
 ])
 async def test_import_preserves_download_failure_without_uploading(reason):
-    from bananabot.attachments import AttachmentError
+    from bananabot.pipeline.attachments import AttachmentError
 
     att = _att("International.zip", 1300000000000000001)
     with bind(bot=None, channel=_channel(_msg(att))), \
-         patch("bananabot.attachments.download_attachment_bytes", side_effect=AttachmentError(reason)), \
+         patch("bananabot.pipeline.attachments.download_attachment_bytes", side_effect=AttachmentError(reason)), \
          patch("bananabot.tools.sandbox_tools.sandbox_client.upload_file", new_callable=AsyncMock) as upload:
         result = await load_attachment(str(att.id))
 

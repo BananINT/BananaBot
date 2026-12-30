@@ -8,15 +8,19 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bananabot import answer, core, flags, persisted_state, skills, tool_calls
-from bananabot.cogs import ask
-from bananabot.cogs.help import _build_help_embed
-from bananabot.field_error import FieldError
-from bananabot.platform.adapter import Limits
-from bananabot.platform.model import Conversation, Message, User
-from bananabot.tool_offer import CORE_FAMILIES
+from bananabot.pipeline import answer, core
+from bananabot.settings import flags, persisted_state
+from bananabot.knowledge import skills
+from bananabot.tool_runtime import tool_calls
+from bananabot.platform.discord.cogs import ask
+from bananabot.platform.discord.cogs.help import _build_help_embed
+from bananabot.interfaces.errors import FieldError
+from bananabot.interfaces.adapter import Limits
+from bananabot.interfaces.messages import Conversation, Message, User
+from bananabot.tool_runtime.tool_offer import CORE_FAMILIES
 from bananabot.tools import TOOL_FAMILIES, families, get_all_tools
 from bananabot.tools.skill_tools import Skill
+from bananabot.interfaces.errors import SaveFailed
 
 ME = User("fake:1", "Banana Bot", True)
 DM = Conversation("fake:dm", "dm")
@@ -28,7 +32,7 @@ def _env(monkeypatch):
     monkeypatch.setattr(families, "_disabled_families", set())
     monkeypatch.setattr(core, "check_rate_limit", AsyncMock(return_value=(True, 0)))
     monkeypatch.setattr(
-        "bananabot.authorization.authorization_manager.handle_text_reply", AsyncMock(return_value=False)
+        "bananabot.access.authorization.authorization_manager.handle_text_reply", AsyncMock(return_value=False)
     )
     saved = flags.is_bot_replies_enabled()
     flags.set_bot_replies_enabled(False)
@@ -120,7 +124,7 @@ def test_broken_entries_are_skipped_and_kept():
 def test_a_skills_value_that_is_not_an_object_is_not_overwritten():
     persisted_state.save_dict("skills", ["x"])
     assert skills.list_skills() == []
-    with pytest.raises(persisted_state.SaveFailed):
+    with pytest.raises(SaveFailed):
         add()
 
 
@@ -130,7 +134,7 @@ def test_an_unreadable_config_is_not_a_crash(tmp_path, monkeypatch):
     with monkeypatch.context() as broken:
         broken.setenv("CONFIG_PATH", str(path))
         assert skills.list_skills() == []
-        with pytest.raises(persisted_state.SaveFailed):
+        with pytest.raises(SaveFailed):
             add()
     assert path.read_text() == "{not json"
 

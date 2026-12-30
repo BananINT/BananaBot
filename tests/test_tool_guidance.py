@@ -4,7 +4,7 @@ Tests for lean tool guidance in answer.py.
 from __future__ import annotations
 
 
-from bananabot.answer import TOOL_GUIDANCE, build_tool_guidance, with_tool_guidance
+from bananabot.pipeline.answer import TOOL_GUIDANCE, build_tool_guidance, with_tool_guidance
 from bananabot.tools import ALL_TOOLS
 from bananabot.tools.music_tools import list_music_tracks, play_music
 from bananabot.tools.reminder_tools import set_reminder

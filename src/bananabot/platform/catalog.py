@@ -24,14 +24,12 @@ Credential values are never logged and never returned by anything but
 from __future__ import annotations
 
 import importlib
-from dataclasses import dataclass
-from typing import Callable
 
-from bananabot import persisted_state
+from bananabot.settings import persisted_state
 from bananabot.platform import accounts as platform_accounts
 from bananabot.platform import registry
 from bananabot.log import get_logger
-from bananabot.platform.adapter import PlatformAdapter
+from bananabot.interfaces.platform_spec import CredentialSpec, PlatformSpec
 
 log = get_logger(__name__)
 
@@ -47,27 +45,6 @@ _PLATFORM_MODULES: tuple[str, ...] = (
 )
 
 MAX_CREDENTIAL_CHARS = 1000
-
-
-@dataclass(frozen=True)
-class CredentialSpec:
-    key: str  # stable name inside the platform, e.g. "token"
-    label: str  # shown on the admin page
-    required: bool = True  # the platform cannot start without it
-
-
-@dataclass(frozen=True)
-class PlatformSpec:
-    name: str
-    label: str
-    factory: Callable[[], PlatformAdapter]
-    credentials: tuple[CredentialSpec, ...] = ()
-    # For a platform where the bot runs as a chosen account (platform/accounts.py):
-    # how one is connected. The admin page draws its onboarding from this.
-    accounts: platform_accounts.AccountSetup | None = None
-    # An adapter that is never started: what the platform can do (limits,
-    # capabilities) is read from it when the platform is not running.
-    describe: Callable[[], PlatformAdapter] | None = None
 
 
 _SPECS: dict[str, PlatformSpec] = {}

@@ -12,10 +12,11 @@ import inspect
 from dataclasses import dataclass, field
 from typing import Awaitable, Callable
 
-from bananabot.platform.adapter import Content, PlatformAdapter
-from bananabot.platform.capabilities import CAPABILITIES, History, capabilities_of
-from bananabot.platform.model import Conversation, Message, MessageRef, User, split_id
-from bananabot.platform.reply import ReplySink
+from bananabot.interfaces.adapter import Content, PlatformAdapter
+from bananabot.platform.capabilities import CAPABILITIES, capabilities_of
+from bananabot.interfaces.capabilities import History
+from bananabot.interfaces.messages import Conversation, Message, MessageRef, User, split_id
+from bananabot.interfaces.reply import ReplySink
 
 
 @dataclass
@@ -114,7 +115,7 @@ async def check_commands_registration(env: ContractEnv) -> None:
     set of command names it serves natively, all of them real specs."""
     from bananabot.commands import builtin  # noqa: F401 — registers the neutral commands
     from bananabot.commands.spec import registered
-    from bananabot.platform.capabilities import Commands
+    from bananabot.interfaces.capabilities import Commands
 
     a = env.adapter
     if not isinstance(a, Commands):

@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 
-from bananabot.config import config
+from bananabot.settings.config import config
 from bananabot.engines import _ENGINES, get_engine
 from bananabot.engines.omniroute_engine import OmniRouteEngine
 from bananabot.engines.openai_engine import OpenAIEngine

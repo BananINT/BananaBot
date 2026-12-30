@@ -24,8 +24,8 @@ from types import SimpleNamespace
 import discord
 import pytest
 
-from bananabot import attachments, context
-from bananabot.context import Blob, ImageSegment, TextSegment, build_conversation
+from bananabot.pipeline import attachments, context
+from bananabot.pipeline.context import Blob, ImageSegment, TextSegment, build_conversation
 from bananabot.platform.discord.adapter import DiscordAdapter
 from bananabot.platform.discord.convert import to_message
 

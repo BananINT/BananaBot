@@ -59,7 +59,7 @@ class GeminiEngine(OpenAIEngine):
             call["extra_content"] = extra_content
 
     def describe(self) -> str:
-        from bananabot.config import config
+        from bananabot.settings.config import config
 
         return f"Gemini API ({config.chat.base_url})"
 

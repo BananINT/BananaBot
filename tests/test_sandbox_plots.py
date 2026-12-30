@@ -33,9 +33,9 @@ async def test_bash_auto_attaches_new_plot():
     }
     fake_png_data = b"\x89PNG\r\n\x1a\nplotdata"
 
-    with patch("bananabot.sandbox_client.sandbox_client.list_files", side_effect=[pre_entries, post_entries]), \
-         patch("bananabot.sandbox_client.sandbox_client.execute", new_callable=AsyncMock) as mock_exec, \
-         patch("bananabot.sandbox_client.sandbox_client.download_file", new_callable=AsyncMock) as mock_dl:
+    with patch("bananabot.workers.sandbox_client.sandbox_client.list_files", side_effect=[pre_entries, post_entries]), \
+         patch("bananabot.workers.sandbox_client.sandbox_client.execute", new_callable=AsyncMock) as mock_exec, \
+         patch("bananabot.workers.sandbox_client.sandbox_client.download_file", new_callable=AsyncMock) as mock_dl:
 
         mock_exec.return_value = {
             "exit_code": 0,
@@ -67,8 +67,8 @@ async def test_bash_no_plots_attached_when_no_images():
         ]
     }
 
-    with patch("bananabot.sandbox_client.sandbox_client.list_files", side_effect=[entries, entries]), \
-         patch("bananabot.sandbox_client.sandbox_client.execute", new_callable=AsyncMock) as mock_exec:
+    with patch("bananabot.workers.sandbox_client.sandbox_client.list_files", side_effect=[entries, entries]), \
+         patch("bananabot.workers.sandbox_client.sandbox_client.execute", new_callable=AsyncMock) as mock_exec:
 
         mock_exec.return_value = {
             "exit_code": 0,
@@ -99,7 +99,7 @@ async def test_an_open_network_asks_nobody():
 @pytest.mark.asyncio
 async def test_a_host_nobody_approved_is_said(monkeypatch):
     """`curl -s` prints nothing about it and the command can still exit 0."""
-    monkeypatch.setattr("bananabot.flags.is_sandbox_open_enabled", lambda: False)
+    monkeypatch.setattr("bananabot.settings.flags.is_sandbox_open_enabled", lambda: False)
 
     async def execute(on_auth_request, **_):
         for host in ("drive.google.com", "drive.google.com"):

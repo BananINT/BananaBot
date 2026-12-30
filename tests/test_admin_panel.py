@@ -7,10 +7,10 @@ import discord
 import pytest
 
 
-from bananabot import admin_panel
+from bananabot.platform.discord import admin_panel
 from bananabot.admin import registry
-from bananabot.admin_panel import AdminPanelView
-from bananabot.config import config
+from bananabot.platform.discord.admin_panel import AdminPanelView
+from bananabot.settings.config import config
 
 
 def _interaction(user_id: int = 1) -> MagicMock:
@@ -46,7 +46,7 @@ async def test_only_the_admin_who_opened_it_can_use_it() -> None:
 @pytest.mark.asyncio
 async def test_lockdown_button_engages_then_lifts() -> None:
     view = AdminPanelView(1)
-    with patch("bananabot.persisted_state.save_flag"), patch("bananabot.generation.active_ops", {}):
+    with patch("bananabot.settings.persisted_state.save_flag"), patch("bananabot.pipeline.generation.active_ops", {}):
         try:
             await _button(view, admin_panel._LockdownButton).callback(_interaction())
             assert registry.is_locked()
@@ -62,7 +62,7 @@ async def test_abort_cancels_everything_in_flight() -> None:
     op = MagicMock(task=None)
     op.stream.cancel = AsyncMock()
     view = AdminPanelView(1)
-    with patch("bananabot.generation.active_ops", {"discord:123": op}):
+    with patch("bananabot.pipeline.generation.active_ops", {"discord:123": op}):
         await _button(view, admin_panel._AbortButton).callback(_interaction())
     op.stream.cancel.assert_awaited_once()
     assert op.aborted_by_id == 1
@@ -72,7 +72,7 @@ async def test_abort_cancels_everything_in_flight() -> None:
 async def test_quick_switch_uses_the_registry() -> None:
     switch = registry.find_switch("banter")
     before = switch.getter()
-    with patch("bananabot.persisted_state.save_flag"):
+    with patch("bananabot.settings.persisted_state.save_flag"):
         try:
             await _button(AdminPanelView(1), admin_panel._SwitchButton).callback(_interaction())
             assert switch.getter() is (not before)
@@ -83,22 +83,22 @@ async def test_quick_switch_uses_the_registry() -> None:
 @pytest.mark.asyncio
 async def test_admin_panel_command(link_admin) -> None:
     link_admin("discord:1")
-    from bananabot.cogs.admin import AdminCog
-    from bananabot.main import BananaBot
+    from bananabot.platform.discord.cogs.admin import AdminCog
+    from bananabot.platform.discord.bot import BananaBot
 
     cog = AdminCog(MagicMock(spec=BananaBot))
     interaction = _interaction()
-    with patch("bananabot.admin_panel.send_panel", new_callable=AsyncMock) as send:
+    with patch("bananabot.platform.discord.admin_panel.send_panel", new_callable=AsyncMock) as send:
         await cog.panel.callback(cog, interaction)
     send.assert_called_once_with(interaction)
 
 
 def test_default_context_messages_setting_validation() -> None:
     """Test validation and persistence of default_context_messages in runtime_settings."""
-    from bananabot import runtime_settings
+    from bananabot.settings import runtime_settings
     orig = runtime_settings.current("default_context_messages")
     try:
-        with patch("bananabot.runtime_settings.save_dict"):
+        with patch("bananabot.settings.runtime_settings.save_dict"):
             # Valid values: 0 to 50
             assert runtime_settings.set_setting("default_context_messages", "0") == ""
             assert config.default_context_messages == 0

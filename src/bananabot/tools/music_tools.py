@@ -33,10 +33,10 @@ from urllib.parse import urljoin
 import aiohttp
 import httpx
 
-from bananabot.config import config
-from bananabot.context import tag
+from bananabot.settings.config import config
+from bananabot.pipeline.context import tag
 from bananabot.log import get_logger
-from bananabot.persisted_state import load_str, save_str
+from bananabot.settings.persisted_state import load_str, save_str
 from bananabot.platform.capabilities import sends_files
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 from bananabot.tools.image_tools import destination_upload_limit
@@ -66,7 +66,7 @@ def set_music_library(value: str) -> None:
 
 
 def local_music_files() -> list[Path]:
-    from bananabot.audio import AUDIO_EXTENSIONS
+    from bananabot.audio.audio import AUDIO_EXTENSIONS
 
     if not MUSIC_DIR.is_dir():
         return []
@@ -273,7 +273,7 @@ async def generate_music(prompt: str, duration: int = DEFAULT_MUSIC_SECONDS, ins
         duration: Length of the track in seconds.
         instrumental: True for music with no vocals.
     """
-    from bananabot.model_targets import targets
+    from bananabot.models.model_targets import targets
 
     target = targets["music"]
     backend = target.backend

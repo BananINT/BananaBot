@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 import re
 import secrets
-from bananabot.expressions import evaluate
+from bananabot.rendering.expressions import evaluate
 
 # A model asked to "roll a d20" or "pick a winner" picks one itself, and a
 # language model's idea of random is the same few answers every time.

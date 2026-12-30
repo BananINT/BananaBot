@@ -5,12 +5,12 @@ import asyncio
 from types import SimpleNamespace
 
 
-from bananabot.platform.adapter import PlatformAdapter
+from bananabot.interfaces.adapter import PlatformAdapter
 from bananabot.platform.capabilities import capabilities_of
 from bananabot.platform.discord.adapter import DiscordAdapter, discord_adapter_for
 from bananabot.platform.discord.convert import to_message
 from bananabot.platform.discord.request import bind_discord, current_discord, handles, note_messages
-from bananabot.platform.request import current_request, is_bound
+from bananabot.interfaces.request import current_request, is_bound
 
 ME = 100
 
@@ -27,7 +27,7 @@ class Client:
 def test_unbound_is_empty():
     assert not is_bound()
     ctx = current_request()
-    assert ctx.platform is None and ctx.capabilities == frozenset()
+    assert ctx.platform is None and capabilities_of(ctx.adapter) == frozenset()
     assert current_discord().channel is None
 
 
@@ -103,7 +103,7 @@ def test_adapter_cache_per_client():
 
 def test_bound_context_reports_capabilities():
     with bind_discord(Client(), Chan(), 7, "a"):
-        assert "Editable" in current_request().capabilities
+        assert "Editable" in capabilities_of(current_request().adapter)
 
 
 def _msg(*, author_id=7, content="hi", guild="g", mentions=(), attachments=(), reference=None):

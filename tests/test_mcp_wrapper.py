@@ -12,8 +12,8 @@ from __future__ import annotations
 
 
 
-from bananabot import mcp_client  # noqa: E402
-from bananabot.mcp_client import wrap_mcp_tool  # noqa: E402
+from bananabot.mcp_servers import mcp_client  # noqa: E402
+from bananabot.mcp_servers.mcp_client import wrap_mcp_tool  # noqa: E402
 
 
 class FakeTool:

@@ -16,10 +16,10 @@ import json
 import httpx
 import pytest
 
-from bananabot import model_targets
-from bananabot.config import Endpoint
-from bananabot.model_backends import MusicBackend, backend_for
-from bananabot.model_kinds import can_serve, model_kinds
+from bananabot.models import model_targets
+from bananabot.settings.config import Endpoint
+from bananabot.models.model_backends import MusicBackend, backend_for
+from bananabot.models.model_kinds import can_serve, model_kinds
 from bananabot.tools import TOOL_FAMILIES, music_tools
 from bananabot.tools.families import enabled_tools
 
@@ -139,6 +139,6 @@ async def test_a_provider_that_cannot_compose_hides_the_tool(monkeypatch, fresh_
 
 
 def test_generation_gets_its_own_admin_timeout() -> None:
-    from bananabot.config import config
+    from bananabot.settings.config import config
 
     assert music_tools.generate_music.__tool_timeout__() > config.music_timeout_seconds

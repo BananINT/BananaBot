@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-from bananabot.tool_guard import ToolGuard
+from bananabot.tool_runtime.tool_guard import ToolGuard
 
 
 def test_repeated_read_results_with_different_queries_disable_only_that_tool():
@@ -137,7 +137,8 @@ def test_failure_notice_and_disabled_state_are_request_local():
 
 @pytest.mark.parametrize("backend", ["openai", "anthropic"])
 async def test_engine_removes_only_looping_tool_and_blocks_late_calls(backend):
-    from bananabot.engines import GenerationRequest, StreamAccumulator
+    from bananabot.interfaces.engine import GenerationRequest
+    from bananabot.engines.stream import StreamAccumulator
     from bananabot.engines.openai_engine import OpenAIEngine
     from bananabot.engines.anthropic_engine import AnthropicEngine
 
@@ -221,7 +222,8 @@ async def test_lmstudio_wrapper_blocks_disabled_execution_and_allows_other_tools
 
 
 async def test_lmstudio_generation_shares_one_guard_between_wrappers(monkeypatch):
-    from bananabot.engines import GenerationRequest, StreamAccumulator
+    from bananabot.interfaces.engine import GenerationRequest
+    from bananabot.engines.stream import StreamAccumulator
     from bananabot.engines.lmstudio_engine import LMStudioEngine
 
     async def recall(query: str) -> str:

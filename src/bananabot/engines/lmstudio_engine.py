@@ -37,11 +37,13 @@ from typing import Any, Callable, Optional, get_type_hints
 import lmstudio as lms
 from lmstudio import Chat
 
-from bananabot.config import config
-from bananabot.engines import GenerationRequest, InferenceEngine, StreamAccumulator
+from bananabot.settings.config import config
+from bananabot.interfaces.engine import GenerationRequest
+from bananabot.engines.stream import StreamAccumulator
 from bananabot.log import get_logger
-from bananabot.tool_guard import ToolGuard
-from bananabot.tool_runner import is_tool_failure, run_tool
+from bananabot.tool_runtime.tool_guard import ToolGuard
+from bananabot.tool_runtime.tool_runner import is_tool_failure, run_tool
+from bananabot.engines.base import BaseEngine
 
 log = get_logger(__name__)
 
@@ -282,7 +284,7 @@ class _ActBridge:
         self._put(_DONE)
 
 
-class LMStudioEngine(InferenceEngine):
+class LMStudioEngine(BaseEngine):
     """Native LM Studio backend via the `lmstudio` async SDK."""
 
     display_name = "LM Studio"

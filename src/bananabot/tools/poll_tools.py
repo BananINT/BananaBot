@@ -6,9 +6,10 @@ conversation, through the platform adapter's `Polls` capability.
 """
 from __future__ import annotations
 
-from bananabot.platform.capabilities import Polls, requires
+from bananabot.interfaces.capabilities import Polls
+from bananabot.platform.capabilities import requires
 from bananabot.log import get_logger
-from bananabot.platform.request import current_request
+from bananabot.interfaces.request import current_request
 
 log = get_logger(__name__)
 

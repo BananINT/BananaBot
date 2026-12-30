@@ -18,7 +18,7 @@ from typing import Literal
 
 from bananabot.log import get_logger
 from bananabot.platform.capabilities import only_on, sends_files
-from bananabot.sandbox_client import sandbox_client
+from bananabot.workers.sandbox_client import sandbox_client
 from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
 
 log = get_logger(__name__)
@@ -32,7 +32,7 @@ _workspaces: dict[str, str] = {}
 
 
 def _conversation() -> str:
-    from bananabot.platform.request import current_request
+    from bananabot.interfaces.request import current_request
 
     conversation = current_request().conversation
     return conversation.id if conversation is not None else ""
@@ -81,9 +81,10 @@ def _auth_handler(workspace: str, command: str, refused: list[str] | None = None
     """The callback that decides on an uncommon host the sandbox wants to reach:
     yes when its network is open, else the admin is asked, the way the adapter
     does it (reactions, a text reply). Hosts not approved go in `refused`."""
-    from bananabot import flags
-    from bananabot.authorization import AuthorizableAction, authorization_manager
-    from bananabot.platform.request import current_request
+    from bananabot.settings import flags
+    from bananabot.interfaces.authorization import AuthorizableAction
+    from bananabot.access.authorization import authorization_manager
+    from bananabot.interfaces.request import current_request
 
     async def _on_auth_request(auth_id: str, host: str) -> bool:
         approved = flags.is_sandbox_open_enabled() or await _ask(auth_id, host)
@@ -134,8 +135,8 @@ async def Bash(command: str, timeout: int = 30) -> str:
         command: The shell command to run (e.g. 'python3 main.py', 'pip install requests', 'git status').
         timeout: Most seconds the command may take (default 30, max 120).
     """
-    from bananabot.authorization import authorization_manager
-    from bananabot.tool_runner import clip, result_limit
+    from bananabot.access.authorization import authorization_manager
+    from bananabot.tool_runtime.tool_runner import clip, result_limit
 
     workspace = current_workspace()
     # Other agents count this in milliseconds, and nobody waits 1000 seconds here.
@@ -235,7 +236,7 @@ async def install_packages(packages: list[str]) -> str:
     Args:
         packages: Debian package names, e.g. ['libgtk-3-0', 'xvfb', 'tesseract-ocr'].
     """
-    from bananabot.authorization import authorization_manager
+    from bananabot.access.authorization import authorization_manager
 
     workspace = current_workspace()
 
@@ -283,7 +284,7 @@ async def Read(file_path: str, offset: int = 1, limit: int = READ_LINES) -> str:
         offset: The line to start from, for a long file (default 1).
         limit: How many lines to read (default 2000).
     """
-    from bananabot.tool_runner import result_limit
+    from bananabot.tool_runtime.tool_runner import result_limit
 
     path = _relative(file_path)
     res = await sandbox_client.read_file(
@@ -541,7 +542,7 @@ async def load_attachment(attachment_id: str, file_path: str = "") -> str:
         attachment_id: The id from the attachment's <FILE name id=…> or <IMAGE name id=…> tag. Filenames are not unique.
         file_path: Where to put it in the workspace (default: its own name).
     """
-    from bananabot.attachments import AttachmentError, download_attachment_bytes
+    from bananabot.pipeline.attachments import AttachmentError, download_attachment_bytes
     from bananabot.tools.attachment_lookup import find_attachment
     from bananabot.platform.discord.request import current_discord as current_discord_context
 

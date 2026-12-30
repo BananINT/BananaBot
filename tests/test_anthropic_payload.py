@@ -12,7 +12,8 @@ from PIL import Image
 import pytest
 
 from bananabot.engines.anthropic_engine import AnthropicEngine
-from bananabot.engines import GenerationRequest, StreamAccumulator
+from bananabot.interfaces.engine import GenerationRequest
+from bananabot.engines.stream import StreamAccumulator
 from bananabot.tools.history_tools import ReloadedImage
 
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 from typing import Any
 
-from bananabot import account
+from bananabot.access import account
 from bananabot.admin import web_settings
 from bananabot.admin.web.server import WebAdminServer
 from bananabot.log import get_logger

@@ -8,20 +8,23 @@ import discord
 import pytest
 
 import bananabot.engines
-from bananabot import core, flags, generation, reminders, reply_details, skills
-from bananabot.cogs.details import NOT_OURS, NOTHING_STORED, DetailsCog
+from bananabot.pipeline import core, generation, reply_details
+from bananabot.settings import flags
+from bananabot.reminders import reminders
+from bananabot.knowledge import skills
+from bananabot.platform.discord.cogs.details import NOT_OURS, NOTHING_STORED, DetailsCog
 from bananabot.commands.spec import registered
-from bananabot.config import config
-from bananabot.details_card import card_lines, card_text
-from bananabot.engines import GenerationResult
-from bananabot.main import BananaBot
+from bananabot.settings.config import config
+from bananabot.rendering.details_card import card_lines, card_text
+from bananabot.interfaces.engine import GenerationResult
+from bananabot.platform.discord.bot import BananaBot
 from bananabot.platform import record, registry
-from bananabot.platform.adapter import Content
+from bananabot.interfaces.adapter import Content
 from bananabot.platform.discord.adapter import DiscordAdapter
 from bananabot.platform.instagram.adapter import InstagramAdapter
-from bananabot.platform.model import Attachment, Conversation, Message, User
-from bananabot.platform.reply import recording
-from bananabot.reply_details import ReplyDetails
+from bananabot.interfaces.messages import Attachment, Conversation, Message, User
+from bananabot.platform.reply_recording import recording
+from bananabot.interfaces.engine import ReplyDetails
 
 from fakes import ALICE, BOT, CONV, DM, FakeAdapter, NoHistoryAdapter, msg
 
@@ -35,7 +38,7 @@ def _env(monkeypatch, tmp_path):
     monkeypatch.setattr(config, "reminder_db_path", str(tmp_path / "reminders.db"))
     monkeypatch.setattr(core, "check_rate_limit", AsyncMock(return_value=(True, 0)))
     monkeypatch.setattr(
-        "bananabot.authorization.authorization_manager.handle_text_reply", AsyncMock(return_value=False)
+        "bananabot.access.authorization.authorization_manager.handle_text_reply", AsyncMock(return_value=False)
     )
     saved = flags.is_bot_replies_enabled()
     flags.set_bot_replies_enabled(False)
@@ -132,7 +135,7 @@ def test_card_with_hostile_names_and_very_many_tools():
         requested_model=hostile, backend=hostile, persona=hostile, note=hostile,
         tools=[{"name": f"{hostile}{i}" if i % 2 else f"t{i}", "seconds": 1, "failed": True} for i in range(60)],
     )
-    from bananabot.cogs.details import details_embed
+    from bananabot.platform.discord.cogs.details import details_embed
 
     embed = details_embed(details)
     assert len(embed) <= 6000 and all(len(f.value) <= 1024 for f in embed.fields)
@@ -142,7 +145,7 @@ def test_card_with_hostile_names_and_very_many_tools():
 
 
 def test_embed_escapes_markdown():
-    from bananabot.cogs.details import details_embed
+    from bananabot.platform.discord.cogs.details import details_embed
 
     embed = details_embed(ReplyDetails(requested_model="a__b__c"))
     assert embed.fields[0].value == r"a\_\_b\_\_c"
@@ -322,7 +325,7 @@ async def test_what_is_and_is_not_recorded(monkeypatch):
     await send(adapter, msg(4, "hello"))
     assert await history() == ["!recap this", "!unknown", "hello"]
     monkeypatch.setattr(
-        "bananabot.authorization.authorization_manager.handle_text_reply", AsyncMock(return_value=True)
+        "bananabot.access.authorization.authorization_manager.handle_text_reply", AsyncMock(return_value=True)
     )
     await send(adapter, msg(5, "yes"))
     assert "yes" not in await history()
@@ -349,7 +352,7 @@ async def test_our_hidden_answer_stays_hidden_when_read_back_under_another_id():
 
 
 async def test_a_streamed_hidden_reply_is_recorded_hidden(monkeypatch):
-    monkeypatch.setattr("bananabot.platform.reply.EDIT_WRITE_SECONDS", 0.01)
+    monkeypatch.setattr("bananabot.platform.reply_recording.EDIT_WRITE_SECONDS", 0.01)
     adapter = NoHistoryAdapter()
     sink = recording(adapter.sink, adapter, hidden=True)
     await sink.send_first(Content("secret"))
@@ -397,11 +400,11 @@ def test_a_skill_cannot_take_a_command_name(name):
 
 async def test_the_menu_loads_and_unloads():
     bot = BananaBot()
-    await bot.load_extension("bananabot.cogs.details")
+    await bot.load_extension("bananabot.platform.discord.cogs.details")
     menu = bot.tree.get_command("Reply details", type=discord.AppCommandType.message)
     payload = menu.to_dict(bot.tree)
     assert payload["contexts"] == [0, 1, 2] and payload["integration_types"] == [0, 1]
-    await bot.unload_extension("bananabot.cogs.details")
+    await bot.unload_extension("bananabot.platform.discord.cogs.details")
     assert bot.tree.get_command("Reply details", type=discord.AppCommandType.message) is None
 
 
@@ -423,7 +426,7 @@ async def test_the_menu():
 
 
 def test_help_mentions_the_menu():
-    from bananabot.cogs.help import _build_help_embed
+    from bananabot.platform.discord.cogs.help import _build_help_embed
 
     assert any("Reply details" in f.value for f in _build_help_embed().fields)
 

@@ -6,8 +6,8 @@ import json
 
 import pytest
 
-from bananabot.tool_calls import parse_arguments, repair_args, resolve_call, unknown_tool
-from bananabot.tool_runner import clip, run_tool
+from bananabot.tool_runtime.tool_calls import parse_arguments, repair_args, resolve_call, unknown_tool
+from bananabot.tool_runtime.tool_runner import clip, run_tool
 from bananabot.tools import ALL_TOOLS
 
 TOOLS = {t.__name__: t for t in ALL_TOOLS}
@@ -55,7 +55,7 @@ def test_python_source_runs_in_the_shell():
 
 
 def test_every_other_name_leads_to_a_tool_that_exists():
-    from bananabot.tool_calls import _OTHER_NAMES
+    from bananabot.tool_runtime.tool_calls import _OTHER_NAMES
 
     assert set(_OTHER_NAMES) - {"load_tools"} <= set(TOOLS)
 
@@ -114,7 +114,7 @@ def test_replayed_arguments_are_always_json():
 
 
 async def test_a_long_result_keeps_its_start_and_end(monkeypatch):
-    from bananabot.config import config
+    from bananabot.settings.config import config
 
     text = "START" + "x" * 90_000 + "END"
     assert clip("short", 100) == "short"
@@ -133,7 +133,7 @@ def test_mcp_parameters_python_cannot_name():
     from types import SimpleNamespace
 
     from bananabot.engines.payloads import describe_tool
-    from bananabot.mcp_client import wrap_mcp_tool
+    from bananabot.mcp_servers.mcp_client import wrap_mcp_tool
 
     schema = {"type": "object", "required": ["from"], "properties": {
         "from": {"type": "string"}, "max-results": {"type": "integer"}}}
@@ -147,7 +147,7 @@ async def test_mcp_parameters_reach_the_server_under_their_own_names(monkeypatch
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from bananabot import mcp_client
+    from bananabot.mcp_servers import mcp_client
 
     called = AsyncMock(return_value="ok")
     monkeypatch.setattr(mcp_client.mcp_manager, "call_tool", called)
@@ -209,8 +209,9 @@ async def test_a_stop_is_not_lost_when_a_tool_has_just_finished():
 async def test_a_model_that_only_calls_a_blocked_tool_still_ends(monkeypatch):
     from types import SimpleNamespace
 
-    from bananabot.config import config
-    from bananabot.engines import GenerationRequest, StreamAccumulator
+    from bananabot.settings.config import config
+    from bananabot.interfaces.engine import GenerationRequest
+    from bananabot.engines.stream import StreamAccumulator
     from bananabot.engines.openai_engine import OpenAIEngine
 
     async def same() -> str:

@@ -40,11 +40,12 @@ import asyncio
 import uuid
 from typing import Any, Optional
 
-from bananabot.config import config
-from bananabot.engines import GenerationRequest, StreamAccumulator
+from bananabot.settings.config import config
+from bananabot.interfaces.engine import GenerationRequest
+from bananabot.engines.stream import StreamAccumulator
 from bananabot.log import get_logger
 from bananabot.engines.openai_engine import OpenAIEngine, _error_detail
-from bananabot.model_kinds import chat_ids
+from bananabot.models.model_kinds import chat_ids
 
 log = get_logger(__name__)
 

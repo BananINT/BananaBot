@@ -23,7 +23,7 @@ class AdminHost:
         self.start_time = time.time() if start_time is None else start_time
 
     def llm_client(self) -> Any:
-        from bananabot.llm_client import llm_client
+        from bananabot.engines.llm_client import llm_client
 
         return llm_client()
 
@@ -46,7 +46,7 @@ class AdminHost:
     def voice_sessions(self) -> list:
         """Voice calls of every platform with `VoiceChannels` that lists them."""
         from bananabot.platform import registry
-        from bananabot.platform.capabilities import VoiceChannels
+        from bananabot.interfaces.capabilities import VoiceChannels
 
         out: list = []
         for adapter in registry.adapters():
@@ -58,7 +58,7 @@ class AdminHost:
     def can_restart(self) -> bool:
         """Whether something starts the bot again when it stops: Docker does
         (`restart: unless-stopped`), a developer's shell does not."""
-        from bananabot.config import _is_container
+        from bananabot.settings.config import _is_container
 
         return _is_container()
 
@@ -70,7 +70,7 @@ class AdminHost:
     async def leave_all_voice(self) -> int:
         """Leave every voice call; returns how many were left."""
         from bananabot.platform import registry
-        from bananabot.platform.capabilities import VoiceChannels
+        from bananabot.interfaces.capabilities import VoiceChannels
 
         left = 0
         for adapter in registry.adapters():

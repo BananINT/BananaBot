@@ -3,8 +3,8 @@ tools/reminder_tools.py — the model's one way to schedule its own future.
 
 Every other tool answers the request it was called from. This one answers a
 request that hasn't happened yet: it writes a row to the reminder queue
-(bananabot.reminders) and returns, and when the due time arrives the poll loop
-in cogs/reminders.py prompts the model afresh in the same channel with the
+(bananabot.reminders.reminders) and returns, and when the due time arrives the poll loop
+in platform/discord/cogs/reminders.py prompts the model afresh in the same channel with the
 person who asked pinged on the reply. Nothing is remembered *in* the
 conversation — the queue is the memory, and a restart in between changes
 nothing.
@@ -46,9 +46,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Iterator, NamedTuple
 
-from bananabot import reminders
+from bananabot.reminders import reminders
 from bananabot.log import get_logger
-from bananabot.platform.model import ensure_id
+from bananabot.interfaces.messages import ensure_id
 
 log = get_logger(__name__)
 
@@ -106,7 +106,7 @@ def _describe_delay(seconds: float) -> str:
 def _when(due_at: float) -> str:
     """A due time the requester's platform can show: Discord renders its own
     timestamp markup (the "discord" markdown dialect) in the reader's timezone; anywhere else, UTC text."""
-    from bananabot.platform.request import current_request
+    from bananabot.interfaces.request import current_request
 
     adapter = current_request().adapter
     if adapter is not None and adapter.limits.markdown == "discord":

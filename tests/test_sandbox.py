@@ -10,7 +10,7 @@ import pytest
 
 
 from bananabot.engines.payloads import describe_tool
-from bananabot.sandbox_client import SandboxClient
+from bananabot.workers.sandbox_client import SandboxClient
 from bananabot.tools import TOOL_FAMILIES
 from bananabot.tools.sandbox_tools import (
     SANDBOX_TOOLS,

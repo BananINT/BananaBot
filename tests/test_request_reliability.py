@@ -13,16 +13,16 @@ import discord
 import pytest
 
 
-from bananabot.config import config
-from bananabot.context import Entry, Window
-from bananabot.engines import (
+from bananabot.settings.config import config
+from bananabot.pipeline.context import Entry, Window
+from bananabot.engines.stream import (
     LOOP_COPIES,
     StreamAccumulator,
     is_transient_empty_failure,
     repeated_tail,
     retry_empty_round,
 )
-from bananabot.tool_guard import ToolGuard
+from bananabot.tool_runtime.tool_guard import ToolGuard
 
 
 # ── Tool budget ──────────────────────────────────────────────────────────────
@@ -167,7 +167,7 @@ async def test_auto_recall_includes_close_notes_only():
 
     search = AsyncMock(return_value=[_hit(0.4), _hit(1.4, "unrelated"), _hit(0.2, kind="image")])
     with patch.object(knowledge_tools, "search_knowledge", search), \
-         patch("bananabot.flags.is_auto_memory_enabled", return_value=True), \
+         patch("bananabot.settings.flags.is_auto_memory_enabled", return_value=True), \
          patch("bananabot.tools.families.is_family_enabled", return_value=True):
         note = await knowledge_tools.auto_recall_note("what language does Alice like?")
     assert "<MEMORY" in note and "Alice prefers Rust" in note
@@ -185,7 +185,7 @@ async def test_auto_recall_gating(auto, family, text):
 
     search = AsyncMock(return_value=[_hit(0.1)])
     with patch.object(knowledge_tools, "search_knowledge", search), \
-         patch("bananabot.flags.is_auto_memory_enabled", return_value=auto), \
+         patch("bananabot.settings.flags.is_auto_memory_enabled", return_value=auto), \
          patch("bananabot.tools.families.is_family_enabled", return_value=family):
         assert await knowledge_tools.auto_recall_note(text) == ""
     search.assert_not_awaited()
@@ -196,7 +196,7 @@ async def test_auto_recall_failure_is_silent():
     from bananabot.tools import knowledge_tools
 
     with patch.object(knowledge_tools, "search_knowledge", AsyncMock(side_effect=RuntimeError("db down"))), \
-         patch("bananabot.flags.is_auto_memory_enabled", return_value=True), \
+         patch("bananabot.settings.flags.is_auto_memory_enabled", return_value=True), \
          patch("bananabot.tools.families.is_family_enabled", return_value=True):
         assert await knowledge_tools.auto_recall_note("what language does Alice like?") == ""
 
@@ -204,7 +204,7 @@ async def test_auto_recall_failure_is_silent():
 # ── Outbound proxies ─────────────────────────────────────────────────────────
 
 def test_proxy_list_parsing_and_redaction():
-    from bananabot import outbound_proxy
+    from bananabot.network import outbound_proxy
 
     urls, bad = outbound_proxy._parse(
         "socks5://10.0.0.2:1080\n# comment\nhttp://u:secret@p.example:8080, socks5://10.0.0.2:1080\nnot a proxy"
@@ -215,7 +215,7 @@ def test_proxy_list_parsing_and_redaction():
 
 
 def test_set_proxies_persists_and_clears():
-    from bananabot import outbound_proxy
+    from bananabot.network import outbound_proxy
 
     store: dict = {}
     with patch.object(outbound_proxy, "save_dict", lambda k, v: store.__setitem__(k, v)), \
@@ -229,7 +229,7 @@ def test_set_proxies_persists_and_clears():
 
 
 def test_playwright_proxy_shape():
-    from bananabot.outbound_proxy import playwright_proxy
+    from bananabot.network.outbound_proxy import playwright_proxy
 
     assert playwright_proxy(None) is None
     assert playwright_proxy("socks5h://h:1080") == {"server": "socks5://h:1080"}
@@ -246,7 +246,7 @@ def _tool(name: str):
 
 
 def test_capability_hints_follow_offered_tools():
-    from bananabot.answer import build_tool_guidance
+    from bananabot.pipeline.answer import build_tool_guidance
 
     bare = build_tool_guidance(tools=[_tool("calculate")])
     assert "Memory:" not in bare and "News," not in bare
@@ -331,9 +331,9 @@ async def test_watch_video_never_downloads_a_live_stream():
     info = {"title": "Live now", "is_live": True, "live_status": "is_live"}
     download = patch.object(video_tools, "_download", side_effect=AssertionError("downloaded a live stream"))
     with patch.object(video_tools, "_extract_info", return_value=info), download, \
-         patch("bananabot.network_safety.validate_public_url", AsyncMock(return_value="")), \
+         patch("bananabot.network.network_safety.validate_public_url", AsyncMock(return_value="")), \
          patch("bananabot.tools.history_tools._can_show_images", return_value=True), \
-         patch("bananabot.audio_state.is_transcription_enabled", return_value=True):
+         patch("bananabot.audio.audio_state.is_transcription_enabled", return_value=True):
         out = await video_tools.watch_video("https://www.youtube.com/watch?v=live")
     assert "Live now" in out and "live or upcoming stream" in out
 

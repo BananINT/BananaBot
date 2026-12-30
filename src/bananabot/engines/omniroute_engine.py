@@ -3,7 +3,7 @@ omniroute_engine.py — OmniRoute AI gateway and proxy backend (http://localhost
 """
 from __future__ import annotations
 
-from bananabot.config import config
+from bananabot.settings.config import config
 from bananabot.engines.gateway_engine import BaseGatewayEngine
 from bananabot.engines.openai_engine import list_openai_models
 

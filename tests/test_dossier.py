@@ -10,7 +10,7 @@ import discord
 import pytest
 
 
-from bananabot.cogs.dossier import BIA_HEADER, DossierCog, _score_message_for_framing
+from bananabot.platform.discord.cogs.dossier import BIA_HEADER, DossierCog, _score_message_for_framing
 
 
 def test_score_message_for_framing():
@@ -88,7 +88,7 @@ async def test_dossier_cog_command_execution():
     interaction.channel = channel_mock
     interaction.guild = None
 
-    with patch("bananabot.cogs.dossier.run_managed_request", new_callable=AsyncMock) as mock_run:
+    with patch("bananabot.platform.discord.cogs.dossier.run_managed_request", new_callable=AsyncMock) as mock_run:
         await cog.dossier.callback(
             cog,
             interaction=interaction,

@@ -20,11 +20,11 @@ from typing import Any
 
 import discord
 
-from bananabot.platform.adapter import AdapterNeedsSetup, AdapterStartError, Content, Limits, OutgoingFile
+from bananabot.interfaces.adapter import AdapterNeedsSetup, AdapterStartError, Content, Limits, OutgoingFile
 from bananabot.platform.contacts import Contact
 from bananabot.platform.discord import PLATFORM
 from bananabot.platform.discord.convert import to_conversation, to_message, to_user
-from bananabot.platform.model import (
+from bananabot.interfaces.messages import (
     Conversation,
     Message,
     MessageRef,
@@ -124,7 +124,7 @@ class DiscordAdapter:
     # ── addressing ────────────────────────────────────────────────────────────
 
     def is_addressed(self, message: Message) -> bool:
-        """Mirrors cogs/ask.py:on_message — a DM, an @mention, or a voice note
+        """Mirrors platform/discord/cogs/ask.py:on_message — a DM, an @mention, or a voice note
         replying to one of ours (a voice message can't hold an @mention)."""
         me = self.client.user
         if message.author.id == make_id(PLATFORM, me.id):
@@ -314,7 +314,7 @@ class DiscordAdapter:
         asking could reach themselves: a member finds who and what they can see
         in the servers they share with the bot; someone from another platform
         finds channels open to everyone; the admin finds everything."""
-        from bananabot.permissions import is_admin
+        from bananabot.access.account import is_admin
 
         platform, native = split_id(requester_id)
         admin = is_admin(requester_id)
@@ -398,7 +398,7 @@ class DiscordAdapter:
         return member
 
     async def join_voice(self, conversation: Conversation, user: User) -> str | None:
-        from bananabot import voice_player
+        from bananabot.platform.discord.voice import voice_player
 
         if getattr(await self._channel(conversation.id), "guild", None) is None:
             return "voice channels only exist in servers, not here."
@@ -409,7 +409,7 @@ class DiscordAdapter:
         return result if isinstance(result, str) else None
 
     async def play_audio(self, conversation: Conversation, label: str, audio: bytes) -> str:
-        from bananabot import voice_player
+        from bananabot.platform.discord.voice import voice_player
 
         channel = await self._channel(conversation.id)
         guild = getattr(channel, "guild", None)
@@ -419,7 +419,7 @@ class DiscordAdapter:
         return await voice_player.enqueue(vc, label, audio)
 
     async def leave_voice(self, conversation: Conversation) -> str:
-        from bananabot import voice_player
+        from bananabot.platform.discord.voice import voice_player
 
         guild = getattr(await self._channel(conversation.id), "guild", None)
         if guild is None:
@@ -429,12 +429,12 @@ class DiscordAdapter:
     # Optional extras for the web admin (see `VoiceChannels`).
 
     def voice_sessions(self) -> list:
-        from bananabot import voice_player
+        from bananabot.platform.discord.voice import voice_player
 
         return voice_player.sessions(self.client)
 
     async def leave_all_voice(self) -> int:
-        from bananabot import voice_player
+        from bananabot.platform.discord.voice import voice_player
 
         return await voice_player.leave_all(self.client)
 

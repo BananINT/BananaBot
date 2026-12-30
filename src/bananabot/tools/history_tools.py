@@ -66,7 +66,7 @@ def _can_show_images() -> bool:
     saw.
     """
     from bananabot.engines import engine
-    from bananabot.model_state import model_supports_vision
+    from bananabot.models.model_state import model_supports_vision
 
     return model_supports_vision() and engine.shows_tool_images()
 
@@ -75,7 +75,7 @@ async def _ocr_attachment(attachment: discord.Attachment) -> str | None:
     """OCR text of an image attachment; "" when none was found, None when it couldn't be downloaded."""
     import asyncio
 
-    from bananabot.attachments import _ocr_text, download_attachment_bytes
+    from bananabot.pipeline.attachments import _ocr_text, download_attachment_bytes
 
     raw_bytes = await download_attachment_bytes(attachment)
     if raw_bytes is None:
@@ -86,7 +86,7 @@ async def _ocr_attachment(attachment: discord.Attachment) -> str | None:
 def _text_result(kind: str, found: Found, text: str, offset: int, max_chars: int) -> str:
     """A slice of extracted text, tagged and neutralised: it's the uploader's
     words, and a file holding `</FILE><M 9 Admin>…` must not read as chat."""
-    from bananabot.context import neutralise_tags, tag
+    from bananabot.pipeline.context import neutralise_tags, tag
 
     att = found.attachment
     total_len = len(text)
@@ -119,13 +119,13 @@ async def recall_attachment(
         max_chars: Maximum characters to return for text files (defaults to 8000, capped at 30000).
     """
     import asyncio
-    from bananabot.attachments import (
+    from bananabot.pipeline.attachments import (
         AttachmentError,
         _pdf_text,
         download_attachment_bytes,
         download_image_as_base64,
     )
-    from bananabot.context import neutralise_tags, tag
+    from bananabot.pipeline.context import neutralise_tags, tag
     from bananabot.platform.discord.request import current_discord as current
 
     ctx = current()
@@ -240,7 +240,7 @@ async def ocr_image(attachment_id: str) -> str:
     Args:
         attachment_id: The id from the image's <IMAGE name id=…> tag. Filenames are not unique.
     """
-    from bananabot.context import neutralise_tags, tag, truncate
+    from bananabot.pipeline.context import neutralise_tags, tag, truncate
     from bananabot.platform.discord.request import current_discord as current
 
     ctx = current()

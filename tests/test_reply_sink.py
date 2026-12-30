@@ -15,10 +15,10 @@ import discord
 import pytest
 
 from bananabot.platform.discord.reply import DiscordReplySink
-from bananabot.live_view import LiveView
-from bananabot.platform.adapter import Content, Limits
-from bananabot.platform.model import Conversation, MessageRef, User
-from bananabot.platform.reply import ReplySink, SentMessage
+from bananabot.pipeline.live_view import LiveView
+from bananabot.interfaces.adapter import Content, Limits
+from bananabot.interfaces.messages import Conversation, MessageRef, User
+from bananabot.interfaces.reply import ReplySink, SentMessage
 
 
 class PlainSink(ReplySink):
@@ -153,9 +153,9 @@ async def test_default_trace_is_dropped_without_threads():
 
 @pytest.mark.asyncio
 async def test_run_managed_request_on_a_non_discord_sink(monkeypatch):
-    from bananabot import generation
-    from bananabot.context import ChatMessage
-    from bananabot.engines import GenerationResult
+    from bananabot.pipeline import generation
+    from bananabot.pipeline.context import ChatMessage
+    from bananabot.interfaces.engine import GenerationResult
     import bananabot.engines
 
     class _Bot:

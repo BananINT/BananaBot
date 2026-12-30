@@ -14,12 +14,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from bananabot import answer, context, generation
-from bananabot.config import config
-from bananabot.core import handle_message
-from bananabot.llm_client import set_llm_client
+from bananabot.pipeline import answer, context, generation
+from bananabot.settings.config import config
+from bananabot.pipeline.core import handle_message
+from bananabot.engines.llm_client import set_llm_client
 from bananabot.platform import record
-from bananabot.platform.model import MessageRef
+from bananabot.interfaces.messages import MessageRef
 from fakes import BOT, CONV, T0, FakeAdapter, FakeSink, NoHistoryAdapter, msg
 
 _T0 = T0
@@ -35,8 +35,8 @@ def _env(tmp_path, monkeypatch):
     context._anchors.clear()
     monkeypatch.setattr(answer, "auto_recall_note", AsyncMock(return_value=""))
     monkeypatch.setattr(answer, "get_all_tools", lambda **_: [])
-    from bananabot.rate_limiter import check_rate_limit  # noqa: F401
-    monkeypatch.setattr("bananabot.core.check_rate_limit", AsyncMock(return_value=(True, 0)))
+    from bananabot.access.rate_limiter import check_rate_limit  # noqa: F401
+    monkeypatch.setattr("bananabot.pipeline.core.check_rate_limit", AsyncMock(return_value=(True, 0)))
     set_llm_client(object())
     seen: dict = {}
 
@@ -51,7 +51,7 @@ def _env(tmp_path, monkeypatch):
 
     monkeypatch.setattr(generation, "resolve_model", fake_resolve_model)
     monkeypatch.setattr(generation, "generate_response", fake_generate)
-    monkeypatch.setattr("bananabot.flags.is_locked", lambda: False)
+    monkeypatch.setattr("bananabot.settings.flags.is_locked", lambda: False)
     yield seen
     context._anchors.clear()
     set_llm_client(None)
@@ -125,7 +125,7 @@ def test_the_answer_module_imports_nothing_from_discord():
 # ── Discord parity ────────────────────────────────────────────────────────────
 
 def _old_strip_own_mention(text: str, bot_id: int, display_name: str) -> str:
-    """cogs/ask.py `_strip_own_mention` as it was before the move."""
+    """platform/discord/cogs/ask.py `_strip_own_mention` as it was before the move."""
     text = re.sub(rf"<@!?{bot_id}>", "", text)
     return re.sub(rf"@{re.escape(display_name)}(?!\w)", "", text).strip()
 

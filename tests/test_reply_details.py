@@ -8,18 +8,20 @@ from types import SimpleNamespace as NS
 import pytest
 
 import bananabot.engines
-from bananabot import generation, reply_details
-from bananabot.config import config
-from bananabot.context import ChatMessage, clean_bot_message, fit_messages_to_context
-from bananabot.engines import GenerationRequest, GenerationResult, StreamAccumulator
+from bananabot.pipeline import generation, reply_details
+from bananabot.settings.config import config
+from bananabot.pipeline.context import ChatMessage, clean_bot_message, fit_messages_to_context
+from bananabot.interfaces.engine import GenerationRequest, GenerationResult
+from bananabot.interfaces import engine as interfaces_engine
+from bananabot.engines.stream import StreamAccumulator
 from bananabot.engines.anthropic_engine import AnthropicEngine, _BlockTracker, _consume_event
 from bananabot.engines.lmstudio_engine import LMStudioEngine, _wrap_tool
 from bananabot.engines.openai_engine import OpenAIEngine
-from bananabot.helpers import get_footer_text, get_message_footer
-from bananabot.persona_manager import DEFAULT_PERSONA, SERIOUS_PERSONA
+from bananabot.rendering.helpers import get_footer_text, get_message_footer
+from bananabot.knowledge.persona_manager import DEFAULT_PERSONA, SERIOUS_PERSONA
 from bananabot.platform import record
-from bananabot.reply_details import ReplyDetails
-from bananabot.tool_guard import ToolGuard
+from bananabot.interfaces.engine import ReplyDetails
+from bananabot.tool_runtime.tool_guard import ToolGuard
 
 from fakes import FakeSink
 
@@ -149,7 +151,7 @@ async def test_nothing_reported_at_all_is_estimated():
 
 
 async def test_first_token_and_generation_time(monkeypatch):
-    monkeypatch.setattr(reply_details, "MIN_RATE_SECONDS", 0.01)
+    monkeypatch.setattr(interfaces_engine, "MIN_RATE_SECONDS", 0.01)
     engine = OpenAIEngine()
     stream = Stream([chunk("a"), chunk("b"), chunk(usage=usage(1, 20))], delay=0.05)
 

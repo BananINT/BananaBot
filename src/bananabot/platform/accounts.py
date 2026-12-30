@@ -22,11 +22,11 @@ Secrets are never logged, and only `active_secret` / `secrets` return one.
 from __future__ import annotations
 
 import time
-from dataclasses import dataclass
-from typing import Any, Awaitable, Callable
+from typing import Any, Callable
 
-from bananabot import persisted_state
+from bananabot.settings import persisted_state
 from bananabot.log import get_logger
+from bananabot.interfaces.platform_spec import Account, AccountInfo
 
 log = get_logger(__name__)
 
@@ -35,45 +35,6 @@ _KEY = "platform_accounts"
 MAX_SECRET_CHARS = 1000
 MAX_PEOPLE = 500
 MAX_NAME_CHARS = 100
-
-
-@dataclass(frozen=True)
-class AccountInfo:
-    """Who a secret belongs to, as the platform itself reports it."""
-
-    id: str  # native id, stable across renames
-    name: str
-
-
-@dataclass(frozen=True)
-class SetupStep:
-    """One thing the operator does on the platform's side before connecting."""
-
-    title: str
-    text: str
-    link: str = ""  # an https URL, opened in a new tab
-    link_label: str = ""
-
-
-@dataclass(frozen=True)
-class AccountSetup:
-    # Asks the platform whose secret this is and whether it can be used; raises
-    # ValueError with a message for the operator when it cannot.
-    verify: Callable[[str], Awaitable[AccountInfo]]
-    secret_label: str = "Access token"
-    steps: tuple[SetupStep, ...] = ()
-    notes: tuple[str, ...] = ()  # what the platform will not let the bot do
-
-
-@dataclass(frozen=True)
-class Account:
-    """A connected account, without its secret."""
-
-    id: str
-    name: str
-    added_at: float
-    renewed_at: float
-    active: bool
 
 
 # ── Reading ───────────────────────────────────────────────────────────────────

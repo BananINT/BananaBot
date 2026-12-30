@@ -7,20 +7,10 @@ uses the few it needs in an emergency. Nothing here knows about Discord or HTTP.
 """
 from __future__ import annotations
 
-from typing import Any, NamedTuple
+from typing import Any
 
-from bananabot import runtime_settings
-
-
-class Switch(NamedTuple):
-    key: str
-    label: str
-    description: str
-    getter: Any
-    setter: Any
-    # Platform capabilities (names in platform.capabilities.CAPABILITIES) the
-    # setting only has an effect with. Build via `make_switch` to validate them.
-    requires: frozenset[str] = frozenset()
+from bananabot.settings import runtime_settings
+from bananabot.interfaces.admin import CapabilityInfo, SettingView, SettingsSection, Switch
 
 
 def make_switch(
@@ -54,7 +44,8 @@ def switches(group: str) -> list[Switch]:
     of them read persisted state as they load; callers that never ask for
     switches shouldn't pay for that.
     """
-    from bananabot import audio_state, flags
+    from bananabot.audio import audio_state
+    from bananabot.settings import flags
 
     groups = {
         "formatting": [
@@ -112,7 +103,7 @@ def switches(group: str) -> list[Switch]:
 # ── Lockdown ──────────────────────────────────────────────────────────────────
 
 def is_locked() -> bool:
-    from bananabot.flags import is_locked as _is_locked
+    from bananabot.settings.flags import is_locked as _is_locked
 
     return _is_locked()
 
@@ -124,7 +115,7 @@ async def engage_lockdown(by_id: int | str, by_name: str) -> int:
     too, which is what makes it a kill switch. Every front-end goes through
     here so they cancel identically.
     """
-    from bananabot.flags import set_locked
+    from bananabot.settings.flags import set_locked
 
     # Cancels even when the save fails (SaveFailed): the lock holds until a restart.
     try:
@@ -136,7 +127,7 @@ async def engage_lockdown(by_id: int | str, by_name: str) -> int:
 
 async def cancel_all(by_id: int | str, by_name: str) -> int:
     """Abort every generation in flight; returns how many."""
-    from bananabot import generation
+    from bananabot.pipeline import generation
 
     cancelled = 0
     for key in list(generation.active_ops):
@@ -145,7 +136,7 @@ async def cancel_all(by_id: int | str, by_name: str) -> int:
 
 
 def lift_lockdown() -> None:
-    from bananabot.flags import set_locked
+    from bananabot.settings.flags import set_locked
 
     set_locked(False)
 
@@ -156,24 +147,19 @@ THINKING_MODES: tuple[str, ...] = ("auto", "on", "off")
 
 
 def thinking_mode() -> str:
-    from bananabot import thinking_state
+    from bananabot.settings import thinking_state
 
     return thinking_state.get_thinking_mode()
 
 
 def set_thinking_mode(mode: str) -> None:
     """Raises ValueError for anything but auto/on/off."""
-    from bananabot import thinking_state
+    from bananabot.settings import thinking_state
 
     thinking_state.set_thinking_mode(mode)
 
 
 # ── Runtime settings ──────────────────────────────────────────────────────────
-
-class SettingsSection(NamedTuple):
-    label: str
-    keys: tuple[str, ...]
-    advanced: bool = False  # rarely worth changing: the Settings page folds these away
 
 
 # The runtime settings, grouped as the Settings page shows them.
@@ -198,16 +184,6 @@ SETTINGS_SECTIONS: tuple[SettingsSection, ...] = (
     )),
     SettingsSection("Message record", ("message_record_per_conversation", "message_record_retention_days")),
 )
-
-
-class SettingView(NamedTuple):
-    key: str
-    label: str
-    help: str
-    minimum: float
-    maximum: float
-    current: Any  # None when unset (context_length's "auto")
-    default: Any
 
 
 def describe_setting(key: str) -> SettingView:
@@ -264,13 +240,6 @@ def find_switch(key: str) -> Switch | None:
             if sw.key == key:
                 return sw
     return None
-
-
-class CapabilityInfo(NamedTuple):
-    label: str
-    icon: str
-    enables: str
-    fallback: str  # what happens on a platform without it; "" when nothing needs saying
 
 
 # Platform capabilities in the order the Social page shows them, with plain

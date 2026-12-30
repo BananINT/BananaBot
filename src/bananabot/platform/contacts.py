@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from typing import Literal
 
 from bananabot.platform import catalog, record, registry
-from bananabot.platform.adapter import PlatformAdapter
-from bananabot.platform.model import Conversation
+from bananabot.interfaces.adapter import PlatformAdapter
+from bananabot.interfaces.messages import Conversation
 
 
 @dataclass(frozen=True)

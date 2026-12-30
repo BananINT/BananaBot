@@ -103,10 +103,10 @@ class Outcome(NamedTuple):
 
 async def _try(case: Case, client: Any, tools: list[Callable], limit: float) -> Outcome:
     """One request, up to the first tool that runs."""
-    from bananabot.answer import system_block, with_tool_guidance
-    from bananabot.context import ChatMessage
+    from bananabot.pipeline.answer import system_block, with_tool_guidance
+    from bananabot.pipeline.context import ChatMessage
     from bananabot.engines import engine
-    from bananabot.persona_manager import resolve_persona
+    from bananabot.knowledge.persona_manager import resolve_persona
 
     first: asyncio.Future = asyncio.get_running_loop().create_future()
 
@@ -140,7 +140,7 @@ async def _try(case: Case, client: Any, tools: list[Callable], limit: float) -> 
 
 async def run(mode: str | None, parallel: int, limit: float, client: Any) -> list[Outcome]:
     """Every case, with the tool list as it is set or `mode` in its place."""
-    from bananabot import tool_offer
+    from bananabot.tool_runtime import tool_offer
     from bananabot.tools import get_all_tools
 
     # The tools that are switched on, less any other server's.
@@ -167,9 +167,10 @@ async def run(mode: str | None, parallel: int, limit: float, client: Any) -> lis
 
 
 async def _main(options: argparse.Namespace) -> int:
-    from bananabot import model_targets, runtime_settings  # noqa: F401 — apply the saved settings
+    from bananabot.models import model_targets  # noqa: F401
+    from bananabot.settings import runtime_settings  # noqa: F401 — apply the saved settings
     from bananabot.engines import engine
-    from bananabot.generation import resolve_model
+    from bananabot.pipeline.generation import resolve_model
 
     client = await engine.create_client()
     try:

@@ -10,10 +10,10 @@ from __future__ import annotations
 
 from bananabot.log import get_logger
 from bananabot.platform import contacts, registry
-from bananabot.platform.adapter import Content
-from bananabot.platform.model import split_id
-from bananabot.platform.reply import record_sent
-from bananabot.platform.request import current_request
+from bananabot.interfaces.adapter import Content
+from bananabot.interfaces.messages import split_id
+from bananabot.platform.reply_recording import record_sent
+from bananabot.interfaces.request import current_request
 
 log = get_logger(__name__)
 

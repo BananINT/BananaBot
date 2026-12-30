@@ -7,18 +7,20 @@ from types import SimpleNamespace
 
 import pytest
 
-from bananabot import attachments, rate_limiter
-from bananabot.config import config
-from bananabot.permissions import is_admin
-from bananabot.platform.adapter import Content, Limits, PlatformAdapter
-from bananabot.platform.capabilities import Editable, capabilities_of
+from bananabot.pipeline import attachments
+from bananabot.access import rate_limiter
+from bananabot.settings.config import config
+from bananabot.access.account import is_admin
+from bananabot.interfaces.adapter import Content, Limits, PlatformAdapter
+from bananabot.interfaces.capabilities import Editable
+from bananabot.platform.capabilities import capabilities_of
 from bananabot.platform.discord.convert import (
     to_attachment,
     to_conversation,
     to_message,
     to_user,
 )
-from bananabot.platform.model import (
+from bananabot.interfaces.messages import (
     Attachment,
     Conversation,
     MessageRef,
@@ -199,7 +201,7 @@ def test_is_admin_accepts_both_forms(link_admin):
 
 
 def test_request_registry_normalises_channel_ids():
-    from bananabot import generation
+    from bananabot.pipeline import generation
 
     manager = generation.RequestManager()
     assert manager.get_lock(5) is manager.get_lock("discord:5")

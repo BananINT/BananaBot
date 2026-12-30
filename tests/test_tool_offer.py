@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from bananabot import tool_offer
-from bananabot.config import config
-from bananabot.tool_offer import CORE_FAMILIES, ToolOffer
+from bananabot.tool_runtime import tool_offer
+from bananabot.settings.config import config
+from bananabot.tool_runtime.tool_offer import CORE_FAMILIES, ToolOffer
 from bananabot.tools import ALL_TOOLS, TOOL_FAMILIES
 
 
@@ -38,7 +38,8 @@ async def test_core_starts_short_and_loads_the_rest(small):
 
 
 async def test_the_openai_engine_adds_loaded_tools_and_sends_the_temperature(small, monkeypatch):
-    from bananabot.engines import GenerationRequest, StreamAccumulator
+    from bananabot.interfaces.engine import GenerationRequest
+    from bananabot.engines.stream import StreamAccumulator
     from bananabot.engines.openai_engine import OpenAIEngine
 
     monkeypatch.setattr(config, "temperature", 0.3)

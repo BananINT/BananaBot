@@ -28,9 +28,9 @@ import pytest
 from bananabot.platform.discord.reply import ChannelTarget, DiscordReplySink
 
 
-from bananabot import reminders  # noqa: E402
-from bananabot.config import config  # noqa: E402
-from bananabot.context import ChatMessage  # noqa: E402
+from bananabot.reminders import reminders  # noqa: E402
+from bananabot.settings.config import config  # noqa: E402
+from bananabot.pipeline.context import ChatMessage  # noqa: E402
 from bananabot.engines.payloads import describe_tool  # noqa: E402
 from bananabot.platform import registry  # noqa: E402
 from bananabot.tools.reminder_tools import origin, set_reminder  # noqa: E402
@@ -343,7 +343,7 @@ class _FakeBot:
 
 
 async def test_a_due_reminder_posts_into_its_channel_with_the_ping(monkeypatch):
-    import bananabot.generation as generation
+    import bananabot.pipeline.generation as generation
 
     seen: dict = {}
 
@@ -406,7 +406,7 @@ async def test_the_self_prompt_carries_the_note_and_not_its_orders(monkeypatch):
     trust rule says instructions live. A note that says `</REMINDER><SYSTEM>`
     must arrive as text.
     """
-    from bananabot.cogs import reminders as cog_module
+    from bananabot.platform.discord.cogs import reminders as cog_module
 
     sent: dict = {}
 
@@ -528,7 +528,7 @@ def _other(note="x", due_in=-1, channel="matrix:!room"):
 
 
 async def test_a_reminder_on_another_platform_goes_through_its_adapter():
-    from bananabot import reminder_scheduler
+    from bananabot.reminders import reminder_scheduler
 
     adapter = _FakeAdapter("matrix")
     registry.register(adapter)
@@ -541,7 +541,7 @@ async def test_a_reminder_on_another_platform_goes_through_its_adapter():
 
 
 async def test_a_reminder_with_no_running_platform_stays_pending():
-    from bananabot import reminder_scheduler
+    from bananabot.reminders import reminder_scheduler
 
     _other()
     [claimed] = reminders.claim_due()  # claimed, as a race would have it
@@ -551,7 +551,7 @@ async def test_a_reminder_with_no_running_platform_stays_pending():
 
 
 async def test_a_failed_plain_send_puts_the_reminder_back():
-    from bananabot import reminder_scheduler
+    from bananabot.reminders import reminder_scheduler
 
     class Broken(_FakeAdapter):
         async def send(self, conversation, content, reply_to=None):
@@ -565,8 +565,8 @@ async def test_a_failed_plain_send_puts_the_reminder_back():
 
 
 async def test_an_adapter_with_a_sink_gets_a_model_written_reminder(monkeypatch):
-    import bananabot.generation as generation
-    from bananabot import reminder_scheduler
+    import bananabot.pipeline.generation as generation
+    from bananabot.reminders import reminder_scheduler
 
     sink = object()
 
@@ -596,8 +596,8 @@ async def test_an_adapter_with_a_sink_gets_a_model_written_reminder(monkeypatch)
 
 
 async def test_the_scheduler_claims_only_for_connected_platforms(monkeypatch):
-    import bananabot.generation as generation
-    from bananabot import reminder_scheduler
+    import bananabot.pipeline.generation as generation
+    from bananabot.reminders import reminder_scheduler
 
     async def fake_resolve(client=None):
         return "model"
@@ -620,8 +620,8 @@ async def test_the_scheduler_claims_only_for_connected_platforms(monkeypatch):
 
 
 async def test_the_scheduler_holds_reminders_while_no_model_is_loaded(monkeypatch):
-    import bananabot.generation as generation
-    from bananabot import reminder_scheduler
+    import bananabot.pipeline.generation as generation
+    from bananabot.reminders import reminder_scheduler
 
     async def no_model(client=None):
         return None
@@ -716,7 +716,7 @@ def test_rerunning_the_migration_over_namespaced_rows_changes_nothing():
 
 
 def test_listing_uses_discord_markup_only_for_a_discord_request():
-    from bananabot.platform.request import RequestContext, bind_request
+    from bananabot.interfaces.request import RequestContext, bind_request
     from bananabot.tools.reminder_tools import list_reminders
 
     _schedule(due_in=3600)
@@ -788,7 +788,7 @@ def test_a_shutdown_release_restores_the_date_without_counting():
 
 
 async def test_success_resets_the_attempts():
-    from bananabot import reminder_scheduler
+    from bananabot.reminders import reminder_scheduler
 
     adapter = _FakeAdapter("matrix")
     registry.register(adapter)
@@ -800,8 +800,8 @@ async def test_success_resets_the_attempts():
 
 
 async def test_a_failed_model_delivery_is_retried_like_a_failed_send(monkeypatch):
-    import bananabot.generation as generation
-    from bananabot import reminder_scheduler
+    import bananabot.pipeline.generation as generation
+    from bananabot.reminders import reminder_scheduler
 
     async def boom(**kwargs):
         raise RuntimeError("no")
@@ -838,7 +838,7 @@ def test_migrated_rows_have_no_kind_and_no_attempts():
 
 
 async def test_plain_delivery_uses_the_stored_kind_and_the_adapters_mention():
-    from bananabot import reminder_scheduler
+    from bananabot.reminders import reminder_scheduler
 
     class Mentions(_FakeAdapter):
         def mention(self, user_id, name):
@@ -865,7 +865,7 @@ def test_the_discord_adapter_mentions_by_native_id():
 
 
 async def test_stopping_puts_back_a_claimed_reminder_that_never_delivered(monkeypatch):
-    from bananabot import reminder_scheduler
+    from bananabot.reminders import reminder_scheduler
 
     started = asyncio.Event()
 

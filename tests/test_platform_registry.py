@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from bananabot.platform import registry
-from bananabot.platform.adapter import Limits
+from bananabot.interfaces.adapter import Limits
 from bananabot.platform.running import running_platforms
 
 

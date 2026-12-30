@@ -47,7 +47,7 @@ def _persona_row(p: Any, chat_id: str, calls_id: str) -> str:
 
 
 async def personas_page(request: web.Request) -> web.Response:
-    from bananabot import persona_manager as pm
+    from bananabot.knowledge import persona_manager as pm
 
     session: Session = request[REQ_SESSION]
     personas, chat_id, calls_id = pm.list_personas(), pm.get_global_default_persona_id(), pm.get_voice_persona_id()
@@ -62,7 +62,7 @@ async def personas_page(request: web.Request) -> web.Response:
 
 
 async def persona_edit(request: web.Request) -> web.Response:
-    from bananabot import persona_manager as pm
+    from bananabot.knowledge import persona_manager as pm
 
     session: Session = request[REQ_SESSION]
     pid = request.query.get("id", "")
@@ -104,7 +104,7 @@ async def persona_edit(request: web.Request) -> web.Response:
 
 
 async def persona_save(request: web.Request) -> web.Response:
-    from bananabot import persona_manager as pm
+    from bananabot.knowledge import persona_manager as pm
 
     data = await request.post()
     pid, prompt = _field(data, "id").strip(), _field(data, "system_prompt")
@@ -131,7 +131,7 @@ async def persona_save(request: web.Request) -> web.Response:
 
 
 async def persona_delete(request: web.Request) -> web.Response:
-    from bananabot import persona_manager as pm
+    from bananabot.knowledge import persona_manager as pm
 
     data = await request.post()
     try:
@@ -143,7 +143,7 @@ async def persona_delete(request: web.Request) -> web.Response:
 
 
 async def persona_use(request: web.Request) -> web.Response:
-    from bananabot import persona_manager as pm
+    from bananabot.knowledge import persona_manager as pm
 
     data = await request.post()
     chat, calls = _field(data, "chat"), _field(data, "calls")

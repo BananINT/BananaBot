@@ -7,7 +7,8 @@ import pytest
 from unittest.mock import patch
 
 
-from bananabot import flags
+from bananabot.settings import flags
+from bananabot.interfaces.errors import SaveFailed
 
 
 def test_discussion_state_defaults_and_toggles():
@@ -15,7 +16,7 @@ def test_discussion_state_defaults_and_toggles():
     flags.set_show_tools_enabled(False)
     flags.set_show_thinking_enabled(False)
 
-    with patch("bananabot.persisted_state.save_checked") as mock_save:
+    with patch("bananabot.settings.persisted_state.save_checked") as mock_save:
         # Default for artifacts is True
         assert flags.is_show_artifacts_enabled() is True
         # Default for tools is False
@@ -42,21 +43,21 @@ def test_discussion_state_defaults_and_toggles():
 
 
 def test_a_flag_that_cannot_be_saved_applies_and_says_so(monkeypatch):
-    from bananabot import persisted_state
+    from bananabot.settings import persisted_state
 
     is_on, set_on = persisted_state.create_persisted_flag("test_unsaved_flag", default=False)
 
     def fail(*_):
-        raise persisted_state.SaveFailed("disk full")
+        raise SaveFailed("disk full")
 
     monkeypatch.setattr(persisted_state, "modify_checked", fail)
-    with pytest.raises(persisted_state.SaveFailed, match="On for now only: disk full"):
+    with pytest.raises(SaveFailed, match="On for now only: disk full"):
         set_on(True)
     assert is_on() is True
 
 
 def test_an_unreadable_config_is_noticed(tmp_path, monkeypatch):
-    from bananabot import persisted_state
+    from bananabot.settings import persisted_state
 
     monkeypatch.setenv("CONFIG_PATH", str(tmp_path / "config.json"))
     assert not persisted_state.config_unreadable()  # none yet

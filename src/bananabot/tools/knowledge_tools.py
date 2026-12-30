@@ -40,9 +40,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Iterator, NamedTuple
 
-from bananabot.context import tag, truncate
+from bananabot.pipeline.context import tag, truncate
 from bananabot.log import get_logger
-from bananabot.rag import (
+from bananabot.knowledge.rag import (
     add_knowledge,
     create_collection,
     edit_knowledge,
@@ -140,10 +140,10 @@ async def _resolve_attachment(attachment_id: str) -> tuple[bytes, str, str, str 
     recall_attachment, since that's the only handle a tool call has on a
     file: the id in its tag, not the bytes themselves.
     """
-    from bananabot.attachments import download_attachment_bytes
+    from bananabot.pipeline.attachments import download_attachment_bytes
     from bananabot.tools.attachment_lookup import find_attachment
     from bananabot.platform.discord.request import current_discord as current
-    from bananabot.platform.request import current_request
+    from bananabot.interfaces.request import current_request
 
     # The lookup reads a Discord channel; elsewhere the text can still be
     # remembered, just not the file.
@@ -285,7 +285,7 @@ async def recall(query: str, collection: str = "general", max_results: int = MAX
         is_all = collection.lower() == "all"
         if not results:
             tip = ""
-            from bananabot.platform.request import current_request
+            from bananabot.interfaces.request import current_request
             # Only whether a conversation exists matters here, not its live object.
             if current_request().conversation is not None:
                 clean_q = query.strip().strip("\"'").strip("<>").strip()
@@ -412,8 +412,8 @@ async def auto_recall_note(text: str) -> str:
     """A <MEMORY> block of saved notes close to `text`, or "" when none are."""
     import asyncio
 
-    from bananabot.context import neutralise_tags
-    from bananabot.flags import is_auto_memory_enabled
+    from bananabot.pipeline.context import neutralise_tags
+    from bananabot.settings.flags import is_auto_memory_enabled
     from bananabot.tools.families import is_family_enabled
 
     query = (text or "").strip()

@@ -11,8 +11,8 @@ from bananabot.admin.web.layout import (
     Draft, _button, _card, _chip, _confirm_dialog, _field, _id_input, _link_button, _page, _post_form, _redirect, _row,
     _safe_url, _text_area, _text_input, _toggle_form, e,
 )
-from bananabot.field_error import FieldError
-from bananabot.persisted_state import SaveFailed
+from bananabot.interfaces.errors import FieldError
+from bananabot.interfaces.errors import SaveFailed
 
 
 def _mcp_status(cfg: Any) -> tuple[str, str]:
@@ -67,7 +67,7 @@ def _family_cards(session: Session, platforms: list[Any]) -> str:
 
 
 def _mcp_card(session: Session) -> str:
-    from bananabot import mcp_client
+    from bananabot.mcp_servers import mcp_client
 
     servers = mcp_client.list_mcp_servers()
     rows = []
@@ -93,7 +93,7 @@ def _mcp_card(session: Session) -> str:
 
 
 def _skills_card(session: Session) -> str:
-    from bananabot import skills
+    from bananabot.knowledge import skills
     from bananabot.tools.families import is_family_enabled
 
     rows = []
@@ -117,7 +117,7 @@ def _skills_card(session: Session) -> str:
 
 
 def _music_card(session: Session, draft: Draft) -> str:
-    from bananabot.config import DEFAULT_MUSIC_MANIFEST_URL
+    from bananabot.settings.config import DEFAULT_MUSIC_MANIFEST_URL
     from bananabot.tools import music_tools
 
     current = music_tools.get_music_library()
@@ -171,7 +171,7 @@ async def family_post(request: web.Request) -> web.Response:
 
 
 async def mcp_post(request: web.Request) -> web.Response:
-    from bananabot.mcp_client import list_mcp_servers, set_mcp_server_enabled
+    from bananabot.mcp_servers.mcp_client import list_mcp_servers, set_mcp_server_enabled
 
     data = await request.post()
     name = _field(data, "name")
@@ -195,7 +195,7 @@ def _secret_field(name: str, label: str, kind: str, stored: dict[str, str], hint
 
 
 async def mcp_edit(request: web.Request) -> web.Response:
-    from bananabot import mcp_client
+    from bananabot.mcp_servers import mcp_client
 
     session: Session = request[REQ_SESSION]
     name = request.query.get("name", "")
@@ -247,7 +247,7 @@ async def mcp_edit(request: web.Request) -> web.Response:
 
 
 async def mcp_save(request: web.Request) -> web.Response:
-    from bananabot import mcp_client
+    from bananabot.mcp_servers import mcp_client
 
     data = await request.post()
     name, editing = _field(data, "name").strip(), _field(data, "editing") == "1"
@@ -277,7 +277,7 @@ async def mcp_save(request: web.Request) -> web.Response:
 
 
 async def mcp_delete(request: web.Request) -> web.Response:
-    from bananabot import mcp_client
+    from bananabot.mcp_servers import mcp_client
 
     data = await request.post()
     name = _field(data, "name")
@@ -293,7 +293,7 @@ async def mcp_delete(request: web.Request) -> web.Response:
 
 
 async def skill_post(request: web.Request) -> web.Response:
-    from bananabot import skills
+    from bananabot.knowledge import skills
 
     data = await request.post()
     name, on = _field(data, "name"), _field(data, "value") == "on"
@@ -308,7 +308,7 @@ async def skill_post(request: web.Request) -> web.Response:
 
 
 async def skill_edit(request: web.Request) -> web.Response:
-    from bananabot import skills
+    from bananabot.knowledge import skills
 
     session: Session = request[REQ_SESSION]
     name = request.query.get("name", "")
@@ -344,7 +344,7 @@ async def skill_edit(request: web.Request) -> web.Response:
 
 
 async def skill_save(request: web.Request) -> web.Response:
-    from bananabot import skills
+    from bananabot.knowledge import skills
 
     data = await request.post()
     name, editing = _field(data, "name").strip(), _field(data, "editing") == "1"
@@ -362,7 +362,7 @@ async def skill_save(request: web.Request) -> web.Response:
 
 
 async def skill_delete(request: web.Request) -> web.Response:
-    from bananabot import skills
+    from bananabot.knowledge import skills
 
     data = await request.post()
     name = _field(data, "name")
