@@ -1,5 +1,4 @@
-"""
-registry.py — what the admin can change, described once for every front-end.
+"""What the admin can change, described once for every front-end.
 
 The switches, lockdown, thinking mode and runtime settings, as plain data plus
 getters and setters. The web admin page renders all of it; the Discord panel
@@ -7,14 +6,15 @@ uses the few it needs in an emergency. Nothing here knows about Discord or HTTP.
 """
 from __future__ import annotations
 
-from typing import Any
+from typing import Callable
 
 from bananabot.settings import runtime_settings
 from bananabot.interfaces.admin import CapabilityInfo, SettingView, SettingsSection, Switch
 
 
 def make_switch(
-    key: str, label: str, description: str, getter: Any, setter: Any, requires: tuple[str, ...] | frozenset[str] = (),
+    key: str, label: str, description: str, getter: Callable[[], bool], setter: Callable[[bool], object],
+    requires: tuple[str, ...] | frozenset[str] = (),
 ) -> Switch:
     """A `Switch` whose `requires` names are checked against the known
     capabilities, so a typo fails loudly (ValueError) like `@requires` does."""
@@ -195,7 +195,7 @@ def describe_setting(key: str) -> SettingView:
         minimum=setting.minimum,
         maximum=setting.maximum,
         current=runtime_settings.current(key),
-        default=runtime_settings._DEFAULTS_BY_ATTR.get(setting.attr),
+        default=runtime_settings.default(key),
     )
 
 
@@ -261,9 +261,10 @@ CAPABILITY_INFO: dict[str, CapabilityInfo] = {
 def families_requiring(capability: str) -> list[str]:
     """Names of the tool families with at least one tool needing this
     capability, derived from the tools' own `@requires` marks."""
+    from bananabot.interfaces.tools import tool_metadata
     from bananabot.tools import TOOL_FAMILIES
 
     return [
         name for name, tools in TOOL_FAMILIES.items()
-        if any(capability in getattr(t, "__requires__", frozenset()) for t in tools)
+        if any(capability in tool_metadata(t).requires for t in tools)
     ]

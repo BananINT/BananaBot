@@ -1,5 +1,5 @@
 """
-runtime_settings.py — admin-tunable numeric knobs, editable without a restart.
+Admin-tunable numeric knobs, editable without a restart.
 
 Settings persist in data/config.json, laid over config.py's code defaults;
 clearing one restores its default. Every existing `config.foo` read site sees
@@ -175,6 +175,10 @@ def _apply_persisted() -> None:
 
 def current(name: str) -> Union[int, float, None]:
     return getattr(config, SETTINGS[name].attr)
+
+
+def default(name: str) -> Union[int, float, None]:
+    return _DEFAULTS_BY_ATTR.get(SETTINGS[name].attr)
 
 
 def clear_setting(name: str) -> None:

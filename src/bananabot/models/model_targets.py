@@ -1,5 +1,5 @@
 """
-model_targets.py — which provider and which model serve each kind of request.
+Which provider and which model serve each kind of request.
 
 A *target* is one model position: chat, image, embedding, transcription,
 speech or music. Each is bound to a provider (provider_manager) and a model, and that
@@ -168,10 +168,10 @@ def _provider_from_endpoint(endpoint: Endpoint) -> Provider:
 
 
 def _endpoint_of(provider: Provider) -> Endpoint:
-    from bananabot.engines import _ENGINES
+    from bananabot.engines import engine_names
 
     engine_name = provider.engine.lower()
-    if engine_name not in _ENGINES:
+    if engine_name not in engine_names():
         log.warning(f"Provider '{provider.id}' names unknown engine '{engine_name}'; using 'openai'.")
         engine_name = "openai"
     return Endpoint(engine=engine_name, host=provider.host, scheme=provider.scheme, api_key=provider.api_key)
@@ -278,7 +278,7 @@ class Target:
         if self.kind == "chat":
             describe = engine.describe()
             if engine.is_router():
-                dashboard_url = getattr(engine, "dashboard_url", None)
+                dashboard_url = engine.dashboard_url
         else:
             describe = f"{endpoint.engine.upper()} @ {endpoint.base_url}"
         selection = INHERIT if self.inherited else self.binding.provider

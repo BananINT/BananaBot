@@ -1,5 +1,5 @@
 """
-tools/video_tools.py — watch_video, for video *links*.
+Watch_video, for video *links*.
 
 A video attached to a message is read by attachments.py: frames plus a
 transcript. A link to one (YouTube, Instagram, TikTok, X, Reddit…) was only
@@ -28,6 +28,7 @@ import re
 import tempfile
 from typing import Any
 
+from bananabot.interfaces.tools import set_tool_metadata
 from bananabot.settings.config import config
 from bananabot.pipeline.context import neutralise_tags, tag, truncate
 from bananabot.log import get_logger
@@ -166,11 +167,11 @@ def find_in_transcript(transcript: str, find: str, context: int = 1) -> str:
     """Only the transcript lines where every word of `find` appears (a
     "quoted phrase" kept whole), with `context` lines either side — how a
     two-hour video answers "when does he talk about X" past the length cap."""
-    from bananabot.tools.search_tools import _fold, _terms
+    from bananabot.tools.word_match import fold, query_terms
 
-    terms = _terms(find)
+    terms = query_terms(find)
     lines = transcript.splitlines()
-    hits = [i for i, line in enumerate(lines) if terms and all(t in _fold(line) for t in terms)]
+    hits = [i for i, line in enumerate(lines) if terms and all(t in fold(line) for t in terms)]
     if not hits:
         return ""
     keep: list[int] = []
@@ -271,7 +272,7 @@ async def watch_video(url: str, language: str = "", find: str = "") -> str:
     from bananabot.audio.audio_state import is_transcription_enabled
     from bananabot.network.network_safety import UnsafeURL, validate_public_url
     from bananabot.network.outbound_proxy import pick_proxy
-    from bananabot.tools.history_tools import ReloadedImage, _can_show_images, _collector
+    from bananabot.tools.reloaded_images import ReloadedImage, can_show_images, hold_reloaded
 
     url = (url or "").strip().strip("<>")
     if not url:
@@ -311,7 +312,7 @@ async def watch_video(url: str, language: str = "", find: str = "") -> str:
             if transcript:
                 sections.append(_transcript_section(f"Transcript (captions, {sub_lang})", transcript, find))
 
-    want_frames = _can_show_images()
+    want_frames = can_show_images()
     want_audio = not transcript and is_transcription_enabled()
     video_bytes: bytes | None = None
     shown = 0
@@ -349,7 +350,7 @@ async def watch_video(url: str, language: str = "", find: str = "") -> str:
                 notes.append(f"frames: {exc}")
             title = (info.get("title") or "video")[:60]
             for at, png in stills:
-                if _collector.hold(ReloadedImage(f"{title} @ {_timestamp(at)}", base64.b64encode(png).decode())):
+                if hold_reloaded(ReloadedImage(f"{title} @ {_timestamp(at)}", base64.b64encode(png).decode())):
                     shown += 1
             if fmt_info.get("acodec") in (None, "none"):
                 video_bytes = None  # silent rendition: nothing to transcribe in it
@@ -400,5 +401,4 @@ def _watch_timeout() -> float:
     return max(300.0, float(config.tool_timeout_seconds))
 
 
-watch_video.__tool_timeout__ = _watch_timeout
-watch_video.__tool_read_only__ = True
+set_tool_metadata(watch_video, timeout=_watch_timeout, read_only=True)

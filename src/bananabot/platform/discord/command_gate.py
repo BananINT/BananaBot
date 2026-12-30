@@ -1,5 +1,5 @@
 """
-command_gate.py — the checks a slash command makes before doing any work.
+The checks a slash command makes before doing any work.
 
 Commands that ask the model something get these from `run_managed_request` and
 their own rate check. The ones that don't (text to speech, playing a track)

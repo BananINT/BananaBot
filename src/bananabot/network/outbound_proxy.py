@@ -1,5 +1,5 @@
 """
-outbound_proxy.py — send the bot's own web traffic through rotating proxies.
+Send the bot's own web traffic through rotating proxies.
 
 Fetching a page, watching a video or searching DuckDuckGo directly hands the
 host's IP address to whatever site a chat message pointed at. With proxies

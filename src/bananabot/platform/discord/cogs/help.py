@@ -1,13 +1,10 @@
-"""
-platform/discord/cogs/help.py — /help command.
-"""
 from __future__ import annotations
 
 import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bananabot.rendering.helpers import BOT_IDENTITY_COLOR, bot_identity_footer
+from bananabot.platform.discord.embed_style import BOT_IDENTITY_COLOR, bot_identity_footer
 from bananabot.access.account import is_admin
 from bananabot.knowledge.skills import Skill, invocable_skills, quiet
 

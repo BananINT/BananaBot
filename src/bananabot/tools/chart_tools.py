@@ -1,5 +1,5 @@
 """
-tools/chart_tools.py — Render high-DPI dark-themed charts using Chart.js & Playwright.
+Render high-DPI dark-themed charts using Chart.js & Playwright.
 
 Generates bar, line, pie, doughnut, and radar charts styled for Discord's #313338 dark theme
 and attaches them directly to the outgoing reply.

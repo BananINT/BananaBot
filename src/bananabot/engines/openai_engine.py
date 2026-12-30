@@ -1,5 +1,5 @@
 """
-openai_engine.py — the OpenAI-compatible REST backend.
+The OpenAI-compatible REST backend.
 
 Talks plain HTTP to anything that speaks the OpenAI chat-completions API:
 Unsloth Studio (https://unsloth.ai/docs/basics/api), vLLM, llama.cpp's
@@ -31,15 +31,14 @@ from openai import AsyncOpenAI
 from bananabot.settings.config import config
 from bananabot.pipeline.context import ImageSegment
 from bananabot.engines.payloads import describe_tool, prepare_image
-from bananabot.interfaces.engine import GenerationRequest
-from bananabot.engines.stream import StreamAccumulator, retry_empty_round
+from bananabot.interfaces.engine import ChatClient, GenerationRequest, PromptMessage
+from bananabot.engines.stream import StreamAccumulator, abort_stream, retry_empty_round
 from bananabot.log import get_logger
 from bananabot.models.model_kinds import chat_ids
 from bananabot.engines.tool_history import shorten_old_results
-from bananabot.tool_runtime.tool_calls import parse_arguments, resolve_call
+from bananabot.tool_runtime.tool_calls import parse_arguments
 from bananabot.tool_runtime.tool_guard import ToolGuard
 from bananabot.tool_runtime.tool_offer import ToolOffer
-from bananabot.tool_runtime.tool_runner import is_tool_failure, run_tool
 from bananabot.engines.base import BaseEngine
 
 log = get_logger(__name__)
@@ -355,7 +354,7 @@ class OpenAIEngine(BaseEngine):
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
-    async def create_client(self) -> Any:
+    async def create_client(self) -> ChatClient:
         import httpx
 
         # Per-operation HTTP timeout, kept above the idle budget so this
@@ -382,10 +381,10 @@ class OpenAIEngine(BaseEngine):
             max_retries=0,
         )
 
-    async def close_client(self, client: Any) -> None:
+    async def close_client(self, client: ChatClient) -> None:
         await client.close()
 
-    async def is_reachable(self, client: Any) -> bool:
+    async def is_reachable(self, client: ChatClient) -> bool:
         try:
             if client is None:
                 return bool(await list_openai_models())
@@ -396,10 +395,10 @@ class OpenAIEngine(BaseEngine):
 
     # ── Models ────────────────────────────────────────────────────────────
 
-    async def list_available_models(self, client: Any) -> list[str]:
+    async def list_available_models(self, client: ChatClient) -> list[str]:
         return await list_openai_models(client)
 
-    async def list_loaded_models(self, client: Any) -> list[str]:
+    async def list_loaded_models(self, client: ChatClient) -> list[str]:
         # /v1/models reports what the server is actually serving, so
         # "available" and "loaded" are the same list here.
         return await list_openai_models(client)
@@ -408,11 +407,16 @@ class OpenAIEngine(BaseEngine):
     # Unknown models get pixels: `_open_stream` turns a refusal into OCR text.
     vision_when_unknown = True
 
-    async def discover_model_vision(self, client: Any) -> dict[str, bool]:
+    async def discover_model_vision(self, client: ChatClient) -> dict[str, bool]:
         return await discover_openai_model_vision(client)
 
-    async def refresh_model_capabilities(self, client: Any) -> None:
+    async def refresh_model_capabilities(self, client: ChatClient) -> None:
         await super().refresh_model_capabilities(client)
+        await self._suggest_specific_engine()
+
+    async def _suggest_specific_engine(self) -> None:
+        """Log a hint when the server has an engine of its own. A subclass
+        already knows what it's talking to and overrides this to do nothing."""
         await self._suggest_unsloth_engine()
         await self._suggest_omniroute_engine()
 
@@ -424,9 +428,6 @@ class OpenAIEngine(BaseEngine):
         endpoint — worth saying once at startup rather than leaving the user
         on the generic fallbacks without knowing.
         """
-        if type(self) is not OpenAIEngine:
-            return  # a subclass already knows what it's talking to
-
         import httpx
 
         try:
@@ -455,9 +456,6 @@ class OpenAIEngine(BaseEngine):
         the user that selecting the OmniRoute engine enables dashboard links
         and optimized gateway routing.
         """
-        if type(self) is not OpenAIEngine:
-            return
-
         hint = (
             "Selecting the OmniRoute engine in /admin enables dashboard links in the admin panel and "
             "optimized gateway route management."
@@ -481,7 +479,7 @@ class OpenAIEngine(BaseEngine):
         except Exception:
             return
 
-    async def load_model(self, client: Any, model: str) -> None:
+    async def load_model(self, client: ChatClient, model: str) -> None:
         """Nothing to call: this class doesn't know of a load endpoint.
 
         A server-side `/load` is what UnslothEngine overrides this for; here
@@ -495,7 +493,7 @@ class OpenAIEngine(BaseEngine):
         """
         return
 
-    async def unload_model(self, client: Any, model: str) -> Optional[str]:
+    async def unload_model(self, client: ChatClient, model: str) -> Optional[str]:
         return (
             f"Cleared `{model}` as the active model, but the OpenAI-compatible backend has no "
             "standard unload endpoint — whether VRAM is actually freed depends on your "
@@ -539,7 +537,7 @@ class OpenAIEngine(BaseEngine):
     async def _generate(
         self, request: GenerationRequest, acc: StreamAccumulator
     ) -> None:
-        from bananabot.tools.history_tools import take_pending as take_reloaded_images
+        from bananabot.tools.reloaded_images import take_pending as take_reloaded_images
 
         offer = ToolOffer(request.tools)
         payload = self.payload_cls(request, self.thinking_fields(request.enable_thinking), tools=offer.initial)
@@ -548,7 +546,6 @@ class OpenAIEngine(BaseEngine):
         # badge shouldn't claim the model was shown one.
         acc.used_vision = payload.has_images
         acc.temperature = config.temperature
-        tool_map = offer.tools
 
         # Individual tools are removed when their calls fail repeatedly or
         # cycle without progress, and the whole chain has a budget
@@ -566,38 +563,16 @@ class OpenAIEngine(BaseEngine):
             await acc.push(force=True)
 
             for call in calls:
-                tool_fn, args = resolve_call(tool_map, call["name"], call["args"])
-                # The tool's own name from here on, so the results teach it.
-                tool_name = getattr(tool_fn, "__name__", call["name"])
-                if (result := guard.refuse(tool_name)) is not None:
-                    acc.record_result(call["id"], result, name=tool_name, failed=True)
-                    payload.add_tool_result(call["id"], result)
-                    continue
-
-                payload.offer(tool_fn)
-                started = acc.tool_clock()
-                result = await run_tool(tool_fn, tool_name, args, offered=tool_map)
-                seconds = acc.tool_clock() - started
-                failed = tool_fn is None or is_tool_failure(tool_name, result)
-                payload.offer(*offer.take_loaded())
-
-                from bananabot.tools.file_collector import drain_all_pending_files
-
-                tool_files = drain_all_pending_files()
-                if tool_files:
-                    await acc.record_tool_files(tool_files)
-
-                result = guard.observe(tool_name, args, result, tool_fn)
-                if guard.notice(tool_name) is not None:
-                    payload.disable_tool(tool_name)
-
-                acc.record_result(call["id"], result, name=tool_name, seconds=seconds, failed=failed)
+                result = await self._run_call(
+                    acc, guard, offer, call,
+                    expose=payload.offer, withdraw=payload.disable_tool,
+                )
                 payload.add_tool_result(call["id"], result)
 
             shorten_old_results([m for m in payload.messages if m.get("role") == "tool"])
 
             # recall_attachment dropped bytes here rather than in its own string
-            # result (see tools/history_tools.py) — splice them in as a fresh
+            # result (see tools/reloaded_images.py) — splice them in as a fresh
             # user turn so the next round actually sees the picture, not just
             # a sentence saying it's there.
             reloaded = take_reloaded_images()
@@ -632,7 +607,7 @@ class OpenAIEngine(BaseEngine):
 
         Returns the tool calls the model asked for (empty if it just answered).
         A round that fails before producing anything is re-sent
-        (engines.retry_empty_round).
+        (stream.retry_empty_round).
         """
         acc.begin_round()
         try:
@@ -654,7 +629,7 @@ class OpenAIEngine(BaseEngine):
 
         collected: dict[Any, dict[str, Any]] = {}
         assistant_content = ""
-        has_tools = bool(getattr(payload, "want_tools", False) and getattr(payload, "tools", None))
+        has_tools = bool(payload.want_tools and payload.tools)
         pending_reply_buf = ""
         flushed_to_reply = False
         stream_iter = stream.__aiter__()
@@ -758,7 +733,7 @@ class OpenAIEngine(BaseEngine):
             # drop a request whose client went away. Leaving the stream for
             # the GC instead keeps the backend generating tokens nobody will
             # read, which is what makes the *next* request look stuck too.
-            await _abort_stream(stream)
+            await abort_stream(stream)
 
         if acc.timed_out or acc.looping or not collected:
             return []
@@ -866,27 +841,6 @@ class OpenAIEngine(BaseEngine):
             )
             acc.timed_out = True
             return None
-
-
-async def _abort_stream(stream: Any) -> None:
-    """Close an in-flight streamed completion.
-
-    Shielded because this also runs while the surrounding task is itself
-    being cancelled (/ftg), where a bare `await` would be cancelled before
-    the connection ever got closed.
-    """
-    if stream is None:
-        return
-
-    async def _close() -> None:
-        try:
-            await stream.close()
-        except Exception as exc:
-            log.debug(f"Error closing stream: {exc}")
-
-    closer = asyncio.ensure_future(_close())
-    closer.add_done_callback(lambda t: t.cancelled() or t.exception())
-    await asyncio.shield(closer)
 
 
 class _Payload:
@@ -1081,7 +1035,7 @@ class _Payload:
 OpenAIEngine.payload_cls = _Payload
 
 
-def _format_message(message: Any) -> dict[str, Any]:
+def _format_message(message: PromptMessage) -> dict[str, Any]:
     """Render one ChatMessage as an OpenAI message object.
 
     Segment order is preserved exactly, so a picture sits where its `<IMAGE
@@ -1090,15 +1044,13 @@ def _format_message(message: Any) -> dict[str, Any]:
     That is what lets a message carrying two pictures be talked about — each
     one is between the tags that name it.
     """
-    role = getattr(message, "role", "user")
-    segments = getattr(message, "segments", None) or []
-    images = getattr(message, "images", None) or []
+    role = message.role
 
-    if role != "user" or not images:
-        return {"role": role, "content": getattr(message, "content", "")}
+    if role != "user" or not message.images:
+        return {"role": role, "content": message.content}
 
     parts: list[dict[str, Any]] = []
-    for segment in segments:
+    for segment in message.segments:
         if isinstance(segment, ImageSegment):
             if (url := _image_data_url(segment.data)) is not None:
                 parts.append({"type": "image_url", "image_url": {"url": url}})
@@ -1111,6 +1063,6 @@ def _format_message(message: Any) -> dict[str, Any]:
     # nothing but a dropped picture — is a shape some chat templates render
     # as nothing at all.
     if not any(part["type"] == "image_url" for part in parts):
-        return {"role": role, "content": getattr(message, "content", "")}
+        return {"role": role, "content": message.content}
 
     return {"role": role, "content": parts}

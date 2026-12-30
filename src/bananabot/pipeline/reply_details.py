@@ -1,5 +1,4 @@
-"""
-reply_details.py — what is known about how one reply was generated.
+"""What is known about how one reply was generated.
 
 The footer shows a line of it and the details card all of it. It is metadata
 only (never message text, tool arguments or reasoning), so it is kept even
@@ -16,11 +15,10 @@ import asyncio
 import contextlib
 import time
 from contextvars import ContextVar
-from typing import Any, Iterable, Iterator
+from typing import Iterable, Iterator
 
 from bananabot.platform import record
-from bananabot.interfaces.messages import make_id
-from bananabot.interfaces.engine import ReplyDetails
+from bananabot.interfaces.reply_metadata import ReplyDetails
 
 
 def tools_from_events(events: list[dict] | None) -> list[dict]:
@@ -68,18 +66,11 @@ def current() -> ReplyDetails | None:
     return state[0] if state else None
 
 
-def message_id(message: Any) -> str | None:
-    """The namespaced id of a Discord message object, if it is one."""
-    native = getattr(message, "id", None)
-    return make_id("discord", native) if isinstance(native, int) else None
-
-
-def note_sent(message: Any) -> None:
-    """A finalize callback reporting the Discord message holding its reply."""
+def note_sent(message_id: str | None) -> None:
+    """A finalize callback reporting the message holding its reply."""
     state = _finalizing.get()
-    pid = message_id(message)
-    if state and pid and pid not in state[1]:
-        state[1].append(pid)
+    if state and message_id and message_id not in state[1]:
+        state[1].append(message_id)
 
 
 # ── Storage ───────────────────────────────────────────────────────────────────

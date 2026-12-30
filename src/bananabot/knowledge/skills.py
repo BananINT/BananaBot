@@ -1,9 +1,9 @@
 """
-skills.py — instructions the admin writes for one kind of request.
+Instructions the admin writes for one kind of request.
 
 A skill is a name, a one-line description and the instructions themselves. A
-person calls one by typing `!name` (core.py, answer.py) and the model reads
-one with the `Skill` tool (tools/skill_tools.py). It is text only: it grants
+person calls one by typing `!name` and the model reads
+one with the `Skill` tool. It is text only: it grants
 no access, so approvals, admin checks and tool filters stay as they are.
 
 They live under `skills` in config.json and are read from there on every use,

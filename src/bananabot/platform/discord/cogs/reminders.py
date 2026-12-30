@@ -1,5 +1,4 @@
-"""
-platform/discord/cogs/reminders.py — Discord's delivery for due reminders, and `/reminders`.
+"""Discord's delivery for due reminders, and `/reminders`.
 
 The clock itself is platform-neutral (bananabot.reminders.reminder_scheduler): it claims
 what is due on the connected platforms and hands each reminder to that

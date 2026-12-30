@@ -1,5 +1,4 @@
-"""
-platform/discord/cogs/voice.py — /voice: the bot in a voice channel.
+"""/voice: the bot in a voice channel.
 
 Joins the caller's channel, speaks with the Piper voices, plays the music
 library or an uploaded file, and keeps one queue per guild (voice_player.py).

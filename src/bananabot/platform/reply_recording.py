@@ -1,17 +1,21 @@
 """
-reply_recording.py — writes what the bot sends into the message record, for
-platforms whose history cannot be asked for.
+Writes what the bot sends into the message record, for platforms whose history
+cannot be asked for.
 """
 from __future__ import annotations
 
 import asyncio
 from datetime import datetime, timezone
-from typing import Awaitable, Callable
+from typing import TYPE_CHECKING, Awaitable, Callable, ContextManager
 
-from bananabot.interfaces.adapter import Content
-from bananabot.interfaces.messages import Conversation, MessageRef
-from bananabot.interfaces.reply import ReplySink, SentMessage
+from bananabot.interfaces.adapter import Content, Limits, PlatformAdapter
+from bananabot.interfaces.capabilities import History
+from bananabot.interfaces.messages import Conversation, MessageRef, User
+from bananabot.interfaces.reply import CancelledOperation, ReplySink, SentMessage
 from bananabot.log import get_logger
+
+if TYPE_CHECKING:
+    from bananabot.interfaces.request import RequestContext
 
 log = get_logger(__name__)
 
@@ -64,7 +68,6 @@ async def record_sent(
     """Write a message we sent into the record, for a platform without
     `History` (a no-op for one with it). Never raises."""
     from bananabot.platform import record
-    from bananabot.interfaces.capabilities import History
     from bananabot.interfaces.messages import Message
 
     if isinstance(adapter, History) or not record.enabled():
@@ -86,65 +89,161 @@ async def record_sent(
         log.debug(f"Could not record our message: {exc}")
 
 
+class _RecordingSink(ReplySink):
+    """Delegates everything to `inner`, and records what is sent or edited."""
+
+    def __init__(self, inner: ReplySink, record_as: object, *, hidden: bool) -> None:
+        self.inner = inner
+        self._record_as = record_as
+        self._hidden = hidden
+        self._pending: dict[str, tuple[SentMessage, str]] = {}
+        self._flushers: dict[str, _Flush] = {}
+
+    # ── Recording ─────────────────────────────────────────────────────────
+
+    async def send_first(self, content: Content) -> SentMessage:
+        return await self._record_now(await self.inner.send_first(content), content)
+
+    async def send_next(self, content: Content) -> SentMessage:
+        return await self._record_now(await self.inner.send_next(content), content)
+
+    async def edit(self, sent: SentMessage, content: Content) -> SentMessage:
+        edited = await self.inner.edit(sent, content)
+        key = edited.ref.id
+        self._pending[key] = (edited, content.text)
+        if key not in self._flushers:
+            handle = _Flush(lambda: self._write(key))
+            handle.task = asyncio.get_running_loop().create_task(self._flush(key, handle))
+            self._flushers[key] = handle
+            _flushes.add(handle)
+            handle.task.add_done_callback(lambda _t: _flushes.discard(handle))
+        return edited
+
+    async def _record_now(self, sent: SentMessage, content: Content) -> SentMessage:
+        self._pending.pop(sent.ref.id, None)
+        await record_sent(
+            self._record_as, self.inner.conversation, sent.ref, content.text, hidden=self._hidden
+        )
+        return sent
+
+    async def _write(self, key: str) -> None:
+        self._flushers.pop(key, None)
+        entry = self._pending.pop(key, None)
+        if entry is not None:
+            await record_sent(
+                self._record_as, self.inner.conversation, entry[0].ref, entry[1], hidden=self._hidden
+            )
+
+    async def _flush(self, key: str, handle: _Flush) -> None:
+        await asyncio.sleep(EDIT_WRITE_SECONDS)
+        handle.writing = True
+        await self._write(key)
+
+    # ── Delegation: every other public member of `ReplySink` ──────────────
+
+    @property
+    def limits(self) -> Limits:
+        return self.inner.limits
+
+    @property
+    def capabilities(self) -> frozenset[str]:
+        return self.inner.capabilities
+
+    @property
+    def thread_here(self) -> bool:
+        return self.inner.thread_here
+
+    @property
+    def requester(self) -> User | None:
+        return self.inner.requester
+
+    @property
+    def conversation(self) -> Conversation:
+        return self.inner.conversation
+
+    @property
+    def adapter(self) -> PlatformAdapter | None:
+        return self.inner.adapter
+
+    @property
+    def bot_name(self) -> str:
+        return self.inner.bot_name
+
+    @property
+    def shows_progress(self) -> bool:
+        return self.inner.shows_progress
+
+    @property
+    def can_edit(self) -> bool:
+        return self.inner.can_edit
+
+    @property
+    def can_thread(self) -> bool:
+        return self.inner.can_thread
+
+    @property
+    def hard_limit(self) -> int:
+        return self.inner.hard_limit
+
+    @property
+    def chunk_limit(self) -> int:
+        return self.inner.chunk_limit
+
+    @property
+    def channel_key(self) -> int | str:
+        return self.inner.channel_key
+
+    @property
+    def requester_key(self) -> int | str:
+        return self.inner.requester_key
+
+    @property
+    def anchor_native_id(self) -> int:
+        return self.inner.anchor_native_id
+
+    def format_outgoing(self, text: str) -> str:
+        return self.inner.format_outgoing(text)
+
+    async def typing_loop(self) -> None:
+        await self.inner.typing_loop()
+
+    async def post_trace(self, first: SentMessage, name: str, text: str) -> None:
+        await self.inner.post_trace(first, name, text)
+
+    async def notice_private(self, text: str) -> None:
+        await self.inner.notice_private(text)
+
+    async def notice_ephemeral(self, text: str) -> None:
+        await self.inner.notice_ephemeral(text)
+
+    async def notify_cancelled(self, op: CancelledOperation) -> None:
+        await self.inner.notify_cancelled(op)
+
+    async def report_error(self, text: str, *, started: bool) -> None:
+        await self.inner.report_error(text, started=started)
+
+    def environment_note(self) -> str:
+        return self.inner.environment_note()
+
+    def bind_request(self, anchor_message_id: int = 0) -> ContextManager["RequestContext"]:
+        return self.inner.bind_request(anchor_message_id=anchor_message_id)
+
+
 def recording(sink: ReplySink, adapter: object, *, hidden: bool = False) -> ReplySink:
-    """Make `sink` write what it sends into the message record, when the
+    """A sink that writes what `sink` sends into the message record, when the
     platform cannot be asked for its history (no `History`): without this the
     bot's own replies would be missing from the context it is later given.
 
-    A platform with `History` is returned untouched (its history already
-    holds our replies; on Discord the gateway cog records them). Sends are
-    written at once; edits are coalesced (`EDIT_WRITE_SECONDS`) so only the
-    final text is stored. Idempotent. `hidden` keeps what is sent out of the
-    model's history (the answer to a `!name` command).
+    With `History`, `sink` itself is returned (its history already holds our
+    replies; on Discord the gateway cog records them). Sends are written at
+    once; edits are coalesced (`EDIT_WRITE_SECONDS`) so only the final text is
+    stored. Idempotent. `hidden` keeps what is sent out of the model's history
+    (the answer to a `!name` command).
     """
-    from bananabot.interfaces.capabilities import History
-
     if (
         isinstance(adapter, History)
-        or getattr(sink, "_records_replies", False)
-        or not all(hasattr(sink, n) for n in ("send_first", "send_next", "edit"))
+        or isinstance(sink, _RecordingSink)
+        or not isinstance(sink, ReplySink)
     ):
         return sink
-
-    pending: dict[str, tuple[SentMessage, str]] = {}
-    flushers: dict[str, _Flush] = {}
-
-    async def write(key: str) -> None:
-        flushers.pop(key, None)
-        entry = pending.pop(key, None)
-        if entry is not None:
-            await record_sent(adapter, sink.conversation, entry[0].ref, entry[1], hidden=hidden)
-
-    async def flush(key: str, handle: _Flush) -> None:
-        await asyncio.sleep(EDIT_WRITE_SECONDS)
-        handle.writing = True
-        await write(key)
-
-    def wrap(name: str, content_index: int, *, coalesce: bool) -> None:
-        original = getattr(sink, name)
-
-        async def wrapped(*args, **kwargs):
-            sent = await original(*args, **kwargs)
-            content = args[content_index] if len(args) > content_index else kwargs.get("content")
-            if isinstance(sent, SentMessage) and isinstance(content, Content):
-                if coalesce:
-                    pending[sent.ref.id] = (sent, content.text)
-                    if sent.ref.id not in flushers:
-                        key = sent.ref.id
-                        handle = _Flush(lambda key=key: write(key))
-                        handle.task = asyncio.get_running_loop().create_task(flush(key, handle))
-                        flushers[key] = handle
-                        _flushes.add(handle)
-                        handle.task.add_done_callback(lambda _t, h=handle: _flushes.discard(h))
-                else:
-                    pending.pop(sent.ref.id, None)
-                    await record_sent(adapter, sink.conversation, sent.ref, content.text, hidden=hidden)
-            return sent
-
-        setattr(sink, name, wrapped)
-
-    wrap("send_first", 0, coalesce=False)
-    wrap("send_next", 0, coalesce=False)
-    wrap("edit", 1, coalesce=True)
-    sink._records_replies = True  # type: ignore[attr-defined]
-    return sink
+    return _RecordingSink(sink, adapter, hidden=hidden)

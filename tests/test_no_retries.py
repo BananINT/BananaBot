@@ -120,7 +120,7 @@ async def test_old_resume_reactions_do_not_trigger_generation(monkeypatch, emoji
 
 
 async def test_send_private_error_view_support():
-    from bananabot.rendering.helpers import send_private_error
+    from bananabot.platform.discord.private_notices import send_private_error
 
     bot = MagicMock()
     mock_user = MagicMock()

@@ -1,5 +1,5 @@
 """
-persona_manager.py — Central registry, loader, and resolver for BananaBot personas.
+Central registry, loader, and resolver for BananaBot personas.
 
 Provides:
   - Four core built-in archetypes: 'default', 'serious', 'dumbass', and 'rizzbot'.

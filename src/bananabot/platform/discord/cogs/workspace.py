@@ -1,5 +1,4 @@
-"""
-platform/discord/cogs/workspace.py — Discord slash commands for managing persistent sandbox workspaces.
+"""Discord slash commands for managing persistent sandbox workspaces.
 
 Commands:
   /workspace list: Show all persistent workspaces and file counts
@@ -15,7 +14,7 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-from bananabot.rendering.helpers import BOT_IDENTITY_COLOR, bot_identity_footer
+from bananabot.platform.discord.embed_style import BOT_IDENTITY_COLOR, bot_identity_footer
 from bananabot.log import get_logger
 from bananabot.platform.discord.permissions import deny_non_admin
 from bananabot.workers.sandbox_client import sandbox_client

@@ -9,7 +9,7 @@ from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from typing import Any, Optional
 
-from bananabot.interfaces.approvals import ApprovalChannel
+from bananabot.interfaces.approvals import ApprovalChannel, PromptHandle
 from bananabot.interfaces.messages import ensure_id
 
 
@@ -44,8 +44,7 @@ class PendingAuthorization:
     message_id: int | str
     future: asyncio.Future[bool]
     created_at: float = field(default_factory=time.monotonic)
-    # The channel's handle on the prompt (a discord.Message for Discord).
-    message: Any = None
+    message: Optional[PromptHandle] = None
     channel: Optional[ApprovalChannel] = None
 
 
@@ -71,3 +70,8 @@ class AuthorizationPolicy(ABC):
         """Reset what was granted in `conversation` (None: everywhere) at the
         end of a response."""
         pass
+
+    def granted_targets(self, conversation: str) -> list[str]:
+        """Targets granted for the response being written in `conversation`,
+        sorted. Empty for a policy that keeps none."""
+        return []

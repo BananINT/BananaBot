@@ -23,8 +23,8 @@ import re
 from unittest.mock import patch
 
 
-from bananabot.rendering import helpers  # noqa: E402
-from bananabot.rendering.helpers import (  # noqa: E402
+from bananabot.rendering import thinking_indicator  # noqa: E402
+from bananabot.rendering.thinking_indicator import (  # noqa: E402
     _GLOW,
     _RESET,
     DOT_CYCLE,
@@ -51,7 +51,7 @@ _LIT = re.compile(f"{re.escape(_GLOW)}(.*?){re.escape(_RESET)}")
 
 def _at(seconds: float, stalled_for: float = 0.0, act: int = 0) -> str:
     """The status line at a given moment."""
-    with patch.object(helpers.time, "monotonic", return_value=seconds):
+    with patch.object(thinking_indicator.time, "monotonic", return_value=seconds):
         return thinking_status(act, stalled_for)
 
 

@@ -1,5 +1,5 @@
 """
-ocr_client.py — client for the OCR worker (docker/ocr, see services.py).
+Client for the OCR worker (docker/ocr, see services.py).
 
 Two jobs: an image's text, for a chat model that can't see pixels, and a
 scanned PDF's text, for anything that reads PDFs — a PDF without a text

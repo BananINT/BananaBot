@@ -1,16 +1,24 @@
-"""
-output_pipeline.py — Extensible output normalization, format encapsulation, and transformation.
-
-Provides a pluggable pipeline for:
-1. Text transformers (e.g. inline LaTeX math to Unicode).
-2. Block interceptors / encapsulators (e.g. raw Markdown tables to table code blocks).
-"""
+"""Cleaning up a model's text before it is shown."""
 from __future__ import annotations
 
 import re
+from typing import Callable
+
 from bananabot.interfaces.text import BlockInterceptor, TextTransformer
 
-# ── Protocols ─────────────────────────────────────────────────────────
+
+def _outside(protected: re.Pattern, text: str, rewrite: Callable[[str], str]) -> str:
+    """`rewrite` applied to `text` with every `protected` match held out of it."""
+    held: list[str] = []
+
+    def stash(m: re.Match) -> str:
+        held.append(m.group(0))
+        return f"\x00PROTECTED_{len(held) - 1}\x00"
+
+    s = rewrite(protected.sub(stash, text))
+    for i, original in enumerate(held):
+        s = s.replace(f"\x00PROTECTED_{i}\x00", original)
+    return s
 
 
 # ── Inline Math to Unicode ─────────────────────────────────────────────
@@ -145,10 +153,8 @@ def _convert_math_string(formula: str) -> str:
     return s
 
 
-class InlineMathTransformer:
+class InlineMathTransformer(TextTransformer):
     """Converts inline LaTeX math ($...$) to Unicode text, protecting code blocks, display math, and currency."""
-    name: str = "inline_math_to_unicode"
-
     _CODE_PATTERN = re.compile(r"```[\s\S]*?```|`[^`\n]+`|\$\$[\s\S]*?\$\$")
     _INLINE_MATH_PATTERN = re.compile(r"(?<![\w\$])\$(?!\s)([^$\n]+?)(?<!\s)\$(?![\w\$])")
 
@@ -156,17 +162,6 @@ class InlineMathTransformer:
         if "$" not in text:
             return text
 
-        # 1. Mask code fences, inline code, and display math
-        placeholders: list[str] = []
-
-        def stash(m: re.Match) -> str:
-            idx = len(placeholders)
-            placeholders.append(m.group(0))
-            return f"\x00PROTECTED_{idx}\x00"
-
-        s = self._CODE_PATTERN.sub(stash, text)
-
-        # 2. Process inline math
         def replacer(m: re.Match) -> str:
             raw = m.group(1).strip()
             if not raw:
@@ -178,13 +173,7 @@ class InlineMathTransformer:
 
             return _convert_math_string(raw)
 
-        s = self._INLINE_MATH_PATTERN.sub(replacer, s)
-
-        # 3. Unmask placeholders
-        for i, original in enumerate(placeholders):
-            s = s.replace(f"\x00PROTECTED_{i}\x00", original)
-
-        return s
+        return _outside(self._CODE_PATTERN, text, lambda s: self._INLINE_MATH_PATTERN.sub(replacer, s))
 
 
 # ── Markdown Table Interceptor ─────────────────────────────────────────
@@ -197,10 +186,8 @@ def is_table_separator(line: str) -> bool:
     return bool(_TABLE_SEP_PATTERN.match(line.strip()))
 
 
-class MarkdownTableInterceptor:
+class MarkdownTableInterceptor(BlockInterceptor):
     """Recognizes raw Markdown tables not wrapped in code fences and encapsulates them into ```table blocks."""
-    name: str = "markdown_table_interceptor"
-
     _CODE_FENCE_PATTERN = re.compile(r"```[\s\S]*?```")
 
     def can_intercept(self, text: str) -> bool:
@@ -217,54 +204,43 @@ class MarkdownTableInterceptor:
         if "|" not in text:
             return text
 
-        # Mask code fences
-        placeholders: list[str] = []
+        return _outside(self._CODE_FENCE_PATTERN, text, _fence_tables)
 
-        def stash(m: re.Match) -> str:
-            idx = len(placeholders)
-            placeholders.append(m.group(0))
-            return f"\x00CODE_{idx}\x00"
 
-        masked = self._CODE_FENCE_PATTERN.sub(stash, text)
-        lines = masked.splitlines(keepends=True)
+def _fence_tables(masked: str) -> str:
+    lines = masked.splitlines(keepends=True)
 
-        i = 0
-        output_chunks: list[str] = []
-        n = len(lines)
+    i = 0
+    output_chunks: list[str] = []
+    n = len(lines)
 
-        while i < n:
-            line = lines[i]
-            # Check if this line + next line could be a table header + separator
-            if i + 1 < n:
-                curr_stripped = line.strip()
-                next_stripped = lines[i + 1].strip()
-                if "|" in curr_stripped and is_table_separator(next_stripped):
-                    # Table begins at line i!
-                    table_lines = [line, lines[i + 1]]
-                    i += 2
-                    # Gather subsequent table rows
-                    while i < n:
-                        row_line = lines[i]
-                        row_stripped = row_line.strip()
-                        if row_stripped == "" or ("|" not in row_stripped):
-                            break
-                        table_lines.append(row_line)
-                        i += 1
+    while i < n:
+        line = lines[i]
+        # Check if this line + next line could be a table header + separator
+        if i + 1 < n:
+            curr_stripped = line.strip()
+            next_stripped = lines[i + 1].strip()
+            if "|" in curr_stripped and is_table_separator(next_stripped):
+                # Table begins at line i!
+                table_lines = [line, lines[i + 1]]
+                i += 2
+                # Gather subsequent table rows
+                while i < n:
+                    row_line = lines[i]
+                    row_stripped = row_line.strip()
+                    if row_stripped == "" or ("|" not in row_stripped):
+                        break
+                    table_lines.append(row_line)
+                    i += 1
 
-                    table_content = "".join(table_lines).strip()
-                    output_chunks.append(f"```table\n{table_content}\n```\n")
-                    continue
+                table_content = "".join(table_lines).strip()
+                output_chunks.append(f"```table\n{table_content}\n```\n")
+                continue
 
-            output_chunks.append(line)
-            i += 1
+        output_chunks.append(line)
+        i += 1
 
-        result = "".join(output_chunks)
-
-        # Restore code fences
-        for i, original in enumerate(placeholders):
-            result = result.replace(f"\x00CODE_{i}\x00", original)
-
-        return result
+    return "".join(output_chunks)
 
 
 # ── Extensible Pipeline ────────────────────────────────────────────────
@@ -314,10 +290,8 @@ class OutputPipeline:
         return text
 
 
-class CodeTagTransformer:
+class CodeTagTransformer(TextTransformer):
     """Converts accidental <CODE ...>...</CODE> tags into standard markdown code fences."""
-    name: str = "code_tag_transformer"
-
     _CODE_PATTERN = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
     _TAG_PATTERN = re.compile(
         r"<(?:CODE|code)(?:\s+([a-zA-Z0-9_+-]+))?\s*>([\s\S]*?)</(?:CODE|code)>",
@@ -328,17 +302,6 @@ class CodeTagTransformer:
         if "CODE" not in text.upper():
             return text
 
-        # 1. Mask existing code fences and inline backticks
-        placeholders: list[str] = []
-
-        def stash(m: re.Match) -> str:
-            idx = len(placeholders)
-            placeholders.append(m.group(0))
-            return f"\x00PROTECTED_CODE_{idx}\x00"
-
-        s = self._CODE_PATTERN.sub(stash, text)
-
-        # 2. Transform <CODE lang>...</CODE>
         def replacer(m: re.Match) -> str:
             lang = (m.group(1) or "").strip()
             content = m.group(2)
@@ -347,69 +310,40 @@ class CodeTagTransformer:
             body = content.strip("\r\n")
             return f"```{lang}\n{body}\n```"
 
-        s = self._TAG_PATTERN.sub(replacer, s)
-
-        # 3. Restore placeholders
-        for i, original in enumerate(placeholders):
-            s = s.replace(f"\x00PROTECTED_CODE_{i}\x00", original)
-
-        return s
+        return _outside(self._CODE_PATTERN, text, lambda s: self._TAG_PATTERN.sub(replacer, s))
 
 
-class HtmlTagTransformer:
+class HtmlTagTransformer(TextTransformer):
     """Converts common HTML formatting tags to Discord markdown and strips stray HTML."""
-    name: str = "html_tag_transformer"
-
     _CODE_PATTERN = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
 
     def transform(self, text: str) -> str:
         if "<" not in text:
             return text
 
-        placeholders: list[str] = []
+        def convert(s: str) -> str:
+            s = re.sub(r"<(?:b|strong)>(.*?)</(?:b|strong)>", r"**\1**", s, flags=re.IGNORECASE | re.DOTALL)
+            s = re.sub(r"<(?:i|em)>(.*?)</(?:i|em)>", r"*\1*", s, flags=re.IGNORECASE | re.DOTALL)
+            s = re.sub(r"<code>(.*?)</code>", r"`\1`", s, flags=re.IGNORECASE | re.DOTALL)
+            s = re.sub(r"<h1>(.*?)</h1>", r"# \1", s, flags=re.IGNORECASE | re.DOTALL)
+            s = re.sub(r"<h2>(.*?)</h2>", r"## \1", s, flags=re.IGNORECASE | re.DOTALL)
+            s = re.sub(r"<h[3-6]>(.*?)</h[3-6]>", r"### \1", s, flags=re.IGNORECASE | re.DOTALL)
+            s = re.sub(r"<br\s*/?>", "\n", s, flags=re.IGNORECASE)
+            s = re.sub(r"</?p\s*>", "\n\n", s, flags=re.IGNORECASE)
+            s = re.sub(r"</?(?:div|span|small)\b[^>]*>", "", s, flags=re.IGNORECASE)
+            return s
 
-        def stash(m: re.Match) -> str:
-            idx = len(placeholders)
-            placeholders.append(m.group(0))
-            return f"\x00PROTECTED_HTML_{idx}\x00"
-
-        s = self._CODE_PATTERN.sub(stash, text)
-
-        s = re.sub(r"<(?:b|strong)>(.*?)</(?:b|strong)>", r"**\1**", s, flags=re.IGNORECASE | re.DOTALL)
-        s = re.sub(r"<(?:i|em)>(.*?)</(?:i|em)>", r"*\1*", s, flags=re.IGNORECASE | re.DOTALL)
-        s = re.sub(r"<code>(.*?)</code>", r"`\1`", s, flags=re.IGNORECASE | re.DOTALL)
-        s = re.sub(r"<h1>(.*?)</h1>", r"# \1", s, flags=re.IGNORECASE | re.DOTALL)
-        s = re.sub(r"<h2>(.*?)</h2>", r"## \1", s, flags=re.IGNORECASE | re.DOTALL)
-        s = re.sub(r"<h[3-6]>(.*?)</h[3-6]>", r"### \1", s, flags=re.IGNORECASE | re.DOTALL)
-        s = re.sub(r"<br\s*/?>", "\n", s, flags=re.IGNORECASE)
-        s = re.sub(r"</?p\s*>", "\n\n", s, flags=re.IGNORECASE)
-        s = re.sub(r"</?(?:div|span|small)\b[^>]*>", "", s, flags=re.IGNORECASE)
-
-        for i, original in enumerate(placeholders):
-            s = s.replace(f"\x00PROTECTED_HTML_{i}\x00", original)
-
-        return s
+        return _outside(self._CODE_PATTERN, text, convert)
 
 
-class MarkdownImageTransformer:
+class MarkdownImageTransformer(TextTransformer):
     """Converts unsupported Discord markdown images (![alt](url)) into standard links or URLs."""
-    name: str = "markdown_image_transformer"
-
     _CODE_PATTERN = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
     _IMG_PATTERN = re.compile(r"!\[([^\]]*)\]\((https?://[^\s)]+)\)")
 
     def transform(self, text: str) -> str:
         if "![" not in text:
             return text
-
-        placeholders: list[str] = []
-
-        def stash(m: re.Match) -> str:
-            idx = len(placeholders)
-            placeholders.append(m.group(0))
-            return f"\x00PROTECTED_IMG_{idx}\x00"
-
-        s = self._CODE_PATTERN.sub(stash, text)
 
         def repl(m: re.Match) -> str:
             alt = m.group(1).strip()
@@ -418,18 +352,11 @@ class MarkdownImageTransformer:
                 return f"[{alt}]({url})"
             return f"<{url}>"
 
-        s = self._IMG_PATTERN.sub(repl, s)
-
-        for i, original in enumerate(placeholders):
-            s = s.replace(f"\x00PROTECTED_IMG_{i}\x00", original)
-
-        return s
+        return _outside(self._CODE_PATTERN, text, lambda s: self._IMG_PATTERN.sub(repl, s))
 
 
-class MarkdownHeadingTransformer:
+class MarkdownHeadingTransformer(TextTransformer):
     """Clamps unsupported Markdown headings (####, #####, ######) to Discord's supported level 3 (###)."""
-    name: str = "markdown_heading_transformer"
-
     _CODE_PATTERN = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
     _HEADING_PATTERN = re.compile(r"^[ \t]*#{4,}[ \t]+(.*)$", re.MULTILINE)
 
@@ -437,26 +364,11 @@ class MarkdownHeadingTransformer:
         if "####" not in text:
             return text
 
-        placeholders: list[str] = []
-
-        def stash(m: re.Match) -> str:
-            idx = len(placeholders)
-            placeholders.append(m.group(0))
-            return f"\x00PROTECTED_HEADING_{idx}\x00"
-
-        s = self._CODE_PATTERN.sub(stash, text)
-        s = self._HEADING_PATTERN.sub(r"### \1", s)
-
-        for i, original in enumerate(placeholders):
-            s = s.replace(f"\x00PROTECTED_HEADING_{i}\x00", original)
-
-        return s
+        return _outside(self._CODE_PATTERN, text, lambda s: self._HEADING_PATTERN.sub(r"### \1", s))
 
 
-class HarnessTagStripper:
+class HarnessTagStripper(TextTransformer):
     """Strips accidental raw harness tags (<FILE ...>, <CODE ...>, <IMAGE ...>, <AUDIO ...>, <M ...>, <call>) from generated replies."""
-    name: str = "harness_tag_stripper"
-
     _CODE_PATTERN = re.compile(r"```[\s\S]*?```|`[^`\n]+`")
     _TAG_PATTERN = re.compile(
         r"<(FILE|CODE|IMAGE|AUDIO)\s*[^>]*>(?:</\1>)?|"
@@ -469,27 +381,12 @@ class HarnessTagStripper:
     )
 
     def transform(self, text: str) -> str:
-        # Mask code fences and inline backticks so examples aren't stripped
-        placeholders: list[str] = []
-
-        def stash(m: re.Match) -> str:
-            idx = len(placeholders)
-            placeholders.append(m.group(0))
-            return f"\x00PROTECTED_HTS_{idx}\x00"
-
-        s = self._CODE_PATTERN.sub(stash, text)
-        s = self._TAG_PATTERN.sub("", s)
-
-        for i, original in enumerate(placeholders):
-            s = s.replace(f"\x00PROTECTED_HTS_{i}\x00", original)
-
-        return s
+        # Code fences and inline backticks are skipped so examples aren't stripped
+        return _outside(self._CODE_PATTERN, text, lambda s: self._TAG_PATTERN.sub("", s))
 
 
-class SpeakerPrefixStripper:
+class SpeakerPrefixStripper(TextTransformer):
     """Strips accidental speaker/dialogue prefixes (BananaBot:, Bot:, <M 12 ...>) from the start of replies."""
-    name: str = "speaker_prefix_stripper"
-
     _PREFIX_PATTERN = re.compile(
         r"^(?:\s*<M\s+\d+(?:\s*->[\d?]+)?[^>\n]*>\s*|\s*(?:BananaBot|Assistant|Bot)\s*:\s*)",
         re.IGNORECASE,

@@ -39,7 +39,7 @@ def test_omniroute_dashboard_url() -> None:
     url = engine.dashboard_url
     assert "20128" in url or "1234" in url  # depends on test env config.chat.host
 
-    with patch("bananabot.engines.omniroute_engine.config") as mock_config:
+    with patch("bananabot.engines.gateway_engine.config") as mock_config:
         mock_config.chat.root_url = "http://omniroute:20128"
         assert engine.dashboard_url == "http://localhost:20128"
 

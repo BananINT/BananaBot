@@ -1,5 +1,5 @@
 """
-persisted_state.py — one shared JSON file for every small admin toggle.
+One shared JSON file for every small admin toggle.
 
 MCP servers, tool families, footer/banter/lockdown, and runtime_settings
 each used to keep their own data/*.json file — six files for one admin's

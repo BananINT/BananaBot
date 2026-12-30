@@ -1,18 +1,20 @@
 """
-stream.py — what every engine does with a stream: accumulate the reply and
+What every engine does with a stream: accumulate the reply and
 reasoning, throttle live updates, keep the trace ordered, stop loops and
 re-send rounds that failed before producing anything.
 """
 from __future__ import annotations
 
+import asyncio
 import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
 
-from bananabot.interfaces.engine import OnUpdate, ReplyDetails
+from bananabot.interfaces.engine import OnUpdate
+from bananabot.interfaces.reply_metadata import ReplyDetails
 from bananabot.log import get_logger
 from bananabot.pipeline.reply_details import tools_from_events
-from bananabot.rendering.helpers import frame_index
+from bananabot.rendering.thinking_indicator import frame_index
 from bananabot.settings.config import config
 
 log = get_logger(__name__)
@@ -25,7 +27,7 @@ log = get_logger(__name__)
 #
 # There is no matching constant for the animation state, and deliberately not:
 # it is not throttled by an interval at all. It draws on the frame grid
-# (`helpers.frame_index`) — one edit per frame, phase-locked to the same grid
+# (`thinking_indicator.frame_index`) — one edit per frame, phase-locked to the same grid
 # generation.py's ticker uses, so the two drivers cannot land twice in one
 # frame between them or drift a frame apart.
 WRITING_UPDATE_INTERVAL = 1.5
@@ -102,8 +104,6 @@ def round_output_mark(acc: "StreamAccumulator") -> tuple[int, int, int, int]:
 async def retry_empty_round(acc: "StreamAccumulator", run: Callable[[], Awaitable[Any]]) -> Any:
     """Run one model round, re-sending it (config.stream_retry_attempts times,
     with backoff) when it fails transiently before producing anything."""
-    import asyncio
-
     attempts = max(0, int(config.stream_retry_attempts))
     for attempt in range(attempts + 1):
         mark = round_output_mark(acc)
@@ -122,6 +122,27 @@ async def retry_empty_round(acc: "StreamAccumulator", run: Callable[[], Awaitabl
                 f"re-sending the round in {delay:.0f}s (retry {attempt + 1}/{attempts})."
             )
             await asyncio.sleep(delay)
+
+
+async def abort_stream(stream: Any) -> None:
+    """Close an in-flight SDK stream, which is what tells the server to stop.
+
+    Shielded because this also runs while the surrounding task is itself
+    being cancelled (/ftg), where a bare `await` would be cancelled before
+    the connection ever got closed.
+    """
+    if stream is None:
+        return
+
+    async def _close() -> None:
+        try:
+            await stream.close()
+        except Exception as exc:
+            log.debug(f"Error closing stream: {exc}")
+
+    closer = asyncio.ensure_future(_close())
+    closer.add_done_callback(lambda t: t.cancelled() or t.exception())
+    await asyncio.shield(closer)
 
 
 @dataclass
@@ -163,7 +184,7 @@ class StreamAccumulator:
     from the user's side.
 
     On ordering: `tool_events` is a single interleaved list of "thinking",
-    "call" and "result" entries that helpers.format_thinking_trace() renders
+    "call" and "result" entries that trace_format.format_thinking_trace() renders
     in sequence. For that to read correctly, the reasoning that preceded a
     tool call has to be committed *before* the call is, which is what
     `flush_reasoning()` does and why `record_calls()` calls it first.
@@ -484,7 +505,7 @@ class StreamAccumulator:
         The two states are throttled differently because they are throttled
         for different reasons. Writing is rate-limit protection: keep edits
         this far apart, measured from the last one. Animation is a frame
-        clock: draw once per frame of the shared grid (`helpers.frame_index`),
+        clock: draw once per frame of the shared grid (`thinking_indicator.frame_index`),
         which both bounds the rate *and* keeps this driver in step with the
         ticker in generation.py. Measuring a frame from the last push instead
         let each edit's own latency push the next one further off the grid,

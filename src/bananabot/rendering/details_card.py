@@ -1,5 +1,4 @@
-"""
-details_card.py — the details card of one reply, as labelled lines.
+"""The details card of one reply, as labelled lines.
 
 Discord's "Reply details" menu (platform/discord/cogs/details.py) and the `!info` text command
 both show these, so the two say the same thing. What nobody told us is left
@@ -11,8 +10,8 @@ from __future__ import annotations
 
 import re
 
-from bananabot.rendering.helpers import clean_tool_name
-from bananabot.interfaces.engine import ReplyDetails
+from bananabot.rendering.reply_footer import clean_tool_name
+from bananabot.interfaces.reply_metadata import ReplyDetails
 
 TITLE = "Reply details"
 # The most Discord takes in one embed field.

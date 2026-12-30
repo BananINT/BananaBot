@@ -1,5 +1,5 @@
 """
-reminder_scheduler.py — delivering what `set_reminder` scheduled, on any platform.
+Delivering what `set_reminder` scheduled, on any platform.
 
 A clock that polls the queue (bananabot.reminders.reminders) and, for each reminder that
 has come due on a platform that is running and connected, hands it to that
@@ -8,7 +8,7 @@ which ones are up, and `register_delivery` is how a platform supplies its own
 way of delivering (Discord's cog registers the model turn it has always run).
 
 A platform with no delivery registered gets the default one: when its adapter
-offers `conversation_sink` the model writes the reminder through the neutral
+offers `UnpromptedReplies` the model writes the reminder through the neutral
 request path, with the same prompt Discord uses; otherwise the note is sent as
 plain text through `adapter.send`.
 
@@ -32,7 +32,7 @@ from bananabot.pipeline.context import ChatMessage, neutralise_tags, tag
 from bananabot.engines.llm_client import llm_client
 from bananabot.log import get_logger
 from bananabot.platform import registry
-from bananabot.interfaces.adapter import Content
+from bananabot.interfaces.adapter import Content, Mentions, UnpromptedReplies
 from bananabot.interfaces.messages import Conversation
 
 log = get_logger(__name__)
@@ -120,10 +120,9 @@ async def default_delivery(reminder: reminders.Reminder) -> None:
         return
 
     sink = None
-    make_sink = getattr(adapter, "conversation_sink", None)
-    if make_sink is not None:
+    if isinstance(adapter, UnpromptedReplies):
         try:
-            sink = make_sink(reminder.channel_id, reminder.user_id)
+            sink = adapter.conversation_sink(reminder.channel_id, reminder.user_id)
         except Exception as exc:
             log.warning(f"Reminder #{reminder.id}: no reply sink ({exc}); sending plain text.")
     if sink is not None:
@@ -157,10 +156,9 @@ async def default_delivery(reminder: reminders.Reminder) -> None:
 def _who(adapter, reminder: reminders.Reminder) -> str:
     """How the message addresses the person: the adapter's own mention when it
     has one, else `@name`, else their stored id."""
-    mention = getattr(adapter, "mention", None)
-    if mention is not None:
+    if isinstance(adapter, Mentions):
         try:
-            return mention(reminder.user_id, reminder.user_name)
+            return adapter.mention(reminder.user_id, reminder.user_name)
         except Exception:
             pass
     return f"@{reminder.user_name}" if reminder.user_name else reminder.user_id
@@ -174,7 +172,7 @@ async def _deliver_with_model(adapter, sink, reminder: reminders.Reminder) -> No
 
     tools = get_all_tools(adapter=adapter)
     persona = resolve_persona()
-    bot_name = getattr(sink, "bot_name", "") or adapter.self_user.name
+    bot_name = sink.bot_name or adapter.self_user.name
     system_prompt = with_tool_guidance(
         system_block(f"{persona.system_prompt}\n\n{DELIVERY_RULES}", bot_name, adapter.limits.markdown),
         tools,

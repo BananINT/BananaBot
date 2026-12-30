@@ -1,6 +1,3 @@
-"""
-platform/discord/cogs/tldr.py — /tldr: summarize the last N messages in the channel.
-"""
 from __future__ import annotations
 
 import discord
@@ -9,11 +6,18 @@ from discord.ext import commands
 
 from bananabot.settings.config import config
 from bananabot.pipeline import reply_details
-from bananabot.pipeline.context import ChatMessage, channel_transcript, tag
-from bananabot.rendering.helpers import ensure_closed_markdown, get_footer_text, lms_error_msg
+from bananabot.pipeline.context import ChatMessage, tag
+from bananabot.platform.discord.channel_prompt import channel_transcript
+from bananabot.rendering.error_messages import lms_error_msg
+from bananabot.rendering.markdown_text import ensure_closed_markdown
+from bananabot.rendering.reply_footer import get_footer_text
+from bananabot.rendering.trace_format import format_tool_events
+from bananabot.interfaces.reply import SentMessage
+from bananabot.platform.discord.embed_stream import embed_updates
+from bananabot.platform.discord.sent_messages import note_sent_message
 from bananabot.pipeline.generation import run_managed_request
 from bananabot.platform.discord.command_params import SHARED_DESCRIBES
-from bananabot.access.rate_limiter import check_rate_limit, rate_limit_message
+from bananabot.platform.discord.rate_limit_notice import deny_rate_limited
 from bananabot.log import get_logger
 from bananabot.pipeline.prompts import TLDR_RULES
 from bananabot.platform.discord.reply import DiscordReplySink
@@ -77,19 +81,13 @@ class TldrCog(commands.Cog):
         count: app_commands.Range[int, 2, 50] = 15,
         private: bool = True,
     ) -> None:
-        # Check rate limit
-        allowed, retry_after = await check_rate_limit(interaction.user.id)
-        if not allowed:
-            await interaction.response.send_message(
-                rate_limit_message(retry_after),
-                ephemeral=True,
-            )
+        if await deny_rate_limited(interaction):
             return
 
         await interaction.response.defer(thinking=True, ephemeral=private)
 
         try:
-            # Shared with the ambient context block (context.channel_transcript)
+            # Shared with the ambient context block (channel_transcript)
             # rather than fetched again here. As a second implementation this
             # summarised the bot's own footers, squeeze lines and tool-output
             # blocks as though they were things people had said.
@@ -104,28 +102,21 @@ class TldrCog(commands.Cog):
                 await interaction.followup.send("⚠️ Not enough messages to summarize.", ephemeral=True)
                 return
 
-            from bananabot.rendering.helpers import thinking_status, pick_thinking_act
-            thinking_act = pick_thinking_act()
+            def preview(partial: str) -> str:
+                if partial.strip().startswith("{"):
+                    return f"```json\n{ensure_closed_markdown(partial[:4000])}\n```"
+                return ensure_closed_markdown(partial[:config.max_discord_embed_length])
 
-            async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
-                if state == "animation":
-                    desc = thinking_status(thinking_act)
-                elif partial.strip().startswith("{"):
-                    desc = f"```json\n{ensure_closed_markdown(partial[:4000])}\n```"
-                else:
-                    desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
-
+            async def publish(desc: str, sent: SentMessage | None) -> None:
                 embed = discord.Embed(
                     color=0x2196F3, 
                     title=f"📋 TL;DR — Last {line_count} messages",
                     description=desc
                 )
                 await interaction.edit_original_response(embeds=[embed])
-                return None
 
-            async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None, used_tools: list[dict] | None) -> None:
+            async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: SentMessage | None, used_tools: list[dict] | None) -> None:
                 import json
-                from bananabot.rendering.helpers import format_tool_events
                 prefix = format_tool_events(used_tools)
                 try:
                     data = json.loads(reply)
@@ -153,7 +144,7 @@ class TldrCog(commands.Cog):
                             inline=False
                         )
                     embed.set_footer(text=get_footer_text(model, used_vision, "Structured TL;DR", tokens, reasoning, used_tools, details=reply_details.current()) or None)
-                    reply_details.note_sent(await interaction.edit_original_response(embeds=[embed]))
+                    note_sent_message(await interaction.edit_original_response(embeds=[embed]))
                 except Exception:
                     embed = discord.Embed(
                         color=0x2196F3, 
@@ -161,7 +152,7 @@ class TldrCog(commands.Cog):
                         description=prefix + ensure_closed_markdown(reply[:config.max_discord_embed_length])
                     )
                     embed.set_footer(text=get_footer_text(model, used_vision, "Summarized", tokens, reasoning, used_tools, details=reply_details.current()) or None)
-                    reply_details.note_sent(await interaction.edit_original_response(embeds=[embed]))
+                    note_sent_message(await interaction.edit_original_response(embeds=[embed]))
 
             await run_managed_request(
                 sink=DiscordReplySink.from_target(self.bot, interaction),
@@ -171,7 +162,7 @@ class TldrCog(commands.Cog):
                 # type in channels that later get summarised.
                 messages=[ChatMessage(role="user", content=tag("RECENT", conversation))],
                 response_format=TLDR_JSON_SCHEMA,
-                on_update_callback=on_update,
+                on_update_callback=embed_updates(publish, preview),
                 on_finalize_callback=on_finalize,
             )
 

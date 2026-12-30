@@ -1,5 +1,4 @@
-"""
-attachments.py — Turn chat attachments into prompt material.
+"""Turn chat attachments into prompt material.
 
 Everything below the public entry points works on the neutral
 `interfaces.messages.Attachment`; the entry points accept a `discord.Attachment`

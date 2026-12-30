@@ -23,11 +23,8 @@ for the setup code that `python -m bananabot.admin` prints), and on not leaking 
   - everything rendered is HTML-escaped; GETs never change anything.
 The password and setup code are never rendered, logged or placed in a URL.
 
-Layout: layout.py (page shell, HTML helpers), auth.py (setup, login, sessions,
-CSRF, request guards), static.py (the two assets), one module per page (overview,
-account, social, models, voice, tools, personas, settings), app.py (create_app) and server.py
-(WebAdminServer). Every page module exposes ROUTES and app.py lists the
-modules, so adding a page or a platform's section touches no other page.
+Every page module exposes ROUTES and app.py lists the modules, so adding a page
+or a platform's section touches no other page.
 """
 from __future__ import annotations
 

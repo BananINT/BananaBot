@@ -1,5 +1,5 @@
 """
-browser.py — the Chromium every render and JS-heavy fetch uses.
+The Chromium every render and JS-heavy fetch uses.
 
 Chromium runs in the browser worker (docker/browser, see services.py), a
 Playwright server; this connects to it. The bot keeps only Playwright's

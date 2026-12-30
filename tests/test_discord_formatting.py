@@ -6,16 +6,14 @@ from datetime import datetime, timezone
 import pytest
 
 from bananabot.pipeline.context import clean_bot_message
-from bananabot.rendering.helpers import (
-    FOOTER_DELIMITER,
+from bananabot.platform.discord.mentions import resolve_discord_mentions
+from bananabot.rendering.markdown_text import (
     ensure_closed_markdown,
-    get_footer_text,
-    get_message_footer,
-    resolve_discord_mentions,
     strip_horizontal_rules,
     unescape_ansi_blocks,
 )
-from bananabot.tools.search_tools import find_channel, find_member, find_role
+from bananabot.rendering.reply_footer import FOOTER_DELIMITER, get_footer_text, get_message_footer
+from bananabot.platform.discord.tools.search_tools import find_channel, find_member, find_role
 from bananabot.tools.time_tools import get_current_time, get_timestamp
 
 

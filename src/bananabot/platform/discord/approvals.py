@@ -1,20 +1,13 @@
 """
-approvals.py — Discord's approval channel: a message the requester or admin
-answers with a ✅ / ❌ reaction.
-
-Moved verbatim from `authorization.py`; the calls, their order and the
-log lines are unchanged. Reactions are *received* by `platform/discord/cogs/reactions.py`,
-which calls `AuthorizationManager.handle_reaction`; this class only sends,
-rewrites and deletes the prompt.
+Discord's approval channel: a message the requester or admin answers with a
+✅ / ❌ reaction. `cogs/reactions.py` receives the reactions.
 """
 from __future__ import annotations
-
-from typing import Any
 
 import discord
 
 from bananabot.log import get_logger
-from bananabot.interfaces.approvals import ApprovalChannel, Outcome
+from bananabot.interfaces.approvals import Outcome, ReactionApprovals
 
 log = get_logger(__name__)
 
@@ -29,7 +22,7 @@ _EDIT_FAILED = {
 }
 
 
-class DiscordReactionApprovals(ApprovalChannel):
+class DiscordReactionApprovals(ReactionApprovals[discord.Message]):
     def __init__(self, channel: discord.abc.Messageable) -> None:
         self.channel = channel
 
@@ -49,7 +42,7 @@ class DiscordReactionApprovals(ApprovalChannel):
         await msg.add_reaction(DENY_EMOJI)
         return msg
 
-    async def resolve(self, handle: Any, outcome: Outcome, text: str) -> None:
+    async def resolve(self, handle: discord.Message, outcome: Outcome, text: str) -> None:
         try:
             await handle.edit(content=text)
         except Exception as exc:
@@ -65,8 +58,20 @@ class DiscordReactionApprovals(ApprovalChannel):
         except Exception as exc:
             log.debug(f"Failed to schedule deletion of authorization message: {exc}")
 
-    async def withdraw(self, handle: Any) -> None:
+    async def withdraw(self, handle: discord.Message) -> None:
         try:
             await handle.delete()
+        except Exception:
+            pass
+
+    def reaction_answer(self, emoji: str) -> bool | None:
+        return {APPROVE_EMOJI: True, DENY_EMOJI: False}.get(emoji)
+
+    async def remove_reaction(
+        self, handle: discord.Message, client: discord.Client, user_id: int, emoji: str
+    ) -> None:
+        try:
+            user = client.get_user(user_id) or discord.Object(user_id)
+            await handle.remove_reaction(emoji, user)
         except Exception:
             pass

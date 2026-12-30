@@ -1,5 +1,5 @@
 """
-tool_history.py — keep a long tool chain from drowning the request in its own
+Keep a long tool chain from drowning the request in its own
 old results.
 
 Every round resends every earlier result. Past a point those are mostly noise:

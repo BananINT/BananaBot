@@ -1,12 +1,11 @@
-"""app.py — assembles the aiohttp application from every page's routes."""
 from __future__ import annotations
 
-from typing import Any
 
 from aiohttp import web
 
 from bananabot.admin.web import account, accounts, auth, models, overview, personas, settings, social, static, tools, voice
 from bananabot.admin.web.host import AdminHost
+from bananabot.interfaces.admin import AdminProcess
 from bananabot.admin.web.auth import (
     APP_HOST, APP_SESSIONS, APP_THROTTLE, MAX_BODY_BYTES, LoginThrottle, SessionStore, _apply_headers,
     _security_middleware,
@@ -17,7 +16,7 @@ _PAGES = (static, auth, account, overview, social, accounts, settings, tools, pe
 
 
 def create_app(
-    host: Any = None,
+    host: AdminProcess | None = None,
     *,
     sessions: SessionStore | None = None,
     throttle: LoginThrottle | None = None,

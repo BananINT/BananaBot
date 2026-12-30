@@ -1,5 +1,5 @@
 """
-tool_eval.py — does this model pick the right tools?
+Does this model pick the right tools?
 
     python -m bananabot.tool_eval                 the chat model, with its own settings
     python -m bananabot.tool_eval --tools both    every tool against the short list

@@ -1,10 +1,9 @@
 """
-model_state.py — which models the active backend can see images with.
+Which models the active backend can see images with.
 
-Refreshed at startup by whichever inference engine is configured (see
-engines.base.BaseEngine.refresh_model_capabilities) and read from anywhere
-that renders a model list, so callers don't need to know which engine
-populated it.
+Refreshed at startup by whichever inference engine is configured and read
+from anywhere that renders a model list, so callers don't need to know which
+engine populated it.
 
 Two sources, in order of authority:
 
@@ -70,4 +69,4 @@ def model_supports_vision(model_id: str | None = None) -> bool:
     target = model_id or targets["chat"].active
     if target and (known := known_vision(target)) is not None:
         return known
-    return bool(getattr(engine, "vision_when_unknown", False))
+    return engine.vision_when_unknown

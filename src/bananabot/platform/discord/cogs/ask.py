@@ -1,6 +1,3 @@
-"""
-platform/discord/cogs/ask.py — /ask slash command, @mention handler, and DM handler.
-"""
 from __future__ import annotations
 
 import discord
@@ -12,14 +9,14 @@ from bananabot.pipeline.attachments import attachment_blobs
 from bananabot.settings.config import config
 from bananabot.pipeline.context import (
     MAX_AMBIENT_MESSAGES,
-    build_conversation,
     neutralise_tags,
     solo_window,
 )
-from bananabot.rendering.helpers import lms_error_msg
+from bananabot.platform.discord.channel_prompt import build_conversation
+from bananabot.rendering.error_messages import lms_error_msg
 from bananabot.pipeline.generation import run_managed_request
-from bananabot.mcp_servers.mcp_client import (
-    McpSelectionError,
+from bananabot.interfaces.tools import McpSelectionError
+from bananabot.mcp_servers.mcp_selection import (
     resolve_mcp_selection,
     selectable_mcp_servers,
 )
@@ -30,7 +27,7 @@ from bananabot.tools.knowledge_tools import auto_recall_note
 from bananabot.platform.discord.command_params import SHARED_DESCRIBES
 from bananabot.pipeline.core import handle_message
 from bananabot.platform.discord.convert import to_message
-from bananabot.access.rate_limiter import check_rate_limit, rate_limit_message
+from bananabot.platform.discord.rate_limit_notice import deny_rate_limited
 from bananabot.log import get_logger
 from bananabot.platform.discord.reply import DiscordReplySink
 from bananabot.knowledge.persona_manager import list_personas, resolve_persona
@@ -106,13 +103,7 @@ class AskCog(commands.Cog):
         mcp: str | None = None,
         system_prompt: str | None = None,
     ) -> None:
-        # Check rate limit
-        allowed, retry_after = await check_rate_limit(interaction.user.id)
-        if not allowed:
-            await interaction.response.send_message(
-                rate_limit_message(retry_after),
-                ephemeral=True,
-            )
+        if await deny_rate_limited(interaction):
             return
 
         # Before the defer: a rejected selection is the caller's typo to fix,

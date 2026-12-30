@@ -47,7 +47,7 @@ def web_up(monkeypatch):
 def life(monkeypatch):
     """The process-wide pieces `run` owns, replaced by recorders."""
     from bananabot.pipeline import attachments
-    from bananabot.mcp_servers import mcp_client
+    from bananabot.mcp_servers import mcp_client, mcp_config
     from bananabot.reminders import reminder_scheduler
     from bananabot.engines import engine
 
@@ -97,7 +97,7 @@ def life(monkeypatch):
     monkeypatch.setattr(WebAdminService, "stop", web_stop)
     monkeypatch.setattr(engine, "create_client", create_client)
     monkeypatch.setattr(engine, "close_client", close_client)
-    monkeypatch.setattr(mcp_client, "init_mcp", init_mcp)
+    monkeypatch.setattr(mcp_config, "init_mcp", init_mcp)
     monkeypatch.setattr(mcp_client.mcp_manager, "shutdown", mcp_shutdown)
     monkeypatch.setattr(attachments, "close_session", close_session)
     monkeypatch.setattr(reminder_scheduler.scheduler, "start", lambda: log.append("scheduler_start"))
@@ -274,14 +274,14 @@ async def test_the_client_closed_is_the_current_one_after_an_engine_switch(life)
 
 
 async def test_a_failing_init_still_closes_the_client_and_mcp(life, monkeypatch):
-    from bananabot.mcp_servers import mcp_client
+    from bananabot.mcp_servers import mcp_config
 
     log, client = life
 
     async def boom():
         raise RuntimeError("mcp down")
 
-    monkeypatch.setattr(mcp_client, "init_mcp", boom)
+    monkeypatch.setattr(mcp_config, "init_mcp", boom)
     with pytest.raises(RuntimeError, match="mcp down"):
         await bootstrap.run([RunningAdapter(log)])
     assert log.closed == [client]
@@ -415,7 +415,7 @@ async def test_mcp_shutdown_runs_in_the_task_that_entered_its_cancel_scopes(life
     import anyio
     from contextlib import AsyncExitStack
 
-    from bananabot.mcp_servers import mcp_client
+    from bananabot.mcp_servers import mcp_client, mcp_config
     from bananabot.platform import record
 
     log, _ = life
@@ -435,7 +435,7 @@ async def test_mcp_shutdown_runs_in_the_task_that_entered_its_cancel_scopes(life
         await stack.aclose()
         log.append("mcp_shutdown")
 
-    monkeypatch.setattr(mcp_client, "init_mcp", init_mcp)
+    monkeypatch.setattr(mcp_config, "init_mcp", init_mcp)
     monkeypatch.setattr(mcp_client.mcp_manager, "shutdown", shutdown)
     monkeypatch.setattr(record, "shutdown", lambda: log.append("record_close"))
     adapter = RunningAdapter(log)

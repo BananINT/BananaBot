@@ -22,6 +22,7 @@ import asyncio
 import os
 import sqlite3
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -568,7 +569,7 @@ async def test_an_adapter_with_a_sink_gets_a_model_written_reminder(monkeypatch)
     import bananabot.pipeline.generation as generation
     from bananabot.reminders import reminder_scheduler
 
-    sink = object()
+    sink = SimpleNamespace(bot_name="")
 
     class WithSink(_FakeAdapter):
         limits = type("L", (), {"markdown": "plain"})()
@@ -811,7 +812,7 @@ async def test_a_failed_model_delivery_is_retried_like_a_failed_send(monkeypatch
         self_user = type("U", (), {"name": "Bot"})()
 
         def conversation_sink(self, conversation_id, requester_id):
-            return object()
+            return SimpleNamespace(bot_name="")
 
     monkeypatch.setattr(generation, "run_managed_request", boom)
     registry.register(WithSink("matrix"))

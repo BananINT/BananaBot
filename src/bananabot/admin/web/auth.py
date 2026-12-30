@@ -1,4 +1,4 @@
-"""auth.py — account setup, login, sessions, CSRF and the request guards.
+"""Account setup, login, sessions, CSRF and the request guards.
 
 Threat model (see the package docstring): any device on the LAN can reach the
 port, so everything hinges on the credentials and on not leaking them.
@@ -10,7 +10,7 @@ import hmac
 import secrets
 import time
 from collections import deque
-from typing import Any, Awaitable, Callable
+from typing import Any, Awaitable, Callable, Mapping
 from urllib.parse import urlsplit
 
 from aiohttp import web
@@ -20,6 +20,7 @@ from bananabot.admin.web.layout import (
     _NO_DRAFT, Draft, _button, _document, _field, _html, _icon, _password_input, _redirect, _text_input, e,
 )
 from bananabot.admin.web.static import _STATIC_FILES
+from bananabot.interfaces.admin import AdminProcess
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -36,7 +37,7 @@ THROTTLE_PER_CLIENT = 5
 THROTTLE_GLOBAL = 50
 
 # Typed keys for aiohttp's application and request storage.
-APP_HOST = web.AppKey("host", object)
+APP_HOST = web.AppKey("host", AdminProcess)
 APP_SESSIONS = web.AppKey("sessions", object)
 APP_THROTTLE = web.AppKey("throttle", object)
 REQ_SESSION = web.RequestKey("session", object)
@@ -264,7 +265,7 @@ def _too_many(page: Callable[..., web.Response], wait: int) -> web.Response:
 _NOT_KEPT = frozenset({"csrf", "password", "new_password", "api_key", "secret"})
 
 
-def _refuse(request: web.Request, location: str, data: Any, errors: dict[str, str]) -> web.HTTPSeeOther:
+def _refuse(request: web.Request, location: str, data: Mapping[str, Any], errors: dict[str, str]) -> web.HTTPSeeOther:
     """Back to the form at `location` with what was typed and, beside each wrong
     field, why. An error with no field ("") is shown at the top."""
     session: Session = request[REQ_SESSION]

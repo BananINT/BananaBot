@@ -17,6 +17,7 @@ import json
 import re
 from typing import Any, Callable
 
+from bananabot.interfaces.tools import tool_metadata
 from bananabot.settings.config import config
 from bananabot.tool_runtime.tool_runner import is_shell_exit_failure, is_tool_failure
 
@@ -135,7 +136,7 @@ class ToolGuard:
         self._failures[name] = 0
         self._in_a_row[name] = 0
 
-        read_only = name in _READ_ONLY or getattr(tool, "__tool_read_only__", False) is True
+        read_only = name in _READ_ONLY or tool_metadata(tool).read_only
         if not read_only:
             mutation = (name, arguments)
             if mutation != self._last_mutation:

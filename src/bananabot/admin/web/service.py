@@ -1,4 +1,4 @@
-"""service.py — runs the web admin page for the life of the process.
+"""Runs the web admin page for the life of the process.
 
 The page itself is the other modules here. This owns its lifetime, for
 `bootstrap.run` (no chat platform involved): start the server if enabled, and
@@ -8,11 +8,11 @@ config.json, by a short poll.
 from __future__ import annotations
 
 import asyncio
-from typing import Any
 
 from bananabot.access import account
 from bananabot.admin import web_settings
 from bananabot.admin.web.server import WebAdminServer
+from bananabot.interfaces.admin import AdminProcess
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -22,7 +22,7 @@ CONFIG_POLL_SECONDS = 5
 
 
 class WebAdminService:
-    def __init__(self, host: Any = None) -> None:
+    def __init__(self, host: AdminProcess | None = None) -> None:
         self.server = WebAdminServer(host)
         self._watcher: asyncio.Task | None = None
         self._signature: tuple = ()

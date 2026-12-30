@@ -22,19 +22,13 @@ SHARED_BASENAMES = {
     "registry.py": ({"admin/registry.py", "platform/registry.py"}, "what the admin changes, and the running platforms"),
     "reminders.py": ({"reminders/reminders.py", "platform/discord/cogs/reminders.py"}, "storage, and its cog"),
     "request.py": ({"interfaces/request.py", "platform/request.py"}, "contract and its helpers"),
+    "speech.py": ({"interfaces/speech.py", "platform/discord/cogs/speech.py"}, "contract, and the speech cog"),
     "tools.py": ({"interfaces/tools.py", "admin/web/tools.py"}, "contract, and the web admin's Tools page"),
     "voice.py": ({"admin/web/voice.py", "platform/discord/cogs/voice.py"}, "the Voice page, and the voice cog"),
 }
 
 # Shared code that still imports `discord`. Only ever shrink this.
-DISCORD_OFFENDERS = {
-    "access/authorization.py",
-    "pipeline/context.py",
-    "rendering/helpers.py",
-    "tools/attachment_lookup.py",
-    "tools/history_tools.py",
-    "tools/search_tools.py",
-}
+DISCORD_OFFENDERS: set[str] = set()
 
 
 def _sources() -> dict[str, Path]:

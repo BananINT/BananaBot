@@ -1,12 +1,5 @@
-"""host.py — what the web admin needs from the running process, platform-neutral.
-
-The pages read the process through this object instead of reaching into a chat
-platform's client: the inference client, the platforms in the registry, the
-uptime, and the optional per-platform extras (gateway latency, voice calls).
-A platform exposes those extras as optional attributes of its adapter
-(`latency`, `voice_sessions()`, `leave_all_voice()`); one that has none simply
-shows nothing for them.
-"""
+"""What the web admin needs from the running process. The pages read the process
+through this instead of reaching into a chat platform's client."""
 from __future__ import annotations
 
 import asyncio
@@ -36,23 +29,24 @@ class AdminHost:
     def latency(self) -> float | None:
         """Gateway latency in seconds of the first platform that reports one."""
         from bananabot.platform import registry
+        from bananabot.interfaces.adapter import ReportsLatency
 
         for adapter in registry.adapters():
-            value = getattr(adapter, "latency", None)
-            if isinstance(value, (int, float)):
-                return value
+            if isinstance(adapter, ReportsLatency):
+                value = adapter.latency
+                if isinstance(value, (int, float)):
+                    return value
         return None
 
     def voice_sessions(self) -> list:
-        """Voice calls of every platform with `VoiceChannels` that lists them."""
+        """Voice calls of every platform that lists them."""
         from bananabot.platform import registry
-        from bananabot.interfaces.capabilities import VoiceChannels
+        from bananabot.interfaces.capabilities import VoiceOverview
 
         out: list = []
         for adapter in registry.adapters():
-            lister = getattr(adapter, "voice_sessions", None)
-            if isinstance(adapter, VoiceChannels) and callable(lister):
-                out.extend(lister())
+            if isinstance(adapter, VoiceOverview):
+                out.extend(adapter.voice_sessions())
         return out
 
     def can_restart(self) -> bool:
@@ -70,11 +64,10 @@ class AdminHost:
     async def leave_all_voice(self) -> int:
         """Leave every voice call; returns how many were left."""
         from bananabot.platform import registry
-        from bananabot.interfaces.capabilities import VoiceChannels
+        from bananabot.interfaces.capabilities import VoiceOverview
 
         left = 0
         for adapter in registry.adapters():
-            leave = getattr(adapter, "leave_all_voice", None)
-            if isinstance(adapter, VoiceChannels) and callable(leave):
-                left += await leave()
+            if isinstance(adapter, VoiceOverview):
+                left += await adapter.leave_all_voice()
         return left

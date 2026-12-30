@@ -1,28 +1,11 @@
 """
-contacts.py — finding who to write to, on any running platform.
-
-A platform with a directory implements `find_contacts` and `open_contact` on
-its adapter, and decides there what the person asking may reach. For any other
-platform a contact is a person whose direct messages are on record: someone
-who has written to the bot.
+Finding who to write to, on any running platform.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Literal
-
 from bananabot.platform import catalog, record, registry
-from bananabot.interfaces.adapter import PlatformAdapter
+from bananabot.interfaces.adapter import Contact, ContactDirectory, PlatformAdapter
 from bananabot.interfaces.messages import Conversation
-
-
-@dataclass(frozen=True)
-class Contact:
-    id: str  # the person's or channel's namespaced id
-    name: str
-    kind: Literal["person", "channel"]
-    where: str  # the server or platform, to tell namesakes apart
-    username: str = ""  # a second name it goes by, if any
 
 
 def platform_label(name: str) -> str:
@@ -31,9 +14,8 @@ def platform_label(name: str) -> str:
 
 
 async def _find_on(adapter: PlatformAdapter, query: str, requester_id: str) -> list[Contact]:
-    find = getattr(adapter, "find_contacts", None)
-    if find is not None:
-        return await find(query, requester_id)
+    if isinstance(adapter, ContactDirectory):
+        return await adapter.find_contacts(query, requester_id)
     return [
         Contact(c.id, c.name, "person", platform_label(adapter.name))
         for c in await record.direct_conversations(adapter.name)
@@ -65,7 +47,6 @@ async def open_conversation(contact: Contact) -> tuple[PlatformAdapter, Conversa
     adapter = registry.adapter_for(contact.id)
     if adapter is None:
         raise LookupError(f"{platform_label(contact.id.partition(':')[0])} is not running.")
-    open_contact = getattr(adapter, "open_contact", None)
-    if open_contact is not None:
-        return adapter, await open_contact(contact)
+    if isinstance(adapter, ContactDirectory):
+        return adapter, await adapter.open_contact(contact)
     return adapter, Conversation(contact.id, "dm", name=contact.name)

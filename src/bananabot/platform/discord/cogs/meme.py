@@ -1,6 +1,3 @@
-"""
-platform/discord/cogs/meme.py — /meme slash command to fetch and share memes directly.
-"""
 from __future__ import annotations
 
 import io
@@ -159,7 +156,7 @@ class MemeCog(commands.Cog):
 
         await interaction.response.defer(thinking=True, ephemeral=private)
 
-        from bananabot.pipeline.context import build_conversation
+        from bananabot.platform.discord.channel_prompt import build_conversation
         from bananabot.pipeline.generation import run_managed_request
         from bananabot.knowledge.persona_manager import resolve_persona
         from bananabot.tools.gif_tools import caption_gif

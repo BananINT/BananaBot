@@ -15,7 +15,7 @@ import pytest
 
 from bananabot import bootstrap
 from bananabot.engines import llm_client
-from bananabot.mcp_servers import mcp_client
+from bananabot.mcp_servers import mcp_client, mcp_config
 from bananabot.mcp_servers.mcp_client import McpManager, _is_closed_error
 from bananabot.interfaces.tools import McpServerConfig
 
@@ -233,7 +233,7 @@ async def test_a_hung_adapter_and_a_stubborn_mcp_server_keep_the_shutdown_in_bud
     await real.connect_to_server("stub", _cfg("srv_stubborn.py"))
     pids = _child_pids()
     monkeypatch.setattr(mcp_client, "mcp_manager", real)
-    monkeypatch.setattr(mcp_client, "init_mcp", noop)
+    monkeypatch.setattr(mcp_config, "init_mcp", noop)
     monkeypatch.setattr(bootstrap, "_start_services", start_services)
     monkeypatch.setattr(WebAdminService, "start", noop)
     monkeypatch.setattr(WebAdminService, "stop", noop)

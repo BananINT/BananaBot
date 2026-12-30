@@ -14,7 +14,7 @@ import pytest
 from bananabot.engines.anthropic_engine import AnthropicEngine
 from bananabot.interfaces.engine import GenerationRequest
 from bananabot.engines.stream import StreamAccumulator
-from bananabot.tools.history_tools import ReloadedImage
+from bananabot.tools.reloaded_images import ReloadedImage
 
 
 @pytest.mark.asyncio
@@ -62,8 +62,8 @@ async def test_anthropic_tool_loop_embeds_reloaded_image_inside_tool_result():
     reloaded_images = [ReloadedImage(name="photo.png", data=png_b64)]
 
     with patch.object(engine, "_run_round", side_effect=mock_run_round), \
-         patch("bananabot.tools.history_tools.take_pending", return_value=reloaded_images), \
-         patch("bananabot.engines.anthropic_engine.run_tool", new_callable=AsyncMock, return_value="[Image 'photo.png' retrieved and attached]"):
+         patch("bananabot.tools.reloaded_images.take_pending", return_value=reloaded_images), \
+         patch("bananabot.engines.base.run_tool", new_callable=AsyncMock, return_value="[Image 'photo.png' retrieved and attached]"):
         await engine._generate(request, acc)
 
     # In round 2, recorded_messages[1] contains the messages sent after round 1 tool execution.

@@ -1,5 +1,4 @@
-"""
-platform/discord/cogs/details.py — "Reply details" in a message's Apps menu.
+""""Reply details" in a message's Apps menu.
 
 It reads what was stored about a reply and asks the model nothing, so like
 /help it has no lockdown or rate check.
@@ -12,8 +11,9 @@ from discord.ext import commands
 
 from bananabot.pipeline import reply_details
 from bananabot.rendering.details_card import TITLE, card_lines
-from bananabot.rendering.helpers import BOT_IDENTITY_COLOR
-from bananabot.interfaces.engine import ReplyDetails
+from bananabot.platform.discord.embed_style import BOT_IDENTITY_COLOR
+from bananabot.interfaces.reply_metadata import ReplyDetails
+from bananabot.platform.discord.sent_messages import message_pid
 
 NOT_OURS = "I can only show details for my own replies."
 NOTHING_STORED = (
@@ -50,7 +50,7 @@ class DetailsCog(commands.Cog):
         if message.author.id != self.bot.user.id:
             await interaction.response.send_message(NOT_OURS, ephemeral=True)
             return
-        details = await reply_details.load(reply_details.message_id(message))
+        details = await reply_details.load(message_pid(message))
         if details is None:
             await interaction.response.send_message(NOTHING_STORED, ephemeral=True)
             return

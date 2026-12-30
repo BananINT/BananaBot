@@ -1,5 +1,5 @@
 """
-registry.py — the platform adapters running in this process, by name.
+The platform adapters running in this process, by name.
 
 Code that holds only an id ("discord:123", from a saved reminder, say) finds
 the adapter that can reach it here instead of importing a platform. A platform
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 from typing import NamedTuple
 
-from bananabot.interfaces.adapter import PlatformAdapter
+from bananabot.interfaces.adapter import ConnectionStatus, DeclaresCommands, PlatformAdapter
 
 
 class PlatformState(NamedTuple):
@@ -33,9 +33,8 @@ _NATIVE_COMMANDS: dict[str, frozenset[str]] = {}
 
 def register(adapter: PlatformAdapter) -> None:
     _ADAPTERS[adapter.name] = adapter
-    declared = getattr(adapter, "native_commands", None)
-    if declared is not None:  # a static declaration is in force at once
-        set_native_commands(adapter.name, declared)
+    if isinstance(adapter, DeclaresCommands):  # a static declaration is in force at once
+        set_native_commands(adapter.name, adapter.native_commands)
 
 
 def unregister(name: str) -> None:
@@ -79,12 +78,9 @@ def adapters() -> list[PlatformAdapter]:
 
 
 def is_connected(adapter: PlatformAdapter) -> bool:
-    """Whether the adapter can serve right now. Uses the adapter's optional
-    `connected` property; without one, it is connected when `self_user`
-    resolves."""
-    flag = getattr(adapter, "connected", None)
-    if flag is not None:
-        return bool(flag)
+    """Whether the adapter can serve right now (see `ConnectionStatus`)."""
+    if isinstance(adapter, ConnectionStatus):
+        return bool(adapter.connected)
     try:
         adapter.self_user
     except Exception:

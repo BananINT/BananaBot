@@ -1,4 +1,4 @@
-"""overview.py — the Overview page: what needs the admin, whether the bot is
+"""The Overview page: what needs the admin, whether the bot is
 working, and the emergency controls. Settings live on their own page."""
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import asyncio
 import math
 import time
 from pathlib import Path
-from typing import Any
 
 from aiohttp import web
 
@@ -17,6 +16,7 @@ from bananabot.admin.web.layout import (
     e, _button, _card, _chip, _confirm_dialog, _field, _icon, _link_button, _live, _page, _plain, _post_form, _redirect,
     _restart_form, _return_to, _row, _safe_url, _toggle_form,
 )
+from bananabot.interfaces.admin import AdminProcess
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -112,7 +112,7 @@ def _activity() -> str:
     return f"{running} {'request' if running == 1 else 'requests'} in progress" if running else "Idle"
 
 
-def _voice_calls(host: Any) -> str:
+def _voice_calls(host: AdminProcess) -> str:
     try:
         calls = host.voice_sessions()
     except Exception:
@@ -134,10 +134,10 @@ def _state() -> tuple[str, str, str, str]:
     return "Ready", "Connected and able to answer.", "check_circle", "good"
 
 
-def _state_card(session: Session, host: Any) -> str:
+def _state_card(session: Session, host: AdminProcess) -> str:
     """The answer to "is it working?", and the controls for when it is not."""
     headline, why, icon, look = _state()
-    started, latency = getattr(host, "start_time", None), host.latency()
+    started, latency = host.start_time, host.latency()
     facts = []
     if isinstance(started, (int, float)):
         facts.append(f"Up {_uptime(time.time() - started)}")
@@ -178,7 +178,7 @@ def _state_card(session: Session, host: Any) -> str:
     )) + dialogs
 
 
-def _connections_card(host: Any) -> str:
+def _connections_card(host: AdminProcess) -> str:
     from bananabot.models.model_targets import targets
 
     rows = [

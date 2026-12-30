@@ -1,5 +1,5 @@
 """
-tools/poll_tools.py — native poll creation.
+Native poll creation.
 
 Allows the AI assistant to create an interactive native poll in the current
 conversation, through the platform adapter's `Polls` capability.

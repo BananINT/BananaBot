@@ -9,6 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from bananabot.pipeline import context
+from bananabot.platform.discord import channel_prompt
 from bananabot.settings.config import config
 from bananabot.platform import record
 from bananabot.platform.discord.convert import to_message
@@ -214,7 +215,7 @@ async def _flush():
 
 
 async def _window(channel, **kw):
-    turns = await context.build_conversation(
+    turns = await channel_prompt.build_conversation(
         channel, bot_id=BOT, bot_name="BananaBot", text="?", speaker="Alice", **kw
     )
     return turns[0].content

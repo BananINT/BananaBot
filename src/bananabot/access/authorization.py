@@ -1,15 +1,12 @@
 """
-authorization.py — Expandable real-time authorization engine for BananaBot.
-
 For what is big enough to need the admin: anything security sensitive (today,
 sandbox network access to uncommon hosts) and anything posted publicly on
 behalf of the bot's account. Ordinary use, such as sending someone a message,
 never comes here. The operation pauses until the admin answers, in the
 conversation (from a chat linked to their account) or on the dashboard.
 
-*What* to ask lives here; *how* to ask is an `ApprovalChannel`
-(`interfaces/approvals.py`): the adapter's own `approval_channel` (Discord
-reactions), else a `yes`/`no` text reply.
+*What* to ask is decided here; *how* to ask is an `ApprovalChannel`: the
+adapter's own (`NativeApprovals`), else a `yes`/`no` text reply.
 
 The authorization scope is request-scoped by default: authorizations granted
 during an AI response remain active only until that response completes.
@@ -17,145 +14,26 @@ during an AI response remain active only until that response completes.
 from __future__ import annotations
 
 import asyncio
-import fnmatch
-import inspect
 from typing import Any
-from urllib.parse import urlparse
-
-import discord
 
 from bananabot.log import get_logger
 from bananabot.access import account
 from bananabot.access.account import is_admin
-from bananabot.interfaces.approvals import ApprovalChannel
+from bananabot.access.network_policy import SandboxNetworkPolicy
+from bananabot.interfaces.adapter import NativeApprovals, PlatformAdapter
+from bananabot.interfaces.approvals import ApprovalChannel, ReactionApprovals
 from bananabot.platform.approvals import TextReplyApprovals
-from bananabot.platform.discord.approvals import (  # noqa: F401  (re-exported)
-    APPROVE_EMOJI,
-    DENY_EMOJI,
-    DiscordReactionApprovals,
-)
 from bananabot.interfaces.messages import Conversation, ensure_id
 from bananabot.interfaces.authorization import AuthorizableAction, AuthorizationPolicy, PendingAuthorization
 
 log = get_logger(__name__)
 
 
-class SandboxNetworkPolicy(AuthorizationPolicy):
-    """Policy for sandbox outbound network requests.
-
-    Common developer hosts (GitHub, PyPI, NPM, distro repositories, CDNs, DNS)
-    are permitted automatically. All other hosts require real-time authorization.
-    Authorizations persist only for the duration of the active response execution.
-    """
-
-    DEFAULT_COMMON_HOSTS = {
-        # GitHub & Git repos
-        "github.com",
-        "*.github.com",
-        "raw.githubusercontent.com",
-        "*.githubusercontent.com",
-        "gist.github.com",
-        "gist.githubusercontent.com",
-        "gitlab.com",
-        "*.gitlab.com",
-        # PyPI / Python
-        "pypi.org",
-        "*.pypi.org",
-        "pythonhosted.org",
-        "*.pythonhosted.org",
-        "files.pythonhosted.org",
-        "pypi.python.org",
-        # NPM / Node / JavaScript
-        "npmjs.org",
-        "*.npmjs.org",
-        "npmjs.com",
-        "*.npmjs.com",
-        "registry.npmjs.org",
-        "registry.yarnpkg.com",
-        "yarnpkg.com",
-        # Linux distros (apt-get packages)
-        "deb.debian.org",
-        "*.debian.org",
-        "security.debian.org",
-        "archive.ubuntu.com",
-        "security.ubuntu.com",
-        # Common web asset CDNs
-        "cdnjs.cloudflare.com",
-        "cdn.jsdelivr.net",
-        "unpkg.com",
-        # Rust / Cargo / Go
-        "crates.io",
-        "*.crates.io",
-        "proxy.golang.org",
-        "sum.golang.org",
-        # DNS servers & localhost
-        "127.0.0.11",
-        "1.1.1.1",
-        "1.0.0.1",
-        "8.8.8.8",
-        "8.8.4.4",
-        "9.9.9.9",
-        "localhost",
-        "127.0.0.1",
-    }
-
-    def __init__(self, extra_common_hosts: list[str] | None = None) -> None:
-        self.common_hosts: set[str] = set(self.DEFAULT_COMMON_HOSTS)
-        if extra_common_hosts:
-            self.common_hosts.update(extra_common_hosts)
-        # Hosts approved for the response being written, by conversation: a yes
-        # in one chat says nothing about the others.
-        self.request_authorized_hosts: dict[str, set[str]] = {}
-
-    @property
-    def category(self) -> str:
-        return "sandbox_network"
-
-    def normalize_host(self, host_or_url: str) -> str:
-        cleaned = host_or_url.strip().lower()
-        if "://" in cleaned:
-            parsed = urlparse(cleaned)
-            cleaned = parsed.netloc or parsed.path
-        if ":" in cleaned:
-            cleaned = cleaned.split(":")[0]
-        return cleaned.strip("/.")
-
-    def is_automatically_allowed(self, target: str, details: dict[str, Any]) -> bool:
-        host = self.normalize_host(target)
-        if not host:
-            return True
-
-        if host in self.request_authorized_hosts.get(details.get("conversation", ""), ()):
-            return True
-
-        for pattern in self.common_hosts:
-            if pattern == host or fnmatch.fnmatch(host, pattern):
-                return True
-
-        return False
-
-    def on_authorized(self, target: str, details: dict[str, Any]) -> None:
-        host = self.normalize_host(target)
-        if host:
-            self.request_authorized_hosts.setdefault(details.get("conversation", ""), set()).add(host)
-            log.info(f"Sandbox network host authorized for current response: '{host}'")
-
-    def clear_request_authorizations(self, conversation: str | None = None) -> None:
-        if conversation is None:
-            self.request_authorized_hosts.clear()
-        else:
-            self.request_authorized_hosts.pop(conversation, None)
-
-
-async def _approval_channel(adapter: Any, conversation: Conversation) -> ApprovalChannel:
-    """The adapter's own approval channel (`approval_channel`, sync or async),
-    else the text-reply fallback that works on any adapter."""
-    make = getattr(adapter, "approval_channel", None)
-    if callable(make):
-        channel = make(conversation)
-        if inspect.isawaitable(channel):
-            channel = await channel
-        return channel
+async def _approval_channel(adapter: PlatformAdapter, conversation: Conversation) -> ApprovalChannel:
+    """The adapter's own approval channel, else the text-reply fallback that
+    works on any adapter."""
+    if isinstance(adapter, NativeApprovals):
+        return await adapter.approval_channel(conversation)
     return TextReplyApprovals(adapter, conversation)
 
 
@@ -189,9 +67,7 @@ class AuthorizationManager:
 
     def get_authorized_hosts(self, conversation: str) -> list[str]:
         policy = self._policies.get("sandbox_network")
-        if isinstance(policy, SandboxNetworkPolicy):
-            return sorted(policy.request_authorized_hosts.get(conversation, ()))
-        return []
+        return policy.granted_targets(conversation) if policy else []
 
     def clear_request_authorizations(self, conversation: str | None = None) -> None:
         for policy in self._policies.values():
@@ -227,15 +103,12 @@ class AuthorizationManager:
         action: AuthorizableAction | None = None,
         timeout: float = 60.0,
         *,
-        adapter: Any = None,
+        adapter: PlatformAdapter | None = None,
         conversation: Conversation | None = None,
     ) -> bool:
         """Request real-time authorization from a human.
 
-        The adapter chooses how the prompt is shown: its optional
-        `approval_channel(conversation)` (Discord: a message answered with
-        reactions), else `TextReplyApprovals`, a `yes`/`no` reply posted
-        through `adapter.send`.
+        The adapter chooses how the prompt is shown (see `_approval_channel`).
         """
         assert action is not None, "authorize_action requires an action"
         # 1. Check if policy permits automatically
@@ -343,34 +216,30 @@ class AuthorizationManager:
 
     async def handle_reaction(
         self,
-        bot: discord.Client,
+        bot: object,
         message_id: int,
         user_id: int,
         emoji: str,
     ) -> bool:
-        """Handle reaction on an authorization message."""
+        """Handle reaction on an authorization message. `bot` is the platform
+        client that reported it, handed to the prompt's channel."""
         pending = self._pending.get(message_id)
         if pending is None or pending.future.done():
+            return False
+        channel = pending.channel
+        if not isinstance(channel, ReactionApprovals):
             return False
 
         if not is_admin(user_id):
             if pending.message:
-                try:
-                    user = bot.get_user(user_id) or discord.Object(user_id)
-                    await pending.message.remove_reaction(emoji, user)
-                except Exception:
-                    pass
+                await channel.remove_reaction(pending.message, bot, user_id, emoji)
             return False
 
-        if emoji == APPROVE_EMOJI:
-            await self._settle(pending, True)
-            return True
-
-        if emoji == DENY_EMOJI:
-            await self._settle(pending, False)
-            return True
-
-        return False
+        approved = channel.reaction_answer(emoji)
+        if approved is None:
+            return False
+        await self._settle(pending, approved)
+        return True
 
     async def handle_text_reply(self, conversation_id: str, author_id: str, text: str) -> bool:
         """Offer an incoming text message as an answer to a text-reply prompt.
@@ -392,7 +261,7 @@ class AuthorizationManager:
             (
                 p
                 for p in self._pending.values()
-                if isinstance(p.channel, TextReplyApprovals)
+                if p.channel is not None and p.channel.answered_by_text_reply
                 and not p.future.done()
                 and p.action.conversation_key == conversation_id
             ),

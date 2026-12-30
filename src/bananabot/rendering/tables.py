@@ -1,5 +1,4 @@
-"""
-tables.py — a table block or markdown table, rendered to a picture.
+"""A table block or markdown table, rendered to a picture.
 
 Renders Markdown and LaTeX tables into PNG images matching the Discord dark theme palette:
 #313338 background, #2b2d31 header, #dbdee1 text, #4e5058 borders.

@@ -8,74 +8,47 @@ autocomplete and panel call without one, so implementations must cope
 from __future__ import annotations
 
 import abc
-import json
-from dataclasses import asdict, dataclass, field, fields
-from typing import Any, Awaitable, Callable, NamedTuple, Optional
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, NamedTuple, Optional, Protocol, Sequence
+
+from bananabot.interfaces.reply_metadata import ReplyDetails
 
 
 # on_update(accumulated_text, model_id, state) — state is "animation" or
 # "writing".
 OnUpdate = Callable[[str, str, str], Awaitable[None]]
 
+# The backend SDK's client. Opaque: only the engine that created it (in
+# `create_client`) knows its type; everyone else just hands it back.
+ChatClient = Any
 
-# Below this a rate is mostly timing noise: a reply that arrived in one burst
-# would read as thousands of tokens a second.
-MIN_RATE_SECONDS = 0.5
+
+class TextPart(Protocol):
+    text: str
 
 
-@dataclass
-class ReplyDetails:
-    """What is known about how one reply was generated: metadata only, never
-    message text, tool arguments or reasoning, so it is kept even when the
-    message record is off. A field is None when nobody told us: 0 never stands
-    for "unknown"."""
+class ImagePart(Protocol):
+    data: str  # base64
 
-    requested_model: str | None = None
-    served_model: str | None = None  # as the backend named the one that answered
-    backend: str | None = None
-    persona: str | None = None
-    persona_is_default: bool | None = None
-    note: str | None = None  # the footer's extra_info
-    # What the prompt held in the *last* round. Each round re-sends the
-    # conversation, so a sum over rounds would count it several times.
-    input_tokens: int | None = None
-    cached_tokens: int | None = None  # of input_tokens
-    thinking_tokens: int | None = None  # of output_tokens
-    thinking_estimated: bool = False
-    output_tokens: int | None = None  # summed over rounds
-    output_estimated: bool = False  # true if any round went unreported
-    queue_seconds: float | None = None
-    first_token_seconds: float | None = None  # from the engine starting
-    generation_seconds: float | None = None  # streaming only, tools excluded
-    total_seconds: float | None = None  # request received to reply complete
-    reported_tps: float | None = None  # the backend's rate, when it covers it all
-    # One entry per call, in order: {"name", "seconds", "failed"}.
-    tools: list[dict] = field(default_factory=list)
-    rounds: int | None = None
-    context_limit: int | None = None
-    dropped_messages: int | None = None
-    temperature: float | None = None  # only when it was sent
-    thinking_enabled: bool | None = None  # as requested; None left to the model
-    stop_reason: str | None = None
-    used_vision: bool | None = None
-    reasoned: bool | None = None
+
+class PromptMessage(Protocol):
+    """What an engine reads from one turn of the conversation."""
 
     @property
-    def tokens_per_second(self) -> float | None:
-        if self.reported_tps is not None:
-            return self.reported_tps
-        if self.output_tokens is None or (self.generation_seconds or 0) < MIN_RATE_SECONDS:
-            return None
-        return self.output_tokens / self.generation_seconds
+    def role(self) -> str:
+        """"user", "assistant" or "system"."""
 
-    def to_json(self) -> str:
-        return json.dumps(asdict(self), ensure_ascii=False)
+    @property
+    def segments(self) -> Sequence[TextPart | ImagePart]:
+        """The turn's parts in order, a picture where it belongs in the text."""
 
-    @classmethod
-    def from_json(cls, text: str) -> "ReplyDetails":
-        data = json.loads(text)
-        known = {f.name for f in fields(cls)}
-        return cls(**{k: v for k, v in data.items() if k in known})
+    @property
+    def content(self) -> str:
+        """The text parts alone, for a backend that can't interleave."""
+
+    @property
+    def images(self) -> Sequence[str]:
+        """The pictures alone, base64."""
 
 
 class ImageModelNotLoaded(RuntimeError):
@@ -114,9 +87,9 @@ class GenerationRequest:
     `generate_response` rather than separately inside each backend.
     """
 
-    client: Any
+    client: ChatClient
     system_prompt: str
-    messages: list[Any]  # generation.ChatMessage
+    messages: list[PromptMessage]
     username: str
     model_id: str
     # Our own display name, as it appears on our turns in the conversation.
@@ -143,7 +116,7 @@ class GenerationRequest:
 
     @property
     def has_images(self) -> bool:
-        return any(getattr(m, "images", None) for m in self.messages)
+        return any(m.images for m in self.messages)
 
 
 class InferenceEngine(abc.ABC):
@@ -157,11 +130,11 @@ class InferenceEngine(abc.ABC):
         return None
 
     @abc.abstractmethod
-    async def create_client(self) -> Any:
+    async def create_client(self) -> ChatClient:
         """Build and open the long-lived client used for the whole bot lifetime."""
 
     @abc.abstractmethod
-    async def close_client(self, client: Any) -> None: ...
+    async def close_client(self, client: ChatClient) -> None: ...
 
     def reports_loaded_status(self) -> bool:
         """Whether this engine reliably tracks and reports models resident in GPU VRAM.
@@ -171,18 +144,23 @@ class InferenceEngine(abc.ABC):
         """
         return False
 
-    @abc.abstractmethod
     def is_router(self) -> bool:
         """Whether this engine functions as an AI gateway or router across multiple providers."""
+        return False
+
+    @property
+    def dashboard_url(self) -> Optional[str]:
+        """The backend's own web dashboard, if it has one."""
+        return None
 
     @abc.abstractmethod
-    async def is_reachable(self, client: Any) -> bool: ...
+    async def is_reachable(self, client: ChatClient) -> bool: ...
 
     @abc.abstractmethod
-    async def list_available_models(self, client: Any) -> list[str]: ...
+    async def list_available_models(self, client: ChatClient) -> list[str]: ...
 
     @abc.abstractmethod
-    async def list_loaded_models(self, client: Any) -> list[str]: ...
+    async def list_loaded_models(self, client: ChatClient) -> list[str]: ...
 
     # There is deliberately no `default_model`. Nothing here nominates a model
     # to answer with: `generation.resolve_model` takes the first *loaded* one,
@@ -197,7 +175,7 @@ class InferenceEngine(abc.ABC):
     # text) can afford to say yes; for the rest an unknown model stays on OCR.
     vision_when_unknown: bool = False
 
-    async def discover_model_vision(self, client: Any) -> dict[str, bool]:
+    async def discover_model_vision(self, client: ChatClient) -> dict[str, bool]:
         """What the backend reports about which of its models see images.
 
         Only what it actually reports: a model missing from the result is
@@ -208,8 +186,8 @@ class InferenceEngine(abc.ABC):
         return {}
 
     @abc.abstractmethod
-    async def refresh_model_capabilities(self, client: Any) -> None:
-        """Refresh the shared vision report (bananabot.models.model_state)."""
+    async def refresh_model_capabilities(self, client: ChatClient) -> None:
+        """Refresh the shared vision report."""
 
     def shows_tool_images(self) -> bool:
         """Whether pixels a tool held (recall_attachment) reach the model in
@@ -219,11 +197,11 @@ class InferenceEngine(abc.ABC):
         return False
 
     @abc.abstractmethod
-    async def load_model(self, client: Any, model: str) -> None:
+    async def load_model(self, client: ChatClient, model: str) -> None:
         """Load/JIT-warm `model`. Raise on failure."""
 
     @abc.abstractmethod
-    async def unload_model(self, client: Any, model: str) -> Optional[str]:
+    async def unload_model(self, client: ChatClient, model: str) -> Optional[str]:
         """Unload `model` if the backend supports it. Returns an optional
         warning to surface to the user when it can't actually unload."""
 
@@ -239,9 +217,9 @@ class InferenceEngine(abc.ABC):
     async def generate_response(
         self,
         *,
-        client: Any,
+        client: ChatClient,
         system_prompt: str,
-        messages: list[Any],
+        messages: list[PromptMessage],
         username: str,
         bot_name: str = "",
         on_update: OnUpdate | None = None,
@@ -255,8 +233,4 @@ class InferenceEngine(abc.ABC):
         on_file_attachments: Callable[[list[tuple[str, bytes]]], Awaitable[None]] | None = None,
         update_interval: float | None = None,
     ) -> GenerationResult:
-        """Stream a chat completion from this engine.
-
-        Returns (reply, model_used, used_vision, token_count,
-        tokens_per_second, reasoning, tool_events, finish_reason).
-        """
+        """Stream a chat completion from this engine."""

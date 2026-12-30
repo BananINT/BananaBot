@@ -1,6 +1,3 @@
-"""
-platform/discord/cogs/reactions.py — 🍌 (banana), 📝 (notepad), 🗑️ (delete) reaction handlers.
-"""
 from __future__ import annotations
 
 import asyncio
@@ -10,19 +7,19 @@ from discord.ext import commands
 
 from bananabot.pipeline.attachments import download_image_as_base64, process_attachment
 from bananabot.settings.config import config
-from bananabot.rendering.helpers import (
-    ensure_closed_markdown,
-    get_footer_text,
-    lms_error_msg,
-    pick_thinking_act,
-    thinking_status,
-)
+from bananabot.rendering.error_messages import lms_error_msg
+from bananabot.rendering.markdown_text import ensure_closed_markdown
+from bananabot.rendering.reply_footer import get_footer_text
+from bananabot.rendering.trace_format import format_tool_events
+from bananabot.interfaces.reply import SentMessage
+from bananabot.platform.discord.embed_stream import embed_updates
+from bananabot.platform.discord.rate_limit_notice import rate_limit_refusal
+from bananabot.platform.discord.sent_messages import as_sent, note_sent_message
 from bananabot.pipeline import reply_details
 from bananabot.pipeline.context import ChatMessage
 from bananabot.pipeline.generation import (
     run_managed_request,
 )
-from bananabot.access.rate_limiter import check_rate_limit, rate_limit_message
 from bananabot.log import get_logger
 from bananabot.platform.discord.reply import DiscordReplySink
 from bananabot.models.model_state import model_supports_vision
@@ -34,7 +31,7 @@ BANANA = "🍌"
 NOTEPAD = "📝"
 DELETE = "🗑️"
 
-# Content-result color (see helpers.py's "Embed conventions" section) — its
+# Content-result color (see embed_style.py's "Embed conventions") — its
 # own color rather than the bot-identity gold, distinct from tldr's blue and
 # translate's green since all three are separate features.
 NOTEPAD_COLOR = 0x9C27B0
@@ -91,15 +88,15 @@ class ReactionsCog(commands.Cog):
             return
 
         # Check rate limit
-        allowed, retry_after = await check_rate_limit(payload.user_id)
-        if not allowed:
+        refusal = await rate_limit_refusal(payload.user_id)
+        if refusal is not None:
             # Send DM to user, fallback to temporary message reply in channel
             try:
                 user = self.bot.get_user(payload.user_id) or await self.bot.fetch_user(payload.user_id)
-                await user.send(rate_limit_message(retry_after))
+                await user.send(refusal)
             except Exception:
                 try:
-                    throttle_msg = await message.reply(rate_limit_message(retry_after))
+                    throttle_msg = await message.reply(refusal)
                     await asyncio.sleep(5.0)
                     await throttle_msg.delete()
                 except Exception:
@@ -233,34 +230,25 @@ class ReactionsCog(commands.Cog):
     ) -> None:
         # Own embed callbacks rather than the default LiveView path — same
         # pattern as tldr/translate, content-result convention (see
-        # helpers.py). One rough edge those two don't hit: /ftg's
+        # embed_style.py). One rough edge those two don't hit: /ftg's
         # cancellation notice (generation.py's _notify_cancelled) appends
-        # plain text to `sent_message.content` for a custom callback's
+        # plain text to `sent_message.raw.content` for a custom callback's
         # tracked message, which does nothing useful on an embed-only
         # message — tldr/translate never surface it because they're
         # interaction-based and get the ephemeral-notice branch instead.
         # A stale embed on a cancelled summary is the extent of it, not a
         # crash, so left as-is rather than widening _notify_cancelled for
         # one caller.
-        thinking_act = pick_thinking_act()
-
         def _embed(desc: str) -> discord.Embed:
             return discord.Embed(
                 color=NOTEPAD_COLOR, title="📝 Message Summary", description=desc
             )
 
-        async def on_update(
-            partial: str, model: str, state: str, sent: discord.Message | None
-        ) -> discord.Message | None:
-            desc = (
-                thinking_status(thinking_act)
-                if state == "animation"
-                else ensure_closed_markdown(partial[: config.max_discord_embed_length])
-            )
+        async def publish(desc: str, sent: SentMessage | None) -> SentMessage | None:
             embed = _embed(desc)
             if sent is None:
-                return await message.reply(embed=embed, mention_author=False)
-            await sent.edit(embed=embed)
+                return as_sent(await message.reply(embed=embed, mention_author=False))
+            await sent.raw.edit(embed=embed)
             return sent
 
         async def on_finalize(
@@ -270,11 +258,9 @@ class ReactionsCog(commands.Cog):
             tokens: int,
             tps: float,
             reasoning: str,
-            sent: discord.Message | None,
+            sent: SentMessage | None,
             used_tools: list[dict] | None,
         ) -> None:
-            from bananabot.rendering.helpers import format_tool_events
-
             prefix = format_tool_events(used_tools)
             embed = _embed(prefix + ensure_closed_markdown(reply[: config.max_discord_embed_length]))
             embed.set_footer(
@@ -284,17 +270,17 @@ class ReactionsCog(commands.Cog):
                 ) or None
             )
             if sent is not None:
-                await sent.edit(embed=embed)
+                await sent.raw.edit(embed=embed)
+                reply_details.note_sent(sent.ref.id)
             else:
-                sent = await message.reply(embed=embed, mention_author=False)
-            reply_details.note_sent(sent)
+                note_sent_message(await message.reply(embed=embed, mention_author=False))
 
         await run_managed_request(
             sink=DiscordReplySink.from_target(self.bot, message, requester_id, requester_name),
             system_prompt=NOTEPAD_PROMPT,
             messages=[user_msg],
             extra_info=f"Requested by {requester_name}",
-            on_update_callback=on_update,
+            on_update_callback=embed_updates(publish),
             on_finalize_callback=on_finalize,
         )
 

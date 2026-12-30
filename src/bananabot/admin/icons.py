@@ -1,5 +1,4 @@
-"""
-icons.py: the Material Symbols (outlined, weight 400) the web admin draws.
+"""The Material Symbols (outlined, weight 400) the web admin draws.
 
 Source: npm package @material-symbols/svg-400 @ 0.51.0, outlined/<name>.svg
 (Google Material Symbols, Apache License 2.0, https://www.apache.org/licenses/LICENSE-2.0).

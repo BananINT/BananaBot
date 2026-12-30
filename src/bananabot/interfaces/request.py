@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator
 
 from bananabot.interfaces.adapter import PlatformAdapter
-from bananabot.interfaces.messages import Conversation, User
+from bananabot.interfaces.messages import Conversation, PlatformObject, User
 
 
 @dataclass
@@ -31,7 +31,7 @@ class RequestContext:
     # allowed to see never leaks into another's lookups.
     seen: dict[Any, Any] = field(default_factory=dict)
     # Platform-specific handle object, for tools that only make sense there.
-    native: Any = None
+    native: PlatformObject | None = None
 
     @property
     def platform(self) -> str | None:

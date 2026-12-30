@@ -1,5 +1,4 @@
-"""
-platform/discord/cogs/banter.py — the bot occasionally popping into a live conversation
+"""The bot occasionally popping into a live conversation
 unprompted, with something short and funny or weird, for no reason at all.
 
 Nobody asked, so this is gated the way reminders.py's delivery is a request
@@ -28,7 +27,8 @@ from discord.ext import commands
 from bananabot.pipeline.answer import system_block
 from bananabot.settings.flags import is_banter_enabled
 from bananabot.settings.config import config
-from bananabot.pipeline.context import DEFAULT_AMBIENT_MESSAGES, build_conversation
+from bananabot.pipeline.context import DEFAULT_AMBIENT_MESSAGES
+from bananabot.platform.discord.channel_prompt import build_conversation
 from bananabot.pipeline.generation import resolve_model, run_managed_request
 from bananabot.log import get_logger
 from bananabot.platform.discord.reply import ChannelTarget, DiscordReplySink

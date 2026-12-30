@@ -117,10 +117,6 @@ class VoiceChannels(Protocol):
     Distinct from `Voice` (a spoken *message* in the text channel): this is a
     live call. Each method returns a short status line for the model, since
     that is all the tools built on it do with the outcome.
-
-    Optional extras on the adapter (not part of this Protocol), used by the
-    web admin: `voice_sessions() -> list` (objects with `guild`, `channel`,
-    `now_playing`) and `async leave_all_voice() -> int`.
     """
 
     async def join_voice(self, conversation: Conversation, user: User) -> str | None:
@@ -130,3 +126,16 @@ class VoiceChannels(Protocol):
     async def play_audio(self, conversation: Conversation, label: str, audio: bytes) -> str: ...
 
     async def leave_voice(self, conversation: Conversation) -> str: ...
+
+
+@runtime_checkable
+class VoiceOverview(VoiceChannels, Protocol):
+    """Lets the web admin list the live calls and end them."""
+
+    def voice_sessions(self) -> list:
+        """Objects with `guild`, `channel` and `now_playing`."""
+        ...
+
+    async def leave_all_voice(self) -> int:
+        """Leave every call; returns how many were left."""
+        ...

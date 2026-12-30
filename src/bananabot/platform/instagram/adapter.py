@@ -1,5 +1,5 @@
 """
-adapter.py — BananaBot as an Instagram professional account's inbox.
+BananaBot as an Instagram professional account's inbox.
 
 What Meta's API allows shapes this adapter:
 
@@ -22,14 +22,27 @@ import asyncio
 import time
 from collections import deque
 from datetime import datetime, timedelta
+from typing import TYPE_CHECKING
 
 from bananabot.log import get_logger
 from bananabot.platform import accounts
-from bananabot.interfaces.adapter import AdapterNeedsSetup, AdapterStartError, Content, Limits
+from bananabot.interfaces.adapter import (
+    AdapterNeedsSetup,
+    AdapterStartError,
+    ConnectionStatus,
+    Content,
+    Limits,
+    Mentions,
+    PlatformAdapter,
+    UnpromptedReplies,
+)
 from bananabot.platform.instagram import PLATFORM
 from bananabot.platform.instagram.api import ApiError, InstagramApi
 from bananabot.platform.instagram.convert import MAX_TEXT_BYTES, conversation_for, split_text, to_message
 from bananabot.interfaces.messages import Conversation, Message, MessageRef, User, make_id, split_id
+
+if TYPE_CHECKING:
+    from bananabot.interfaces.reply import ReplySink
 
 log = get_logger(__name__)
 
@@ -53,7 +66,7 @@ class SendError(Exception):
     """A message Instagram refused, worded for the log and the requester."""
 
 
-class InstagramAdapter:
+class InstagramAdapter(PlatformAdapter, Mentions, ConnectionStatus, UnpromptedReplies):
     name = PLATFORM
     limits = Limits(max_message_len=MAX_TEXT_BYTES, max_upload_bytes=0, markdown="plain")
 
@@ -93,7 +106,7 @@ class InstagramAdapter:
     def connected(self) -> bool:
         return self._connected
 
-    def mention(self, user_id: str, name: str) -> str:
+    def mention(self, user_id: str, name: str = "") -> str:
         return f"@{name}"
 
     # ── lifecycle ─────────────────────────────────────────────────────────────
@@ -260,12 +273,12 @@ class InstagramAdapter:
         if self._api is not None:
             await self._api.sender_action(split_id(conversation.id)[1], "typing_on")
 
-    def reply_sink(self, message: Message):
+    def reply_sink(self, message: Message) -> "ReplySink":
         from bananabot.platform.instagram.reply import InstagramReplySink
 
         return InstagramReplySink(self, message.conversation, message.author)
 
-    def conversation_sink(self, conversation_id: str, requester_id: str):
+    def conversation_sink(self, conversation_id: str, requester_id: str) -> "ReplySink":
         """A due reminder answers in the DM it was set in."""
         from bananabot.platform.instagram.reply import InstagramReplySink
 

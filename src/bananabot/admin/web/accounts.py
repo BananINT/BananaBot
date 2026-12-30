@@ -1,4 +1,4 @@
-"""accounts.py — connecting a platform the bot runs on as a chosen account.
+"""Connecting a platform the bot runs on as a chosen account.
 
 One page per platform that has an `AccountSetup` (platform/accounts.py), linked
 from its row on the Social page: prepare the account on the platform's side,

@@ -10,12 +10,11 @@ Ephemeral, and interaction_check refuses anyone but the admin who opened it.
 from __future__ import annotations
 
 import time
-from typing import Any
 
 import discord
 
 from bananabot.admin import registry, web_settings
-from bananabot.rendering.helpers import BOT_IDENTITY_COLOR
+from bananabot.platform.discord.embed_style import BOT_IDENTITY_COLOR
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -24,7 +23,7 @@ PANEL_TIMEOUT = 600.0
 QUICK_SWITCHES = ("banter", "bot_replies")
 
 
-def _status(bot: Any) -> str:
+def _status(bot: discord.Client | None) -> str:
     from bananabot.pipeline.generation import active_ops
     from bananabot.models.model_targets import targets
     from bananabot.platform.discord.voice.voice_player import sessions
@@ -44,7 +43,7 @@ def _status(bot: Any) -> str:
 
 
 class AdminPanelView(discord.ui.LayoutView):
-    def __init__(self, admin_id: int, bot: Any = None) -> None:
+    def __init__(self, admin_id: int, bot: discord.Client | None = None) -> None:
         super().__init__(timeout=PANEL_TIMEOUT)
         self.admin_id = admin_id
         self.bot = bot

@@ -1,5 +1,4 @@
-"""
-platform/discord/cogs/record.py — feeds the message record (platform/record.py) from the gateway.
+"""Feeds the message record (platform/record.py) from the gateway.
 
 Every message is recorded as it arrives, our own and other bots' included.
 Edits and deletions arrive as *raw* events so they fire for messages discord.py

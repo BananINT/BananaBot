@@ -1,5 +1,5 @@
 """
-api.py — the few Instagram Graph API calls the adapter makes.
+The few Instagram Graph API calls the adapter makes.
 
 Meta's documentation: developers.facebook.com/documentation/instagram-platform/
 instagram-api-with-instagram-login. Reads carry the access token as a query

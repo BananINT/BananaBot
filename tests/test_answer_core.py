@@ -162,7 +162,7 @@ async def test_discord_mention_prompt_matches_the_old_path(clean, raw, monkeypat
     # What the old `_answer` computed: message_body on the Discord message,
     # then its own mention stripped.
     expected = _old_strip_own_mention(
-        context.message_body(discord_message, 1000, "BananaBot"), 1000, "BananaBot"
+        context.message_body(neutral, 1000, "BananaBot"), 1000, "BananaBot"
     )
 
     built = AsyncMock(return_value=[])

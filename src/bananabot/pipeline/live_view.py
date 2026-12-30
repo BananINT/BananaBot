@@ -1,5 +1,4 @@
-"""
-live_view.py — the live Discord rendering of one streaming generation.
+"""The live Discord rendering of one streaming generation.
 
 A LiveView owns the sequence of Discord messages ("pages") a single
 generation writes into, and decides — once, at the moment a unit's final
@@ -41,11 +40,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, NamedTuple
 
-from bananabot.rendering.helpers import (
-    LANG_TO_EXT,
-    strip_horizontal_rules,
-    unescape_ansi_blocks,
-)
+from bananabot.rendering.markdown_text import strip_horizontal_rules, unescape_ansi_blocks
+from bananabot.rendering.squeeze_lines import LANG_TO_EXT
 from bananabot.log import get_logger
 from bananabot.interfaces.adapter import Content, OutgoingFile
 from bananabot.interfaces.reply import EmptyMessageRejected, MessageGone, ReplySink, SentMessage

@@ -1,5 +1,4 @@
-"""
-platform/discord/cogs/admin.py — Admin-only model lifecycle control.
+"""Admin-only model lifecycle control.
 
 Nothing else in the bot picks a model. Only an admin (see permissions.py)
 can put one in a slot or take it out, via these commands.

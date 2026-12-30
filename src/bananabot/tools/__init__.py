@@ -1,8 +1,8 @@
-"""
-tools/__init__.py — Central registry for modular tools.
-"""
+"""The registry of built-in tools."""
 from __future__ import annotations
-from typing import Callable, Iterable
+from typing import Iterable
+
+from bananabot.interfaces.tools import Tool
 
 from .math_tools import TOOLS as MATH_TOOLS
 from .time_tools import get_current_time, get_timestamp
@@ -26,8 +26,8 @@ from .knowledge_tools import (
     remember,
 )
 from .video_tools import watch_video
-from .history_tools import ocr_image, recall_attachment
-from .search_tools import (
+from bananabot.platform.discord.tools.history_tools import ocr_image, recall_attachment
+from bananabot.platform.discord.tools.search_tools import (
     catch_up,
     find_in_server,
     read_message,
@@ -40,7 +40,7 @@ from .poll_tools import create_poll
 from .skill_tools import Skill
 from .families import enabled_tools
 from bananabot.platform.capabilities import supported_tools
-from bananabot.mcp_servers.mcp_client import get_mcp_tools
+from bananabot.mcp_servers.mcp_selection import get_mcp_tools
 
 # Every built-in tool, grouped into the families the dashboard toggles by
 # name (families.py). Order matters more than it looks within and
@@ -49,7 +49,7 @@ from bananabot.mcp_servers.mcp_client import get_mcp_tools
 # plausibly fits. Knowledge goes first because it's the family that gets
 # skipped — "what do you know about X" is answerable by WebSearch too, just
 # wrongly.
-TOOL_FAMILIES: dict[str, list[Callable]] = {
+TOOL_FAMILIES: dict[str, list[Tool]] = {
     # ── Knowledge & Memory ──
     "knowledge_recall": [
         list_knowledge_collections,
@@ -101,13 +101,13 @@ TOOL_FAMILIES: dict[str, list[Callable]] = {
 
 # Flattened, ignoring the admin's toggle — for callers that always want
 # everything (schema dumps, tests) rather than one request's active set.
-ALL_TOOLS: list[Callable] = [tool for tools in TOOL_FAMILIES.values() for tool in tools]
+ALL_TOOLS: list[Tool] = [tool for tools in TOOL_FAMILIES.values() for tool in tools]
 
 def get_all_tools(
     include_mcp: bool = True,
     mcp_servers: Iterable[str] | None = None,
     adapter: object | None = None,
-) -> list[Callable]:
+) -> list[Tool]:
     """Return every tool function active for a request.
 
     Built-ins come from whichever families the admin hasn't disabled
@@ -116,7 +116,7 @@ def get_all_tools(
     being plugged in.
 
     `mcp_servers` is one request's resolved MCP selection
-    (`mcp_client.resolve_mcp_selection`); None means the admin's defaults,
+    (`mcp_selection.resolve_mcp_selection`); None means the admin's defaults,
     which is what the paths with no parameters to carry a choice (@mention,
     DM, reactions) always get. `include_mcp` is for callers that want the
     built-ins alone regardless.

@@ -1,12 +1,12 @@
 """
-reminders.py — the queue behind `set_reminder`, in one local SQLite file.
+The queue behind `set_reminder`, in one local SQLite file.
 
 A reminder outlives the request that created it, which is the whole problem
 it has to solve. "In ten minutes" is an `asyncio.sleep` and nothing else; "at
 nine tomorrow" is eighteen hours during which the process will very likely be
 restarted at least once, and a sleeping task does not survive that. So the
 delay is written down as an absolute due time and the bot polls for what has
-come due (platform/discord/cogs/reminders.py), rather than each reminder holding a task open.
+come due (reminder_scheduler.py), rather than each reminder holding a task open.
 
 Two consequences worth stating, because both are visible from Discord:
 

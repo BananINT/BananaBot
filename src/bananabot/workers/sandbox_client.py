@@ -1,11 +1,4 @@
-"""
-sandbox_client.py — Async HTTP client for communicating with bananabot_sandbox.
-
-Encapsulates all requests to the sandbox service:
-  - Command execution (bash, python, node, gcc, etc.)
-  - File reading and writing
-  - Workspace management (list, create, archive)
-"""
+"""HTTP client of the sandbox service."""
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable

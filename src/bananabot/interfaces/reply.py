@@ -21,10 +21,10 @@ import logging
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Iterator
+from typing import Iterator, Protocol
 
-from bananabot.interfaces.adapter import Content, Limits
-from bananabot.interfaces.messages import Conversation, MessageRef, User
+from bananabot.interfaces.adapter import Content, Limits, PlatformAdapter
+from bananabot.interfaces.messages import Conversation, MessageRef, PlatformObject, User
 from bananabot.interfaces.request import RequestContext, bind_request
 
 log = logging.getLogger(__name__)
@@ -40,7 +40,7 @@ class SentMessage:
     object (`raw`) for the hooks and tools that are platform-specific."""
 
     ref: MessageRef
-    raw: Any = None
+    raw: PlatformObject | None = None
 
 
 class MessageGone(Exception):
@@ -51,6 +51,16 @@ class MessageGone(Exception):
 class EmptyMessageRejected(Exception):
     """Raised by `send_first`/`send_next` when the platform refused the
     message for being empty. The caller retries with a placeholder."""
+
+
+class CancelledOperation(Protocol):
+    """A cancelled generation: who asked for it and who stopped it (ids are
+    native ints or namespaced strings)."""
+
+    requester_id: int | str
+    requester_name: str
+    aborted_by_id: int | str | None
+    aborted_by_name: str
 
 
 class ReplySink(ABC):
@@ -65,6 +75,7 @@ class ReplySink(ABC):
     thread_here: bool = True
     requester: User | None = None
     conversation: Conversation
+    adapter: PlatformAdapter | None = None
     # The bot's name on this platform (what the guild renamed it to, say), for
     # the opening notice and the transcript; empty = use the default.
     bot_name: str = ""
@@ -165,7 +176,7 @@ class ReplySink(ABC):
         platform that has such a thing (Discord ephemeral followups). The
         default does nothing."""
 
-    async def notify_cancelled(self, op: Any) -> None:
+    async def notify_cancelled(self, op: CancelledOperation) -> None:
         """Tell the people involved that `op` was cancelled."""
 
     async def report_error(self, text: str, *, started: bool) -> None:
@@ -184,6 +195,6 @@ class ReplySink(ABC):
         the duration of a generation. The default binds the neutral parts
         only; a platform adds its live handles to `native`."""
         with bind_request(
-            RequestContext(conversation=self.conversation, requester=self.requester)
+            RequestContext(adapter=self.adapter, conversation=self.conversation, requester=self.requester)
         ) as ctx:
             yield ctx

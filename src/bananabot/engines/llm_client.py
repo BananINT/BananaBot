@@ -1,5 +1,5 @@
 """
-llm_client.py — the process-wide inference client.
+The process-wide inference client.
 
 The client for the active engine used to travel on the Discord bot object
 (`bot.client`), so anything that wanted to call the model needed a Discord
@@ -9,15 +9,15 @@ it, and platform-neutral code reads it with `llm_client()`.
 """
 from __future__ import annotations
 
-from typing import Any
+from bananabot.interfaces.engine import ChatClient
 
-_client: Any = None
+_client: ChatClient = None
 
 
-def set_llm_client(client: Any) -> None:
+def set_llm_client(client: ChatClient) -> None:
     global _client
     _client = client
 
 
-def llm_client() -> Any:
+def llm_client() -> ChatClient:
     return _client

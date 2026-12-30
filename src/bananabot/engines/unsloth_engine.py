@@ -1,5 +1,5 @@
 """
-unsloth_engine.py — Unsloth Studio, which is more than an OpenAI clone.
+Unsloth Studio, which is more than an OpenAI clone.
 
 Unsloth speaks the OpenAI chat-completions API exactly, so the whole streaming
 / tool-calling machinery is inherited from `OpenAIEngine` unchanged.
@@ -41,7 +41,7 @@ import uuid
 from typing import Any, Optional
 
 from bananabot.settings.config import config
-from bananabot.interfaces.engine import GenerationRequest
+from bananabot.interfaces.engine import ChatClient, GenerationRequest
 from bananabot.engines.stream import StreamAccumulator
 from bananabot.log import get_logger
 from bananabot.engines.openai_engine import OpenAIEngine, _error_detail
@@ -89,6 +89,9 @@ class UnslothEngine(OpenAIEngine):
     def reports_loaded_status(self) -> bool:
         return True
 
+    async def _suggest_specific_engine(self) -> None:
+        return
+
     def __init__(self) -> None:
         # Opened alongside the OpenAI client in create_client(). One per
         # process, same lifetime as the bot.
@@ -111,7 +114,7 @@ class UnslothEngine(OpenAIEngine):
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
-    async def create_client(self) -> Any:
+    async def create_client(self) -> ChatClient:
         import httpx
 
         client = await super().create_client()
@@ -121,7 +124,7 @@ class UnslothEngine(OpenAIEngine):
         )
         return client
 
-    async def close_client(self, client: Any) -> None:
+    async def close_client(self, client: ChatClient) -> None:
         if self._admin is not None:
             try:
                 await self._admin.aclose()
@@ -177,13 +180,13 @@ class UnslothEngine(OpenAIEngine):
         data = payload.get("data") if isinstance(payload, dict) else None
         return [entry for entry in (data or []) if isinstance(entry, dict)]
 
-    async def list_available_models(self, client: Any) -> list[str]:
+    async def list_available_models(self, client: ChatClient) -> list[str]:
         # Every LLM the server can serve: resident models plus the local GGUFs
         # it could load on request. Not its diffusion and speech models, which
         # it lists beside them with a `task`: `/v1/load` can't load those.
         return chat_ids(await self._catalog())
 
-    async def list_loaded_models(self, client: Any) -> list[str]:
+    async def list_loaded_models(self, client: ChatClient) -> list[str]:
         # Genuinely different from the list above here, unlike on a plain
         # OpenAI-compatible server where /v1/models only reports what's live.
         catalog = await self._catalog()
@@ -196,7 +199,7 @@ class UnslothEngine(OpenAIEngine):
     # would have meant loading it — which is now `/admin load` and nothing
     # else.
 
-    async def load_model(self, client: Any, model: str) -> None:
+    async def load_model(self, client: ChatClient, model: str) -> None:
         payload: dict[str, Any] = {"model_path": model}
         if (length := config.context_length) is not None:
             payload["max_seq_length"] = length
@@ -209,7 +212,7 @@ class UnslothEngine(OpenAIEngine):
         status = (result or {}).get("status", "")
         log.info(f"Unsloth loaded '{model}' (status: {status or 'ok'}).")
 
-    async def unload_model(self, client: Any, model: str) -> Optional[str]:
+    async def unload_model(self, client: ChatClient, model: str) -> Optional[str]:
         await self._request(
             "POST", f"{self._v1_root}/unload", json={"model_path": model}
         )

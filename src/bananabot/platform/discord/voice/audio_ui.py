@@ -1,5 +1,4 @@
-"""
-audio_ui.py — transcribing a Discord message's clips for use as context.
+"""Transcribing a Discord message's clips for use as context.
 
 Used where a message's sound has to become words outside the attachment
 pipeline: the 🍌/📝 reactions read what a voice message said.

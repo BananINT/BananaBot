@@ -1,5 +1,5 @@
 """
-catalog.py — the platforms this bot knows how to run, and which of them do.
+The platforms this bot knows how to run, and which of them do.
 
 A platform is described by a `PlatformSpec`: its name, label, a factory that
 builds its adapter, and the credentials it needs. Each platform keeps its spec

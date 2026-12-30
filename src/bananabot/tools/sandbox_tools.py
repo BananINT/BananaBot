@@ -1,5 +1,5 @@
 """
-tools/sandbox_tools.py — commands and files in an isolated sandbox.
+Commands and files in an isolated sandbox.
 
 Named and shaped like the tools of Claude Code (Bash, Read, Write, Edit, Glob,
 Grep), because that is what models have seen used: a tool that looks familiar
@@ -16,10 +16,11 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
+from bananabot.interfaces.tools import set_tool_metadata
 from bananabot.log import get_logger
 from bananabot.platform.capabilities import only_on, sends_files
 from bananabot.workers.sandbox_client import sandbox_client
-from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
+from bananabot.tools.file_collector import AttachmentCollector, register_file_collector
 
 log = get_logger(__name__)
 
@@ -60,7 +61,7 @@ class AttachedSandboxFile:
 
 
 _collector = AttachmentCollector[AttachedSandboxFile]("sandbox")
-register_collector_starter(_collector.start)
+register_file_collector(_collector, order=20)
 
 
 def start_collecting() -> None:
@@ -224,7 +225,7 @@ async def Bash(command: str, timeout: int = 30) -> str:
 
 # The command itself, the wait for an approval, and for another chat's command
 # to finish first (the sandbox runs one at a time).
-setattr(Bash, "__tool_timeout__", 330.0)
+set_tool_metadata(Bash, timeout=330.0)
 
 
 async def install_packages(packages: list[str]) -> str:
@@ -267,7 +268,7 @@ async def install_packages(packages: list[str]) -> str:
 
 
 # apt can take minutes on a big dependency set, plus time for a host approval.
-setattr(install_packages, "__tool_timeout__", 900.0)
+set_tool_metadata(install_packages, timeout=900.0)
 
 
 def _no_file(file_path: str, error: str) -> str:
@@ -543,7 +544,7 @@ async def load_attachment(attachment_id: str, file_path: str = "") -> str:
         file_path: Where to put it in the workspace (default: its own name).
     """
     from bananabot.pipeline.attachments import AttachmentError, download_attachment_bytes
-    from bananabot.tools.attachment_lookup import find_attachment
+    from bananabot.platform.discord.tools.attachment_lookup import find_attachment
     from bananabot.platform.discord.request import current_discord as current_discord_context
 
     found = await find_attachment(current_discord_context().channel, attachment_id)

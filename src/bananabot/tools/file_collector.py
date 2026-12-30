@@ -1,11 +1,10 @@
-"""
-tools/file_collector.py — Centralized registration and draining of pending tool-generated files.
-"""
+"""Per-request queues of what tools produce, and the drain of the files among them."""
 from __future__ import annotations
 
 from contextvars import ContextVar
 from typing import Callable, Generic, TypeVar
 
+from bananabot.interfaces.tools import PendingFile
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -49,6 +48,7 @@ class AttachmentCollector(Generic[T]):
 
 
 _COLLECTORS: list[Callable[[], None]] = []
+_FILE_COLLECTORS: dict[int, AttachmentCollector] = {}
 
 
 def register_collector_starter(starter: Callable[[], None]) -> None:
@@ -66,48 +66,21 @@ def start_all_collecting() -> None:
             log.warning(f"Error starting attachment collector: {exc}")
 
 
+def register_file_collector(collector: AttachmentCollector, order: int) -> None:
+    """Start `collector` with every request, and send what it holds (items are
+    `PendingFile`s) with the reply, lowest `order` first."""
+    register_collector_starter(collector.start)
+    _FILE_COLLECTORS[order] = collector
+
+
 def drain_all_pending_files() -> list[tuple[str, bytes]]:
     """Drain all pending file attachments produced by tools in the current context."""
     files: list[tuple[str, bytes]] = []
-
-    try:
-        from bananabot.tools.image_tools import take_pending as take_images
-
-        for img in take_images():
-            files.append((img.filename, img.data))
-    except Exception:
-        pass
-
-    try:
-        from bananabot.tools.sandbox_tools import take_pending as take_sandbox
-
-        for sfile in take_sandbox():
-            files.append((sfile.filename, sfile.data))
-    except Exception:
-        pass
-
-    try:
-        from bananabot.tools.knowledge_tools import take_pending as take_media
-
-        for med in take_media():
-            files.append((med.filename, med.data))
-    except Exception:
-        pass
-
-    try:
-        from bananabot.tools.music_tools import take_pending as take_music
-
-        for trk in take_music():
-            files.append((trk.filename, trk.data))
-    except Exception:
-        pass
-
-    try:
-        from bananabot.tools.speech_tools import take_pending as take_speech
-
-        for sp in take_speech():
-            files.append((sp.filename, sp.data))
-    except Exception:
-        pass
-
+    for _, collector in sorted(_FILE_COLLECTORS.items()):
+        try:
+            item: PendingFile
+            for item in collector.take():
+                files.append((item.filename, item.data))
+        except Exception:
+            pass
     return files

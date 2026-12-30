@@ -1,5 +1,5 @@
 """
-services.py — where the bot's worker containers are.
+Where the bot's worker containers are.
 
 The heavy parts run in containers of their own, so the bot's image carries
 none of their weight and updating the bot never means rebuilding them:

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 
+from bananabot.audio.piper_speech import PiperSpeech
 from bananabot.tools.speech_tools import (
     MAX_SPEECH_CHARS,
     speak,
@@ -87,10 +88,10 @@ def test_synthesis_asks_the_piper_worker():
     import io
     import wave
 
-    from bananabot.tools.speech_tools import VOICES, _synthesize_sync
+    from bananabot.tools.speech_tools import VOICES
 
-    with patch("bananabot.tools.speech_tools.httpx.post", return_value=_piper_response(200, content=_wav())) as post:
-        data = _synthesize_sync("Je suis ton père", VOICES["demon"])
+    with patch("bananabot.audio.piper_speech.httpx.post", return_value=_piper_response(200, content=_wav())) as post:
+        data = PiperSpeech().synthesize_sync("Je suis ton père", VOICES["demon"])
 
     assert post.call_args.args[0] == "http://piper:8000/synthesize"
     assert post.call_args.kwargs["json"] == {
@@ -111,11 +112,11 @@ def test_synthesis_asks_the_piper_worker():
     ("bonzi_gilles", "fr_FR-gilles-low"),
 ])
 def test_robot_voices_ask_the_worker_to_flatten(voice, model):
-    from bananabot.tools.speech_tools import VOICES, _synthesize_sync
+    from bananabot.tools.speech_tools import VOICES
 
     worker_wav = _wav()
-    with patch("bananabot.tools.speech_tools.httpx.post", return_value=_piper_response(200, content=worker_wav)) as post:
-        assert _synthesize_sync("Salut", VOICES[voice]) == worker_wav
+    with patch("bananabot.audio.piper_speech.httpx.post", return_value=_piper_response(200, content=worker_wav)) as post:
+        assert PiperSpeech().synthesize_sync("Salut", VOICES[voice]) == worker_wav
 
     sent = post.call_args.kwargs["json"]
     assert sent["voice"] == model
@@ -123,22 +124,22 @@ def test_robot_voices_ask_the_worker_to_flatten(voice, model):
 
 
 def test_synthesis_reports_the_workers_error():
-    from bananabot.tools.speech_tools import VOICES, _synthesize_sync
+    from bananabot.tools.speech_tools import VOICES
 
     response = _piper_response(500, json={"error": "OSError: download failed"})
-    with patch("bananabot.tools.speech_tools.httpx.post", return_value=response):
+    with patch("bananabot.audio.piper_speech.httpx.post", return_value=response):
         with pytest.raises(RuntimeError, match="download failed"):
-            _synthesize_sync("Salut", VOICES["gilles"])
+            PiperSpeech().synthesize_sync("Salut", VOICES["gilles"])
 
 
 def test_synthesis_names_an_unreachable_worker():
     import httpx
 
-    from bananabot.tools.speech_tools import VOICES, _synthesize_sync
+    from bananabot.tools.speech_tools import VOICES
 
-    with patch("bananabot.tools.speech_tools.httpx.post", side_effect=httpx.ConnectError("refused")):
+    with patch("bananabot.audio.piper_speech.httpx.post", side_effect=httpx.ConnectError("refused")):
         with pytest.raises(RuntimeError, match="http://piper:8000"):
-            _synthesize_sync("Salut", VOICES["gilles"])
+            PiperSpeech().synthesize_sync("Salut", VOICES["gilles"])
 
 
 @pytest.mark.asyncio
@@ -171,7 +172,7 @@ def test_shift_pitch_relabels_sample_rate():
     import io
     import wave
 
-    from bananabot.tools.speech_tools import _shift_pitch
+    from bananabot.audio.piper_speech import _shift_pitch
 
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:

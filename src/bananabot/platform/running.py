@@ -1,5 +1,5 @@
 """
-running.py — which platforms this bot process is running, for display.
+Which platforms this bot process is running, for display.
 
 The web admin draws a card per platform from this. Nothing here knows any one
 platform: a new one describes itself in its spec (catalog.PlatformSpec). Only
@@ -8,20 +8,10 @@ not a platform is reachable.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from typing import Any
 
-from bananabot.interfaces.adapter import Limits
-
-
-@dataclass(frozen=True)
-class PlatformStatus:
-    name: str  # stable key, e.g. "discord"
-    label: str  # display name
-    connected: bool
-    status: str  # one line: "Connected as X" / "Not connected"
-    limits: Limits
-    capabilities: frozenset[str]
+from bananabot.interfaces.admin import PlatformStatus
 
 
 def _adapter_status(adapter: Any) -> PlatformStatus:

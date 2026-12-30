@@ -1,5 +1,5 @@
 """
-tools/voice_tools.py — the model's way into a voice channel.
+The model's way into a voice channel.
 
 Always the *requester's* channel: the model can't pick one, so it can't be
 talked into playing into a channel the person asking isn't in. Same queue as
@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from bananabot.interfaces.tools import set_tool_metadata
 from bananabot.interfaces.capabilities import VoiceChannels
 from bananabot.platform.capabilities import requires
 from bananabot.settings.config import config
@@ -103,7 +104,7 @@ async def play_music_in_voice(title: str) -> str:
     return f"[{await adapter.play_audio(conversation, f'**{track.title}**', data)}]"
 
 
-play_music_in_voice.__tool_timeout__ = 120.0
+set_tool_metadata(play_music_in_voice, timeout=120.0)
 
 
 @requires("VoiceChannels")

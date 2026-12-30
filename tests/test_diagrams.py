@@ -23,7 +23,7 @@ import pytest
 
 from bananabot.pipeline.context import _SNIPPET, _language_for, clean_bot_message  # noqa: E402
 from bananabot.rendering.diagrams import image_name, render_mermaid, sanitize_mermaid_source  # noqa: E402
-from bananabot.rendering.helpers import render_math_squeeze  # noqa: E402
+from bananabot.rendering.squeeze_lines import render_math_squeeze  # noqa: E402
 from bananabot.rendering.latex import render_latex  # noqa: E402
 from bananabot.platform.discord.reply import DiscordReplySink
 from bananabot.pipeline.live_view import CHUNK_LIMIT, LiveView, render_kind  # noqa: E402

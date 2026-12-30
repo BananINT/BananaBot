@@ -1,5 +1,5 @@
 """
-model_kinds.py — what a provider says each of its models is for.
+What a provider says each of its models is for.
 
 A catalog is not all one kind of model. Unsloth lists its diffusion and
 speech models beside its LLMs, OmniRoute its embedding, image and audio

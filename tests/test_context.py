@@ -29,6 +29,7 @@ from itertools import count
 import pytest
 
 
+from bananabot.platform.discord.channel_prompt import build_conversation, channel_transcript
 from bananabot.platform.discord.convert import to_message
 from bananabot.pipeline.context import (  # noqa: E402
     DEFAULT_AMBIENT_MESSAGES,
@@ -38,8 +39,6 @@ from bananabot.pipeline.context import (  # noqa: E402
     ImageSegment,
     TextSegment,
     Window,
-    build_conversation,
-    channel_transcript,
     clean_bot_message,
     fit_messages_to_context,
     neutralise_tags,
@@ -301,7 +300,7 @@ def test_a_squeezed_code_block_leaves_nothing_behind():
     count, and a rule that stopped at the count left that fragment as a line of
     its own — harness prose in a turn attributed to the model, in place of the
     code it actually wrote."""
-    from bananabot.rendering.helpers import render_code_squeeze
+    from bananabot.rendering.squeeze_lines import render_code_squeeze
 
     line = render_code_squeeze("python", "def foo():\n    return 1\n" * 20)
     line += " — attached as `snippet-1.py`"
@@ -356,7 +355,7 @@ async def test_a_message_that_is_only_our_name_drops_out_of_the_window():
 
 
 async def test_footer_only_discord_page_is_omitted_from_history():
-    from bananabot.rendering.helpers import get_message_footer
+    from bananabot.rendering.reply_footer import get_message_footer
 
     footer = get_message_footer("org/model", tokens=120, reasoning="thought").lstrip("\n")
     channel = FakeChannel([

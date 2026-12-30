@@ -1,5 +1,5 @@
 """
-rag.py — Long-term knowledge base backed by sqlite-vec.
+Long-term knowledge base backed by sqlite-vec.
 
 One local SQLite file holds everything: the raw text chunks, their vector
 embeddings (via the sqlite-vec extension), and an audit log of who

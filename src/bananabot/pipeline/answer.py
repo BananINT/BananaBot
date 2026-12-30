@@ -1,5 +1,4 @@
-"""
-answer.py — answering a message addressed to the bot, for any platform.
+"""Answering a message addressed to the bot, for any platform.
 
 `answer_message` is what the Discord cog's `_answer` used to be, minus every
 Discord type: it reads the neutral `Message` the adapter produced, builds the
@@ -27,7 +26,7 @@ from bananabot.pipeline.context import (
     transcript_guide,
 )
 from bananabot.pipeline.generation import run_managed_request
-from bananabot.rendering.helpers import lms_error_msg
+from bananabot.rendering.error_messages import lms_error_msg
 from bananabot.log import get_logger
 from bananabot.knowledge.persona_manager import resolve_persona
 from bananabot.interfaces.adapter import PlatformAdapter

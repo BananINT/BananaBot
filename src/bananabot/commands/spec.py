@@ -1,5 +1,5 @@
 """
-spec.py — neutral command definitions, a registry, and the text parser.
+The registry of neutral commands, and the text parser.
 
 A platform with the `Commands` capability reports, from `register_commands`,
 which of these it serves natively (Discord's slash commands); the core skips

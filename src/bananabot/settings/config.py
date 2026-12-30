@@ -1,5 +1,5 @@
 """
-config.py — the code default of every setting, as one `config` singleton.
+The code default of every setting, as one `config` singleton.
 
 Nothing here reads the environment. What an admin changes is persisted in
 data/config.json and laid over these defaults: numbers by runtime_settings.py,
@@ -24,8 +24,30 @@ def _is_container() -> bool:
     return os.path.exists("/.dockerenv") or os.path.exists("/app/config")
 
 
+class ServerAddress:
+    """The URLs of a server known by `scheme` and `host`."""
+
+    scheme: str
+    host: str  # host[:port], e.g. "localhost:1234", "api.anthropic.com"
+
+    @property
+    def root_url(self) -> str:
+        """The address with no API path attached.
+
+        For SDKs that own their own routes — the Anthropic client appends
+        `/v1/messages` to whatever base URL it's given — appending `/v1`
+        ourselves would send requests to `/v1/v1/messages`.
+        """
+        return f"{self.scheme}://{self.host}"
+
+    @property
+    def base_url(self) -> str:
+        """OpenAI-compatible base URL."""
+        return f"{self.root_url}/v1"
+
+
 @dataclass(frozen=True)
-class Endpoint:
+class Endpoint(ServerAddress):
     """One backend: which client speaks to it, and where it lives.
 
     Chat, embeddings and images are three of these. They are frequently the
@@ -42,21 +64,6 @@ class Endpoint:
     scheme: str  # "http" | "https"
     api_key: str  # bearer token / API key
     model: Optional[str] = None
-
-    @property
-    def root_url(self) -> str:
-        """The address with no API path attached.
-
-        For SDKs that own their own routes — the Anthropic client appends
-        `/v1/messages` to whatever base URL it's given — appending `/v1`
-        ourselves would send requests to `/v1/v1/messages`.
-        """
-        return f"{self.scheme}://{self.host}"
-
-    @property
-    def base_url(self) -> str:
-        """OpenAI-compatible base URL."""
-        return f"{self.root_url}/v1"
 
 
 def _split_scheme(host: str, default_scheme: str) -> tuple[str, str]:

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Any, Awaitable, Callable, Literal
+from typing import Any, Awaitable, Callable, Literal, Protocol
 
 ConversationKind = Literal["dm", "group", "thread"]
 
@@ -46,6 +46,11 @@ def native_int(pid: str) -> int:
     """The integer inside a namespaced id, for platforms whose ids are ints
     (Discord). Raises ValueError when it isn't one."""
     return int(split_id(pid)[1])
+
+
+class PlatformObject(Protocol):
+    """Something of a platform SDK's own. Opaque to shared code, which only
+    hands it back; the platform that made it knows its type."""
 
 
 # ── Entities ──────────────────────────────────────────────────────────────────

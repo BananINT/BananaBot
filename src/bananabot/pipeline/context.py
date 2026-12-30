@@ -1,10 +1,8 @@
-"""
-context.py — everything that decides what the model is actually shown.
+"""Everything that decides what the model is actually shown.
 
-Three jobs that used to be spread across helpers.py (fetching, cleaning) and
-generation.py (budgeting), and that only make sense together:
+Three jobs that only make sense together:
 
-  - **Assembly.** Turning a Discord channel into a conversation.
+  - **Assembly.** Turning a channel into a conversation.
   - **Markup.** One convention for every block the harness injects.
   - **Budget.** Keeping the whole thing inside the model's context window.
 
@@ -117,21 +115,21 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass, field
-from typing import Callable, Sequence
-
-import discord
+from functools import partial
+from typing import Awaitable, Callable, Sequence
 
 from bananabot.audio.audio import is_audio_name
 from bananabot.engines.payloads import describe_tool
-from bananabot.rendering.helpers import FOOTER_DELIMITER
+from bananabot.rendering.reply_footer import FOOTER_DELIMITER
 from bananabot.log import get_logger
 from bananabot.platform import record
-from bananabot.platform.discord.convert import to_message
-from bananabot.platform.discord.extras import message_extras  # noqa: F401  (re-exported)
 from bananabot.interfaces.capabilities import History
 from bananabot.interfaces.messages import Attachment, Conversation, Message, MessageRef, ensure_id
 
 log = get_logger(__name__)
+
+# `(limit)` -> that many of a conversation's newest messages, newest first.
+HistoryFetch = Callable[[int], Awaitable[list[Message]]]
 
 
 # ── The message type ──────────────────────────────────────────────────────────
@@ -195,7 +193,7 @@ class Blob:
     pictures can't be discussed unless each has something to call it. The
     `ref` — the Discord attachment id — is what makes it *referable* by a tool:
     every pasted screenshot is called `image.png`, so a name alone points at a
-    dozen pictures (tools/attachment_lookup.py).
+    dozen pictures (platform/discord/tools/attachment_lookup.py).
     """
 
     kind: str  # "CODE" | "FILE" | "IMAGE" | "IMAGE_TEXT" | "AUDIO" | "AUDIO_TEXT"
@@ -535,36 +533,6 @@ def transcript_guide(bot_name: str, markdown: str = "discord") -> str:
     )
 
 
-def environment_tag(
-    target: discord.Interaction | discord.Message | discord.abc.Messageable,
-) -> str:
-    """Where this request is happening, as one short line.
-
-    Deliberately not a labelled key/value block: "Server Name: X" spends a
-    token on a label whose meaning is obvious from the value's position, and
-    this rides on every single request.
-
-    The place only, never who asked. This sits within the first few dozen
-    tokens of every prompt, so anything per-user in it invalidates the
-    prefix cache for a channel each time a different person speaks — and it
-    would be saying twice what the conversation already says, since every
-    message carries its speaker's name.
-    """
-    if isinstance(target, (discord.Interaction, discord.Message)):
-        channel = target.channel
-        guild = target.guild
-    else:
-        channel = target
-        guild = getattr(target, "guild", None)
-
-    cid = getattr(channel, "id", None)
-    channel_tag = f" (<#{cid}>)" if cid else ""
-    where = f"#{channel.name}{channel_tag}" if getattr(channel, "name", None) else "a DM"
-    if guild:
-        where += f" in {guild.name}"
-    return "\n\n" + tag("ENV", where)
-
-
 # ── Reading our own messages back ─────────────────────────────────────────────
 #
 # A reply in a channel is not the same thing as what the model wrote. The
@@ -634,12 +602,12 @@ _ARTIFACTS = [
     # `snippet-1.py`" is worse than the whole summary was: it reads as prose the
     # model wrote, so the model writes it too — instead of the code.
     re.compile(r"^💻 `[^`\n]*` — [^\n]*\*\(\d+ chars, \d+ lines\)\*[^\n]*\n?", re.MULTILINE),
-    # Squeezed `$$…$$` block (helpers.render_math_squeeze), same reasoning —
+    # Squeezed `$$…$$` block (squeeze_lines.render_math_squeeze), same reasoning —
     # and stripped whole for the same reason, since live_view appends the
     # " — attached as `formula-N.tex`" to this line too. The source itself
     # comes back from that attachment, as a `<CODE lang=math>` blob.
     re.compile(r"^🧮 `[^\n]*\n?", re.MULTILINE),
-    # Squeezed table block (helpers.render_table_squeeze), same reasoning.
+    # Squeezed table block (squeeze_lines.render_table_squeeze), same reasoning.
     re.compile(r"^📊 `[^\n]*\n?", re.MULTILINE),
     re.compile(r"^⚠️ \*\(Response cut short[^\n]*\)\*[ \t]*\n?", re.MULTILINE),
     re.compile(r"^\s*🗑️\s*\*?Cancelled\.\*?[ \t]*\n?", re.MULTILINE | re.IGNORECASE),
@@ -706,11 +674,6 @@ def clean_bot_message(content: str, *, name: str = "") -> str:
 
 # ── Assembly ──────────────────────────────────────────────────────────────────
 
-def _neutral(message, bot_id: int | str) -> Message:
-    """A neutral `Message` from either a neutral one or a platform's own."""
-    return message if isinstance(message, Message) else to_message(message, bot_id=bot_id)
-
-
 def _is_own(message: Message, bot_id: int | str) -> bool:
     return message.author.id == ensure_id(bot_id)
 
@@ -719,7 +682,7 @@ def _speaker(message: Message, bot_id: int | str, bot_name: str) -> str:
     return bot_name if _is_own(message, bot_id) else message.author.name
 
 
-def message_body(message, bot_id: int | str, bot_name: str = "") -> str:
+def message_body(message: Message, bot_id: int | str, bot_name: str = "") -> str:
     """One message's text, as the model should see it.
 
     Ours cleaned of harness decoration, anyone else's as they wrote it, and
@@ -728,7 +691,6 @@ def message_body(message, bot_id: int | str, bot_name: str = "") -> str:
     is what keeps `<@1504993710893564044>` from reaching the neutraliser at
     all, and what stops the model being shown an id it can do nothing with.
     """
-    message = _neutral(message, bot_id)
     text = message.text
     if _is_own(message, bot_id):
         text = clean_bot_message(text, name=bot_name)
@@ -742,11 +704,6 @@ def message_body(message, bot_id: int | str, bot_name: str = "") -> str:
 # poll?", "what did the giveaway bot post?"), and `content` is empty for both.
 
 
-def _join_extras(text: str, message, *, own: bool) -> str:
-    extras = message_extras(message, own=own)
-    return f"{text}\n{extras}".strip() if extras else text
-
-
 # Named, not read. Reconstructing a PDF nobody is asking about is seconds of
 # latency and thousands of tokens for context that exists to be skimmed, so a
 # scroll-back attachment renders as an empty pair: the model knows it exists,
@@ -755,7 +712,7 @@ def _join_extras(text: str, message, *, own: bool) -> str:
 _IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp")
 
 
-def named_blob(attachment: Attachment | discord.Attachment) -> Blob:
+def named_blob(attachment: Attachment) -> Blob:
     """The empty pair for an attachment the model is told about but not shown."""
     filename = attachment.filename
     if filename.lower().endswith(_IMAGE_EXTENSIONS):
@@ -767,7 +724,7 @@ def named_blob(attachment: Attachment | discord.Attachment) -> Blob:
     return Blob(kind=kind, name=filename, ref=str(getattr(attachment, "id", "") or ""))
 
 
-def _parent_id(message: Message | discord.Message) -> str | None:
+def _parent_id(message: Message) -> str | None:
     """The message this one replies to, if it says so.
 
     Nothing is fetched to answer this: an id is all a reference has to give,
@@ -776,8 +733,6 @@ def _parent_id(message: Message | discord.Message) -> str | None:
     MAX_REPLY_FETCHES round trips per request, all to quote 80 characters of a
     message usually sitting a few lines above in full.
     """
-    if not isinstance(message, Message):
-        message = to_message(message)
     return message.reply_to if message.reply_to != message.id else None
 
 
@@ -828,7 +783,7 @@ SNIPPET_RECOVERY_MESSAGES = 3
 
 def _language_for(extension: str) -> str:
     """The fence language a `snippet-N.ext` came from, for `<CODE lang>`."""
-    from bananabot.rendering.helpers import LANG_TO_EXT
+    from bananabot.rendering.squeeze_lines import LANG_TO_EXT
 
     extension = extension.lower()
     for language, ext in LANG_TO_EXT.items():
@@ -975,59 +930,41 @@ def _write_through(messages: list[Message]) -> None:
 
 
 async def recent_messages(
-    channel,
+    conversation: Conversation | None,
     limit: int,
     *,
-    bot_id: int | str | None = None,
     adapter=None,
-    conversation: Conversation | None = None,
+    fetch: HistoryFetch | None = None,
 ) -> list[Message]:
-    """The newest `limit` messages of a conversation, oldest first, as neutral
-    `Message`s.
+    """The newest `limit` messages of a conversation, oldest first.
 
-    A channel with a history API (Discord) is read live — that is the only way
-    edits, deletions and a poll's current counts are right — and what it
-    returned is written through to the record. A channel without one is served
-    from the record, and so is one whose history fetch just failed, which used
-    to mean an empty window.
-
-    Given `adapter` and `conversation` instead, the same rules hold with the
-    adapter's `History` capability standing in for the channel's history API
-    (`channel` is then unused).
+    Read live through `fetch`, else the adapter's `History` capability — that
+    is the only way edits, deletions and a poll's current counts are right —
+    and what it returned is written through to the record. A conversation with
+    neither is served from the record, and so is one whose history fetch just
+    failed, which used to mean an empty window.
     """
-    if adapter is not None and conversation is not None:
-        if isinstance(adapter, History):
-            try:
-                fetched = await adapter.fetch_history(conversation, limit)
-            except Exception as exc:
-                log.error(f"Failed to fetch conversation history: {exc}")
-            else:
-                # `History` returns newest first; the window is oldest first.
-                messages = list(reversed(fetched))
-                _write_through(messages)
-                return messages
-        return await record.recent(conversation.id, limit)
-    history = getattr(channel, "history", None)
-    if callable(history):
+    if conversation is None:
+        return []
+    if fetch is None and isinstance(adapter, History):
+        fetch = partial(adapter.fetch_history, conversation)
+    if fetch is not None:
         try:
-            fetched = [m async for m in history(limit=limit)]
+            fetched = await fetch(limit)
         except Exception as exc:
-            log.error(f"Failed to fetch channel history: {exc}")
+            log.error(f"Failed to fetch conversation history: {exc}")
         else:
-            messages = [to_message(m, bot_id=bot_id) for m in reversed(fetched)]
+            messages = list(reversed(fetched))
             _write_through(messages)
             return messages
-    channel_id = getattr(channel, "id", None)
-    if channel_id is None:
-        return []
-    return await record.recent(ensure_id(channel_id), limit)
+    return await record.recent(conversation.id, limit)
 
 
 async def _recent_messages(
-    channel: discord.abc.Messageable | None,
+    conversation: Conversation | None,
     *,
     adapter=None,
-    conversation: Conversation | None = None,
+    fetch: HistoryFetch | None = None,
     take: int,
     exclude: set[int | str],
     bot_id: int | str,
@@ -1054,11 +991,7 @@ async def _recent_messages(
     # more than re-anchoring a little early does.
     wanted = take * ANCHOR_GROWTH if anchored else take
     history = await recent_messages(
-        channel,
-        min(wanted + 10, 100),
-        bot_id=bot_id,
-        adapter=adapter,
-        conversation=conversation,
+        conversation, min(wanted + 10, 100), adapter=adapter, fetch=fetch
     )
 
     try:
@@ -1085,17 +1018,12 @@ async def _recent_messages(
         and (message_body(m, bot_id, bot_name) or m.attachments)
     ]
 
-    if conversation is not None:
-        channel_id = conversation.id if anchored else 0
-    else:
-        channel_id = getattr(channel, "id", 0) if anchored else 0
-    if not channel_id:
+    if conversation is None or not anchored:
         return kept[-take:]
-    return _anchor_window(kept, take=take, key=(ensure_id(channel_id), take))
+    return _anchor_window(kept, take=take, key=(conversation.id, take))
 
 
 async def build_conversation(
-    channel: discord.abc.Messageable | None = None,
     *,
     bot_id: int | str,
     bot_name: str,
@@ -1105,6 +1033,7 @@ async def build_conversation(
     trigger: Message | None = None,
     adapter=None,
     conversation: Conversation | None = None,
+    fetch: HistoryFetch | None = None,
     ambient: int | None = None,
     note: str = "",
 ) -> list[ChatMessage]:
@@ -1126,10 +1055,8 @@ async def build_conversation(
     One turn, not one per message: see this module's docstring for what the
     per-message roles were teaching the model to write.
 
-    The conversation is named either as a Discord `channel` (read through its
-    own history API) or, platform-neutrally, as an `adapter` plus the neutral
-    `conversation` — then `trigger` is a neutral `Message` and everything is
-    read through the adapter's `History` capability, or the record without it.
+    The scroll-back of `conversation` is read through `fetch` when given, else
+    the adapter's `History` capability, else the record.
     """
     from bananabot.settings.config import config
 
@@ -1140,9 +1067,9 @@ async def build_conversation(
         # form. Everything else in the window renders, reply chain or not.
         exclude: set[int | str] = {trigger.id} if trigger else set()
         recent = await _recent_messages(
-            channel,
+            conversation,
             adapter=adapter,
-            conversation=conversation,
+            fetch=fetch,
             take=take,
             exclude=exclude,
             bot_id=bot_id,
@@ -1421,13 +1348,13 @@ def fit_messages_to_context(
 # ── Transcript rendering for callers that want text, not a conversation ───────
 
 async def channel_transcript(
-    channel: discord.abc.Messageable | None = None,
     *,
     bot_id: int | str,
     bot_name: str,
     take: int,
     adapter=None,
     conversation: Conversation | None = None,
+    fetch: HistoryFetch | None = None,
     exclude: set[int | str] | None = None,
 ) -> tuple[str, int]:
     """The last `take` messages as one `Name: text` transcript.
@@ -1442,7 +1369,7 @@ async def channel_transcript(
     that it read what was actually said.
     """
     messages = await _recent_messages(
-        channel, adapter=adapter, conversation=conversation, take=take,
+        conversation, adapter=adapter, fetch=fetch, take=take,
         exclude=exclude or set(), bot_id=bot_id, bot_name=bot_name,
     )
     lines = [

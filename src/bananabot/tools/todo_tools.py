@@ -1,4 +1,4 @@
-"""tools/todo_tools.py — a to-do list the model keeps for itself on long tasks."""
+"""A to-do list the model keeps for itself on long tasks."""
 from __future__ import annotations
 
 from typing import Annotated, Literal, TypedDict

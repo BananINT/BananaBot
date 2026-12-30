@@ -1,5 +1,5 @@
 """
-Tests for mcp_client.wrap_mcp_tool's argument forwarding.
+Tests for mcp_tools.wrap_mcp_tool's argument forwarding.
 
 The reconstructed signature gives every optional parameter a None default, and
 models routinely send an explicit null for "not given". A server that declares
@@ -13,7 +13,7 @@ from __future__ import annotations
 
 
 from bananabot.mcp_servers import mcp_client  # noqa: E402
-from bananabot.mcp_servers.mcp_client import wrap_mcp_tool  # noqa: E402
+from bananabot.mcp_servers.mcp_tools import wrap_mcp_tool  # noqa: E402
 
 
 class FakeTool:

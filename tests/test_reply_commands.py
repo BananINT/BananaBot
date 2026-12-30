@@ -24,7 +24,7 @@ from bananabot.platform.discord.adapter import DiscordAdapter
 from bananabot.platform.instagram.adapter import InstagramAdapter
 from bananabot.interfaces.messages import Attachment, Conversation, Message, User
 from bananabot.platform.reply_recording import recording
-from bananabot.interfaces.engine import ReplyDetails
+from bananabot.interfaces.reply_metadata import ReplyDetails
 
 from fakes import ALICE, BOT, CONV, DM, FakeAdapter, NoHistoryAdapter, msg
 

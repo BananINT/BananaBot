@@ -11,6 +11,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
+from bananabot.interfaces.tools import tool_metadata
 from bananabot.settings import persisted_state, runtime_settings
 from bananabot.access import account
 from bananabot.admin import registry, web, web_settings
@@ -890,7 +891,7 @@ def test_families_requiring_is_derived_from_tool_marks():
     assert "voice_channel" in registry.families_requiring("VoiceChannels")
     assert {"search"} <= set(registry.families_requiring("History")) & set(registry.families_requiring("Directory"))
     for fam in registry.families_requiring("Polls"):
-        assert any("Polls" in getattr(t, "__requires__", ()) for t in TOOL_FAMILIES[fam])
+        assert any("Polls" in tool_metadata(t).requires for t in TOOL_FAMILIES[fam])
 
 
 async def test_social_page_with_ready_client_escapes_the_bot_name():

@@ -1,16 +1,8 @@
 """
-tools/web_tools.py — Fully local web search and intelligent webpage retrieval.
+The WebSearch and WebFetch tools.
 
-Provides two primary capabilities:
-  1. WebSearch: Metasearch powered by a local SearXNG instance (aggregating
-     Google, Bing, Brave, GitHub, Wikipedia, Reddit, and arXiv), with automatic
-     silent fallback to DuckDuckGo (DDGS). Results are formatted in high-density
-     structured entries with domain badges, dates, and snippets.
-  2. WebFetch: Multi-tier content extraction (trafilatura -> embedded JSON
-     -> local Playwright headless Chromium -> Jina Reader fallback). Includes
-     metadata extraction, Table of Contents generation, and query-focused section
-     scoring (via focus=...) to stay within context budgets without losing
-     critical details.
+WebFetch extracts in tiers: trafilatura, embedded JSON, a local headless
+Chromium, then the Jina Reader (only if the admin allows a remote reader).
 """
 from __future__ import annotations
 
@@ -21,17 +13,17 @@ from typing import Any, Literal
 from urllib.parse import urljoin, urlparse
 
 import aiohttp
-from ddgs import DDGS
 import trafilatura
 
 from bananabot.network import google_drive
-from bananabot.settings.config import config
 from bananabot.pipeline.context import neutralise_tags, tag, truncate
 from bananabot.settings.flags import is_external_web_fallback_enabled
+from bananabot.interfaces.search import SearchHit, SearchQuery, SearchUnavailable
 from bananabot.log import get_logger
 from bananabot.network.network_safety import UnsafeURL, get_public, validate_public_url
 from bananabot.network.outbound_proxy import aiohttp_session, pick_proxy, playwright_proxy
 from bananabot.tool_runtime.tool_runner import result_limit
+from bananabot.tools.web_search import first_hits
 
 log = get_logger(__name__)
 
@@ -52,7 +44,7 @@ DEFAULT_USER_AGENT = (
 )
 
 
-# ── Search Implementation ───────────────────────────────────────────────────────
+# ── Search ──────────────────────────────────────────────────────────────────────
 
 def _extract_domain(url: str) -> str:
     """Extract a clean hostname from a URL (e.g. 'docs.python.org')."""
@@ -116,30 +108,28 @@ def _extract_pdf_text(data: bytes) -> tuple[str, int]:
         return "", 0
 
 
-def _format_search_hits(hits: list[dict[str, Any]], query: str, backend: str) -> str:
+def _format_search_hits(hits: list[SearchHit], query: str, backend: str) -> str:
     """Format search hits into structured, high-density entries for the LLM."""
     if not hits:
         return f"No results found for '{query}'."
 
     formatted = []
     for i, hit in enumerate(hits, 1):
-        title = hit.get("title", "No Title").strip()
-        url = hit.get("url", "No URL").strip()
-        snippet = hit.get("snippet", "").strip()
+        title = hit.title.strip()
+        url = hit.url.strip()
+        snippet = hit.snippet.strip()
         snippet = truncate(snippet, MAX_SNIPPET_CHARS) if snippet else "(no snippet available)"
 
-        domain = hit.get("domain") or _extract_domain(url)
-        date = hit.get("date")
-        engine = hit.get("engine")
+        domain = _extract_domain(url)
 
         meta_parts = [f"Source: {domain}"]
-        if engine:
-            meta_parts.append(f"Engine: {engine}")
-        if date:
-            meta_parts.append(f"Date: {date}")
+        if hit.engine:
+            meta_parts.append(f"Engine: {hit.engine}")
+        if hit.date:
+            meta_parts.append(f"Date: {hit.date}")
         meta_line = " | ".join(meta_parts)
 
-        picture = f"    Picture: {hit['picture']}\n" if hit.get("picture") else ""
+        picture = f"    Picture: {hit.picture}\n" if hit.picture else ""
         entry = (
             f"[{i}] {title} | {domain}\n"
             f"    {meta_line}\n"
@@ -156,96 +146,6 @@ def _format_search_hits(hits: list[dict[str, Any]], query: str, backend: str) ->
         total=str(len(hits)),
         backend=backend,
     )
-
-
-def _picture_line(address: str, size: str | None) -> str:
-    return f"{address} ({size})" if size else address
-
-
-async def _search_searxng(
-    query: str,
-    max_results: int,
-    category: str = "general",
-    time_range: str = "",
-) -> list[dict[str, Any]] | None:
-    """Query local SearXNG JSON API."""
-    host = (config.searxng_host or "").rstrip("/")
-    if not host:
-        return None
-
-    url = f"{host}/search"
-    params: dict[str, str] = {
-        "q": query,
-        "format": "json",
-    }
-    if category and category.lower() != "general":
-        params["categories"] = category.lower()
-    if time_range and time_range.lower() in ("day", "week", "month", "year"):
-        params["time_range"] = time_range.lower()
-
-    try:
-        timeout = aiohttp.ClientTimeout(total=8)
-        async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(url, params=params) as resp:
-                if resp.status != 200:
-                    # 403 here almost always means `json` is missing from
-                    # search.formats in data/searxng/settings.yml.
-                    log.warning(f"SearXNG returned HTTP {resp.status} for a search; falling back.")
-                    return None
-                data = await resp.json()
-                raw_results = data.get("results", [])
-                if category == "images":
-                    raw_results = [r for r in raw_results if r.get("img_src")]
-                if not raw_results:
-                    return []
-
-                hits: list[dict[str, Any]] = []
-                for item in raw_results[:max_results]:
-                    engines = item.get("engines", [])
-                    engine_str = ", ".join(engines) if isinstance(engines, list) else str(item.get("engine") or "")
-                    hits.append({
-                        "title": item.get("title", ""),
-                        "url": item.get("url", ""),
-                        "snippet": item.get("content", ""),
-                        "date": item.get("publishedDate"),
-                        "engine": engine_str,
-                        "domain": _extract_domain(item.get("url", "")),
-                        "picture": _picture_line(
-                            urljoin(item.get("url", ""), item.get("img_src") or ""), item.get("resolution")
-                        ) if category == "images" else "",
-                    })
-                return hits
-    except Exception as exc:
-        log.warning(f"SearXNG query failed ({exc!r}); falling back.")
-        return None
-
-
-def _search_ddg_sync(query: str, max_results: int, images: bool = False) -> list[dict[str, Any]]:
-    """Synchronous DuckDuckGo search fallback."""
-    proxy = pick_proxy()
-    client = DDGS(proxy=proxy) if proxy else DDGS()
-    if images:
-        return [
-            {
-                "title": item.get("title", ""),
-                "url": item.get("url", ""),
-                "engine": "duckduckgo",
-                "picture": _picture_line(item["image"], f"{item.get('width')}x{item.get('height')}"),
-            }
-            for item in client.images(query, max_results=max_results) if item.get("image")
-        ]
-    results = list(client.text(query, max_results=max_results))
-    hits: list[dict[str, Any]] = []
-    for item in results:
-        hits.append({
-            "title": item.get("title", ""),
-            "url": item.get("href", ""),
-            "snippet": item.get("body", ""),
-            "date": None,
-            "engine": "duckduckgo",
-            "domain": _extract_domain(item.get("href", "")),
-        })
-    return hits
 
 
 SearchCategory = Literal["general", "it", "news", "science", "images"]
@@ -278,25 +178,13 @@ async def WebSearch(
     except (TypeError, ValueError):
         limit = MAX_SEARCH_RESULTS
 
-    # 1. Try local SearXNG metasearch
-    hits = await _search_searxng(clean_query, limit, category=category, time_range=time_range)
-    if hits == [] and category != "images" and (time_range or (category or "general") != "general"):
-        # A narrow category or recency filter that finds nothing shouldn't
-        # end the search; the same words across the whole web often do.
-        hits = await _search_searxng(clean_query, limit)
-    if hits is not None and len(hits) > 0:
-        return _format_search_hits(hits, clean_query, backend="searxng")
-
-    # 2. Silent fallback to DuckDuckGo
-    log.debug(f"Falling back to DuckDuckGo for query: {clean_query}")
     try:
-        ddg_hits = await asyncio.to_thread(_search_ddg_sync, clean_query, limit, category == "images")
-        if ddg_hits:
-            return _format_search_hits(ddg_hits, clean_query, backend="duckduckgo")
-        return f"No results found for '{clean_query}'."
-    except Exception as exc:
-        log.warning(f"DuckDuckGo search fallback failed: {exc}")
+        hits, backend = await first_hits(SearchQuery(clean_query, limit, category, time_range))
+    except SearchUnavailable as exc:
         return f"Error performing web search: {exc}"
+    if not hits:
+        return f"No results found for '{clean_query}'."
+    return _format_search_hits(hits, clean_query, backend=backend)
 
 
 # ── Webpage Fetching & Processing ───────────────────────────────────────────────
@@ -455,6 +343,16 @@ async def _fetch_via_js_render(url: str, wait_selector: str) -> str | None:
                 return text or None
     except Exception:
         return None
+
+
+async def _render(url: str, wait_selector: str) -> str | None:
+    """The page as a browser shows it: the local Chromium, else the remote reader."""
+    text = await _fetch_via_playwright(url)
+    # The remote reader sees the requested URL, so it is an explicit admin
+    # opt-in rather than a silent fallback.
+    if not text and is_external_web_fallback_enabled():
+        text = await _fetch_via_js_render(url, wait_selector)
+    return text
 
 
 # ── Smart Section Structuring & Focus Filtering ────────────────────────────────
@@ -782,11 +680,7 @@ async def WebFetch(
             response = await get_public(session, clean_url, proxy=proxy)
             async with response:
                 if response.status != 200:
-                    # The remote reader sees the requested URL, so it is an
-                    # explicit admin opt-in rather than a silent fallback.
-                    pw_text = await _fetch_via_playwright(clean_url)
-                    if not pw_text and is_external_web_fallback_enabled():
-                        pw_text = await _fetch_via_js_render(clean_url, "body *")
+                    pw_text = await _render(clean_url, "body *")
                     if pw_text:
                         sitename = _extract_domain(clean_url)
                         structured = _structure_document(
@@ -925,14 +819,8 @@ async def WebFetch(
                 candidates.append(json_text)
 
             if force_js_fallback or not candidates:
-                pw_text = await _fetch_via_playwright(clean_url)
-                if pw_text:
-                    candidates.append(pw_text)
-                else:
-                    wait_selector = _guess_mount_selector(html_content)
-                    rendered_text = await _fetch_via_js_render(clean_url, wait_selector) if is_external_web_fallback_enabled() else ""
-                    if rendered_text:
-                        candidates.append(rendered_text)
+                if rendered := await _render(clean_url, _guess_mount_selector(html_content)):
+                    candidates.append(rendered)
 
             if candidates:
                 clean_text = max(candidates, key=len)

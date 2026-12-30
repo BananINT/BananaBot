@@ -1,5 +1,4 @@
-"""
-cli.py — command line access to the web admin page.
+"""Command line access to the web admin page.
 
     python -m bananabot.admin                 show status, URL and, until the
                                               admin account exists, its setup code

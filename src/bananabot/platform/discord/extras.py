@@ -1,5 +1,5 @@
 """
-extras.py — the text of a Discord message that `content` leaves out.
+The text of a Discord message that `content` leaves out.
 
 Lives here, not in context.py, because the neutral conversion
 (`convert.to_message`) has to compute it at conversion time: polls carry live

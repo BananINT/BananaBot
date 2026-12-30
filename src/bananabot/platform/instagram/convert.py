@@ -1,4 +1,4 @@
-"""convert.py — Instagram's message JSON to the neutral model, and text sizing."""
+"""Instagram's message JSON to the neutral model, and text sizing."""
 from __future__ import annotations
 
 from datetime import datetime, timezone

@@ -133,7 +133,7 @@ def test_mcp_parameters_python_cannot_name():
     from types import SimpleNamespace
 
     from bananabot.engines.payloads import describe_tool
-    from bananabot.mcp_servers.mcp_client import wrap_mcp_tool
+    from bananabot.mcp_servers.mcp_tools import wrap_mcp_tool
 
     schema = {"type": "object", "required": ["from"], "properties": {
         "from": {"type": "string"}, "max-results": {"type": "integer"}}}
@@ -147,12 +147,12 @@ async def test_mcp_parameters_reach_the_server_under_their_own_names(monkeypatch
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
 
-    from bananabot.mcp_servers import mcp_client
+    from bananabot.mcp_servers import mcp_client, mcp_tools
 
     called = AsyncMock(return_value="ok")
     monkeypatch.setattr(mcp_client.mcp_manager, "call_tool", called)
     schema = {"type": "object", "properties": {"max-results": {"type": "integer"}, "q": {"type": "string"}}}
-    tool = mcp_client.wrap_mcp_tool("s_t", SimpleNamespace(name="t", description="T", inputSchema=schema))
+    tool = mcp_tools.wrap_mcp_tool("s_t", SimpleNamespace(name="t", description="T", inputSchema=schema))
     assert set(tool.__signature__.parameters) == {"p_max_results", "q"}
     await tool(p_max_results=3, q=None)
     await tool(**{"max-results": 4})

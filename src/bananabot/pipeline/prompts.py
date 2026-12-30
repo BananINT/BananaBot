@@ -1,5 +1,4 @@
-"""
-prompts.py — the one-shot prompts that both a Discord interaction and its
+"""The one-shot prompts that both a Discord interaction and its
 `!name` text form send, so the two can't drift apart.
 
 One request, one operation on one message, so each prompt is the whole

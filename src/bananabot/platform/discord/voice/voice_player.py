@@ -1,5 +1,4 @@
-"""
-voice_player.py — playing clips into Discord voice channels, one queue per guild.
+"""Playing clips into Discord voice channels, one queue per guild.
 
 Shared by the /voice commands (platform/discord/cogs/voice.py) and the model's voice tools
 (tools/voice_tools.py), so a song queued by one and a line spoken by the

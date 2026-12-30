@@ -1,5 +1,5 @@
 """
-tools/meme_tools.py — Reddit memes (Meme-Api) and captioned template memes.
+Reddit memes (Meme-Api) and captioned template memes.
 
 Integrates https://github.com/D3vd/Meme_Api to allow BananaBot and the AI model
 to retrieve random or topic-specific memes, download their image/GIF bytes, and
@@ -20,6 +20,7 @@ from typing import Annotated, Any, Awaitable, Callable, TypedDict
 
 import httpx
 
+from bananabot.interfaces.tools import set_tool_metadata
 from bananabot.log import get_logger
 from bananabot.platform.capabilities import sends_files
 from bananabot.tools.image_tools import destination_upload_limit, hold_image
@@ -683,8 +684,7 @@ def _advertise(call: Callable[..., Awaitable[str]], doc: str, shape: Callable) -
     tool.__doc__ = doc
     tool.__signature__ = inspect.signature(shape)
     tool.__annotations__ = dict(shape.__annotations__)
-    tool.__sends_files__ = True
-    return tool
+    return set_tool_metadata(tool, sends_files=True)
 
 
 create_meme = _advertise(create_meme, _CREATE_MEME_DOC, _slots_or_captions)

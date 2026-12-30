@@ -1,5 +1,5 @@
 """
-tool_offer.py — which tools a request starts with, and turning on the rest.
+Which tools a request starts with, and turning on the rest.
 
 Every tool offered is something a model has to read past before choosing one,
 and small models choose worse the longer the list. With the short tool list
@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from typing import Callable, Iterable
 
+from bananabot.interfaces.tools import tool_metadata
 from bananabot.settings.flags import is_short_tool_list_enabled
 
 # The families most requests are served by.
@@ -28,8 +29,8 @@ def _group_of(tool: Callable) -> str:
     """The family of a built-in tool, the server of an MCP one."""
     from bananabot.tools import TOOL_FAMILIES
 
-    if server := getattr(tool, "__mcp_server__", ""):
-        return str(server)
+    if server := tool_metadata(tool).mcp_server:
+        return server
     name = _name(tool)
     return next((family for family, tools in TOOL_FAMILIES.items() if name in map(_name, tools)), "")
 

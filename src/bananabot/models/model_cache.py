@@ -1,5 +1,5 @@
 """
-model_cache.py — High-performance in-memory cache and search for model catalogs.
+High-performance in-memory cache and search for model catalogs.
 
 Designed for AI routers (OmniRoute, OpenRouter, LiteLLM) and local engines
 that serve large or multi-provider model libraries.
@@ -29,8 +29,10 @@ from __future__ import annotations
 
 import asyncio
 import time
-from typing import Any
+from typing import Any, Literal
 
+from bananabot.interfaces.engine import ChatClient
+from bananabot.interfaces.model_backend import ModelBackend
 from bananabot.log import get_logger
 from bananabot.models.model_state import get_vision_capable_models
 
@@ -82,7 +84,7 @@ class ModelCatalogCache:
 
     # ── Synchronous Access (for instant UI container rendering) ─────────────
 
-    def get_cached_available_sync(self, slot_kind: str = "chat", client: Any = None) -> list[str]:
+    def get_cached_available_sync(self, slot_kind: str = "chat", client: ChatClient = None) -> list[str]:
         """Return cached available models immediately without awaiting.
 
         If expired or missing, triggers a background refresh task.
@@ -98,7 +100,7 @@ class ModelCatalogCache:
         self._schedule_background_refresh(slot_kind, client)
         return []
 
-    def get_cached_loaded_sync(self, slot_kind: str = "chat", client: Any = None) -> list[str]:
+    def get_cached_loaded_sync(self, slot_kind: str = "chat", client: ChatClient = None) -> list[str]:
         """Return cached loaded models immediately without awaiting."""
         cached = self._loaded_cache.get(slot_kind)
         now = time.monotonic()
@@ -113,7 +115,7 @@ class ModelCatalogCache:
     async def get_available_models(
         self,
         slot_kind: str = "chat",
-        client: Any = None,
+        client: ChatClient = None,
         force_refresh: bool = False,
     ) -> list[str]:
         """Retrieve available models for a slot using stale-while-revalidate."""
@@ -132,7 +134,7 @@ class ModelCatalogCache:
     async def get_loaded_models(
         self,
         slot_kind: str = "chat",
-        client: Any = None,
+        client: ChatClient = None,
         force_refresh: bool = False,
     ) -> list[str]:
         """Retrieve loaded models for a slot using stale-while-revalidate."""
@@ -146,7 +148,7 @@ class ModelCatalogCache:
 
         return await self._fetch_loaded(slot_kind, client)
 
-    async def refresh(self, slot_kind: str, client: Any = None) -> list[str]:
+    async def refresh(self, slot_kind: str, client: ChatClient = None) -> list[str]:
         """Fetch a fresh catalog (and loaded list) for one kind now.
 
         One fetch per kind at a time: a caller arriving while one is in
@@ -167,7 +169,7 @@ class ModelCatalogCache:
                 return []  # invalidated under us, not cancelled ourselves
             raise
 
-    async def _fetch_both(self, slot_kind: str, client: Any = None) -> list[str]:
+    async def _fetch_both(self, slot_kind: str, client: ChatClient = None) -> list[str]:
         models, _ = await asyncio.gather(
             self._fetch_available(slot_kind, client), self._fetch_loaded(slot_kind, client)
         )
@@ -184,7 +186,7 @@ class ModelCatalogCache:
 
     # ── Background Fetchers ─────────────────────────────────────────────────
 
-    def _schedule_background_refresh(self, slot_kind: str, client: Any = None) -> None:
+    def _schedule_background_refresh(self, slot_kind: str, client: ChatClient = None) -> None:
         """Schedule a background task to refresh models if not already in flight."""
         existing = self._refresh_tasks.get(slot_kind)
         if existing and not existing.done():
@@ -197,32 +199,33 @@ class ModelCatalogCache:
             pass  # No running event loop
 
     @staticmethod
-    def _backend(slot_kind: str) -> Any:
+    def _backend(slot_kind: str) -> ModelBackend | None:
         from bananabot.models.model_targets import TARGET_KINDS, targets
 
         return targets[slot_kind].backend if slot_kind in TARGET_KINDS else None
 
-    async def _fetch_available(self, slot_kind: str, client: Any = None) -> list[str]:
+    async def _fetch_available(self, slot_kind: str, client: ChatClient = None) -> list[str]:
         return await self._fetch(
             slot_kind, client, self._available_cache, "list_available", 5.0, self.available_ttl
         )
 
-    async def _fetch_loaded(self, slot_kind: str, client: Any = None) -> list[str]:
+    async def _fetch_loaded(self, slot_kind: str, client: ChatClient = None) -> list[str]:
         return await self._fetch(
             slot_kind, client, self._loaded_cache, "list_loaded", 3.0, self.loaded_ttl
         )
 
     async def _fetch(
-        self, slot_kind: str, client: Any, store: dict[str, tuple[float, list[str]]],
-        method: str, timeout: float, ttl: float,
+        self, slot_kind: str, client: ChatClient, store: dict[str, tuple[float, list[str]]],
+        method: Literal["list_available", "list_loaded"], timeout: float, ttl: float,
     ) -> list[str]:
         backend = self._backend(slot_kind)
         if backend is None:
             return []
+        list_models = backend.list_available if method == "list_available" else backend.list_loaded
         epoch = self._epochs.get(slot_kind, 0)
         key = (method, slot_kind)
         try:
-            models = await asyncio.wait_for(getattr(backend, method)(client), timeout=timeout)
+            models = await asyncio.wait_for(list_models(client), timeout=timeout)
         except Exception as exc:
             log.debug(f"Could not {method} for '{slot_kind}': {exc}")
             cached = store.get(slot_kind)
@@ -239,7 +242,7 @@ class ModelCatalogCache:
             self._failed.discard(key)
         return models
 
-    async def prewarm(self, client: Any = None) -> None:
+    async def prewarm(self, client: ChatClient = None) -> None:
         """Pre-warm cache across all existing slots asynchronously."""
         from bananabot.models.model_targets import TARGET_KINDS
 
@@ -264,7 +267,7 @@ class ModelCatalogCache:
         slot_kind: str = "chat",
         query: str = "",
         active_model: str | None = None,
-        client: Any = None,
+        client: ChatClient = None,
         limit: int = 25,
     ) -> list[tuple[str, str]]:
         """Search models using multi-token matching and smart ranking.
@@ -296,8 +299,8 @@ class ModelCatalogCache:
             if not query_tokens or all(t in target_active.lower() for t in query_tokens):
                 matching_candidates.insert(0, target_active)
 
-        reports_loaded = bool(getattr(backend, "reports_loaded", False))
-        is_router = bool(getattr(backend, "is_router", False))
+        reports_loaded = backend is not None and backend.reports_loaded
+        is_router = backend is not None and backend.is_router
 
         # Relevance scoring function: lower is better
         def score_candidate(m: str) -> tuple[int, int, str]:
@@ -351,7 +354,7 @@ class ModelCatalogCache:
 
     # ── Router Provider Prefix Partitioning ─────────────────────────────────
 
-    def get_model_groups(self, slot_kind: str = "chat", client: Any = None) -> dict[str, list[str]]:
+    def get_model_groups(self, slot_kind: str = "chat", client: ChatClient = None) -> dict[str, list[str]]:
         """Partition available models by router provider prefix.
 
         Returns a dictionary mapping provider group names to their list of models.
@@ -370,8 +373,8 @@ class ModelCatalogCache:
         models = self.get_cached_available_sync(slot_kind, client=client)
         loaded = self.get_cached_loaded_sync(slot_kind, client=client)
 
-        reports_loaded = bool(getattr(backend, "reports_loaded", False))
-        is_router = bool(getattr(backend, "is_router", False))
+        reports_loaded = backend is not None and backend.reports_loaded
+        is_router = backend is not None and backend.is_router
 
         groups: dict[str, list[str]] = {}
 

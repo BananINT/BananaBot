@@ -1,5 +1,4 @@
-"""
-web_settings.py — whether the web admin page is served, and where.
+"""Whether the web admin page is served, and where.
 
 The port is a runtime setting (`web_admin_port`). Who may sign in is
 bananabot/access/account.py. The `python -m bananabot.admin` command runs in another

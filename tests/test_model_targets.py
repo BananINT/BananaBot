@@ -73,7 +73,7 @@ async def test_image_provider_gets_its_own_backend(fresh_targets, unsloth_box) -
         calls.append((method, url))
         return {"data": [{"id": "unsloth/FLUX.1-schnell-GGUF"}]}
 
-    with patch("bananabot.models.model_backends._request", fake_request):
+    with patch("bananabot.models.server_api.request", fake_request):
         assert await backend.list_available() == ["unsloth/FLUX.1-schnell-GGUF"]
         await backend.load("unsloth/FLUX.1-schnell-GGUF")
     assert calls == [

@@ -1,19 +1,5 @@
-"""
-approvals.py — *how* to ask a human to approve something.
-
-`authorization.py` decides *what* to ask (policy, prompt wording, who may
-answer, timeouts). An `ApprovalChannel` is only the delivery side: put a
-prompt in front of people, rewrite it once there is an outcome, take it away.
-The core never assumes the channel is a Discord message with reactions, so a
-platform that can only send text still gets a working (if plainer) approval
-flow: `TextReplyApprovals` asks for a `yes`/`no` reply.
-
-Answers do not flow through the channel. Each platform feeds them to the
-manager in its own way (Discord reactions via `handle_reaction`, text replies
-via `handle_text_reply`), which keeps this interface three methods long.
-"""
+"""The approval channel that works on any adapter."""
 from __future__ import annotations
-
 
 from bananabot.log import get_logger
 from bananabot.interfaces.adapter import Content, PlatformAdapter
@@ -24,7 +10,7 @@ from bananabot.interfaces.approvals import ApprovalChannel, Outcome
 log = get_logger(__name__)
 
 
-class TextReplyApprovals(ApprovalChannel):
+class TextReplyApprovals(ApprovalChannel[MessageRef]):
     """Approval for adapters with neither reactions nor buttons: the prompt is
     an ordinary message and the answer is a `yes`/`no` reply.
 
@@ -32,6 +18,8 @@ class TextReplyApprovals(ApprovalChannel):
     outcome is announced as a short follow-up message instead, and `withdraw`
     leaves the (now stale) prompt in place rather than guessing.
     """
+
+    answered_by_text_reply = True
 
     def __init__(self, adapter: PlatformAdapter, conversation: Conversation) -> None:
         self.adapter = adapter

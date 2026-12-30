@@ -1,6 +1,3 @@
-"""
-platform/discord/cogs/ftg.py — /ftg (Forget This Garbage): cancel the ongoing operation.
-"""
 from __future__ import annotations
 
 import discord

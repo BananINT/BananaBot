@@ -1,5 +1,5 @@
 """
-flags.py — every plain on/off setting, persisted in data/config.json.
+Every plain on/off setting, persisted in data/config.json.
 
 Each line makes a cached getter and a setter that saves. Settings with more to
 them than a boolean keep their own module (audio_state, thinking_state).

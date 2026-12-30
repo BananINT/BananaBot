@@ -1,12 +1,11 @@
-"""voice.py — the Voice page: how the bot sounds, voice messages and voice calls."""
 from __future__ import annotations
 
-from typing import Any
 
 from aiohttp import web
 
 from bananabot.admin import registry
 from bananabot.admin.web.auth import APP_HOST, REQ_SESSION, Session, _draft, _flash
+from bananabot.interfaces.admin import PlatformStatus
 from bananabot.admin.web.layout import (
     Draft, _button, _card, _field, _link_button, _page, _post_form, _redirect, _reset_form, _row, _settings_form,
     _switch_row, e,
@@ -60,7 +59,7 @@ def _persona_row() -> str:
                 icon="theater_comedy")
 
 
-def _switches(session: Session, keys: tuple[str, ...], platforms: list[Any]) -> str:
+def _switches(session: Session, keys: tuple[str, ...], platforms: list[PlatformStatus]) -> str:
     return "".join(
         _switch_row(session, sw, "audio", return_to="/voice", platforms=platforms)
         for sw in registry.switches("audio") if sw.key in keys

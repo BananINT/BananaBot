@@ -8,7 +8,7 @@ import pytest
 
 from bananabot.pipeline.context import _SNIPPET, _language_for, clean_bot_message
 from bananabot.rendering.diagrams import image_name
-from bananabot.rendering.helpers import render_table_squeeze
+from bananabot.rendering.squeeze_lines import render_table_squeeze
 from bananabot.platform.discord.reply import DiscordReplySink
 from bananabot.pipeline.live_view import LiveView, render_kind
 from bananabot.rendering.tables import parse_markdown_table, render_table

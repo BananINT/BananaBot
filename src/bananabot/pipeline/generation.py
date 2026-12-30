@@ -1,25 +1,11 @@
-"""
-generation.py — Request orchestration, independent of which inference engine is active.
-
-Responsibilities:
-  - Queue/serialize requests (global + per-channel) via RequestManager
-  - Own the ActiveOp registry so streams/tasks can be cancelled or inspected
-  - Drive the Discord-facing lifecycle of a request (typing, live edits, footers)
-  - Dispatch actual generation/model-listing to `bananabot.engines.engine`
-
-No engine-specific code (LM Studio SDK calls, OpenAI SDK calls) lives here —
-see interfaces/engine.py for the abstraction, and openai_engine.py / lmstudio_engine.py
-for the backends. The live rendering of a streaming reply (pagination,
-code-block squeezing) lives in live_view.py, and everything about what the
-model is *shown* — assembly, markup, budget — lives in context.py.
-"""
+"""Running one request: queueing, cancellation, generation and delivery."""
 from __future__ import annotations
 
 import asyncio
 import time
 from collections import defaultdict
 from dataclasses import dataclass, field
-from typing import Any, Awaitable, Callable, Optional
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Optional
 
 from bananabot.pipeline import reply_details
 from bananabot.settings import runtime_settings  # noqa: F401 — max_parallel_requests is read below, once
@@ -28,9 +14,14 @@ from bananabot.pipeline.context import ChatMessage, fit_messages_to_context
 from bananabot.engines.llm_client import llm_client
 from bananabot.log import get_logger
 from bananabot.interfaces.messages import ensure_id
-from bananabot.interfaces.reply import ReplySink
+from bananabot.interfaces.image_renderer import ImageRenderer
+from bananabot.interfaces.reply import ReplySink, SentMessage
+from bananabot.interfaces.request_hooks import CancelHandle, FinalizeCallback, UpdateCallback
 from bananabot.tool_runtime.tool_offer import initial_tools
-from bananabot.interfaces.engine import ReplyDetails
+from bananabot.interfaces.reply_metadata import ReplyDetails
+
+if TYPE_CHECKING:
+    from bananabot.knowledge.persona_manager import Persona
 
 log = get_logger(__name__)
 
@@ -103,7 +94,7 @@ async def _spoken_reply(reply: str) -> bytes | None:
     """The reply read aloud in the default voice; None when there's nothing
     sayable or synthesis fails — the text reply stands either way."""
     from bananabot.audio.audio import speakable
-    from bananabot.rendering.helpers import FOOTER_DELIMITER
+    from bananabot.rendering.reply_footer import FOOTER_DELIMITER
     from bananabot.tools.speech_tools import MAX_SPEECH_CHARS, synthesize_speech
 
     text = speakable(reply.split(FOOTER_DELIMITER, 1)[0], MAX_SPEECH_CHARS)
@@ -145,31 +136,28 @@ async def run_managed_request(
     enable_thinking: bool | None = None,
     show_thinking: bool | None = None,
     show_artifacts: bool | None = None,
-    persona: Any = None,
+    persona: "Persona | None" = None,
     # Attach a spoken copy of the reply: set when the request was itself a
     # voice message, so a voice note is answered in kind.
     speak_reply: bool = False,
     # Hooks for customization
-    on_update_callback: Optional[Callable[[str, str, str, Optional[Any]], Awaitable[Optional[Any]]]] = None,
-    on_finalize_callback: Optional[Callable[[str, str, bool, int, float, str, Optional[Any], Optional[list[dict]]], Awaitable[None]]] = None,
+    on_update_callback: UpdateCallback | None = None,
+    on_finalize_callback: FinalizeCallback | None = None,
 ) -> None:
     """
     Centralized lifecycle for an LLM request.
     Handles ActiveOp registration, typing indicators, queuing, and streaming.
     """
-    from bananabot.rendering.helpers import (
-        get_message_footer,
-        is_abort_error,
-        lms_error_msg,
-        split_message,
-        format_tool_events,
-        format_thinking_trace,
-        is_default_persona,
-        thinking_status,
-        pick_thinking_act,
+    from bananabot.rendering.error_messages import is_abort_error, lms_error_msg
+    from bananabot.rendering.markdown_text import split_message
+    from bananabot.rendering.reply_footer import get_message_footer, is_default_persona
+    from bananabot.rendering.thinking_indicator import (
         frame_index,
+        pick_thinking_act,
         seconds_to_next_frame,
+        thinking_status,
     )
+    from bananabot.rendering.trace_format import format_thinking_trace, format_tool_events
     from bananabot.engines.stream import WRITING_UPDATE_INTERVAL
     from bananabot.rendering.diagrams import image_name, render_mermaid
     from bananabot.rendering.latex import render_latex
@@ -261,7 +249,7 @@ async def run_managed_request(
     if not sink.shows_progress:
         typing_task = asyncio.create_task(sink.typing_loop())
 
-    sent_message: Any | None = None
+    sent_message: SentMessage | None = None
     send_lock = asyncio.Lock()
     # Picked once and held fixed for the whole generation — see
     # thinking_status()'s docstring for why it shouldn't change mid-stream.
@@ -329,11 +317,11 @@ async def run_managed_request(
                 if live is not None:
                     await live.mark_cancelled(CANCELLED_MARKER)
                 elif sent_message is not None:
-                    current = sent_message.content or ""
+                    current = sent_message.raw.content or ""
                     suffix = f"\n\n{CANCELLED_MARKER}" if current else CANCELLED_MARKER
                     if len(current) + len(suffix) > sink.hard_limit:
                         current = current[: sink.hard_limit - len(suffix)]
-                    await sent_message.edit(content=current + suffix)
+                    await sent_message.raw.edit(content=current + suffix)
                 else:
                     await sink.notice_ephemeral(CANCELLED_MARKER)
         except Exception:
@@ -472,7 +460,7 @@ async def run_managed_request(
                 attribution(requester_name, bot_name),
                 reminder_origin(
                     channel_id, requester_id, requester_name,
-                    getattr(sink.conversation, "kind", None),
+                    sink.conversation.kind,
                 ),
                 sink.bind_request(anchor_message_id=anchor_msg_id),
             ):
@@ -502,7 +490,7 @@ async def run_managed_request(
                 requested_model=model, output_tokens=tokens or None, used_vision=used_vision,
             )
             if persona:
-                details.persona = getattr(persona, "display_label", None) or str(persona).strip()
+                details.persona = persona.display_label
                 details.persona_is_default = is_default_persona(persona)
             details.note = extra_info or None
             details.queue_seconds = queue_seconds
@@ -523,8 +511,8 @@ async def run_managed_request(
             with reply_details.finalizing(details) as noted:
                 await on_finalize_callback(reply, model, used_vision, tokens, tps, reasoning, sent_message, tool_events)
             # What the callback says it sent; else the message it streamed into.
-            fallback = reply_details.message_id(sent_message)
-            await _save_details(noted or ([fallback] if fallback else []), sink, details)
+            streamed = [sent_message.ref.id] if sent_message else []
+            await _save_details(noted or streamed, sink, details)
         else:
             # Filter events based on show_thinking, show_tools, and show_artifacts.
             # Thinking artifacts do not trigger a thread to be created; only thinking traces
@@ -573,20 +561,22 @@ async def run_managed_request(
                 # picture silently skipped. close() is idempotent; finalize()
                 # calls it again below.
                 await live.close()
+                from bananabot.settings.flags import (
+                    is_math_rendering_enabled,
+                    is_mermaid_rendering_enabled,
+                    is_table_rendering_enabled,
+                )
+
                 for block in live.take_renders():
                     try:
+                        render: ImageRenderer
                         if block.kind == MATH:
-                            from bananabot.settings.flags import is_math_rendering_enabled
-
-                            image = await render_latex(block.source) if is_math_rendering_enabled() else None
+                            render, enabled = render_latex, is_math_rendering_enabled()
                         elif block.kind == TABLE:
-                            from bananabot.settings.flags import is_table_rendering_enabled
-
-                            image = await render_table(block.source) if is_table_rendering_enabled() else None
+                            render, enabled = render_table, is_table_rendering_enabled()
                         else:
-                            from bananabot.settings.flags import is_mermaid_rendering_enabled
-
-                            image = await render_mermaid(block.source) if is_mermaid_rendering_enabled() else None
+                            render, enabled = render_mermaid, is_mermaid_rendering_enabled()
+                        image = await render(block.source) if enabled else None
                         if image:
                             live.attach(
                                 image_name(block.source_name, image),
@@ -773,7 +763,7 @@ def warn_if_blind(model_id: str) -> None:
 
 @dataclass
 class ActiveOp:
-    stream: Any = None  # engine-specific cancel handle (e.g. AsyncPredictionStream)
+    stream: CancelHandle | None = None
     task: "asyncio.Task | None" = None
     requester_id: int | str = 0  # native Discord int, or a namespaced id
     requester_name: str = ""

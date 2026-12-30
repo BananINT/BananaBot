@@ -1,8 +1,7 @@
 """
 The engine registry: `get_engine` builds the configured backend, and `engine`
 is the active one, whatever the admin has switched to. Backends are imported
-lazily, so a deployment never needs the SDK of one it doesn't use. The
-contract is `interfaces/engine.py`.
+lazily, so a deployment never needs the SDK of one it doesn't use.
 """
 from __future__ import annotations
 
@@ -38,6 +37,11 @@ _ENGINES: dict[str, tuple[str, str]] = {
 }
 
 _DEFAULT_ENGINE = "openai"
+
+
+def engine_names() -> tuple[str, ...]:
+    """Every engine a provider may name."""
+    return tuple(_ENGINES)
 
 
 def get_engine(name: str | None = None) -> InferenceEngine:

@@ -12,7 +12,7 @@ import pytest
 from bananabot.platform.discord.reply import ChannelTarget, DiscordReplySink
 
 from bananabot.settings import flags
-from bananabot.rendering.helpers import format_thinking_trace
+from bananabot.rendering.trace_format import format_thinking_trace
 
 
 def test_format_thinking_trace_generation_order():

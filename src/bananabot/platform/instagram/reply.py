@@ -1,15 +1,13 @@
-"""reply.py — an answer in an Instagram DM: plain messages, sent once finished."""
+"""An answer in an Instagram DM: plain messages, sent once finished."""
 from __future__ import annotations
 
 import asyncio
-from contextlib import contextmanager
-from typing import TYPE_CHECKING, Iterator
+from typing import TYPE_CHECKING
 
 from bananabot.log import get_logger
 from bananabot.interfaces.adapter import Content
 from bananabot.interfaces.messages import Conversation, User
 from bananabot.interfaces.reply import ReplySink, SentMessage
-from bananabot.interfaces.request import RequestContext, bind_request
 
 if TYPE_CHECKING:
     from bananabot.platform.instagram.adapter import InstagramAdapter
@@ -22,14 +20,14 @@ TYPING_SECONDS = 15
 
 class InstagramReplySink(ReplySink):
     def __init__(self, adapter: "InstagramAdapter", conversation: Conversation, requester: User) -> None:
-        self._adapter = adapter
+        self.adapter = adapter
         self.limits = adapter.limits
         self.conversation = conversation
         self.requester = requester
         self.bot_name = adapter.self_user.name
 
     async def send_first(self, content: Content) -> SentMessage:
-        return SentMessage(await self._adapter.send(self.conversation, content))
+        return SentMessage(await self.adapter.send(self.conversation, content))
 
     send_next = send_first
 
@@ -37,14 +35,14 @@ class InstagramReplySink(ReplySink):
         """A DM is already private. A notice that cannot be delivered is logged:
         it usually reports a failure to deliver in the first place."""
         try:
-            await self._adapter.send(self.conversation, Content(text=text))
+            await self.adapter.send(self.conversation, Content(text=text))
         except Exception as exc:
             log.warning(f"Instagram: could not send a notice: {exc}")
 
     async def typing_loop(self) -> None:
         while True:
             try:
-                await self._adapter.show_typing(self.conversation)
+                await self.adapter.show_typing(self.conversation)
             except Exception as exc:
                 log.debug(f"Instagram: no typing indicator: {exc}")
             await asyncio.sleep(TYPING_SECONDS)
@@ -55,10 +53,3 @@ class InstagramReplySink(ReplySink):
             "no Markdown, images, audio or other files. "
             "Keep replies short.\n</ENV>"
         )
-
-    @contextmanager
-    def bind_request(self, anchor_message_id: int = 0) -> Iterator[RequestContext]:
-        with bind_request(RequestContext(
-            adapter=self._adapter, conversation=self.conversation, requester=self.requester,
-        )) as ctx:
-            yield ctx

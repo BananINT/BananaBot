@@ -1,5 +1,5 @@
 """
-tool_runner.py — the one place a model's tool call actually gets executed.
+The one place a model's tool call actually gets executed.
 
 Tools reach us in three shapes and every one of them has to behave the same
 way from the caller's point of view:
@@ -8,7 +8,7 @@ way from the caller's point of view:
   - **sync functions** (`calculate`, the funny tools) — run in
     a worker thread. Sync tools doing blocking work run off the event loop
     so they never freeze Discord heartbeats or live message streaming.
-  - **MCP tools** (`mcp_client.wrap_mcp_tool`) — async wrappers over a
+  - **MCP tools** (`mcp_tools.wrap_mcp_tool`) — async wrappers over a
     session, so they take the async path.
 
 And three things must hold regardless of shape:
@@ -32,6 +32,7 @@ import re
 import time
 from typing import Any, Callable, Iterable
 
+from bananabot.interfaces.tools import tool_metadata
 from bananabot.settings.config import config
 from bananabot.log import get_logger
 from bananabot.tool_runtime.tool_calls import repair_args, unknown_tool
@@ -203,14 +204,12 @@ async def run_tool(
         return unknown_tool(name, offered)
 
     # TOOL_TIMEOUT_SECONDS is sized for a web fetch, which is what nearly
-    # every tool is. A tool that is honestly slower says so by carrying
-    # `__tool_timeout__` (generate_image: a diffusion render is minutes, not
+    # every tool is. A tool that is honestly slower says so in its
+    # metadata (generate_image: a diffusion render is minutes, not
     # seconds), and raising the global budget to suit it would leave every
     # hung web request holding its channel for just as long.
     if timeout is None:
-        timeout = getattr(tool, "__tool_timeout__", None)
-        # A callable reads an admin setting at call time, so a change in
-        # the panel applies to the next call without a restart.
+        timeout = tool_metadata(tool).timeout
         if callable(timeout):
             timeout = timeout()
     budget = float(config.tool_timeout_seconds if timeout is None else timeout)

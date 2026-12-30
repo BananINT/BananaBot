@@ -1,5 +1,5 @@
 """
-google_drive.py — publicly shared Google Drive links, read without an account.
+Publicly shared Google Drive links, read without an account.
 
 A shared folder's own page is an app: read as HTML it gives the names of the
 first 50 entries and no way to open any. The view Drive offers for embedding

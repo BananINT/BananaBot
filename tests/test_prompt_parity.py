@@ -25,7 +25,8 @@ import discord
 import pytest
 
 from bananabot.pipeline import attachments, context
-from bananabot.pipeline.context import Blob, ImageSegment, TextSegment, build_conversation
+from bananabot.pipeline.context import Blob, ImageSegment, TextSegment
+from bananabot.platform.discord.channel_prompt import build_conversation
 from bananabot.platform.discord.adapter import DiscordAdapter
 from bananabot.platform.discord.convert import to_message
 

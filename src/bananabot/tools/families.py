@@ -1,11 +1,11 @@
 """
-tools/families.py — runtime enable/disable for whole families of built-in tools.
+Runtime enable/disable for whole families of built-in tools.
 
-Mirrors mcp_client's admin toggle exactly: a *disabled* set persisted to
+Mirrors mcp_selection's admin toggle exactly: a *disabled* set persisted to
 disk, checked once per request in get_all_tools, so a family that's
 unwanted in a given deployment (or just misbehaving) can be turned off
 without a restart or a code change. The set is of names disabled rather
-than names enabled for the same reason mcp_client's is: a family added
+than names enabled for the same reason mcp_selection's is: a family added
 later is live by default, not silently off until someone remembers it
 exists.
 

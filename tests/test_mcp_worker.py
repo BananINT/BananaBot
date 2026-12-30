@@ -17,7 +17,7 @@ import httpx
 import pytest
 from aiohttp.test_utils import TestServer
 
-from bananabot.mcp_servers import mcp_client
+from bananabot.mcp_servers import mcp_client, mcp_config
 from bananabot.workers import services
 from bananabot.interfaces.errors import FieldError
 from bananabot.mcp_servers.mcp_client import McpManager
@@ -130,7 +130,7 @@ def test_a_malformed_start_is_refused(spec):
 
 
 def test_arguments_copied_from_a_readme_are_split():
-    parse = mcp_client._parse_args
+    parse = mcp_config._parse_args
     whole = ["--from", "git+https://example.com/x.git", "some-server"]
     assert parse("--from git+https://example.com/x.git some-server") == whole == parse("\n".join(whole))
     assert parse('--dir "my files"') == ["--dir", "my files"]

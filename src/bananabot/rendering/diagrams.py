@@ -1,6 +1,4 @@
 """
-diagrams.py — a ```mermaid block, rendered to a picture.
-
 Mermaid is a JavaScript library: diagrams are rendered locally via Playwright
 using vendored mermaid.min.js, falling back to mermaid.ink if headless Chromium fails.
 
@@ -20,7 +18,8 @@ import zlib
 import httpx
 from PIL import Image
 
-from bananabot.workers.browser import VENDOR_DIR, launch_browser
+from bananabot.rendering.image_canvas import padded_png, screenshot_container
+from bananabot.workers.browser import VENDOR_DIR
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -127,18 +126,7 @@ def _post_process_diagram(data: bytes, source: str) -> bytes:
         new_height = max(int(img.height * scale), 1)
         scaled_img = img.resize((new_width, new_height), Image.Resampling.LANCZOS)
 
-        padding = 24
-        padded = Image.new(
-            "RGB",
-            (scaled_img.width + padding * 2, scaled_img.height + padding * 2),
-            color="#313338",
-        )
-        mask = scaled_img if scaled_img.mode == "RGBA" else None
-        padded.paste(scaled_img, (padding, padding), mask=mask)
-
-        buf = io.BytesIO()
-        padded.save(buf, format="PNG")
-        result = buf.getvalue()
+        result = padded_png(scaled_img)
         if result.startswith(b"\x89PNG"):
             return result
     except Exception as exc:
@@ -157,8 +145,6 @@ async def _render_via_playwright(source: str) -> bytes | None:
         return None
 
     try:
-        from playwright.async_api import async_playwright
-
         js_code = vendor_js.read_text(encoding="utf-8")
         html = (
             '<!DOCTYPE html><html><head><meta charset="utf-8">'
@@ -166,40 +152,29 @@ async def _render_via_playwright(source: str) -> bytes | None:
             '</head><body><div id="container"></div></body></html>'
         )
 
-        async with async_playwright() as p:
-            browser = await launch_browser(p)
-            try:
-                page = await browser.new_page(device_scale_factor=2)
-                await page.set_content(html)
-                await page.add_script_tag(content=js_code)
-                await page.evaluate(
-                    """async (graph) => {
-                        mermaid.initialize({
-                            startOnLoad: false,
-                            securityLevel: 'loose',
-                            theme: "dark",
-                            themeVariables: {
-                                darkMode: true,
-                                background: "#313338",
-                                primaryColor: "#2b2d31",
-                                primaryTextColor: "#dbdee1",
-                                lineColor: "#949ba4"
-                            }
-                        });
-                        const { svg } = await mermaid.render("mermaid-svg", graph);
-                        const container = document.getElementById("container");
-                        container.innerHTML = svg;
-                        return true;
-                    }""",
-                    source,
-                )
-                elem = await page.query_selector("#container")
-                if elem is None:
-                    return None
-                png_bytes = await elem.screenshot(type="png")
-                return png_bytes
-            finally:
-                await browser.close()
+        return await screenshot_container(
+            html,
+            js_code,
+            """async (graph) => {
+                mermaid.initialize({
+                    startOnLoad: false,
+                    securityLevel: 'loose',
+                    theme: "dark",
+                    themeVariables: {
+                        darkMode: true,
+                        background: "#313338",
+                        primaryColor: "#2b2d31",
+                        primaryTextColor: "#dbdee1",
+                        lineColor: "#949ba4"
+                    }
+                });
+                const { svg } = await mermaid.render("mermaid-svg", graph);
+                const container = document.getElementById("container");
+                container.innerHTML = svg;
+                return true;
+            }""",
+            source,
+        )
     except Exception as exc:
         log.warning(f"Local Playwright Mermaid rendering failed: {exc}")
         return None

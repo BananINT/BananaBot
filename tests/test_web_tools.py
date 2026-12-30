@@ -9,6 +9,7 @@ import pytest
 
 
 from bananabot.engines.payloads import describe_tool
+from bananabot.interfaces.search import SearchHit, SearchUnavailable
 from bananabot.tools.web_tools import (
     _close_code_fences,
     _extract_domain,
@@ -23,6 +24,10 @@ from bananabot.tools.web_tools import (
 )
 
 
+_SEARXNG = "bananabot.tools.web_search.searxng_search.SearxngSearch"
+_DDG = "bananabot.tools.web_search.duckduckgo_search.DuckDuckGoSearch"
+
+
 # ── Domain & Search Hit Formatting ────────────────────────────────────────────
 
 def test_extract_domain():
@@ -33,14 +38,13 @@ def test_extract_domain():
 
 def test_format_search_hits_searxng():
     hits = [
-        {
-            "title": "Python 3.12 Release",
-            "url": "https://www.python.org/downloads/release/python-3120/",
-            "snippet": "Python 3.12 is now available.",
-            "date": "2023-10-02",
-            "engine": "google, brave",
-            "domain": "python.org",
-        }
+        SearchHit(
+            title="Python 3.12 Release",
+            url="https://www.python.org/downloads/release/python-3120/",
+            snippet="Python 3.12 is now available.",
+            date="2023-10-02",
+            engine="google, brave",
+        )
     ]
     res = _format_search_hits(hits, "python 3.12", backend="searxng")
     assert '<SEARCH q="python 3.12" total="1" backend="searxng">' in res
@@ -105,18 +109,16 @@ async def test_web_search_searxng_success():
 @pytest.mark.asyncio
 async def test_web_search_fallback_to_ddg():
     # Make SearXNG fail with connection error
-    with patch("bananabot.tools.web_tools._search_searxng", AsyncMock(return_value=None)):
+    with patch(f"{_SEARXNG}._request", AsyncMock(side_effect=SearchUnavailable("down"))):
         mock_ddg_hits = [
-            {
-                "title": "DuckDuckGo Python Result",
-                "url": "https://python.org",
-                "snippet": "Python programming language homepage.",
-                "date": None,
-                "engine": "duckduckgo",
-                "domain": "python.org",
-            }
+            SearchHit(
+                title="DuckDuckGo Python Result",
+                url="https://python.org",
+                snippet="Python programming language homepage.",
+                engine="duckduckgo",
+            )
         ]
-        with patch("bananabot.tools.web_tools._search_ddg_sync", MagicMock(return_value=mock_ddg_hits)):
+        with patch(f"{_DDG}._search_sync", MagicMock(return_value=mock_ddg_hits)):
             result = await WebSearch("python tutorial")
 
     assert 'backend="duckduckgo"' in result
@@ -532,8 +534,8 @@ def test_blank_lines_left_by_the_layout_are_cut_but_not_in_code():
 
 async def test_image_search_gives_the_address_of_each_picture():
     found = [{"title": "Logo", "url": "https://club.example/", "image": "https://club.example/logo.png", "width": 800, "height": 600}]
-    with patch("bananabot.tools.web_tools._search_searxng", AsyncMock(return_value=[])) as searx, \
-         patch("bananabot.tools.web_tools.DDGS") as ddgs:
+    with patch(f"{_SEARXNG}._request", AsyncMock(return_value=[])) as searx, \
+         patch("bananabot.tools.web_search.duckduckgo_search.DDGS") as ddgs:
         ddgs.return_value.images.return_value = found
         result = await WebSearch("club logo", category="images")
     assert "Picture: https://club.example/logo.png (800x600)" in result

@@ -1,4 +1,3 @@
-"""static.py — the two static assets, served from a path next to the package."""
 from __future__ import annotations
 
 from pathlib import Path

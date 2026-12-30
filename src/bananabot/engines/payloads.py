@@ -1,5 +1,5 @@
 """
-engine_payloads.py — turning bot-side objects into wire-format pieces.
+Turning bot-side objects into wire-format pieces.
 
 Two conversions that every HTTP backend needs and that are identical across
 them, even though the envelope they get wrapped in is not:
@@ -36,6 +36,7 @@ from typing import (
     is_typeddict,
 )
 
+from bananabot.interfaces.tools import tool_metadata
 from bananabot.log import get_logger
 from bananabot.interfaces.tools import PreparedImage, ToolSchema
 
@@ -182,7 +183,7 @@ def describe_tool(func: Callable) -> ToolSchema:
 
     Keyed on the function object rather than its name, so nothing has to be
     invalidated: an MCP server that reconnects builds new wrappers
-    (`mcp_client.wrap_mcp_tool`) and the old schemas go with the old objects.
+    (`mcp_tools.wrap_mcp_tool`) and the old schemas go with the old objects.
     Not every callable can hold an attribute — `functools.partial` has no
     `__dict__` — and for those, deriving it again is slow, not wrong.
     """
@@ -200,10 +201,10 @@ def describe_tool(func: Callable) -> ToolSchema:
 
 def _derive_tool_schema(func: Callable) -> ToolSchema:
     """Read name/description/parameter-schema off one tool callable."""
-    # MCP tools carry their original JSON Schema (see mcp_client.wrap_mcp_tool)
+    # MCP tools carry their original JSON Schema (see mcp_tools.wrap_mcp_tool)
     # — use it directly rather than re-deriving one from the reconstructed
     # Python signature below, which can't represent "items"/"enum" precisely.
-    raw_schema = getattr(func, "__tool_json_schema__", None)
+    raw_schema = tool_metadata(func).json_schema
     if raw_schema:
         return ToolSchema(
             name=raw_schema.get("name", getattr(func, "__name__", "tool")),

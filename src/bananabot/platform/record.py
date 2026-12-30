@@ -1,5 +1,5 @@
 """
-record.py — the message record: every message the bot has seen, in SQLite.
+The message record: every message the bot has seen, in SQLite.
 
 Discord is still read live (`channel.history`), because that is the only way
 edits, deletions and a poll's current vote counts are right. The record is not

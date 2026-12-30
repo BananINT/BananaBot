@@ -1,23 +1,14 @@
 """
-capabilities.py — optional features, as small Protocols.
-
-A platform implements whichever of these it genuinely supports, on the same
-adapter object. The core never assumes one: it asks `capabilities_of(adapter)`
-(or `isinstance(adapter, Editable)`) and picks a fallback — buffer and send
-once instead of live-editing, post a trace as a file instead of a thread, ask
-for approval in text instead of buttons. Signatures are the minimum the core
-needs, not a mirror of any one platform's API.
+The registry of optional platform capabilities, and the marks that keep a tool
+from platforms it can't work on. Shared code never assumes a capability: it
+asks `capabilities_of(adapter)` (or `isinstance(adapter, Editable)`) and picks
+a fallback.
 """
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-
 from bananabot.interfaces.adapter import PlatformAdapter
 from bananabot.interfaces.capabilities import Commands, Directory, Editable, History, Polls, Threads, Voice, VoiceChannels
-
-if TYPE_CHECKING:
-    pass
-
+from bananabot.interfaces.tools import set_tool_metadata, tool_metadata
 
 CAPABILITIES: dict[str, type] = {
     "Editable": Editable,
@@ -39,19 +30,15 @@ def capabilities_of(adapter: PlatformAdapter | object) -> frozenset[str]:
 def requires(*capability_names: str):
     """Mark a tool as needing optional platform capabilities.
 
-    Sets `fn.__requires__` on the original function and returns it unwrapped:
-    tool schemas are derived from the function's own signature and docstring
-    (`engines.payloads.describe_tool`), so a wrapper would risk changing what
-    the model sees. Unknown names fail at import, so a typo can't silently
-    turn into a tool that no platform ever offers.
+    Unknown names fail at import, so a typo can't silently turn into a tool
+    that no platform ever offers.
     """
     unknown = [n for n in capability_names if n not in CAPABILITIES]
     if unknown:
         raise ValueError(f"unknown capability name(s): {', '.join(unknown)}")
 
     def mark(fn):
-        fn.__requires__ = frozenset(capability_names)
-        return fn
+        return set_tool_metadata(fn, requires=frozenset(capability_names))
 
     return mark
 
@@ -62,15 +49,13 @@ def only_on(*platform_names: str):
     For tools that still reach for one platform's own objects (a Discord
     guild, say) rather than going through the adapter: the capability gate
     alone would offer them to any platform that happens to implement
-    `History`. Sets `fn.__platforms__` and returns `fn` unwrapped, like
-    `requires`.
+    `History`.
     """
     if not platform_names:
         raise ValueError("only_on needs at least one platform name")
 
     def mark(fn):
-        fn.__platforms__ = frozenset(platform_names)
-        return fn
+        return set_tool_metadata(fn, platforms=frozenset(platform_names))
 
     return mark
 
@@ -78,17 +63,16 @@ def only_on(*platform_names: str):
 def sends_files(fn):
     """Mark a tool whose whole result is a file on the reply, so a platform
     that can't take files (`limits.max_upload_bytes` 0) is never offered it."""
-    fn.__sends_files__ = True
-    return fn
+    return set_tool_metadata(fn, sends_files=True)
 
 
 def _supports(tool, have: frozenset, platform: str | None, takes_files: bool) -> bool:
-    if not takes_files and getattr(tool, "__sends_files__", False):
+    meta = tool_metadata(tool)
+    if not takes_files and meta.sends_files:
         return False
-    platforms = getattr(tool, "__platforms__", None)
-    if platforms and platform not in platforms:
+    if meta.platforms and platform not in meta.platforms:
         return False
-    return getattr(tool, "__requires__", frozenset()) <= have
+    return meta.requires <= have
 
 
 def supported_by(tools, status) -> bool:
@@ -101,7 +85,7 @@ def supported_tools(tools, adapter: PlatformAdapter | object | None):
     """`tools` minus those needing a capability or platform `adapter` lacks,
     order kept.
 
-    A tool without `__requires__` (every MCP tool, and most built-ins) is
+    A tool that requires nothing (every MCP tool, and most built-ins) is
     always kept. `adapter=None` means "don't filter" — callers that have no
     adapter (tests, schema dumps) get the full list as before.
     """

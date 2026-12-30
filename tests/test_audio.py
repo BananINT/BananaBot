@@ -186,7 +186,7 @@ async def test_unreachable_transcription_is_reported(monkeypatch) -> None:
 
 
 def _found(filename: str = "voice-message.ogg", content_type: str = "audio/ogg"):
-    from bananabot.tools.attachment_lookup import Found
+    from bananabot.platform.discord.tools.attachment_lookup import Found
 
     return Found(_FakeAttachment(filename, content_type), SimpleNamespace(author=SimpleNamespace(display_name="Alice")))
 
@@ -297,23 +297,25 @@ async def test_provider_backend_speaks_with_effect_voices() -> None:
 
 @pytest.mark.asyncio
 async def test_provider_failure_falls_back_to_piper() -> None:
+    from bananabot.audio import speech_backends
     from bananabot.tools import speech_tools
 
     with patch("bananabot.audio.audio_state.get_speech_backend", return_value="provider"), \
          patch("bananabot.audio.audio.synthesize_with_provider", AsyncMock(side_effect=audio.AudioError("down"))), \
-         patch.object(speech_tools, "_synthesize_sync", return_value=b"piper") as piper:
+         patch.object(speech_backends.PIPER, "synthesize_sync", return_value=b"piper") as piper:
         assert await speech_tools.synthesize_speech("salut") == b"piper"
     assert piper.called
 
 
 @pytest.mark.asyncio
 async def test_robot_voices_skip_the_provider() -> None:
+    from bananabot.audio import speech_backends
     from bananabot.tools import speech_tools
 
     provider = AsyncMock(return_value=_wav())
     with patch("bananabot.audio.audio_state.get_speech_backend", return_value="provider"), \
          patch("bananabot.audio.audio.synthesize_with_provider", provider), \
-         patch.object(speech_tools, "_synthesize_sync", return_value=b"piper"):
+         patch.object(speech_backends.PIPER, "synthesize_sync", return_value=b"piper"):
         assert await speech_tools.synthesize_speech("salut", "bonzi_tom") == b"piper"
     provider.assert_not_called()
 
@@ -362,7 +364,7 @@ def test_speakable_strips_markup() -> None:
 @pytest.mark.asyncio
 async def test_spoken_reply_skips_the_footer() -> None:
     from bananabot.pipeline import generation
-    from bananabot.rendering.helpers import FOOTER_DELIMITER
+    from bananabot.rendering.reply_footer import FOOTER_DELIMITER
 
     synth = AsyncMock(return_value=b"wav")
     with patch("bananabot.tools.speech_tools.synthesize_speech", synth):
@@ -993,7 +995,7 @@ def test_voice_tools_need_the_family_on_globally_and_never_include_mcp() -> None
 
     with patch.object(families, "voice_families", return_value={"time", "math"}), \
          patch.object(families, "_disabled_families", {"math"}), \
-         patch("bananabot.mcp_servers.mcp_client.get_mcp_tools", side_effect=AssertionError("no MCP in voice")):
+         patch("bananabot.mcp_servers.mcp_selection.get_mcp_tools", side_effect=AssertionError("no MCP in voice")):
         tools = families.voice_tools(TOOL_FAMILIES)
     assert tools == TOOL_FAMILIES["time"]
 

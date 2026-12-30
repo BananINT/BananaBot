@@ -1,5 +1,4 @@
-"""
-voice_receive.py — hearing a Discord voice channel.
+"""Hearing a Discord voice channel.
 
 discord.py sends voice but has no receive path, and the extension that used
 to provide one predates DAVE: since March 2026 every voice channel is

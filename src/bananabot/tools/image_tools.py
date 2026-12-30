@@ -1,5 +1,5 @@
 """
-image_tools.py — putting a picture in the reply, generated or borrowed.
+Putting a picture in the reply, generated or borrowed.
 
 The awkward part is not the generation, it's the return path. Every other
 tool answers with a string that goes back into the conversation for the model
@@ -39,11 +39,12 @@ from urllib.parse import unquote, urlparse
 import aiohttp
 import httpx
 
+from bananabot.interfaces.tools import set_tool_metadata
 from bananabot.network.google_drive import direct_url
 from bananabot.log import get_logger
 from bananabot.network.network_safety import UnsafeURL, get_public
 from bananabot.platform.capabilities import sends_files
-from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
+from bananabot.tools.file_collector import AttachmentCollector, register_file_collector
 
 log = get_logger(__name__)
 
@@ -104,7 +105,7 @@ class GeneratedImage(NamedTuple):
 
 
 _collector = AttachmentCollector[GeneratedImage]("image")
-register_collector_starter(_collector.start)
+register_file_collector(_collector, order=10)
 
 
 def start_collecting() -> None:
@@ -203,7 +204,7 @@ async def generate_image(prompt: str, size: ImageSize = DEFAULT_SIZE) -> str:
 # Announced as an attribute rather than an argument because run_tool is
 # handed the bare callable — there is no call site in between that knows this
 # tool is the slow one.
-generate_image.__tool_timeout__ = generate_timeout_seconds
+set_tool_metadata(generate_image, timeout=generate_timeout_seconds)
 
 # Discord's own CDN can be slow on a cold fetch, but this is still "download
 # one file," not a render — nowhere near a render's timeout.
@@ -334,4 +335,4 @@ async def attach_images(images: list[WebImage]) -> str:
 
 
 # Dozens of pictures are one call.
-setattr(attach_images, "__tool_timeout__", 180.0)
+set_tool_metadata(attach_images, timeout=180.0)

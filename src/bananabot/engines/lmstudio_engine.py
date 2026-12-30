@@ -1,5 +1,5 @@
 """
-lmstudio_engine.py — the native LM Studio backend, via the `lmstudio` SDK.
+The native LM Studio backend, via the `lmstudio` SDK.
 
 Uses the async API (https://lmstudio.ai/docs/python), which buys things the
 OpenAI-compatible port can't offer: real model load/unload, a downloaded-model
@@ -38,7 +38,7 @@ import lmstudio as lms
 from lmstudio import Chat
 
 from bananabot.settings.config import config
-from bananabot.interfaces.engine import GenerationRequest
+from bananabot.interfaces.engine import ChatClient, GenerationRequest, PromptMessage
 from bananabot.engines.stream import StreamAccumulator
 from bananabot.log import get_logger
 from bananabot.tool_runtime.tool_guard import ToolGuard
@@ -79,7 +79,7 @@ def _image_name(b64: str) -> str:
     return f"image-{hashlib.sha256(b64.encode('utf-8')).hexdigest()[:16]}.png"
 
 
-def _merge_messages(messages: list[Any]) -> list[dict[str, Any]]:
+def _merge_messages(messages: list[PromptMessage]) -> list[dict[str, Any]]:
     """Collapse consecutive same-role messages into one entry each.
 
     Returns plain dicts rather than mutating the ChatMessage objects it was
@@ -96,9 +96,9 @@ def _merge_messages(messages: list[Any]) -> list[dict[str, Any]]:
     """
     merged: list[dict[str, Any]] = []
     for m in messages:
-        role = getattr(m, "role", "user")
-        content = getattr(m, "content", "") or ""
-        images = list(getattr(m, "images", None) or [])
+        role = m.role
+        content = m.content
+        images = list(m.images)
 
         if merged and merged[-1]["role"] == role:
             previous = merged[-1]
@@ -114,7 +114,7 @@ def _sampling() -> dict[str, Any]:
 
 
 def _wrap_tool(
-    tool: Callable, acc: Any = None, guard: ToolGuard | None = None,
+    tool: Callable, acc: StreamAccumulator | None = None, guard: ToolGuard | None = None,
 ) -> Callable | None:
     """Re-expose a tool as an async callable that routes through `run_tool`.
 
@@ -133,22 +133,21 @@ def _wrap_tool(
     name = getattr(tool, "__name__", "tool")
 
     def outcome(result: str, seconds: float | None, failed: bool) -> str:
-        if hasattr(acc, "tool_outcomes"):
+        if acc is not None:
             acc.tool_outcomes.append((result, {"name": name, "seconds": seconds, "failed": failed}))
         return result
 
     async def invoke(**kwargs: Any) -> str:
         if guard is not None and (notice := guard.refuse(name)) is not None:
             return outcome(notice, None, True)
-        clock = getattr(acc, "tool_clock", None)
-        started = clock() if clock else 0.0
+        started = acc.tool_clock() if acc is not None else 0.0
         res = await run_tool(tool, name, kwargs)
-        seconds = clock() - started if clock else None
+        seconds = acc.tool_clock() - started if acc is not None else None
         failed = is_tool_failure(name, res)
         from bananabot.tools.file_collector import drain_all_pending_files
 
         tool_files = drain_all_pending_files()
-        if tool_files and acc is not None and hasattr(acc, "record_tool_files"):
+        if tool_files and acc is not None:
             await acc.record_tool_files(tool_files)
         if guard is not None:
             res = guard.observe(name, kwargs, res, tool)
@@ -297,21 +296,21 @@ class LMStudioEngine(BaseEngine):
     def configure(self) -> None:
         lms.configure_default_client(config.chat.host)
 
-    async def create_client(self) -> Any:
+    async def create_client(self) -> ChatClient:
         client = lms.AsyncClient(api_host=config.chat.host)
         await client.__aenter__()
         return client
 
-    async def close_client(self, client: Any) -> None:
+    async def close_client(self, client: ChatClient) -> None:
         await client.__aexit__(None, None, None)
 
-    async def is_reachable(self, client: Any) -> bool:
+    async def is_reachable(self, client: ChatClient) -> bool:
         try:
             return await lms.AsyncClient.is_valid_api_host(config.chat.host)
         except Exception:
             return False
 
-    async def _session(self, client: Any):
+    async def _session(self, client: ChatClient):
         """Yield an LLM session, opening a throwaway client if needed.
 
         /admin panel and autocomplete call the listing methods without a
@@ -331,7 +330,7 @@ class LMStudioEngine(BaseEngine):
             model, "identifier", getattr(model, "model_key", getattr(model, "path", ""))
         )
 
-    async def _downloaded(self, client: Any) -> list[Any]:
+    async def _downloaded(self, client: ChatClient) -> list[Any]:
         active, owned = await self._session(client)
         try:
             return list(await active.llm.list_downloaded())
@@ -339,7 +338,7 @@ class LMStudioEngine(BaseEngine):
             if owned is not None:
                 await owned.__aexit__(None, None, None)
 
-    async def list_available_models(self, client: Any) -> list[str]:
+    async def list_available_models(self, client: ChatClient) -> list[str]:
         try:
             models = await self._downloaded(client)
         except Exception as exc:
@@ -348,7 +347,7 @@ class LMStudioEngine(BaseEngine):
 
         return [mid for m in models if (mid := self._model_id(m))]
 
-    async def list_loaded_models(self, client: Any) -> list[str]:
+    async def list_loaded_models(self, client: ChatClient) -> list[str]:
         active, owned = await self._session(client)
         try:
             models = await active.llm.list_loaded()
@@ -370,7 +369,7 @@ class LMStudioEngine(BaseEngine):
             if (mid := LMStudioEngine._model_id(m))
         }
 
-    async def discover_model_vision(self, client: Any) -> dict[str, bool]:
+    async def discover_model_vision(self, client: ChatClient) -> dict[str, bool]:
         return self._model_vision(await self._downloaded(client))
 
     # No `default_model` override: `list_loaded_models` already reports what
@@ -380,7 +379,7 @@ class LMStudioEngine(BaseEngine):
     # defaults. Loading is /admin load's job now, and that path sets the
     # context length properly.
 
-    async def load_model(self, client: Any, model: str) -> None:
+    async def load_model(self, client: ChatClient, model: str) -> None:
         # contextLength belongs to the *load* config — this is the only place
         # it has any effect (see the module docstring).
         load_cfg: dict[str, Any] = {}
@@ -388,7 +387,7 @@ class LMStudioEngine(BaseEngine):
             load_cfg["contextLength"] = length
         await client.llm.model(model, config=load_cfg)
 
-    async def unload_model(self, client: Any, model: str) -> Optional[str]:
+    async def unload_model(self, client: ChatClient, model: str) -> Optional[str]:
         handle = await client.llm.model(model)
         await handle.unload()
         return None

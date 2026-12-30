@@ -1,5 +1,5 @@
 """
-tool_calls.py — understanding a tool call that is nearly right.
+Understanding a tool call that is nearly right.
 
 Models learn tool use from other agents' tools, and small ones reproduce those
 from memory: `read_file(path=…)` when the tool on offer is `Read(file_path=…)`,
@@ -21,6 +21,7 @@ import json
 import re
 from typing import Any, Callable, Iterable
 
+from bananabot.interfaces.tools import tool_metadata
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -263,7 +264,7 @@ def repair_args(tool: Callable, args: dict[str, Any]) -> tuple[dict[str, Any], s
     fixed: dict[str, Any] = {}
     ignored: list[str] = []
     # An MCP server decides itself what it accepts beyond its schema.
-    is_mcp = bool(getattr(tool, "__tool_json_schema__", None)) or _takes_anything(tool)
+    is_mcp = tool_metadata(tool).mcp_server is not None or _takes_anything(tool)
     for key, value in args.items():
         if key not in known:
             if is_mcp:

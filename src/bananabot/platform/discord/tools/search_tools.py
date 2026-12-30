@@ -1,5 +1,5 @@
 """
-tools/search_tools.py — reaching across the server instead of just scrolling.
+Reaching across the server instead of just scrolling.
 
 context.py hands the model a fixed ambient window (config.
 default_context_messages) — good for a conversation, useless for "what did
@@ -23,14 +23,13 @@ search hit carries the link read_message takes. A chain like "find the
 channel, then read what was said in it" depends on that.
 
 All are read-only, stay inside the guild the request came from (see
-platform/discord/request.bind_discord), and check the requester could read a channel
+request.bind_discord), and check the requester could read a channel
 themselves before reading it on their behalf.
 """
 from __future__ import annotations
 
 import asyncio
 import re
-import unicodedata
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Literal
 
@@ -39,6 +38,7 @@ import discord
 from bananabot.platform.capabilities import only_on, requires
 from bananabot.pipeline.context import named_blob, tag, truncate
 from bananabot.log import get_logger
+from bananabot.tools.word_match import fold, query_terms
 
 log = get_logger(__name__)
 
@@ -70,19 +70,6 @@ _RELATIVE = re.compile(r"^(\d+)\s*([mhdw])$")
 
 
 # ── Parsing what the model passes ────────────────────────────────────────────
-
-def _fold(text: str) -> str:
-    """Lower-case, accents off: "Déploiement" finds "deploiement"."""
-    decomposed = unicodedata.normalize("NFKD", text or "")
-    return "".join(c for c in decomposed if not unicodedata.combining(c)).casefold()
-
-
-def _terms(query: str) -> list[str]:
-    """Quoted phrases stay whole; every other word is its own term."""
-    phrases = re.findall(r'"([^"]+)"', query or "")
-    rest = re.sub(r'"[^"]+"', " ", query or "")
-    return [_fold(t) for t in phrases + rest.split() if t.strip()]
-
 
 def _snowflake(spec: str) -> int | None:
     """An id out of `123`, `<#123>`, `<@!123>`, `<@&123>` or a message link."""
@@ -131,14 +118,14 @@ def _author_matcher(spec: str) -> Callable[[Any], bool] | None:
     if wanted_id is not None:
         return lambda a: getattr(a, "id", None) == wanted_id
     spec = spec.lstrip("@")
-    needle = _fold(spec)
+    needle = fold(spec)
 
     def matches(author: Any) -> bool:
         names = (
             getattr(author, "display_name", ""), getattr(author, "name", ""),
             getattr(author, "global_name", "") or "", getattr(author, "nick", "") or "",
         )
-        return any(needle in _fold(n) for n in names if n)
+        return any(needle in fold(n) for n in names if n)
 
     return matches
 
@@ -163,11 +150,11 @@ def _resolve_channel(guild: discord.Guild, spec: str) -> Any | None:
             found = guild.get_thread(cid)
         if found is not None:
             return found
-    needle = _fold(spec.lstrip("#"))
+    needle = fold(spec.lstrip("#"))
     pool = _searchable_channels(guild)
     return (
-        discord.utils.find(lambda c: _fold(c.name) == needle, pool)
-        or discord.utils.find(lambda c: needle in _fold(c.name), pool)
+        discord.utils.find(lambda c: fold(c.name) == needle, pool)
+        or discord.utils.find(lambda c: needle in fold(c.name), pool)
     )
 
 
@@ -308,7 +295,7 @@ async def search_discord(
         targets = [target]
 
     # "a OR b" matches either side; within a side every word must appear.
-    alternatives = [t for t in (_terms(part) for part in re.split(r"\s+OR\s+|\s*\|\s*", query or "")) if t]
+    alternatives = [t for t in (query_terms(part) for part in re.split(r"\s+OR\s+|\s*\|\s*", query or "")) if t]
     terms = [t for alt in alternatives for t in alt]
     author_ok = _author_matcher(author)
     has_l = (has or "").strip().lower()
@@ -345,7 +332,7 @@ async def search_discord(
             if not body and not message.attachments:
                 continue
             if alternatives:
-                haystack = _fold(body + " " + " ".join(a.filename for a in message.attachments))
+                haystack = fold(body + " " + " ".join(a.filename for a in message.attachments))
                 if not any(all(t in haystack for t in alt) for alt in alternatives):
                     continue
             if has_l and not _has_media(message, body, has_l):
@@ -755,10 +742,10 @@ async def find_member(query: str = "") -> str:
 
     if not matches:
         # query_members is prefix-only; a cached substring match catches "smith" in "John Smith".
-        needle = _fold(query)
+        needle = fold(query)
         matches = [
             m for m in getattr(guild, "members", [])
-            if needle in _fold(getattr(m, "display_name", "")) or needle in _fold(m.name)
+            if needle in fold(getattr(m, "display_name", "")) or needle in fold(m.name)
         ][:MAX_RESULTS]
     if not matches:
         return f"No member matching '{query}' in {guild.name}."
@@ -818,8 +805,8 @@ async def find_channel(query: str = "") -> str:
         if channel is not None:
             return tag("CHANNEL", _format_channel(channel))
 
-    needle = _fold(query.lstrip("#"))
-    matches = [c for c in pool if needle in _fold(getattr(c, "name", ""))]
+    needle = fold(query.lstrip("#"))
+    matches = [c for c in pool if needle in fold(getattr(c, "name", ""))]
     if not matches:
         return f"No channel matching '{query}' in {guild.name}. Call find_in_server with kind 'channel' and no query to list them."
 
@@ -871,11 +858,11 @@ async def find_role(query: str = "") -> str:
         if role is not None:
             return tag("ROLE", _with_members(role))
 
-    needle = _fold(query)
-    matches = [r for r in roles if needle in _fold(r.name)]
+    needle = fold(query)
+    matches = [r for r in roles if needle in fold(r.name)]
     if not matches:
         return f"No role matching '{query}' in {guild.name}."
-    exact = [r for r in matches if _fold(r.name) == needle]
+    exact = [r for r in matches if fold(r.name) == needle]
     if len(exact) == 1 or len(matches) == 1:
         return tag("ROLE", _with_members((exact or matches)[0]))
 

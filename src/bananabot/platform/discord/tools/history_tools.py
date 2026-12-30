@@ -1,5 +1,5 @@
 """
-tools/history_tools.py — pulling attachments back out of scroll-back.
+Pulling attachments back out of scroll-back.
 
 context.py deliberately never sends the model a scroll-back attachment's
 content or pixels (the "named, never fetched" rule) — attachments cost
@@ -7,68 +7,29 @@ latency and window budget whether or not anyone ends up asking about them,
 so build_conversation renders them as empty `<IMAGE name id=…></IMAGE>` or
 `<FILE name id=…></FILE>` tag pairs: something existed, you weren't given it.
 This module provides the on-demand escape hatch: `recall_attachment` asks
-for one by id (attachment_lookup.py), and gets it back — text and PDF
+for one by id, and gets it back — text and PDF
 documents as text, images as pixels spliced into the next round (or as OCR
 text where pixels can't be shown). `ocr_image` transcribes any image,
 including the current message's, for when exact wording matters.
 """
 from __future__ import annotations
 
-from typing import NamedTuple
-
 import discord
 
 from bananabot.platform.capabilities import only_on
 from bananabot.log import get_logger
-from bananabot.tools.attachment_lookup import Found, find_attachment, is_image, poster
-from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
+from bananabot.platform.discord.tools.attachment_lookup import Found, find_attachment, is_image, poster
+from bananabot.tools.reloaded_images import ReloadedImage, can_show_images, hold_reloaded
 
 log = get_logger(__name__)
 
 MAX_ATTACHMENT_RESULT_CHARS = 30_000
 
 
-class ReloadedImage(NamedTuple):
-    name: str
-    data: str  # base64
-
-
-_collector = AttachmentCollector[ReloadedImage]("reloads", warn_on_uncollected=False)
-register_collector_starter(_collector.start)
-
-
-def start_collecting() -> None:
-    """Open a fresh holding area for this request."""
-    _collector.start()
-
-
-def take_pending() -> list[ReloadedImage]:
-    """Hand over everything reloaded since the last call, and reset."""
-    return _collector.take()
-
-
-# Tools whose pictures the engines attach to the result that asked for them.
-IMAGE_SPLICING_TOOLS = ("recall_attachment", "watch_video")
-
-
 def _is_pdf(attachment: discord.Attachment) -> bool:
     ctype = (attachment.content_type or "").lower()
     fname = attachment.filename.lower()
     return ctype == "application/pdf" or fname.endswith(".pdf")
-
-
-def _can_show_images() -> bool:
-    """Whether recalled pixels will actually reach the model this request.
-
-    Needs both a vision model and an engine that splices tool images into the
-    next round — LM Studio's act() loop has no way to, and telling a model a
-    picture is coming when none does is how it ends up describing one it never
-    saw.
-    """
-    from bananabot.engines import engine
-    from bananabot.models.model_state import model_supports_vision
-
-    return model_supports_vision() and engine.shows_tool_images()
 
 
 async def _ocr_attachment(attachment: discord.Attachment) -> str | None:
@@ -151,7 +112,7 @@ async def recall_attachment(
 
     # 1. Images
     if is_image(att):
-        if not _can_show_images():
+        if not can_show_images():
             # Never hold pixels that won't be shown: a text-only endpoint
             # can't read them, and LM Studio would drop them on the floor.
             ocr_result = await _ocr_attachment(att)
@@ -171,7 +132,7 @@ async def recall_attachment(
         if data is None:
             return f"Error: image '{att.filename}' could not be downloaded."
 
-        if _collector.hold(ReloadedImage(att.filename, data)):
+        if hold_reloaded(ReloadedImage(att.filename, data)):
             log.info(f"Reloaded image '{att.filename}' ({att.id}) from channel history.")
 
         # Spelled out because the pixels arrive in a separate block after this

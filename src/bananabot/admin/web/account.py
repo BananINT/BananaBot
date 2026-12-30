@@ -1,4 +1,4 @@
-"""account.py — the Account page: the admin's name and password, and the chats
+"""The Account page: the admin's name and password, and the chats
 that are theirs (bananabot/access/account.py)."""
 from __future__ import annotations
 

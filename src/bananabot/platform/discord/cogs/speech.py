@@ -1,6 +1,3 @@
-"""
-platform/discord/cogs/speech.py — /speak slash command for direct Piper TTS synthesis.
-"""
 from __future__ import annotations
 
 import io

@@ -14,7 +14,7 @@ from types import SimpleNamespace
 import anyio
 import pytest
 
-from bananabot.mcp_servers import mcp_client
+from bananabot.mcp_servers import mcp_client, mcp_config
 from bananabot.mcp_servers.mcp_client import McpManager
 from bananabot.interfaces.tools import McpServerConfig
 
@@ -148,7 +148,7 @@ async def test_init_mcp_survives_a_server_that_cannot_connect(monkeypatch):
         persisted_state, "load_dict",
         lambda key: {"refused": {"url": "http://127.0.0.1:9/mcp"}, "gone": {"command": "/nonexistent/x"}},
     )
-    await asyncio.wait_for(mcp_client.init_mcp(), 20)
+    await asyncio.wait_for(mcp_config.init_mcp(), 20)
     assert set(manager.last_errors) == {"refused", "gone"} and manager.sessions == {}
     await manager.shutdown()
 

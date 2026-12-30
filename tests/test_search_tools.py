@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 
 from bananabot.platform.discord.request import bind_discord as bind
-from bananabot.tools.search_tools import search_discord
+from bananabot.platform.discord.tools.search_tools import search_discord
 
 
 class FakeAuthor:
@@ -148,7 +148,7 @@ def _msg(id: int, author_id: int, name: str, text: str, attachments=None):
 
 @pytest.mark.asyncio
 async def test_catch_up_starts_after_the_requesters_last_message():
-    from bananabot.tools.search_tools import catch_up
+    from bananabot.platform.discord.tools.search_tools import catch_up
 
     messages = [_msg(1, 7, "Me", "see you later")]
     messages += [_msg(n, 8, "Alice", f"news {n}") for n in range(2, 9)]
@@ -164,7 +164,7 @@ async def test_catch_up_starts_after_the_requesters_last_message():
 
 @pytest.mark.asyncio
 async def test_catch_up_ignores_the_requesters_own_recent_chatter():
-    from bananabot.tools.search_tools import catch_up
+    from bananabot.platform.discord.tools.search_tools import catch_up
 
     messages = [_msg(n, 8, "Alice", f"old {n}") for n in range(1, 4)]
     messages += [_msg(4, 7, "Me", "hey"), _msg(5, 7, "Me", "tldr?")]
@@ -175,7 +175,7 @@ async def test_catch_up_ignores_the_requesters_own_recent_chatter():
 
 @pytest.mark.asyncio
 async def test_catch_up_fits_the_budget_and_says_what_it_left_out():
-    from bananabot.tools import search_tools
+    from bananabot.platform.discord.tools import search_tools
 
     messages = [_msg(n, 8, "Alice", f"message {n} " + "x" * 300) for n in range(1, 101)]
     with bind(bot=None, channel=FakeChannel(messages), requester_id=7), \
@@ -187,7 +187,7 @@ async def test_catch_up_fits_the_budget_and_says_what_it_left_out():
 
 @pytest.mark.asyncio
 async def test_catch_up_rejects_a_bad_since():
-    from bananabot.tools.search_tools import catch_up
+    from bananabot.platform.discord.tools.search_tools import catch_up
 
     with bind(bot=None, channel=FakeChannel([])):
         assert (await catch_up(since="whenever")).startswith("Error")
@@ -195,7 +195,7 @@ async def test_catch_up_rejects_a_bad_since():
 
 @pytest.mark.asyncio
 async def test_attachment_found_by_search_opens_beyond_the_channel_scan():
-    from bananabot.tools.attachment_lookup import find_attachment
+    from bananabot.platform.discord.tools.attachment_lookup import find_attachment
 
     att = SimpleNamespace(id=123456789012345678, filename="report.pdf", content_type="application/pdf")
     old = _msg(10**17, 8, "Alice", "the report", [att])
@@ -214,7 +214,7 @@ async def test_attachment_found_by_search_opens_beyond_the_channel_scan():
 
 @pytest.mark.asyncio
 async def test_find_role_lists_who_has_it():
-    from bananabot.tools.search_tools import find_role
+    from bananabot.platform.discord.tools.search_tools import find_role
 
     member = SimpleNamespace(id=5, display_name="Alice", bot=False)
     bot = SimpleNamespace(id=6, display_name="SomeBot", bot=True)

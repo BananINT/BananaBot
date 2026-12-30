@@ -1,5 +1,5 @@
 """
-thinking_state.py — runtime defaults for LLM reasoning/thinking generation.
+Runtime defaults for LLM reasoning/thinking generation.
 
 Controls whether the language model generates reasoning/thinking tokens
 before answering across chats, mentions, and default /ask invocations:

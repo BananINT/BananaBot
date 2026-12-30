@@ -213,7 +213,7 @@ def test_payload_add_image_message_uses_clean_tool_attachment_tag():
     import base64
     import io
     from PIL import Image
-    from bananabot.tools.history_tools import ReloadedImage
+    from bananabot.tools.reloaded_images import ReloadedImage
 
     buf = io.BytesIO()
     Image.new("RGB", (64, 48), (200, 30, 30)).save(buf, format="PNG")

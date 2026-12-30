@@ -1,5 +1,5 @@
 """
-audio_state.py — admin choices for audio, all set from the admin panel's
+Admin choices for audio, all set from the admin panel's
 🔊 Audio tab and persisted via `persisted_state.py` into data/config.json.
 
   - transcription: turn audio attachments into transcripts at all. Off

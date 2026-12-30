@@ -1,6 +1,3 @@
-"""
-tools/math_tools.py — Mathematical and computational tools for BananaBot.
-"""
 from __future__ import annotations
 import math
 import re

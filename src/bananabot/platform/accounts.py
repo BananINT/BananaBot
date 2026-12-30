@@ -1,5 +1,5 @@
 """
-accounts.py — platforms where the bot runs as one of several accounts.
+Platforms where the bot runs as one of several accounts.
 
 Some platforms have no bot user of their own (Instagram): the operator connects
 one or more real accounts, each with its own access token, and picks the one

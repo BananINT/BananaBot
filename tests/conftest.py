@@ -49,7 +49,7 @@ def _mcp_commands_run_here(request, monkeypatch):
     """The tests' own MCP servers are started directly: there is no worker."""
     if request.module.__name__.endswith("test_mcp_worker"):
         return
-    from bananabot.mcp_servers import mcp_client
+    from bananabot.mcp_servers import mcp_client, mcp_config
 
     def start(name, config, stopped):
         from mcp.client import stdio
@@ -60,7 +60,7 @@ def _mcp_commands_run_here(request, monkeypatch):
         pass
 
     monkeypatch.setattr(mcp_client, "run_in_worker", start)
-    monkeypatch.setattr(mcp_client, "forget_server", forget)
+    monkeypatch.setattr(mcp_config, "forget_server", forget)
 
 
 @pytest.fixture(autouse=True)

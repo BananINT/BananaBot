@@ -1,5 +1,5 @@
 """
-tools/audio_tools.py — transcribe_audio, the model's way to hear a clip.
+Transcribe_audio, the model's way to hear a clip.
 
 What was said in a voice message, audio file or video, with timestamps: the
 on-demand version of what attachments.py already does for the current
@@ -7,12 +7,13 @@ message, for clips in scroll-back.
 """
 from __future__ import annotations
 
+from bananabot.interfaces.tools import set_tool_metadata
 from bananabot.pipeline.attachments import AttachmentError, VIDEO_EXTENSIONS, download_attachment_bytes
 from bananabot.audio.audio import AudioError, is_audio_name, transcribe_cached
 from bananabot.pipeline.context import neutralise_tags, tag, truncate
 from bananabot.log import get_logger
 from bananabot.platform.capabilities import only_on
-from bananabot.tools.attachment_lookup import Found, find_attachment, poster
+from bananabot.platform.discord.tools.attachment_lookup import Found, find_attachment, poster
 
 log = get_logger(__name__)
 
@@ -87,7 +88,7 @@ async def transcribe_audio(attachment_id: str, language: str = "", timestamps: b
     )
 
 
-transcribe_audio.__tool_timeout__ = 300.0
+set_tool_metadata(transcribe_audio, timeout=300.0)
 
 
 AUDIO_TOOLS = [transcribe_audio]

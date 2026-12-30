@@ -12,15 +12,17 @@ from bananabot.pipeline import generation, reply_details
 from bananabot.settings.config import config
 from bananabot.pipeline.context import ChatMessage, clean_bot_message, fit_messages_to_context
 from bananabot.interfaces.engine import GenerationRequest, GenerationResult
-from bananabot.interfaces import engine as interfaces_engine
+from bananabot.interfaces import reply_metadata
 from bananabot.engines.stream import StreamAccumulator
 from bananabot.engines.anthropic_engine import AnthropicEngine, _BlockTracker, _consume_event
 from bananabot.engines.lmstudio_engine import LMStudioEngine, _wrap_tool
 from bananabot.engines.openai_engine import OpenAIEngine
-from bananabot.rendering.helpers import get_footer_text, get_message_footer
+from bananabot.rendering.reply_footer import get_footer_text, get_message_footer
 from bananabot.knowledge.persona_manager import DEFAULT_PERSONA, SERIOUS_PERSONA
 from bananabot.platform import record
-from bananabot.interfaces.engine import ReplyDetails
+from bananabot.interfaces.reply_metadata import ReplyDetails
+from bananabot.interfaces.messages import MessageRef
+from bananabot.interfaces.reply import SentMessage
 from bananabot.tool_runtime.tool_guard import ToolGuard
 
 from fakes import FakeSink
@@ -151,7 +153,7 @@ async def test_nothing_reported_at_all_is_estimated():
 
 
 async def test_first_token_and_generation_time(monkeypatch):
-    monkeypatch.setattr(interfaces_engine, "MIN_RATE_SECONDS", 0.01)
+    monkeypatch.setattr(reply_metadata, "MIN_RATE_SECONDS", 0.01)
     engine = OpenAIEngine()
     stream = Stream([chunk("a"), chunk("b"), chunk(usage=usage(1, 20))], delay=0.05)
 
@@ -395,7 +397,7 @@ async def test_a_storage_failure_leaves_the_reply_alone(fake_engine, monkeypatch
 async def test_a_finalize_callback_saves_what_it_sent(fake_engine):
     async def finalize(*args):
         assert reply_details.current().output_tokens == 7
-        reply_details.note_sent(NS(id=55))
+        reply_details.note_sent("discord:55")
 
     async def finalize_quietly(*args):
         pass
@@ -408,7 +410,7 @@ async def test_a_finalize_callback_saves_what_it_sent(fake_engine):
     assert reply_details.current() is None
 
     async def streamed(partial, model, state, sent):
-        return NS(id=66, content="")
+        return SentMessage(MessageRef("discord:66", "discord:1"), NS(content=""))
 
     async def respond(**kwargs):
         await kwargs["on_update"]("x", "asked", "writing")

@@ -1,5 +1,4 @@
-"""
-core.py — the platform-neutral front door for an incoming message.
+"""The platform-neutral front door for an incoming message.
 
 `handle_message` runs the gates every platform shares, in the order they have
 always run on Discord, and only then hands off to `answer`, the part that

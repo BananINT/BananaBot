@@ -1,5 +1,5 @@
 """
-account.py — the admin: one account, created in the dashboard, on no platform.
+The admin: one account, created in the dashboard, on no platform.
 
 The admin signs in to the web admin page with a name and a password. Their chat
 identities ("discord:123", "instagram:456") are *linked* to the account, and a

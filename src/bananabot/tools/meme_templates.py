@@ -1,5 +1,5 @@
 """
-tools/meme_templates.py — the meme template catalogue, as data.
+The meme template catalogue, as data.
 
 One record per template: the picture, when the joke fits, and one named slot
 per caption with where it lands in the picture. The slot names are the roles

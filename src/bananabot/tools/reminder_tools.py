@@ -1,5 +1,5 @@
 """
-tools/reminder_tools.py — the model's one way to schedule its own future.
+The model's one way to schedule its own future.
 
 Every other tool answers the request it was called from. This one answers a
 request that hasn't happened yet: it writes a row to the reminder queue

@@ -1,5 +1,5 @@
 """
-Tests for mcp_client's per-request server selection.
+Tests for mcp_selection's per-request server selection.
 
 The rule this file exists to pin down: a /ask caller chooses which MCP servers
 their own request uses, *except* for servers marked `adminOnly`, which follow
@@ -17,15 +17,14 @@ from __future__ import annotations
 import pytest
 
 
-from bananabot.mcp_servers import mcp_client  # noqa: E402
-from bananabot.mcp_servers.mcp_client import (  # noqa: E402
-    McpSelectionError,
+from bananabot.mcp_servers import mcp_client, mcp_selection  # noqa: E402
+from bananabot.mcp_servers.mcp_selection import (  # noqa: E402
     get_mcp_tools,
     list_mcp_servers,
     resolve_mcp_selection,
     selectable_mcp_servers,
 )
-from bananabot.interfaces.tools import McpServerConfig  # noqa: E402
+from bananabot.interfaces.tools import McpSelectionError, McpServerConfig  # noqa: E402
 
 
 class FakeTool:
@@ -51,12 +50,12 @@ def servers(monkeypatch):
         "tool_map",
         {name: (name, FakeTool(name)) for name in configs},
     )
-    monkeypatch.setattr(mcp_client, "_disabled_servers", set())
+    monkeypatch.setattr(mcp_selection, "_disabled_servers", set())
     return configs
 
 
 def disable(monkeypatch, *names: str) -> None:
-    monkeypatch.setattr(mcp_client, "_disabled_servers", set(names))
+    monkeypatch.setattr(mcp_selection, "_disabled_servers", set(names))
 
 
 # ── Defaults ──────────────────────────────────────────────────────────────────

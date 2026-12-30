@@ -1,5 +1,5 @@
 """
-gemini_engine.py — Gemini's OpenAI-compatibility endpoint.
+Gemini's OpenAI-compatibility endpoint.
 
 A thin subclass of OpenAIEngine: Gemini speaks the OpenAI chat-completions
 wire format closely enough that nothing here needs its own client, streaming
@@ -23,6 +23,7 @@ from __future__ import annotations
 from typing import Any
 
 from bananabot.engines.openai_engine import OpenAIEngine, _Payload
+from bananabot.interfaces.engine import ChatClient
 
 
 class _GeminiPayload(_Payload):
@@ -48,6 +49,9 @@ class GeminiEngine(OpenAIEngine):
 
     payload_cls = _GeminiPayload
 
+    async def _suggest_specific_engine(self) -> None:
+        return
+
     def _capture_tool_call_extra(self, entry: dict[str, Any], tc: Any) -> None:
         extra_content = getattr(tc, "extra_content", None)
         if isinstance(extra_content, dict):
@@ -63,7 +67,7 @@ class GeminiEngine(OpenAIEngine):
 
         return f"Gemini API ({config.chat.base_url})"
 
-    async def discover_model_vision(self, client: Any) -> dict[str, bool]:
+    async def discover_model_vision(self, client: ChatClient) -> dict[str, bool]:
         # Every Gemini model takes images; the OpenAI-compat model list just
         # doesn't say so.
         from bananabot.engines.openai_engine import list_openai_models

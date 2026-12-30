@@ -1,5 +1,5 @@
 """
-provider_manager.py — Central registry and manager for BananaBot providers.
+Central registry and manager for BananaBot providers.
 
 A Provider is a complete endpoint configuration:
   - id: unique slug (e.g. 'omniroute_local', 'ollama_local')
@@ -23,7 +23,7 @@ from dataclasses import dataclass
 from typing import Any, Optional
 from urllib.parse import urlsplit
 
-from bananabot.settings.config import _split_scheme
+from bananabot.settings.config import ServerAddress, _split_scheme
 from bananabot.interfaces.errors import FieldError
 from bananabot.log import get_logger
 from bananabot.settings.persisted_state import load_dict, save_dict
@@ -34,7 +34,7 @@ _CUSTOM_PROVIDERS_KEY = "custom_providers"
 
 
 @dataclass
-class Provider:
+class Provider(ServerAddress):
     id: str
     name: str
     icon: str
@@ -48,14 +48,6 @@ class Provider:
     @property
     def display_label(self) -> str:
         return f"{self.icon} {self.name}"
-
-    @property
-    def root_url(self) -> str:
-        return f"{self.scheme}://{self.host}"
-
-    @property
-    def base_url(self) -> str:
-        return f"{self.root_url}/v1"
 
     def to_dict(self) -> dict[str, Any]:
         return {

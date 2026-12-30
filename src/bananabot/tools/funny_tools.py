@@ -1,6 +1,3 @@
-"""
-funny_tools.py — Humorous and chaotic tools for BananaBot.
-"""
 from typing import Annotated
 import random
 

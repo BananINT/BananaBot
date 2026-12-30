@@ -1,14 +1,13 @@
-"""server.py — the listening socket, kept in line with the persisted settings."""
 from __future__ import annotations
 
 import asyncio
-from typing import Any
 
 from aiohttp import web
 
 from bananabot.admin import web_settings
 from bananabot.admin.web.app import create_app
 from bananabot.admin.web.auth import SessionStore
+from bananabot.interfaces.admin import AdminProcess
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -17,7 +16,7 @@ log = get_logger(__name__)
 class WebAdminServer:
     """Owns the listening socket and keeps it matching the persisted settings."""
 
-    def __init__(self, host: Any = None) -> None:
+    def __init__(self, host: AdminProcess | None = None) -> None:
         self.host = host
         self._runner: web.AppRunner | None = None
         self._bound: tuple[str, int] | None = None

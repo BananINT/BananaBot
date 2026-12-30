@@ -1,6 +1,3 @@
-"""
-platform/discord/cogs/dossier.py — /dossier @user command to compile playful classified intelligence reports.
-"""
 from __future__ import annotations
 
 

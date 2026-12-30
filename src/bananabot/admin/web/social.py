@@ -1,7 +1,5 @@
-"""social.py — the Social page: a card per platform, and how the bot behaves in chat."""
 from __future__ import annotations
 
-from typing import Any
 
 from aiohttp import web
 
@@ -11,12 +9,14 @@ from bananabot.admin.web.layout import (
     Draft, _button, _card, _chip, _confirm_dialog, _field, _icon, _link_button, _page, _post_form, _redirect, _reset_form, _restart_form,
     _row, _settings_form, _switch_row, _toggle_form, e,
 )
+from bananabot.interfaces.admin import PlatformStatus
+from bananabot.interfaces.platform_spec import PlatformSpec
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
 
 
-def _credential_rows(session: Session, spec: Any) -> str:
+def _credential_rows(session: Session, spec: PlatformSpec) -> str:
     """One row per credential: whether it is set (never its value), a field to
     replace it and, once set, a button to clear it."""
     from bananabot.platform import catalog
@@ -49,7 +49,7 @@ def _credential_rows(session: Session, spec: Any) -> str:
     return "".join(rows)
 
 
-def _account_row(spec: Any) -> str:
+def _account_row(spec: PlatformSpec) -> str:
     """The account the bot runs as, on a platform that has to be given one."""
     from bananabot.admin.web.accounts import account_path
     from bananabot.platform import accounts
@@ -66,7 +66,7 @@ def _account_row(spec: Any) -> str:
     )
 
 
-def _platform_state(spec: Any, status: Any, running: set[str], enabled: set[str]) -> tuple[str, str]:
+def _platform_state(spec: PlatformSpec, status: PlatformStatus | None, running: set[str], enabled: set[str]) -> tuple[str, str]:
     """(status chip, one line on what is going on) for one platform."""
     from bananabot.platform import catalog
 
@@ -86,7 +86,7 @@ def _platform_state(spec: Any, status: Any, running: set[str], enabled: set[str]
     return "", f"Off. Add {e(' and '.join(missing))} below to turn it on." if missing else "Off"
 
 
-def _features(status: Any) -> str:
+def _features(status: PlatformStatus) -> str:
     """What the platform can do, and what happens where it can't."""
     from bananabot.tools import TOOL_FAMILIES
     from bananabot.tools.families import list_families
@@ -114,7 +114,7 @@ def _features(status: Any) -> str:
     )
 
 
-def _platform_card(session: Session, spec: Any, status: Any, running: set[str], enabled: set[str]) -> str:
+def _platform_card(session: Session, spec: PlatformSpec, status: PlatformStatus | None, running: set[str], enabled: set[str]) -> str:
     """One platform: whether it runs, what it needs, what it can do."""
     from bananabot.platform import catalog
 
@@ -210,7 +210,7 @@ async def platform_credential_post(request: web.Request) -> web.Response:
     raise _redirect("/social")
 
 
-def _conversation_card(session: Session, platforms: list[Any], draft: Draft) -> str:
+def _conversation_card(session: Session, platforms: list[PlatformStatus], draft: Draft) -> str:
     """How the bot behaves in chat, on every platform."""
     rows = ""
     for group in registry.SWITCH_GROUP_TITLES:

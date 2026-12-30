@@ -1,5 +1,5 @@
 """
-audio.py — everything the bot does to sound, in one place.
+Everything the bot does to sound, in one place.
 
   - decode / encode: any audio or video container to PCM and back, through
     PyAV's bundled FFmpeg libraries (the same ones that decode video frames
@@ -7,7 +7,7 @@ audio.py — everything the bot does to sound, in one place.
   - transcribe: speech to text through the Transcription provider target
     (an OpenAI-compatible /v1/audio/transcriptions).
   - speech: text to speech through the Speech provider target
-    (/v1/audio/speech); local Piper lives in tools/speech_tools.py.
+    (/v1/audio/speech); the backends are chosen in speech_backends.py.
   - opus_packets: a clip pre-encoded into the 20 ms Opus frames a Discord
     voice channel wants (voice_player.py).
   - effects: named libavfilter chains (nightcore, reverb, robot, ...) for
@@ -487,7 +487,7 @@ async def test_transcription_probe() -> tuple[bool, str]:
 # Text-to-speech through the Speech target when the admin's speech backend
 # is "provider": OpenAI's own voices, Kokoro-FastAPI, speaches, LocalAI,
 # Orpheus, or a gateway in front of them — anything that answers
-# /v1/audio/speech. Piper (tools/speech_tools.py) is the local default.
+# /v1/audio/speech. Piper (piper_speech.py) is the local default.
 
 _speech_client: Any = None
 

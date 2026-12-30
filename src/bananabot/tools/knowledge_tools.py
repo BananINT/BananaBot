@@ -1,5 +1,5 @@
 """
-tools/knowledge_tools.py — The model's access to the RAG store.
+The model's access to the RAG store.
 
 Retrieval here is entirely model-driven: nothing is injected into the prompt
 automatically, so an entry that exists is only ever used if the model decides
@@ -50,7 +50,7 @@ from bananabot.knowledge.rag import (
     list_collections,
     search_knowledge,
 )
-from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
+from bananabot.tools.file_collector import AttachmentCollector, register_file_collector
 
 log = get_logger(__name__)
 
@@ -106,7 +106,7 @@ class RecalledMedia(NamedTuple):
 
 
 _collector = AttachmentCollector[RecalledMedia]("recalled_media")
-register_collector_starter(_collector.start)
+register_file_collector(_collector, order=30)
 
 
 def start_collecting() -> None:
@@ -141,7 +141,7 @@ async def _resolve_attachment(attachment_id: str) -> tuple[bytes, str, str, str 
     file: the id in its tag, not the bytes themselves.
     """
     from bananabot.pipeline.attachments import download_attachment_bytes
-    from bananabot.tools.attachment_lookup import find_attachment
+    from bananabot.platform.discord.tools.attachment_lookup import find_attachment
     from bananabot.platform.discord.request import current_discord as current
     from bananabot.interfaces.request import current_request
 

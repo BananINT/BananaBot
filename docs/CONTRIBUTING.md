@@ -14,7 +14,7 @@ The code is laid out so that a reader, usually an AI agent, can learn how a part
 | `models/` | Model catalogs, bindings and providers |
 | `pipeline/` | From an incoming message to a finished reply: context, generation, delivery |
 | `rendering/` | Turning model output into text and images: tables, LaTeX, diagrams, formatting |
-| `tools/` | The tools offered to the model, one file per family |
+| `tools/` | The tools offered to the model, one file per family. Those that only make sense on Discord are in `platform/discord/tools/`. |
 | `tool_runtime/` | Choosing, checking and running tool calls |
 | `mcp_servers/` | Connecting to MCP servers and wrapping their tools |
 | `workers/` | Clients for the worker containers in `docker/` |
@@ -50,7 +50,7 @@ The docstrings of the functions in `tools/` are sent to the model. They are beha
 ## Adding something
 
 - **An engine, platform, speech backend or search provider**: implement its contract in a new file of its package, then add it to that package's registry. Shared code shouldn't need a change; if it does, the contract is missing something.
-- **A tool**: a function in `tools/`, listed in `tools/__init__.py`.
+- **A tool**: a function in `tools/`, or in `platform/<name>/tools/` if it only makes sense there, listed in `tools/__init__.py`. Its timeout, needs and other metadata are declared as `interfaces/tools.py` describes.
 - **A setting**: see the configuration rules in [AGENTS.md](../AGENTS.md).
 
 `tests/test_architecture.py` checks the import rules. Run the tests before pushing:

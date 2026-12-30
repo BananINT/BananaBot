@@ -1,5 +1,5 @@
 """
-builtin.py — the neutral commands that make sense without Discord.
+The neutral commands that make sense without Discord.
 
 Imported for its side effect (registration) by `core`.
 
@@ -87,7 +87,7 @@ async def _ask_model(ctx: CommandContext, system_prompt: str, request) -> None:
     streaming, limits, lockdown, the footer and the details work as for chat.
     No tools, and the answer stays out of the history like the command."""
     from bananabot.pipeline.generation import run_managed_request
-    from bananabot.rendering.helpers import lms_error_msg
+    from bananabot.rendering.error_messages import lms_error_msg
     from bananabot.platform.reply_recording import recording
 
     sink = recording(ctx.adapter.reply_sink(ctx.message), ctx.adapter, hidden=True)
@@ -131,9 +131,7 @@ async def _previous_message(ctx: CommandContext) -> Message | None:
 
     me = ctx.adapter.self_user
     conversation = ctx.message.conversation
-    found = await recent_messages(
-        None, _LOOK_BACK, bot_id=me.id, adapter=ctx.adapter, conversation=conversation
-    )
+    found = await recent_messages(conversation, _LOOK_BACK, adapter=ctx.adapter)
     for message in reversed(found):  # oldest first
         text = message.text.strip()
         if message.id == ctx.message.id or message.created_at > ctx.message.created_at:

@@ -1,5 +1,5 @@
 """
-mcp_worker.py — MCP servers started by a command, run in the mcp container.
+MCP servers started by a command, run in the mcp container.
 
 Such a server is third-party code. Started by the bot itself it would share
 the bot's user, and with it every token in config.json and every service on

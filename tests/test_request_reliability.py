@@ -13,6 +13,7 @@ import discord
 import pytest
 
 
+from bananabot.interfaces.tools import tool_metadata
 from bananabot.settings.config import config
 from bananabot.pipeline.context import Entry, Window
 from bananabot.engines.stream import (
@@ -257,13 +258,13 @@ def test_capability_hints_follow_offered_tools():
 # ── Search parsing ───────────────────────────────────────────────────────────
 
 def test_search_terms_keep_quoted_phrases_and_fold_accents():
-    from bananabot.tools.search_tools import _terms
+    from bananabot.tools.word_match import query_terms
 
-    assert _terms('Déploiement "build failed" prod') == ["build failed", "deploiement", "prod"]
+    assert query_terms('Déploiement "build failed" prod') == ["build failed", "deploiement", "prod"]
 
 
 def test_search_ids_and_bounds():
-    from bananabot.tools.search_tools import _id_of, _parse_bound
+    from bananabot.platform.discord.tools.search_tools import _id_of, _parse_bound
 
     assert _id_of("<#123456789012345678>") == 123456789012345678
     assert _id_of("<@!123456789012345678>") == 123456789012345678
@@ -332,7 +333,7 @@ async def test_watch_video_never_downloads_a_live_stream():
     download = patch.object(video_tools, "_download", side_effect=AssertionError("downloaded a live stream"))
     with patch.object(video_tools, "_extract_info", return_value=info), download, \
          patch("bananabot.network.network_safety.validate_public_url", AsyncMock(return_value="")), \
-         patch("bananabot.tools.history_tools._can_show_images", return_value=True), \
+         patch("bananabot.tools.reloaded_images.can_show_images", return_value=True), \
          patch("bananabot.audio.audio_state.is_transcription_enabled", return_value=True):
         out = await video_tools.watch_video("https://www.youtube.com/watch?v=live")
     assert "Live now" in out and "live or upcoming stream" in out
@@ -342,9 +343,9 @@ def test_watch_video_timeout_follows_the_admin_tool_timeout():
     from bananabot.tools.video_tools import watch_video
 
     with patch.object(config, "tool_timeout_seconds", 30):
-        assert watch_video.__tool_timeout__() == 300.0
+        assert tool_metadata(watch_video).timeout() == 300.0
     with patch.object(config, "tool_timeout_seconds", 500):
-        assert watch_video.__tool_timeout__() == 500.0
+        assert tool_metadata(watch_video).timeout() == 500.0
 
 
 def test_find_in_transcript_returns_matching_moments_with_context():

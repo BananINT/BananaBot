@@ -1,5 +1,5 @@
 """
-permissions.py — Role checks.
+Role checks.
 
 There is one admin, who signs in to the web admin page and links their chat
 identities to it (bananabot/access/account.py). A linked identity is the admin in chat:

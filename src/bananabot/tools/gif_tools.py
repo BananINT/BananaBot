@@ -1,5 +1,5 @@
 """
-tools/gif_tools.py — caption a reaction GIF from Tenor with a white banner.
+Caption a reaction GIF from Tenor with a white banner.
 
 The classic "caption GIF" meme (esmBot's caption command): a white banner with
 black text stacked on top of an animated reaction. Tenor's search page is

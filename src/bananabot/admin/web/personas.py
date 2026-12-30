@@ -1,7 +1,6 @@
-"""personas.py — the Personas page and its editor."""
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 from aiohttp import web
@@ -14,8 +13,11 @@ from bananabot.admin.web.layout import (
 
 MAX_PERSONA_PROMPT = 20_000
 
+if TYPE_CHECKING:
+    from bananabot.knowledge.persona_manager import Persona
 
-def _use_form(session: Session, personas: list[Any], chat_id: str, calls_id: str | None) -> str:
+
+def _use_form(session: Session, personas: list[Persona], chat_id: str, calls_id: str | None) -> str:
     """Who the bot is in each place it talks, saved together."""
     def select(name: str, current: str, first: str = "") -> str:
         options = first + "".join(
@@ -32,7 +34,7 @@ def _use_form(session: Session, personas: list[Any], chat_id: str, calls_id: str
     ), cls="settings")
 
 
-def _persona_row(p: Any, chat_id: str, calls_id: str) -> str:
+def _persona_row(p: Persona, chat_id: str, calls_id: str) -> str:
     tags = (
         (_chip("in chat", "tonal") if p.id == chat_id else "") + (_chip("in calls", "tonal") if p.id == calls_id else "")
         + (_chip("built-in") if p.is_builtin else "")

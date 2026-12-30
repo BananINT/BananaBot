@@ -1,15 +1,5 @@
 """
-rate_limiter.py — Per-user sliding-window rate limiter.
-
-Usage:
-    from bananabot.access.rate_limiter import check_rate_limit
-
-    allowed, retry_after = await check_rate_limit(user_id)
-    if not allowed:
-        await interaction.response.send_message(
-            f"⏳ Slow down! Try again in {retry_after:.0f}s.", ephemeral=True
-        )
-        return
+Per-user sliding-window rate limiter.
 """
 from __future__ import annotations
 

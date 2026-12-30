@@ -1,7 +1,6 @@
-"""models.py — the Models page (targets) and the providers it lists and edits."""
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING, Any, Mapping
 from urllib.parse import quote
 
 from aiohttp import web
@@ -11,6 +10,9 @@ from bananabot.admin.web.layout import (
     _KIND_ICONS, _button, _card, _chip, _confirm_dialog, _field, _icon, _id_input, _link_button, _page, _post_form,
     _redirect, _row, _text_input, e,
 )
+
+if TYPE_CHECKING:
+    from bananabot.models.model_targets import TargetInfo
 
 
 # What each target does, in the words of someone choosing a model for it.
@@ -111,7 +113,7 @@ def _model_picker(kind: str, current: str | None, client: Any, *, automatic: boo
     )
 
 
-def _summary(info: Any, local: bool) -> tuple[str, str]:
+def _summary(info: TargetInfo, local: bool) -> tuple[str, str]:
     """(the model in use, where it runs) for a closed row; the model is "" when none is set.
     Left to the server, the second part also says what it was last seen running."""
     if local:
@@ -240,7 +242,7 @@ def _report(request: web.Request, ok: bool, message: str) -> None:
     _flash(request, "ok" if ok else "error", message)
 
 
-def _valid_kind(request_data: Any) -> str | None:
+def _valid_kind(request_data: Mapping[str, Any]) -> str | None:
     from bananabot.models.model_targets import TARGET_KINDS
 
     kind = _field(request_data, "kind")
@@ -343,7 +345,7 @@ async def providers_page(request: web.Request) -> web.Response:
 
 
 async def provider_edit(request: web.Request) -> web.Response:
-    from bananabot.engines import _ENGINES
+    from bananabot.engines import engine_names
     from bananabot.models.provider_manager import get_provider
 
     session: Session = request[REQ_SESSION]
@@ -356,7 +358,7 @@ async def provider_edit(request: web.Request) -> web.Response:
     current_engine = draft.value("engine", provider.engine if provider else "openai")
     engines = "".join(
         f'<option value="{e(name)}"{" selected" if name == current_engine else ""}>{e(name)}</option>'
-        for name in _ENGINES
+        for name in engine_names()
     )
     # The stored key is never put back into the page: blank keeps it.
     typed_key = " Enter the key again: it is not kept." if draft.errors else ""
@@ -407,7 +409,7 @@ async def provider_edit(request: web.Request) -> web.Response:
 
 
 async def provider_save(request: web.Request) -> web.Response:
-    from bananabot.engines import _ENGINES
+    from bananabot.engines import engine_names
     from bananabot.models.model_targets import targets
     from bananabot.models.provider_manager import get_provider, save_custom_provider
 
@@ -420,7 +422,7 @@ async def provider_save(request: web.Request) -> web.Response:
     if existing is not None and not _field(data, "editing"):
         raise _refuse(request, form, data, {"id": f"A provider with the ID {slug} already exists."})
     engine = _field(data, "engine").strip().lower()
-    if engine not in _ENGINES:
+    if engine not in engine_names():
         engine = "openai"
     api_key = _field(data, "api_key").strip()
     if not api_key and existing is not None and not _field(data, "clear_api_key"):

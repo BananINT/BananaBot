@@ -1,4 +1,4 @@
-"""settings.py — the Settings page: how replies look and behave, limits, and
+"""The Settings page: how replies look and behave, limits, and
 the technical settings under Advanced."""
 from __future__ import annotations
 

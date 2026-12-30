@@ -1,6 +1,4 @@
 """
-latex.py — a $$…$$ block, rendered to a picture.
-
 Discord has no math rendering of its own: `$$E = mc^2$$` reaches a channel as
 literal dollar signs. So the formula is drawn elsewhere and attached — the
 same bargain diagrams.py makes with mermaid.ink, here with CodeCogs.
@@ -21,7 +19,8 @@ from urllib.parse import quote
 import httpx
 from PIL import Image
 
-from bananabot.workers.browser import VENDOR_DIR, launch_browser
+from bananabot.rendering.image_canvas import padded_png, screenshot_container
+from bananabot.workers.browser import VENDOR_DIR
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -52,18 +51,7 @@ def _post_process_latex(data: bytes) -> bytes:
     """Add comfortable Discord background padding around formula."""
     try:
         img = Image.open(io.BytesIO(data))
-        padding = 24
-        padded = Image.new(
-            "RGB",
-            (img.width + padding * 2, img.height + padding * 2),
-            color="#313338",
-        )
-        mask = img if img.mode == "RGBA" else None
-        padded.paste(img, (padding, padding), mask=mask)
-
-        buf = io.BytesIO()
-        padded.save(buf, format="PNG")
-        result = buf.getvalue()
+        result = padded_png(img)
         if result.startswith(b"\x89PNG"):
             return result
     except Exception as exc:
@@ -83,8 +71,6 @@ async def _render_via_playwright(source: str) -> bytes | None:
         return None
 
     try:
-        from playwright.async_api import async_playwright
-
         js_code = katex_js_file.read_text(encoding="utf-8")
         css_code = katex_css_file.read_text(encoding="utf-8")
         html = (
@@ -93,27 +79,16 @@ async def _render_via_playwright(source: str) -> bytes | None:
             '</head><body><div id="container"></div></body></html>'
         )
 
-        async with async_playwright() as p:
-            browser = await launch_browser(p)
-            try:
-                page = await browser.new_page(device_scale_factor=2)
-                await page.set_content(html)
-                await page.add_script_tag(content=js_code)
-                await page.evaluate(
-                    """(formula) => {
-                        const container = document.getElementById("container");
-                        katex.render(formula, container, { displayMode: true, throwOnError: false });
-                        return true;
-                    }""",
-                    source,
-                )
-                elem = await page.query_selector("#container")
-                if elem is None:
-                    return None
-                png_bytes = await elem.screenshot(type="png")
-                return png_bytes
-            finally:
-                await browser.close()
+        return await screenshot_container(
+            html,
+            js_code,
+            """(formula) => {
+                const container = document.getElementById("container");
+                katex.render(formula, container, { displayMode: true, throwOnError: false });
+                return true;
+            }""",
+            source,
+        )
     except Exception as exc:
         log.debug(f"Local Playwright KaTeX rendering failed: {exc}")
         return None

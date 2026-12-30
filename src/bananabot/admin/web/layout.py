@@ -1,4 +1,4 @@
-"""layout.py — the page shell and the HTML helpers every page shares.
+"""The page shell and the HTML helpers every page shares.
 
 Everything dynamic is escaped through e(); pages build markup from these
 helpers (rows, cards, chips, buttons, switch rows, confirm dialogs).
@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import html
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
@@ -17,7 +17,7 @@ from bananabot.settings import runtime_settings
 from bananabot.access import account
 from bananabot.admin import registry
 from bananabot.admin.icons import DEFAULT_ICON, ICON, VIEW_BOX
-from bananabot.interfaces.admin import Switch
+from bananabot.interfaces.admin import PlatformStatus, Switch
 
 if TYPE_CHECKING:
     from bananabot.admin.web.auth import Session
@@ -99,7 +99,7 @@ def _plain(label: str) -> str:
     return re.sub(r"^[\W_]+", "", label).strip() or label
 
 
-def _return_to(data: Any, default: str) -> str:
+def _return_to(data: Mapping[str, Any], default: str) -> str:
     target = _field(data, "return_to")
     return target if target in _RETURN_PATHS else default
 
@@ -154,7 +154,7 @@ def _card(title: str, inner: str, *, cls: str = "", attrs: str = "", icon: str =
     return f'<section class="card{f" {cls}" if cls else ""}"{attrs}>{heading}{inner}</section>'
 
 
-def _field(data: Any, name: str) -> str:
+def _field(data: Mapping[str, Any], name: str) -> str:
     """A form value as a string ('' if absent or an uploaded file)."""
     value = data.get(name, "")
     return value if isinstance(value, str) else ""
@@ -320,7 +320,7 @@ def _toggle_form(
     return _post_form(session, action, f"{fields}<input type=hidden name=value value={nxt}>{button}", confirm=confirm)
 
 
-def _reach(sw: Switch, platforms: Sequence[Any]) -> str:
+def _reach(sw: Switch, platforms: Sequence[PlatformStatus]) -> str:
     """Where a switch has no effect, for one that needs a platform capability."""
     without = [p.label for p in platforms if not sw.requires <= p.capabilities]
     if not without:
@@ -342,7 +342,7 @@ def _restart_form(session: Session) -> str:
 
 def _switch_row(
     session: Session, sw: Switch, group: str, *, return_to: str = "", filter_text: str = "",
-    platforms: Sequence[Any] = (),
+    platforms: Sequence[PlatformStatus] = (),
 ) -> str:
     on = bool(sw.getter())
     cid = f"sw-{sw.key}"

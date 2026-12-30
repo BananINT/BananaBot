@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from bananabot.interfaces.tools import tool_metadata
 from bananabot.pipeline.answer import build_tool_guidance
 from bananabot.engines.payloads import describe_tool
 from bananabot.interfaces.adapter import Limits
@@ -53,7 +54,7 @@ def _discord_adapter() -> DiscordAdapter:
 
 
 def mcp_like() -> str:
-    """A tool without __requires__, as every MCP tool is."""
+    """A tool that requires nothing, as every MCP tool."""
     return "ok"
 
 
@@ -76,7 +77,7 @@ def test_none_adapter_means_no_filtering() -> None:
 def test_bare_adapter_drops_exactly_the_decorated_tools() -> None:
     kept = supported_tools([*ALL_TOOLS, mcp_like], BareAdapter())
     dropped = {t.__name__ for t in ALL_TOOLS} - {t.__name__ for t in kept}
-    gated = {t.__name__ for t in ALL_TOOLS if hasattr(t, "__platforms__")}
+    gated = {t.__name__ for t in ALL_TOOLS if tool_metadata(t).platforms}
     assert dropped == (set(DECORATED) & {t.__name__ for t in ALL_TOOLS}) | gated
     assert mcp_like in kept
     # Everything kept stays in its original relative order.
@@ -84,14 +85,15 @@ def test_bare_adapter_drops_exactly_the_decorated_tools() -> None:
 
 
 def test_decorations_match_expectations() -> None:
-    from bananabot.tools import history_tools, poll_tools, search_tools, voice_tools as vt
+    from bananabot.platform.discord.tools import history_tools, search_tools
+    from bananabot.tools import poll_tools, voice_tools as vt
 
     found = {}
     for mod in (poll_tools, search_tools, history_tools, vt):
         for name in DECORATED:
             fn = getattr(mod, name, None)
-            if fn is not None and hasattr(fn, "__requires__"):
-                found[name] = set(fn.__requires__)
+            if fn is not None and tool_metadata(fn).requires:
+                found[name] = set(tool_metadata(fn).requires)
     assert found == DECORATED
 
 
@@ -128,7 +130,7 @@ def test_requires_does_not_wrap_or_change_schema() -> None:
 
     before = describe_tool(sample)
     marked = requires("Directory")(sample)
-    assert marked is sample and sample.__requires__ == frozenset({"Directory"})
+    assert marked is sample and tool_metadata(sample).requires == frozenset({"Directory"})
     sample2 = describe_tool(sample)
     assert sample2 == before
 

@@ -1,5 +1,5 @@
 """
-request.py — the Discord half of the per-request context.
+The Discord half of the per-request context.
 
 `bind_discord` builds the neutral `RequestContext` (see `platform.request`)
 and stashes the live SDK objects in `DiscordHandles` on `.native`. The helpers
@@ -133,7 +133,8 @@ def note_messages(messages: Iterable[Any]) -> None:
 
 def history_body(message) -> str:
     """Use the same artifact and markup rules as the ambient conversation."""
-    from bananabot.pipeline.context import _join_extras, clean_bot_message, neutralise_tags
+    from bananabot.pipeline.context import clean_bot_message, neutralise_tags
+    from bananabot.platform.discord.extras import message_extras
 
     h = handles()
     author = getattr(message, "author", None)
@@ -142,7 +143,8 @@ def history_body(message) -> str:
     own = bot_id is not None and getattr(author, "id", None) == bot_id
     if own or getattr(author, "bot", False) is True:
         text = clean_bot_message(text)
-    return neutralise_tags(_join_extras(text, message, own=own))
+    extras = message_extras(message, own=own)
+    return neutralise_tags(f"{text}\n{extras}".strip() if extras else text)
 
 
 async def requester_can_read(channel, *, history: bool = False) -> bool:

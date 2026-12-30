@@ -1,14 +1,11 @@
-"""
-gateway_engine.py — Shared base class for OpenAI-compatible AI gateway and proxy backends.
-"""
 from __future__ import annotations
 
-import sys
-from typing import Any, Optional
+from typing import Optional
 from urllib.parse import urlparse
 
 from bananabot.settings.config import config
 from bananabot.engines.openai_engine import OpenAIEngine
+from bananabot.interfaces.engine import ChatClient
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -22,15 +19,16 @@ class BaseGatewayEngine(OpenAIEngine):
     default_ui_port: int = 20128
     dashboard_path: str = ""
 
-    def _get_config(self) -> Any:
-        mod = sys.modules.get(self.__module__)
-        return getattr(mod, "config", config)
+    def is_router(self) -> bool:
+        return True
+
+    async def _suggest_specific_engine(self) -> None:
+        return
 
     @property
     def dashboard_url(self) -> str:
         """Direct URL to the gateway web dashboard."""
-        cfg = self._get_config()
-        parsed = urlparse(cfg.chat.root_url)
+        parsed = urlparse(config.chat.root_url)
         host = parsed.hostname or "localhost"
         if host in (self.gateway_name.lower(), "omniroute", "127.0.0.1"):
             host = "localhost"
@@ -44,19 +42,17 @@ class BaseGatewayEngine(OpenAIEngine):
         return f"{scheme}://{host}:{port}{path}"
 
     def describe(self) -> str:
-        cfg = self._get_config()
-        return f"{self.gateway_name} Gateway ({cfg.chat.base_url})"
+        return f"{self.gateway_name} Gateway ({config.chat.base_url})"
 
     def connection_error_hint(self) -> str:
-        cfg = self._get_config()
         return (
-            f"Can't reach {self.gateway_name} gateway at {cfg.chat.base_url}.\n"
+            f"Can't reach {self.gateway_name} gateway at {config.chat.base_url}.\n"
             f"• Ensure {self.gateway_name} is running ({self.gateway_name.lower()} command or Docker container on port {self.default_port}).\n"
             f"• Access the dashboard at: {self.dashboard_url}\n"
             f"• Check provider host and credentials in the dashboard under Models."
         )
 
-    async def load_model(self, client: Any, model: str) -> None:
+    async def load_model(self, client: ChatClient, model: str) -> None:
         """Set the active model route on the gateway without issuing dummy completion tokens."""
         available = await self.list_available_models(client)
         if available and model not in available:
@@ -67,7 +63,7 @@ class BaseGatewayEngine(OpenAIEngine):
             )
         log.info(f"Set active {self.gateway_name} route to '{model}'.")
 
-    async def unload_model(self, client: Any, model: str) -> Optional[str]:
+    async def unload_model(self, client: ChatClient, model: str) -> Optional[str]:
         """Clear the active model route in BananaBot."""
         return (
             f"Cleared `{model}` as the active route in BananaBot. "

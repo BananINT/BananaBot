@@ -1,6 +1,3 @@
-"""
-base.py — the bookkeeping around a generation, whatever the backend.
-"""
 from __future__ import annotations
 
 import abc
@@ -9,13 +6,19 @@ from typing import Any, Awaitable, Callable
 
 from bananabot.engines.stream import StreamAccumulator
 from bananabot.interfaces.engine import (
+    ChatClient,
     GenerationRequest,
     GenerationResult,
     InferenceEngine,
     OnUpdate,
+    PromptMessage,
 )
 from bananabot.log import get_logger
 from bananabot.settings.config import config
+from bananabot.tool_runtime.tool_calls import resolve_call
+from bananabot.tool_runtime.tool_guard import ToolGuard
+from bananabot.tool_runtime.tool_offer import ToolOffer
+from bananabot.tool_runtime.tool_runner import is_tool_failure, run_tool
 
 log = get_logger(__name__)
 
@@ -24,11 +27,7 @@ class BaseEngine(InferenceEngine):
     """The template shared by every backend: a subclass implements `_generate`,
     which pumps its own SDK into the accumulator."""
 
-    def is_router(self) -> bool:
-        """Whether this engine functions as an AI gateway or router across multiple providers."""
-        return hasattr(self, "gateway_name") or type(self).__name__ == "OmniRouteEngine"
-
-    async def refresh_model_capabilities(self, client: Any) -> None:
+    async def refresh_model_capabilities(self, client: ChatClient) -> None:
         from bananabot.engines import get_active_engine
         from bananabot.models.model_state import set_model_vision
 
@@ -80,9 +79,9 @@ class BaseEngine(InferenceEngine):
     async def generate_response(
         self,
         *,
-        client: Any,
+        client: ChatClient,
         system_prompt: str,
-        messages: list[Any],
+        messages: list[PromptMessage],
         username: str,
         bot_name: str = "",
         on_update: OnUpdate | None = None,
@@ -96,11 +95,6 @@ class BaseEngine(InferenceEngine):
         on_file_attachments: Callable[[list[tuple[str, bytes]]], Awaitable[None]] | None = None,
         update_interval: float | None = None,
     ) -> GenerationResult:
-        """Stream a chat completion from this engine.
-
-        Returns (reply, model_used, used_vision, token_count,
-        tokens_per_second, reasoning, tool_events, finish_reason).
-        """
         from bananabot.pipeline.generation import resolve_model, warn_if_blind
 
         # Which model answers is not this layer's decision, nor any caller's:
@@ -111,7 +105,7 @@ class BaseEngine(InferenceEngine):
         if not model_id:
             raise RuntimeError("No model is loaded — ask an admin to run /admin load.")
 
-        if any(getattr(m, "images", None) for m in messages):
+        if any(m.images for m in messages):
             warn_if_blind(model_id)
 
         request = GenerationRequest(
@@ -228,6 +222,51 @@ class BaseEngine(InferenceEngine):
             details=details,
         )
 
+    # ── Tool calls ────────────────────────────────────────────────────────
+
+    async def _run_call(
+        self,
+        acc: StreamAccumulator,
+        guard: ToolGuard,
+        offer: ToolOffer,
+        call: dict[str, Any],
+        *,
+        expose: Callable[..., None],
+        withdraw: Callable[[str], None],
+    ) -> str:
+        """Run one tool call for an engine that drives its own tool loop, and
+        return the text to send back to the model.
+
+        `expose` and `withdraw` edit the tool list of the engine's own request
+        shape: add these tools, or drop the one of this name.
+        """
+        tool_fn, args = resolve_call(offer.tools, call["name"], call["args"])
+        # The tool's own name from here on, so the results teach it.
+        tool_name = getattr(tool_fn, "__name__", call["name"])
+        if (output := guard.refuse(tool_name)) is not None:
+            acc.record_result(call["id"], output, name=tool_name, failed=True)
+            return output
+
+        expose(tool_fn)
+        started = acc.tool_clock()
+        output = await run_tool(tool_fn, tool_name, args, offered=offer.tools)
+        seconds = acc.tool_clock() - started
+        failed = tool_fn is None or is_tool_failure(tool_name, output)
+        expose(*offer.take_loaded())
+
+        from bananabot.tools.file_collector import drain_all_pending_files
+
+        tool_files = drain_all_pending_files()
+        if tool_files:
+            await acc.record_tool_files(tool_files)
+
+        output = guard.observe(tool_name, args, output, tool_fn)
+        if guard.notice(tool_name) is not None:
+            withdraw(tool_name)
+
+        acc.record_result(call["id"], output, name=tool_name, seconds=seconds, failed=failed)
+        return output
+
     # ── Cancellation plumbing ─────────────────────────────────────────────
 
     def _set_cancel_handle(self, channel_id: int | None, handle: Any) -> None:
@@ -254,7 +293,7 @@ class BaseEngine(InferenceEngine):
     def log_completion(
         request: GenerationRequest, result: GenerationResult
     ) -> None:
-        from bananabot.rendering.helpers import capability_badges
+        from bananabot.rendering.reply_footer import capability_badges
 
         tag = capability_badges(
             result.used_vision, result.reasoning, result.tool_events

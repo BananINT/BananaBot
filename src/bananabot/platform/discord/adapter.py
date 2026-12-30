@@ -1,7 +1,4 @@
 """
-adapter.py — `DiscordAdapter`, the Discord implementation of `PlatformAdapter`
-and of every optional capability Discord genuinely has.
-
 Thin on purpose. Each method resolves the native object (channel, message)
 from the namespaced id and makes one discord.py call; the policy — splitting,
 retries, what to do on failure — stays in the core. `start`/`stop` run and close
@@ -16,12 +13,36 @@ import asyncio
 import io
 import re
 import weakref
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import discord
 
-from bananabot.interfaces.adapter import AdapterNeedsSetup, AdapterStartError, Content, Limits, OutgoingFile
-from bananabot.platform.contacts import Contact
+from bananabot.interfaces.adapter import (
+    AdapterNeedsSetup,
+    AdapterStartError,
+    ConnectionStatus,
+    Contact,
+    ContactDirectory,
+    Content,
+    DeclaresCommands,
+    Limits,
+    Mentions,
+    NativeApprovals,
+    OutgoingFile,
+    PlatformAdapter,
+    ReportsLatency,
+    UploadLimits,
+)
+from bananabot.interfaces.capabilities import (
+    Commands,
+    Directory,
+    Editable,
+    History,
+    Polls,
+    Threads,
+    Voice,
+    VoiceOverview,
+)
 from bananabot.platform.discord import PLATFORM
 from bananabot.platform.discord.convert import to_conversation, to_message, to_user
 from bananabot.interfaces.messages import (
@@ -33,6 +54,11 @@ from bananabot.interfaces.messages import (
     native_int,
     split_id,
 )
+
+if TYPE_CHECKING:
+    from bananabot.interfaces.approvals import ApprovalChannel
+    from bananabot.interfaces.commands import CommandSpec
+    from bananabot.interfaces.reply import ReplySink
 
 # Discord's text cap, and the default (non-boosted) upload cap.
 _MAX_MESSAGE_LEN = 2000
@@ -71,7 +97,24 @@ def _client_ready(client: Any) -> bool:
         return False
 
 
-class DiscordAdapter:
+class DiscordAdapter(
+    PlatformAdapter,
+    Editable,
+    History,
+    Threads,
+    Polls,
+    Directory,
+    Commands,
+    Voice,
+    VoiceOverview,  # includes VoiceChannels
+    Mentions,
+    NativeApprovals,
+    ContactDirectory,
+    ConnectionStatus,
+    UploadLimits,
+    DeclaresCommands,
+    ReportsLatency,
+):
     name = PLATFORM
     limits = Limits(_MAX_MESSAGE_LEN, _MAX_UPLOAD_BYTES, "discord")
 
@@ -148,7 +191,7 @@ class DiscordAdapter:
         resolved = getattr(reference, "resolved", None) if reference else None
         return is_voice and getattr(getattr(resolved, "author", None), "id", None) == me.id
 
-    def reply_sink(self, message: Message):
+    def reply_sink(self, message: Message) -> "ReplySink":
         """The sink for answering a Discord message: the same one the cog has
         always built from the `discord.Message` itself."""
         from bananabot.platform.discord.reply import DiscordReplySink
@@ -228,7 +271,7 @@ class DiscordAdapter:
 
     # ── Approvals ─────────────────────────────────────────────────────────────
 
-    async def approval_channel(self, conversation: Conversation):
+    async def approval_channel(self, conversation: Conversation) -> "ApprovalChannel":
         """Approval prompts here are a message answered with ✅ / ❌ reactions
         (the cog feeds them to `AuthorizationManager.handle_reaction`)."""
         from bananabot.platform.discord.approvals import DiscordReactionApprovals
@@ -307,7 +350,7 @@ class DiscordAdapter:
         needle = query.lower().lstrip("@")
         return [r.name for r in guild.roles if not r.is_default() and needle in r.name.lower()]
 
-    # ── Contacts (platform/contacts.py) ───────────────────────────────────────
+    # ── Contacts ──────────────────────────────────────────────────────────────
 
     async def find_contacts(self, query: str, requester_id: str) -> list[Contact]:
         """People and text channels by name or id, limited to what the person
@@ -362,7 +405,7 @@ class DiscordAdapter:
     # is the same message on every platform.
     text_commands = frozenset({"link"})
 
-    async def register_commands(self, specs: list[Any]) -> set[str]:
+    async def register_commands(self, specs: "list[CommandSpec]") -> set[str]:
         """Discord already serves every neutral command through its cogs, so
         nothing is added to the tree here: `help`, `ftg`, `tldr`, `translate`
         and `reminders` are slash commands, `roast` and `summary` the 🍌 and 📝
@@ -425,8 +468,6 @@ class DiscordAdapter:
         if guild is None:
             return "voice channels only exist in servers."
         return await voice_player.leave(guild)
-
-    # Optional extras for the web admin (see `VoiceChannels`).
 
     def voice_sessions(self) -> list:
         from bananabot.platform.discord.voice import voice_player

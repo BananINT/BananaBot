@@ -1,5 +1,5 @@
 """
-tools/messaging_tools.py — write to someone else, on this platform or another.
+Write to someone else, on this platform or another.
 
 No approval is asked: a message to one person or channel is ordinary use. What
 keeps it honest is done here and not left to the model: the message always says

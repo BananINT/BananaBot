@@ -1,5 +1,5 @@
 """
-music_tools.py — the banana music library, as two tools.
+The banana music library, as two tools.
 
 Split in two because a title has to be picked before it can be sent, and the
 model can't pick from a list it hasn't seen: `list_music_tracks` is the read,
@@ -33,12 +33,13 @@ from urllib.parse import urljoin
 import aiohttp
 import httpx
 
+from bananabot.interfaces.tools import set_tool_metadata
 from bananabot.settings.config import config
 from bananabot.pipeline.context import tag
 from bananabot.log import get_logger
 from bananabot.settings.persisted_state import load_str, save_str
 from bananabot.platform.capabilities import sends_files
-from bananabot.tools.file_collector import AttachmentCollector, register_collector_starter
+from bananabot.tools.file_collector import AttachmentCollector, register_file_collector
 from bananabot.tools.image_tools import destination_upload_limit
 
 log = get_logger(__name__)
@@ -97,7 +98,7 @@ class SentTrack(NamedTuple):
 
 
 _collector = AttachmentCollector[SentTrack]("track")
-register_collector_starter(_collector.start)
+register_file_collector(_collector, order=40)
 
 
 def start_collecting() -> None:
@@ -242,7 +243,7 @@ async def play_music(title: str) -> str:
 
 # Same reasoning as generate_image: the download can take longer than a plain
 # tool call, and run_tool reads this attribute off the bare callable.
-play_music.__tool_timeout__ = FETCH_TIMEOUT_SECONDS * 6 + 5.0
+set_tool_metadata(play_music, timeout=FETCH_TIMEOUT_SECONDS * 6 + 5.0)
 
 
 DEFAULT_MUSIC_SECONDS = 30
@@ -313,4 +314,4 @@ async def generate_music(prompt: str, duration: int = DEFAULT_MUSIC_SECONDS, ins
     return f"[Track '{prompt[:50]}' composed ({duration}s) and attached to reply]"
 
 
-generate_music.__tool_timeout__ = generate_timeout_seconds
+set_tool_metadata(generate_music, timeout=generate_timeout_seconds)

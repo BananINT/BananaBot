@@ -1,5 +1,5 @@
 """
-tools/attachment_lookup.py — the one way a tool finds a channel attachment.
+The one way a tool finds a channel attachment.
 
 Every attachment tag the model sees carries the attachment's Discord id
 (`<IMAGE image.png id=1234…></IMAGE>`, see context.Blob), and that id is the

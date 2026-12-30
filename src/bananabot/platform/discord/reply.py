@@ -1,21 +1,15 @@
 """
-reply.py — the Discord `ReplySink`.
+The Discord `ReplySink`, one class per kind of thing a request can come from:
 
-Everything here moved out of `generation.run_managed_request` and
-`LiveView._show` unchanged: which method answers for which kind of target, the
-kwargs each call carries, and how each Discord failure is handled. The point of
-the move is that the core above no longer needs to know there *is* an
-interaction to answer or a message to reply to.
+  - `discord.Message` (`DiscordReplySink`): the first message is a reply to it,
+    later ones plain channel sends.
+  - `discord.Interaction` (`InteractionReplySink`): the first message is the
+    interaction's original response (edited into place, then re-read), later
+    ones are followups, and private notices are ephemeral followups.
+  - `ChannelTarget` (`ChannelReplySink`): a request nobody sent (a reminder,
+    banter): every message is a plain channel send.
 
-Three kinds of target, as before:
-
-  - `discord.Interaction`: the first message is the interaction's original
-    response (edited into place, then re-read), later ones are followups, and
-    private notices are ephemeral followups.
-  - `discord.Message`: the first message is a reply to it, later ones plain
-    channel sends.
-  - `ChannelTarget`: a request nobody sent (a reminder, banter): every message
-    is a plain channel send.
+`DiscordReplySink.from_target` picks the class.
 """
 from __future__ import annotations
 
@@ -23,7 +17,7 @@ import asyncio
 import io
 from contextlib import contextmanager
 from dataclasses import dataclass
-from typing import Any, Awaitable, Callable, Iterable, Iterator
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Iterable, Iterator
 
 import discord
 
@@ -32,7 +26,16 @@ from bananabot.interfaces.adapter import Content
 from bananabot.platform.discord import PLATFORM
 from bananabot.platform.discord.convert import to_conversation
 from bananabot.interfaces.messages import Conversation, MessageRef, User, make_id
-from bananabot.interfaces.reply import EmptyMessageRejected, MessageGone, ReplySink, SentMessage
+from bananabot.interfaces.reply import (
+    CancelledOperation,
+    EmptyMessageRejected,
+    MessageGone,
+    ReplySink,
+    SentMessage,
+)
+
+if TYPE_CHECKING:
+    from bananabot.interfaces.request import RequestContext
 
 log = get_logger(__name__)
 
@@ -64,6 +67,11 @@ class ChannelTarget:
     @property
     def guild(self) -> discord.Guild | None:
         return getattr(self.channel, "guild", None)
+
+
+def _body(content: str, files: list[discord.File] | None) -> str:
+    """Discord refuses a message that is empty without files."""
+    return (content or "").strip() or ("\u200b" if files else "...")
 
 
 def _discord_files(content: Content) -> list[discord.File] | None:
@@ -125,8 +133,6 @@ class DiscordReplySink(ReplySink):
         self.requester = (
             User(make_id(PLATFORM, requester_id), requester_name or "") if requester_id else None
         )
-        self._is_interaction = isinstance(target, discord.Interaction)
-        self._is_self = isinstance(target, ChannelTarget)
 
     # ── Construction ──────────────────────────────────────────────────────
 
@@ -141,46 +147,25 @@ class DiscordReplySink(ReplySink):
         """The sink for a request's trigger. `requester_id` overrides who the
         request is attributed to (a reaction's target is the message reacted
         to, not the reactor)."""
-        is_interaction = isinstance(target, discord.Interaction)
-        is_self = isinstance(target, ChannelTarget)
+        if isinstance(target, discord.Interaction):
+            kind: type[DiscordReplySink] = InteractionReplySink
+        elif isinstance(target, ChannelTarget):
+            kind = ChannelReplySink
+        else:
+            kind = DiscordReplySink
         if requester_id is None:
-            if is_interaction:
-                requester_id, requester_name = target.user.id, target.user.display_name
-            elif is_self:
-                requester_id, requester_name = target.requester_id, target.requester_name
-            else:
-                requester_id, requester_name = target.author.id, target.author.display_name
+            requester_id, requester_name = kind._asker(target)
         channel = target.channel
-
-        async def send_first(content: str, files: list[discord.File] | None = None) -> discord.Message:
-            content = (content or "").strip() or ("​" if files else "...")
-            if is_interaction:
-                kwargs: dict = {"content": content}
-                if files:
-                    kwargs["attachments"] = files
-                await target.edit_original_response(**kwargs)
-                return await target.original_response()
-            if is_self:
-                return await channel.send(content, files=files or None, suppress_embeds=True)
-            return await target.reply(content, files=files or None, suppress_embeds=True)
-
-        async def send_next(content: str, files: list[discord.File] | None = None) -> discord.Message:
-            content = (content or "").strip() or ("​" if files else "...")
-            if is_interaction:
-                kwargs = {"content": content, "wait": True, "suppress_embeds": True}
-                if files:
-                    kwargs["files"] = files
-                return await target.followup.send(**kwargs)
-            return await target.channel.send(content, files=files or None, suppress_embeds=True)
+        send_first, send_next = kind._senders(target, channel)
 
         known_users: list[Any] = []
-        author = target.user if is_interaction else getattr(target, "author", None)
+        author = kind._author(target)
         if author:
             known_users.append(author)
         if getattr(target, "mentions", None):
             known_users.extend(getattr(target, "mentions"))
 
-        return cls(
+        return kind(
             bot=bot,
             target=target,
             channel=channel,
@@ -194,21 +179,44 @@ class DiscordReplySink(ReplySink):
             can_thread=bool(target.guild),
         )
 
+    # ── What differs by trigger ───────────────────────────────────────────
+
+    @staticmethod
+    def _asker(target: Any) -> tuple[int, str]:
+        return target.author.id, target.author.display_name
+
+    @staticmethod
+    def _author(target: Any) -> Any:
+        return getattr(target, "author", None)
+
+    @staticmethod
+    def _senders(target: Any, channel: Any) -> tuple[RawSender, RawSender]:
+        """The raw first and later send of a reply to `target`."""
+
+        async def send_first(content: str, files: list[discord.File] | None = None) -> discord.Message:
+            content = _body(content, files)
+            return await target.reply(content, files=files or None, suppress_embeds=True)
+
+        async def send_next(content: str, files: list[discord.File] | None = None) -> discord.Message:
+            content = _body(content, files)
+            return await target.channel.send(content, files=files or None, suppress_embeds=True)
+
+        return send_first, send_next
+
+    @property
+    def _error_fallback(self) -> Any:
+        """Where a private error goes when the requester can't be DMed."""
+        return self.target
+
     @property
     def bot_name(self) -> str:  # type: ignore[override]
         user = getattr(self.bot, "user", None)
         return user.display_name if user else ""
 
-    @property
-    def shows_progress(self) -> bool:  # type: ignore[override]
-        return self._is_interaction
-
     # ── Keys ──────────────────────────────────────────────────────────────
 
     @property
     def channel_key(self) -> int:
-        if self._is_interaction:
-            return self.target.channel_id
         return self.channel.id
 
     @property
@@ -281,7 +289,7 @@ class DiscordReplySink(ReplySink):
         return sent
 
     def format_outgoing(self, text: str) -> str:
-        from bananabot.rendering.helpers import resolve_discord_mentions
+        from bananabot.platform.discord.mentions import resolve_discord_mentions
 
         guild = self._guild
         if guild is None:
@@ -307,7 +315,7 @@ class DiscordReplySink(ReplySink):
     # ── Beyond the reply ──────────────────────────────────────────────────
 
     async def post_trace(self, first: SentMessage, name: str, text: str) -> None:
-        from bananabot.rendering.helpers import split_message
+        from bananabot.rendering.markdown_text import split_message
 
         thread = await first.raw.create_thread(name=name, auto_archive_duration=60)
         # Send logs in chunks if needed
@@ -315,49 +323,22 @@ class DiscordReplySink(ReplySink):
             await thread.send(content=chunk)
 
     async def notice_private(self, text: str) -> None:
-        from bananabot.rendering.helpers import send_private_error
+        from bananabot.platform.discord.private_notices import send_private_error
 
-        if self._is_interaction:
-            await self.target.followup.send(text, ephemeral=True)
-        else:
-            await send_private_error(
-                self.bot, self._requester_id, text,
-                fallback=self.channel if self._is_self else self.target,
-            )
+        await send_private_error(self.bot, self._requester_id, text, fallback=self._error_fallback)
 
-    async def notice_ephemeral(self, text: str) -> None:
-        if self._is_interaction:
-            await self.target.followup.send(text, ephemeral=True)
-
-    async def notify_cancelled(self, op: Any) -> None:
-        from bananabot.rendering.helpers import send_cancellation_dms
+    async def notify_cancelled(self, op: CancelledOperation) -> None:
+        from bananabot.platform.discord.private_notices import send_cancellation_dms
 
         await send_cancellation_dms(self.bot, op, self.channel)
 
-    async def report_error(self, text: str, *, started: bool) -> None:
-        from bananabot.rendering.helpers import send_private_error
-
-        if self._is_interaction:
-            if not started:
-                await self.target.edit_original_response(content=text)
-            else:
-                await self.target.followup.send(text, ephemeral=True)
-        else:
-            await send_private_error(
-                self.bot, self._requester_id, text,
-                fallback=self.channel if self._is_self else self.target,
-            )
-
     def environment_note(self) -> str:
-        from bananabot.pipeline.context import environment_tag
+        from bananabot.platform.discord.channel_prompt import environment_tag
 
-        # A ChannelTarget is not a thing environment_tag can read a channel
-        # off, so it is handed the channel itself — the branch it already has
-        # for a bare Messageable.
-        return environment_tag(self.channel if self._is_self else self.target)
+        return environment_tag(self.target)
 
     @contextmanager
-    def bind_request(self, anchor_message_id: int = 0) -> Iterator[Any]:
+    def bind_request(self, anchor_message_id: int = 0) -> Iterator["RequestContext"]:
         from bananabot.platform.discord.request import bind_discord
 
         name = self.requester.name if self.requester is not None else ""
@@ -366,3 +347,74 @@ class DiscordReplySink(ReplySink):
             anchor_message_id=anchor_message_id,
         ) as ctx:
             yield ctx
+
+
+class InteractionReplySink(DiscordReplySink):
+    shows_progress = True  # Discord shows its own "thinking" bubble
+
+    @staticmethod
+    def _asker(target: discord.Interaction) -> tuple[int, str]:
+        return target.user.id, target.user.display_name
+
+    @staticmethod
+    def _author(target: discord.Interaction) -> Any:
+        return target.user
+
+    @staticmethod
+    def _senders(target: discord.Interaction, channel: Any) -> tuple[RawSender, RawSender]:
+        async def send_first(content: str, files: list[discord.File] | None = None) -> discord.Message:
+            kwargs: dict = {"content": _body(content, files)}
+            if files:
+                kwargs["attachments"] = files
+            await target.edit_original_response(**kwargs)
+            return await target.original_response()
+
+        async def send_next(content: str, files: list[discord.File] | None = None) -> discord.Message:
+            kwargs: dict = {"content": _body(content, files), "wait": True, "suppress_embeds": True}
+            if files:
+                kwargs["files"] = files
+            return await target.followup.send(**kwargs)
+
+        return send_first, send_next
+
+    @property
+    def channel_key(self) -> int:
+        return self.target.channel_id
+
+    async def notice_private(self, text: str) -> None:
+        await self.target.followup.send(text, ephemeral=True)
+
+    async def notice_ephemeral(self, text: str) -> None:
+        await self.target.followup.send(text, ephemeral=True)
+
+    async def report_error(self, text: str, *, started: bool) -> None:
+        if not started:
+            await self.target.edit_original_response(content=text)
+        else:
+            await self.target.followup.send(text, ephemeral=True)
+
+
+class ChannelReplySink(DiscordReplySink):
+    @staticmethod
+    def _asker(target: ChannelTarget) -> tuple[int, str]:
+        return target.requester_id, target.requester_name
+
+    @staticmethod
+    def _senders(target: ChannelTarget, channel: Any) -> tuple[RawSender, RawSender]:
+        async def send(content: str, files: list[discord.File] | None = None) -> discord.Message:
+            content = _body(content, files)
+            return await channel.send(content, files=files or None, suppress_embeds=True)
+
+        return send, send
+
+    @property
+    def _error_fallback(self) -> Any:
+        return self.channel
+
+    def environment_note(self) -> str:
+        from bananabot.platform.discord.channel_prompt import environment_tag
+
+        # A ChannelTarget is not a thing environment_tag can read a channel
+        # off, so it is handed the channel itself — the branch it already has
+        # for a bare Messageable.
+        return environment_tag(self.channel)

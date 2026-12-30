@@ -206,7 +206,7 @@ async def run(adapters: Sequence[PlatformAdapter]) -> None:
     """Run `adapters` until a signal, or until any of them stops."""
     from bananabot.engines import engine
     from bananabot.engines.llm_client import llm_client, set_llm_client
-    from bananabot.mcp_servers.mcp_client import init_mcp
+    from bananabot.mcp_servers.mcp_config import init_mcp
     from bananabot.reminders.reminder_scheduler import scheduler
 
     stop_requested = asyncio.Event()

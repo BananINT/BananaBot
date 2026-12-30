@@ -1,6 +1,3 @@
-"""
-platform/discord/cogs/knowledge.py — /knowledge slash command group for the long-term RAG store.
-"""
 from __future__ import annotations
 
 import discord
@@ -20,7 +17,8 @@ from bananabot.knowledge.rag import (
     reembed_stale_chunks,
 )
 from bananabot.platform.discord.permissions import deny_non_admin
-from bananabot.rendering.helpers import BOT_IDENTITY_COLOR, bot_identity_footer, split_message
+from bananabot.platform.discord.embed_style import BOT_IDENTITY_COLOR, bot_identity_footer
+from bananabot.rendering.markdown_text import split_message
 from bananabot.log import get_logger
 
 log = get_logger(__name__)
@@ -31,7 +29,7 @@ log = get_logger(__name__)
 PREVIEW_CHARS = 200
 
 # Same title/color/footer shape as every other bot-identity embed (/help,
-# /admin panel — see helpers.py's "Embed conventions" section) —
+# /admin panel — see embed_style.py's "Embed conventions") —
 # one gold "🍌 BananaBot — X" screen per surface, so a collection listing
 # reads as part of the same bot rather than a one-off text dump.
 KB_TITLE = "🍌 BananaBot — Knowledge Base"
@@ -112,7 +110,7 @@ def _build_collections_container(collections: list[dict], stale_warning: str | N
 
 class _CollectionsView(discord.ui.LayoutView):
     """The collections panel: listing, create button and delete-select all
-    in one Container (Components V2 — see helpers.py's "Embed conventions"
+    in one Container (Components V2 — see embed_style.py's "Embed conventions"
     section) rather than an embed with the button/select rendered as a
     separate block below it. Rebuilt fresh after every action so it can't
     drift from what a second open panel changed underneath it — same idea

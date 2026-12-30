@@ -1,7 +1,6 @@
-"""tools.py — the Tools page: what the bot may use in chat and in calls, MCP servers, skills, the music library."""
 from __future__ import annotations
 
-from typing import Any
+from typing import TYPE_CHECKING
 from urllib.parse import quote
 
 from aiohttp import web
@@ -11,11 +10,16 @@ from bananabot.admin.web.layout import (
     Draft, _button, _card, _chip, _confirm_dialog, _field, _id_input, _link_button, _page, _post_form, _redirect, _row,
     _safe_url, _text_area, _text_input, _toggle_form, e,
 )
+from bananabot.interfaces.admin import PlatformStatus
 from bananabot.interfaces.errors import FieldError
 from bananabot.interfaces.errors import SaveFailed
+from bananabot.interfaces.tools import McpServerConfig
+
+if TYPE_CHECKING:
+    from bananabot.tools.families import FamilyInfo
 
 
-def _mcp_status(cfg: Any) -> tuple[str, str]:
+def _mcp_status(cfg: McpServerConfig | None) -> tuple[str, str]:
     """(one-line description, transport label) of a stored server, without its secrets."""
     if cfg is not None and cfg.url:
         return _safe_url(cfg.url), "HTTP/SSE"
@@ -24,7 +28,7 @@ def _mcp_status(cfg: Any) -> tuple[str, str]:
     return "no command or URL", "unconfigured"
 
 
-def _family_row(session: Session, info: Any, in_voice: bool, platforms: list[Any]) -> str:
+def _family_row(session: Session, info: FamilyInfo, in_voice: bool, platforms: list[PlatformStatus]) -> str:
     """One group of tools: what it does, and whether chat and voice calls may use it."""
     from bananabot.platform.capabilities import supported_by
     from bananabot.tools import TOOL_FAMILIES
@@ -48,7 +52,7 @@ def _family_row(session: Session, info: Any, in_voice: bool, platforms: list[Any
     return _row(label, e(support), controls)
 
 
-def _family_cards(session: Session, platforms: list[Any]) -> str:
+def _family_cards(session: Session, platforms: list[PlatformStatus]) -> str:
     from bananabot.tools import TOOL_FAMILIES
     from bananabot.tools.families import FAMILY_TEXT, list_families, voice_families
 
@@ -67,13 +71,13 @@ def _family_cards(session: Session, platforms: list[Any]) -> str:
 
 
 def _mcp_card(session: Session) -> str:
-    from bananabot.mcp_servers import mcp_client
+    from bananabot.mcp_servers import mcp_config, mcp_selection
 
-    servers = mcp_client.list_mcp_servers()
+    servers = mcp_selection.list_mcp_servers()
     rows = []
     for srv in servers:
-        detail, transport = _mcp_status(mcp_client.server_config(srv.name))
-        connected = mcp_client.is_connected(srv.name)
+        detail, transport = _mcp_status(mcp_config.server_config(srv.name))
+        connected = mcp_config.is_connected(srv.name)
         tags = [_chip(transport, "tonal"), _chip("connected" if connected else "not connected", "" if connected else "error")]
         if srv.admin_only:
             tags.append(_chip("admin-only"))
@@ -171,7 +175,7 @@ async def family_post(request: web.Request) -> web.Response:
 
 
 async def mcp_post(request: web.Request) -> web.Response:
-    from bananabot.mcp_servers.mcp_client import list_mcp_servers, set_mcp_server_enabled
+    from bananabot.mcp_servers.mcp_selection import list_mcp_servers, set_mcp_server_enabled
 
     data = await request.post()
     name = _field(data, "name")
@@ -195,11 +199,11 @@ def _secret_field(name: str, label: str, kind: str, stored: dict[str, str], hint
 
 
 async def mcp_edit(request: web.Request) -> web.Response:
-    from bananabot.mcp_servers import mcp_client
+    from bananabot.mcp_servers import mcp_config
 
     session: Session = request[REQ_SESSION]
     name = request.query.get("name", "")
-    cfg = mcp_client.server_config(name) if name else None
+    cfg = mcp_config.server_config(name) if name else None
     if name and cfg is None:
         _flash(request, "error", "That MCP server doesn't exist.")
         raise _redirect("/tools")
@@ -247,29 +251,29 @@ async def mcp_edit(request: web.Request) -> web.Response:
 
 
 async def mcp_save(request: web.Request) -> web.Response:
-    from bananabot.mcp_servers import mcp_client
+    from bananabot.mcp_servers import mcp_config, mcp_selection
 
     data = await request.post()
     name, editing = _field(data, "name").strip(), _field(data, "editing") == "1"
-    existing = mcp_client.server_config(name)
+    existing = mcp_config.server_config(name)
     form = f"/tools/mcp/edit?name={quote(name, safe='')}" if editing and existing else "/tools/mcp/edit"
     url = _field(data, "url").strip()
     if existing is not None and existing.url and url == _safe_url(existing.url):
         url = existing.url  # the page shows it without its query: unchanged keeps the stored one
     try:
-        cfg = mcp_client.build_server_config(
+        cfg = mcp_config.build_server_config(
             name, new=not editing, transport=_field(data, "transport"), command=_field(data, "command").strip(),
             args=_field(data, "args"), url=url, env=_field(data, "env"), headers=_field(data, "headers"),
             clear_env=bool(_field(data, "clear_env")), clear_headers=bool(_field(data, "clear_headers")),
             admin_only=bool(_field(data, "admin_only")),
         )
-        error = await mcp_client.add_or_update_mcp_server(name, cfg)
+        error = await mcp_config.add_or_update_mcp_server(name, cfg)
     except FieldError as exc:
         raise _refuse(request, form, data, {exc.field: str(exc)})
     except Exception as exc:
         raise _refuse(request, form, data, {"": f"Could not save the MCP server: {exc}"})
     if error is None:
-        count = next((s.tool_count for s in mcp_client.list_mcp_servers() if s.name == name), 0)
+        count = next((s.tool_count for s in mcp_selection.list_mcp_servers() if s.name == name), 0)
         _flash(request, "ok", f"Saved {name} and connected ({count} tools).")
     else:
         _flash(request, "error", f"Saved {name}, but could not connect: {error[:500]}")
@@ -277,15 +281,15 @@ async def mcp_save(request: web.Request) -> web.Response:
 
 
 async def mcp_delete(request: web.Request) -> web.Response:
-    from bananabot.mcp_servers import mcp_client
+    from bananabot.mcp_servers import mcp_config
 
     data = await request.post()
     name = _field(data, "name")
-    if mcp_client.server_config(name) is None:
+    if mcp_config.server_config(name) is None:
         _flash(request, "error", "Unknown MCP server.")
     else:
         try:
-            await mcp_client.delete_mcp_server(name)
+            await mcp_config.delete_mcp_server(name)
             _flash(request, "ok", f"Deleted {name}.")
         except Exception as exc:
             _flash(request, "error", f"Could not delete the MCP server: {exc}")

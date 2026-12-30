@@ -8,7 +8,7 @@ the diffusion loader answered `400 Bad Request` — with only a bare repo id
 to go on, even a real image GGUF would have been refused the same way.
 
 Each provider says what a model is in its own shape; the catalogs below are
-trimmed copies of what each one answers. No network: `_request` is patched.
+trimmed copies of what each one answers. No network: `server_api.request` is patched.
 """
 from __future__ import annotations
 
@@ -24,9 +24,9 @@ from bananabot.models.model_backends import (
     CatalogBackend,
     OpenAIImageBackend,
     UnslothImageBackend,
-    _request,
     backend_for,
 )
+from bananabot.models import server_api
 from bananabot.models.model_kinds import OTHER, can_serve, chat_ids, model_kinds
 
 UNSLOTH_CATALOG = [
@@ -49,7 +49,7 @@ OMNIROUTE_CATALOG = [
 
 
 def _fake_catalog(catalog, calls=None, responses=None):
-    """A `_request` that answers `/models` with `catalog`, records every call,
+    """A `server_api.request` that answers `/models` with `catalog`, records every call,
     and answers anything in `responses` (keyed by URL suffix) from there."""
     responses = responses or {}
 
@@ -65,7 +65,7 @@ def _fake_catalog(catalog, calls=None, responses=None):
             return {"data": catalog}
         return {}
 
-    return patch("bananabot.models.model_backends._request", fake)
+    return patch("bananabot.models.server_api.request", fake)
 
 
 # ── What an entry says it is ──────────────────────────────────────────────────
@@ -282,4 +282,4 @@ async def test_a_refusal_reads_as_the_server_wrote_it(monkeypatch) -> None:
     )
     endpoint = Endpoint("unsloth", "gpu-box:8888", "http", "k")
     with pytest.raises(RuntimeError, match=r"^Pipeline loads are restricted to unsloth/\* repos\.$"):
-        await _request(endpoint, "POST", "http://gpu-box:8888/api/inference/images/load", json={})
+        await server_api.request(endpoint, "POST", "http://gpu-box:8888/api/inference/images/load", json={})

@@ -1,5 +1,4 @@
-"""
-live_session.py — talking with the bot in a voice channel (/voice live).
+"""Talking with the bot in a voice channel (/voice live).
 
 One session per guild, on top of voice_receive (hearing) and voice_player
 (speaking). A turn is:
@@ -33,6 +32,7 @@ import re
 import time
 from collections import deque
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import discord
 import numpy as np
@@ -40,6 +40,9 @@ import numpy as np
 from bananabot.settings.config import config
 from bananabot.log import get_logger
 from bananabot.platform.discord.voice.voice_receive import RATE, ReceivingVoiceClient
+
+if TYPE_CHECKING:
+    from bananabot.platform.discord.bot import BananaBot
 
 log = get_logger(__name__)
 
@@ -108,7 +111,7 @@ class Turn:
 
 
 class LiveSession:
-    def __init__(self, bot: discord.Client, vc: ReceivingVoiceClient, language: str | None = None) -> None:
+    def __init__(self, bot: "BananaBot", vc: ReceivingVoiceClient, language: str | None = None) -> None:
         self.bot = bot
         self.vc = vc
         self.guild = vc.guild
@@ -203,7 +206,7 @@ class LiveSession:
             await asyncio.sleep(TICK_SECONDS)
             if time.monotonic() - last_report >= STATS_SECONDS:
                 last_report = time.monotonic()
-                stats = self.vc.take_stats() if hasattr(self.vc, "take_stats") else {}
+                stats = self.vc.take_stats()
                 if stats:
                     log.info("🎙️ Voice receive: " + ", ".join(f"{k} {v}" for k, v in sorted(stats.items())))
             cutoff = time.monotonic() - config.live_silence_ms / 1000.0
@@ -464,7 +467,7 @@ def session_for(guild: discord.Guild) -> LiveSession | None:
     return _sessions.get(guild.id)
 
 
-async def start(bot: discord.Client, vc: ReceivingVoiceClient, language: str | None = None) -> LiveSession:
+async def start(bot: "BananaBot", vc: ReceivingVoiceClient, language: str | None = None) -> LiveSession:
     existing = _sessions.get(vc.guild.id)
     if existing is not None:
         existing.language = language or existing.language

@@ -1,5 +1,5 @@
 """
-Tests for tools/history_tools.py — on-demand attachment retrieval from channel history.
+Tests for history_tools.py — on-demand attachment retrieval from channel history.
 """
 from __future__ import annotations
 
@@ -12,12 +12,11 @@ import pytest
 
 from bananabot.engines.payloads import describe_tool
 from bananabot.platform.discord.request import bind_discord as bind
-from bananabot.tools.history_tools import (
+from bananabot.platform.discord.tools.history_tools import (
     ocr_image,
     recall_attachment,
-    start_collecting,
-    take_pending,
 )
+from bananabot.tools.reloaded_images import start_collecting, take_pending
 
 
 class FakeAuthor:
@@ -280,7 +279,7 @@ def test_schema_generation():
 
 
 def test_clean_name_edge_cases():
-    from bananabot.tools.attachment_lookup import _clean_name
+    from bananabot.platform.discord.tools.attachment_lookup import _clean_name
 
     assert _clean_name("FILE ") == ""
     assert _clean_name("IMAGE ") == ""

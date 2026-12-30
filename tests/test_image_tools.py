@@ -18,6 +18,7 @@ from unittest.mock import patch
 import pytest
 
 
+from bananabot.interfaces.tools import tool_metadata
 from bananabot.models import model_targets  # noqa: E402
 from bananabot.interfaces.engine import ImageModelNotLoaded  # noqa: E402
 from bananabot.tools import image_tools  # noqa: E402
@@ -168,7 +169,7 @@ def test_the_tool_carries_its_own_timeout() -> None:
     a cold load takes minutes, so every image would come back 'abandoned'."""
     from bananabot.settings.config import config
 
-    declared = getattr(image_tools.generate_image, "__tool_timeout__", None)
+    declared = tool_metadata(image_tools.generate_image).timeout
     assert callable(declared)
     assert declared() > config.tool_timeout_seconds
     # Past the HTTP wait, so a slow render ends with the backend's timeout.

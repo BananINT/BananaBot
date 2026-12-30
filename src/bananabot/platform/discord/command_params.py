@@ -1,5 +1,5 @@
 """
-command_params.py — Shared parameter descriptions for the AI commands.
+Shared parameter descriptions for the AI commands.
 
 To add a shared param: add its description here, then in each cog command
 add the param and pull its key out of SHARED_DESCRIBES.

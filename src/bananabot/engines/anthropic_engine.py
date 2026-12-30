@@ -1,5 +1,5 @@
 """
-anthropic_engine.py — Claude, via the Anthropic Messages API.
+Claude, via the Anthropic Messages API.
 
 The first backend here that isn't OpenAI-shaped, so it subclasses
 `BaseEngine` directly rather than `OpenAIEngine`. What differs is the
@@ -36,14 +36,13 @@ from anthropic import AsyncAnthropic
 from bananabot.settings.config import config
 from bananabot.pipeline.context import ImageSegment
 from bananabot.engines.payloads import describe_tool, prepare_image
-from bananabot.interfaces.engine import GenerationRequest
-from bananabot.engines.stream import StreamAccumulator, retry_empty_round
+from bananabot.interfaces.engine import ChatClient, GenerationRequest, PromptMessage
+from bananabot.engines.stream import StreamAccumulator, abort_stream, retry_empty_round
 from bananabot.log import get_logger
 from bananabot.engines.tool_history import shorten_old_results
 from bananabot.tool_runtime.tool_calls import parse_arguments, resolve_call
 from bananabot.tool_runtime.tool_guard import ToolGuard
 from bananabot.tool_runtime.tool_offer import ToolOffer
-from bananabot.tool_runtime.tool_runner import is_tool_failure, run_tool
 from bananabot.engines.base import BaseEngine
 
 log = get_logger(__name__)
@@ -95,13 +94,13 @@ class AnthropicEngine(BaseEngine):
 
     # ── Lifecycle ─────────────────────────────────────────────────────────
 
-    async def create_client(self) -> Any:
+    async def create_client(self) -> ChatClient:
         return _new_client()
 
-    async def close_client(self, client: Any) -> None:
+    async def close_client(self, client: ChatClient) -> None:
         await client.close()
 
-    async def is_reachable(self, client: Any) -> bool:
+    async def is_reachable(self, client: ChatClient) -> bool:
         try:
             await (client or _new_client()).models.list(limit=1)
             return True
@@ -110,7 +109,7 @@ class AnthropicEngine(BaseEngine):
 
     # ── Models ────────────────────────────────────────────────────────────
 
-    async def _models(self, client: Any) -> list[str]:
+    async def _models(self, client: ChatClient) -> list[str]:
         own = client is None
         client = client or _new_client()
         try:
@@ -126,10 +125,10 @@ class AnthropicEngine(BaseEngine):
                 except Exception:
                     pass
 
-    async def list_available_models(self, client: Any) -> list[str]:
+    async def list_available_models(self, client: ChatClient) -> list[str]:
         return await self._models(client)
 
-    async def list_loaded_models(self, client: Any) -> list[str]:
+    async def list_loaded_models(self, client: ChatClient) -> list[str]:
         # Nothing is "loaded" on a hosted API — every listed model is
         # available on demand, so the two lists are the same.
         return await self._models(client)
@@ -140,10 +139,10 @@ class AnthropicEngine(BaseEngine):
     # Every current Claude model takes images, including any the list misses.
     vision_when_unknown = True
 
-    async def discover_model_vision(self, client: Any) -> dict[str, bool]:
+    async def discover_model_vision(self, client: ChatClient) -> dict[str, bool]:
         return {m: m not in _TEXT_ONLY_MODELS for m in await self._models(client)}
 
-    async def load_model(self, client: Any, model: str) -> None:
+    async def load_model(self, client: ChatClient, model: str) -> None:
         # No loading to do — just confirm the id is real, so /admin load
         # reports a typo instead of silently accepting it.
         await client.messages.create(
@@ -152,7 +151,7 @@ class AnthropicEngine(BaseEngine):
             messages=[{"role": "user", "content": "hi"}],
         )
 
-    async def unload_model(self, client: Any, model: str) -> Optional[str]:
+    async def unload_model(self, client: ChatClient, model: str) -> Optional[str]:
         return (
             f"Cleared `{model}` as the active model. Anthropic models are hosted, so "
             "there was never anything loaded locally to free."
@@ -189,7 +188,7 @@ class AnthropicEngine(BaseEngine):
     async def _generate(
         self, request: GenerationRequest, acc: StreamAccumulator
     ) -> None:
-        from bananabot.tools.history_tools import (
+        from bananabot.tools.reloaded_images import (
             IMAGE_SPLICING_TOOLS,
             take_pending as take_reloaded_images,
         )
@@ -245,41 +244,10 @@ class AnthropicEngine(BaseEngine):
 
             results = []
             for call in calls:
-                tool_fn, args = resolve_call(tool_map, call["name"], call["args"])
-                # The tool's own name from here on, so the results teach it.
-                tool_name = getattr(tool_fn, "__name__", call["name"])
-                if (output := guard.refuse(tool_name)) is not None:
-                    acc.record_result(call["id"], output, name=tool_name, failed=True)
-                    results.append(
-                        {
-                            "type": "tool_result",
-                            "tool_use_id": call["id"],
-                            "content": output,
-                        }
-                    )
-                    continue
-
-                state.offer(tool_fn)
-                started = acc.tool_clock()
-                output = await run_tool(tool_fn, tool_name, args, offered=tool_map)
-                seconds = acc.tool_clock() - started
-                failed = tool_fn is None or is_tool_failure(tool_name, output)
-                state.offer(*tool_offer.take_loaded())
-
-                from bananabot.tools.file_collector import drain_all_pending_files
-
-                tool_files = drain_all_pending_files()
-                if tool_files:
-                    await acc.record_tool_files(tool_files)
-
-                output = guard.observe(tool_name, args, output, tool_fn)
-                if guard.notice(tool_name) is not None and state.tools:
-                    state.tools = [
-                        t for t in state.tools
-                        if (t.get("name") if isinstance(t, dict) else getattr(t, "name", "")) != tool_name
-                    ] or None
-
-                acc.record_result(call["id"], output, name=tool_name, seconds=seconds, failed=failed)
+                output = await self._run_call(
+                    acc, guard, tool_offer, call,
+                    expose=state.offer, withdraw=state.withdraw,
+                )
                 results.append(
                     {
                         "type": "tool_result",
@@ -288,7 +256,7 @@ class AnthropicEngine(BaseEngine):
                     }
                 )
             # recall_attachment dropped bytes here rather than in its own string
-            # result (see tools/history_tools.py). They join the corresponding
+            # result (see tools/reloaded_images.py). They join the corresponding
             # tool_result block's content array (as in Claude Code), keeping the
             # outer user turn strictly composed of tool_result blocks.
             reloaded = take_reloaded_images()
@@ -355,7 +323,7 @@ class AnthropicEngine(BaseEngine):
 
         Returns the tool calls Claude asked for (empty if it just answered).
         A round that fails before producing anything is re-sent
-        (engines.retry_empty_round).
+        (stream.retry_empty_round).
         """
         acc.begin_round()
         try:
@@ -405,7 +373,7 @@ class AnthropicEngine(BaseEngine):
             # Closing the response is the cancel signal — Anthropic stops
             # generating for a client that has gone away, and an abandoned
             # stream would otherwise keep billing.
-            await _abort_stream(stream)
+            await abort_stream(stream)
 
         if acc.timed_out or acc.looping:
             return []
@@ -455,11 +423,16 @@ class _RequestState:
     """
 
     def __init__(
-        self, client: Any, thinking: dict[str, Any] | None, tools: list[dict]
+        self, client: ChatClient, thinking: dict[str, Any] | None, tools: list[dict]
     ) -> None:
         self.client = client
         self.thinking = thinking
         self.tools = tools
+
+    def withdraw(self, name: str) -> None:
+        """Remove a tool that tripped its failure or repetition breaker."""
+        if self.tools:
+            self.tools = [t for t in self.tools if t.get("name") != name] or None
 
     def offer(self, *tools: Callable | None) -> None:
         """Add tools the model turned on, or called without having been shown them."""
@@ -600,23 +573,7 @@ async def _consume_event(event: Any, acc: StreamAccumulator, blocks: "_BlockTrac
             )
 
 
-async def _abort_stream(stream: Any) -> None:
-    """Close an in-flight stream, shielded so it survives task cancellation."""
-    if stream is None:
-        return
-
-    async def _close() -> None:
-        try:
-            await stream.close()
-        except Exception as exc:
-            log.debug(f"Error closing stream: {exc}")
-
-    closer = asyncio.ensure_future(_close())
-    closer.add_done_callback(lambda t: t.cancelled() or t.exception())
-    await asyncio.shield(closer)
-
-
-def _format_message(message: Any) -> dict[str, Any]:
+def _format_message(message: PromptMessage) -> dict[str, Any]:
     """Render one ChatMessage as an Anthropic message object.
 
     Segment order is preserved exactly: `content` is an ordered array of
@@ -629,20 +586,18 @@ def _format_message(message: Any) -> dict[str, Any]:
     it has nothing to say about two pictures in a channel, which is what the
     positional rendering is for.
     """
-    role = getattr(message, "role", "user")
-    segments = getattr(message, "segments", None) or []
-    images = getattr(message, "images", None) or []
+    role = message.role
 
     # There is no system role in `messages` — the system prompt is a
     # top-level parameter, so a stray system message becomes a user turn.
     if role not in ("user", "assistant"):
         role = "user"
 
-    if role != "user" or not images:
-        return {"role": role, "content": getattr(message, "content", "") or ""}
+    if role != "user" or not message.images:
+        return {"role": role, "content": message.content}
 
     parts: list[dict[str, Any]] = []
-    for segment in segments:
+    for segment in message.segments:
         if isinstance(segment, ImageSegment):
             # None for an image nothing can decode: leave it out rather than
             # have the API reject the whole turn over it (see prepare_image).
@@ -664,6 +619,6 @@ def _format_message(message: Any) -> dict[str, Any]:
     # message whose content array is empty, which is what a turn that was
     # nothing but a dropped image would be.
     if not any(part["type"] == "image" for part in parts):
-        return {"role": role, "content": getattr(message, "content", "") or ""}
+        return {"role": role, "content": message.content}
 
     return {"role": role, "content": parts}

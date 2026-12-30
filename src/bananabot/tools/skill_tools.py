@@ -1,5 +1,5 @@
 """
-tools/skill_tools.py — reading a skill the admin wrote (skills.py).
+Reading a skill the admin wrote (skills.py).
 
 The names and descriptions are listed with the tools (answer.build_tool_guidance);
 this hands over the instructions of one of them.

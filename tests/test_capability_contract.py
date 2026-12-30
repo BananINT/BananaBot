@@ -5,6 +5,7 @@ from __future__ import annotations
 import inspect
 from types import SimpleNamespace
 
+from bananabot.interfaces.tools import tool_metadata
 from bananabot.platform.capabilities import CAPABILITIES, only_on, requires, supported_tools
 from bananabot.tools import TOOL_FAMILIES
 from bananabot.tools.voice_tools import VOICE_TOOLS
@@ -22,7 +23,7 @@ def _all_tools() -> list:
 def test_gated_tools_without_a_platform_do_not_touch_discord() -> None:
     checked = 0
     for tool in _all_tools():
-        if not getattr(tool, "__requires__", None) or hasattr(tool, "__platforms__"):
+        if not tool_metadata(tool).requires or tool_metadata(tool).platforms:
             continue
         source = inspect.getsource(inspect.getmodule(tool))
         checked += 1
@@ -46,7 +47,7 @@ def test_every_tool_that_reaches_for_discord_is_marked_or_degrades() -> None:
     """Every tool, gated or not: its own code must not use Discord unless it
     is marked only_on, and its module only when listed above."""
     for tool in _all_tools():
-        if getattr(tool, "__platforms__", None):
+        if tool_metadata(tool).platforms:
             continue
         own = inspect.getsource(tool)
         for needle in _FORBIDDEN:
@@ -70,8 +71,8 @@ def test_degrade_list_is_not_stale() -> None:
 
 def test_history_and_directory_tools_are_discord_only() -> None:
     for tool in _all_tools():
-        if getattr(tool, "__requires__", frozenset()) & {"History", "Directory"}:
-            assert tool.__platforms__ == frozenset({"discord"}), tool.__name__
+        if tool_metadata(tool).requires & {"History", "Directory"}:
+            assert tool_metadata(tool).platforms == frozenset({"discord"}), tool.__name__
 
 
 def _adapter(name: str):
@@ -94,7 +95,7 @@ def test_only_on_filters_by_adapter_name() -> None:
 
     async def free() -> str: ...
 
-    assert d.__platforms__ == frozenset({"discord"})
+    assert tool_metadata(d).platforms == frozenset({"discord"})
     tools = [d, p, free]
     assert supported_tools(tools, _adapter("discord")) == tools
     assert supported_tools(tools, _adapter("telegram")) == [p, free]

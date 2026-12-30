@@ -115,3 +115,11 @@ async def test_drain_recordings_writes_pending_edits_at_once(monkeypatch):
     await asyncio.sleep(0)
     assert not _flushes
     await drain_recordings()  # nothing pending: a no-op
+
+
+def test_the_recording_sink_delegates_every_member_of_the_contract():
+    from bananabot.interfaces.reply import ReplySink
+    from bananabot.platform.reply_recording import _RecordingSink
+
+    public = {n for n in {*vars(ReplySink), *ReplySink.__annotations__} if not n.startswith("_")}
+    assert public <= set(vars(_RecordingSink))

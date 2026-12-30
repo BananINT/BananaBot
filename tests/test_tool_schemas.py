@@ -261,7 +261,7 @@ def test_typeddict_schema():
 
 def test_hardened_tool_schemas():
     from bananabot.tools.math_tools import calculate
-    from bananabot.tools.search_tools import search_discord
+    from bananabot.platform.discord.tools.search_tools import search_discord
     from bananabot.tools.poll_tools import create_poll
     from bananabot.tools.image_tools import generate_image
 

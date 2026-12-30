@@ -1,6 +1,3 @@
-"""
-platform/discord/cogs/translate.py — /translate: translate text to a target language.
-"""
 from __future__ import annotations
 
 import discord
@@ -8,12 +5,18 @@ from discord import app_commands
 from discord.ext import commands
 
 from bananabot.settings.config import config
-from bananabot.rendering.helpers import ensure_closed_markdown, get_footer_text, lms_error_msg
+from bananabot.rendering.error_messages import lms_error_msg
+from bananabot.rendering.markdown_text import ensure_closed_markdown
+from bananabot.rendering.reply_footer import get_footer_text
+from bananabot.rendering.trace_format import format_tool_events
+from bananabot.interfaces.reply import SentMessage
+from bananabot.platform.discord.embed_stream import embed_updates
+from bananabot.platform.discord.sent_messages import note_sent_message
 from bananabot.pipeline import reply_details
 from bananabot.pipeline.context import ChatMessage
 from bananabot.pipeline.generation import run_managed_request
 from bananabot.platform.discord.command_params import SHARED_DESCRIBES
-from bananabot.access.rate_limiter import check_rate_limit, rate_limit_message
+from bananabot.platform.discord.rate_limit_notice import deny_rate_limited
 from bananabot.log import get_logger
 from bananabot.pipeline.prompts import TRANSLATE_PROMPT
 from bananabot.platform.discord.reply import DiscordReplySink
@@ -40,13 +43,7 @@ class TranslateCog(commands.Cog):
         private: bool = True,
     ) -> None:
 
-        # Check rate limit
-        allowed, retry_after = await check_rate_limit(interaction.user.id)
-        if not allowed:
-            await interaction.response.send_message(
-                rate_limit_message(retry_after),
-                ephemeral=True,
-            )
+        if await deny_rate_limited(interaction):
             return
 
         await interaction.response.defer(thinking=True, ephemeral=private)
@@ -54,15 +51,7 @@ class TranslateCog(commands.Cog):
         try:
             sys_prompt = TRANSLATE_PROMPT.replace("{LANGUAGE}", to_lang)
 
-            from bananabot.rendering.helpers import thinking_status, pick_thinking_act
-            thinking_act = pick_thinking_act()
-
-            async def on_update(partial: str, model: str, state: str, sent: discord.Message | None) -> discord.Message | None:
-                if state == "animation":
-                    desc = thinking_status(thinking_act)
-                else:
-                    desc = ensure_closed_markdown(partial[:config.max_discord_embed_length])
-
+            async def publish(desc: str, sent: SentMessage | None) -> None:
                 embed = (
                     discord.Embed(color=0x4CAF50, title=f"🌐 Translation → {to_lang}")
                     .add_field(name="Original", value=text[:config.max_discord_embed_length], inline=False)
@@ -73,10 +62,8 @@ class TranslateCog(commands.Cog):
                     )
                 )
                 await interaction.edit_original_response(embeds=[embed])
-                return None
 
-            async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: discord.Message | None, used_tools: list[dict] | None) -> None:
-                from bananabot.rendering.helpers import format_tool_events
+            async def on_finalize(reply: str, model: str, used_vision: bool, tokens: int, tps: float, reasoning: str, sent: SentMessage | None, used_tools: list[dict] | None) -> None:
                 prefix = format_tool_events(used_tools)
                 embed = (
                     discord.Embed(color=0x4CAF50, title=f"🌐 Translation → {to_lang}")
@@ -89,13 +76,13 @@ class TranslateCog(commands.Cog):
                     .set_footer(text=get_footer_text(model, used_vision, "", tokens, reasoning, used_tools, details=reply_details.current()) or None)
                 )
 
-                reply_details.note_sent(await interaction.edit_original_response(embeds=[embed]))
+                note_sent_message(await interaction.edit_original_response(embeds=[embed]))
 
             await run_managed_request(
                 sink=DiscordReplySink.from_target(self.bot, interaction),
                 system_prompt=sys_prompt,
                 messages=[ChatMessage(role="user", content=text)],
-                on_update_callback=on_update,
+                on_update_callback=embed_updates(publish),
                 on_finalize_callback=on_finalize,
             )
 
