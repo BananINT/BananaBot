@@ -79,9 +79,14 @@ def _mcp_card(session: Session) -> str:
         detail, transport = _mcp_status(mcp_config.server_config(srv.name))
         connected = mcp_config.is_connected(srv.name)
         tags = [_chip(transport, "tonal"), _chip("connected" if connected else "not connected", "" if connected else "error")]
+        if mcp_config.needs_sign_in(srv.name):
+            tags.append(_chip("sign-in needed", "error"))
         if srv.admin_only:
             tags.append(_chip("admin-only"))
         controls = (
+            _link_button("Sign in", f"/tools/mcp/sign-in?name={quote(srv.name, safe='')}", "tonal", icon="person")
+            if mcp_config.needs_sign_in(srv.name) else ""
+        ) + (
             _link_button("Edit", f"/tools/mcp/edit?name={quote(srv.name, safe='')}", "text", icon="edit")
             + _toggle_form(session, "/tools/mcp", {"name": srv.name}, srv.enabled, f"mcp-{srv.name}")
         )
@@ -239,6 +244,17 @@ async def mcp_edit(request: web.Request) -> web.Response:
     )
     content = _card("", _post_form(session, "/tools/mcp/save", form))
     if cfg is not None:
+        sign_in = _link_button(
+            "Sign in with OAuth", f"/tools/mcp/sign-in?name={quote(name, safe='')}", "outlined", icon="person",
+        ) if cfg.url else ""
+        content += _card("Connection", (
+            '<p class=support>Reconnecting reads the server\'s tools again. It uses what is saved, not what is typed above.</p>'
+            + _post_form(
+                session, "/tools/mcp/reconnect",
+                f'<input type=hidden name=name value="{e(name)}"><div class=actions>{sign_in}'
+                f'{_button("Reconnect", "tonal", icon="restart_alt")}</div>',
+            )
+        ))
         content += _post_form(
             session, "/tools/mcp/delete",
             f'<input type=hidden name=name value="{e(name)}">{_button("Delete this server", "outlined", cls="danger")}',
@@ -251,7 +267,7 @@ async def mcp_edit(request: web.Request) -> web.Response:
 
 
 async def mcp_save(request: web.Request) -> web.Response:
-    from bananabot.mcp_servers import mcp_config, mcp_selection
+    from bananabot.mcp_servers import mcp_config
 
     data = await request.post()
     name, editing = _field(data, "name").strip(), _field(data, "editing") == "1"
@@ -272,11 +288,30 @@ async def mcp_save(request: web.Request) -> web.Response:
         raise _refuse(request, form, data, {exc.field: str(exc)})
     except Exception as exc:
         raise _refuse(request, form, data, {"": f"Could not save the MCP server: {exc}"})
+    _flash_connected(request, name, "Saved", error)
+    raise _redirect("/tools")
+
+
+def _flash_connected(request: web.Request, name: str, done: str, error: str | None) -> None:
+    """Say what was `done` to a server and whether it connected after it."""
+    from bananabot.mcp_servers import mcp_selection
+
     if error is None:
         count = next((s.tool_count for s in mcp_selection.list_mcp_servers() if s.name == name), 0)
-        _flash(request, "ok", f"Saved {name} and connected ({count} tools).")
+        _flash(request, "ok", f"{done} {name} and connected ({count} tools).")
     else:
-        _flash(request, "error", f"Saved {name}, but could not connect: {error[:500]}")
+        _flash(request, "error", f"{done} {name}, but could not connect: {error[:500]}")
+
+
+async def mcp_reconnect(request: web.Request) -> web.Response:
+    from bananabot.mcp_servers import mcp_config
+
+    name = _field(await request.post(), "name")
+    cfg = mcp_config.server_config(name)
+    if cfg is None:
+        _flash(request, "error", "Unknown MCP server.")
+    else:
+        _flash_connected(request, name, "Reloaded", await mcp_config.reconnect_mcp_server(name, cfg))
     raise _redirect("/tools")
 
 
@@ -408,6 +443,7 @@ ROUTES = [
     web.post("/tools/mcp", mcp_post),
     web.get("/tools/mcp/edit", mcp_edit),
     web.post("/tools/mcp/save", mcp_save),
+    web.post("/tools/mcp/reconnect", mcp_reconnect),
     web.post("/tools/mcp/delete", mcp_delete),
     web.post("/tools/skill", skill_post),
     web.get("/tools/skill/edit", skill_edit),

@@ -144,7 +144,7 @@ async def test_a_server_cannot_take_the_name_of_another_tool(monkeypatch):
 
     class Session:
         async def list_tools(self):
-            return SimpleNamespace(tools=[SimpleNamespace(name=n, description="", inputSchema={}) for n in names])
+            return SimpleNamespace(tools=[SimpleNamespace(name=n, description="", inputSchema={}) for n in names], nextCursor=None)
 
         async def list_prompts(self):
             return SimpleNamespace(prompts=[])

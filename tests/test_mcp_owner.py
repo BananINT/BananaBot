@@ -39,7 +39,7 @@ def transport(monkeypatch):
     class FakeSession:
         fail = False
 
-        def __init__(self, read, write):
+        def __init__(self, read, write, message_handler):
             pass
 
         async def __aenter__(self):
@@ -51,9 +51,10 @@ def transport(monkeypatch):
         async def initialize(self):
             if FakeSession.fail:
                 raise RuntimeError("handshake failed")
+            return SimpleNamespace(instructions=None)
 
         async def list_tools(self):
-            return SimpleNamespace(tools=[SimpleNamespace(name="t", description="", inputSchema={})])
+            return SimpleNamespace(tools=[SimpleNamespace(name="t", description="", inputSchema={})], nextCursor=None)
 
         async def list_prompts(self):
             return SimpleNamespace(prompts=[])

@@ -1004,6 +1004,7 @@ def mcp(monkeypatch):
     monkeypatch.setattr(mgr, "sessions", {})
     monkeypatch.setattr(mgr, "tool_map", {})
     monkeypatch.setattr(mgr, "last_errors", {})
+    monkeypatch.setattr(mgr, "needs_sign_in", set())
     state = SimpleNamespace(ok=True)
 
     async def connect(name, cfg):

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from aiohttp import web
 
-from bananabot.admin.web import account, accounts, auth, models, overview, personas, settings, social, static, tools, voice
+from bananabot.admin.web import account, accounts, auth, mcp_sign_in, models, overview, personas, settings, social, static, tools, voice
 from bananabot.admin.web.host import AdminHost
 from bananabot.interfaces.admin import AdminProcess
 from bananabot.admin.web.auth import (
@@ -12,7 +12,7 @@ from bananabot.admin.web.auth import (
 )
 
 # One list per module; a new page (or a platform's section) adds its module here.
-_PAGES = (static, auth, account, overview, social, accounts, settings, tools, personas, models, voice)
+_PAGES = (static, auth, account, overview, social, accounts, settings, tools, mcp_sign_in, personas, models, voice)
 
 
 def create_app(

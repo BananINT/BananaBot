@@ -174,7 +174,10 @@ def _client_id(request: web.Request) -> str:
     return request.remote or "unknown"
 
 
-_PUBLIC_PATHS = {"/login", "/setup"}
+# Where an MCP server's sign-in page sends the browser back: coming from another
+# site, it arrives without the SameSite session cookie.
+MCP_CALLBACK_PATH = "/tools/mcp/callback"
+_PUBLIC_PATHS = {"/login", "/setup", MCP_CALLBACK_PATH}
 # Asked for every few seconds by an open page: must not keep a session alive.
 _LIVE_PATH = "/live"
 

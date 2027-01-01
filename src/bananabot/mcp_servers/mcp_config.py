@@ -9,7 +9,7 @@ from urllib.parse import urlsplit
 from bananabot.interfaces.errors import FieldError
 from bananabot.interfaces.tools import McpServerConfig
 from bananabot.log import get_logger
-from bananabot.mcp_servers import mcp_client
+from bananabot.mcp_servers import mcp_client, mcp_oauth
 from bananabot.mcp_servers.mcp_worker import forget_server
 
 log = get_logger(__name__)
@@ -65,6 +65,11 @@ def is_connected(name: str) -> bool:
     return name in mcp_client.mcp_manager.sessions
 
 
+def needs_sign_in(name: str) -> bool:
+    """Whether the server refused the bot for want of a sign-in."""
+    return name in mcp_client.mcp_manager.needs_sign_in
+
+
 def build_server_config(
     name: str, *, new: bool, transport: str, command: str = "", args: str = "", url: str = "", env: str = "",
     headers: str = "", clear_env: bool = False, clear_headers: bool = False, admin_only: bool = False,
@@ -104,7 +109,7 @@ async def add_or_update_mcp_server(name: str, config: McpServerConfig) -> str | 
     """Save an MCP server configuration in config.json and establish connection.
 
     The config is kept even when the connection fails (the server may simply
-    be down right now; the bot retries on use). Returns None when connected,
+    be down right now; the bot keeps trying). Returns None when connected,
     otherwise why it could not connect, so the caller can tell the admin."""
     from bananabot.settings.persisted_state import load_dict, save_dict
 
@@ -112,13 +117,22 @@ async def add_or_update_mcp_server(name: str, config: McpServerConfig) -> str | 
     all_servers[name] = config.to_dict()
     save_dict(_MCP_CONFIGS_KEY, all_servers)
 
+    if config.url is None or not mcp_oauth.is_signed_in(name, config.url):
+        mcp_oauth.forget(name)  # made for another address, or never finished
+
+    return await reconnect_mcp_server(name, config)
+
+
+async def reconnect_mcp_server(name: str, config: McpServerConfig) -> str | None:
+    """Close a server's connection and open a new one, reading its tools again.
+    Returns None when connected, otherwise why it could not."""
     await mcp_client.mcp_manager.disconnect_server(name)
     await mcp_client.mcp_manager.connect_to_server(name, config)
     if name in mcp_client.mcp_manager.sessions:
-        log.info(f"Saved and connected MCP server: {name}")
+        log.info(f"Connected MCP server: {name}")
         return None
     error = mcp_client.mcp_manager.last_errors.get(name) or "no session was established"
-    log.warning(f"Saved MCP server {name}, but could not connect: {error}")
+    log.warning(f"Could not connect to MCP server {name}: {error}")
     return error
 
 
@@ -134,6 +148,7 @@ async def delete_mcp_server(name: str) -> None:
         save_dict(_MCP_CONFIGS_KEY, all_servers)
 
     await mcp_client.mcp_manager.disconnect_server(name)
+    mcp_oauth.forget(name)
     if had_command:
         await forget_server(name)
     log.info(f"Deleted MCP server: {name}")

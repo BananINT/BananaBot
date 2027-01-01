@@ -98,6 +98,13 @@ People call one by typing `!name` and the rest of their message, on any platform
 can also use one by itself. `!help` and `/help` list them. A skill is only text: it gives the bot no new access, and
 approvals and limits apply as usual.
 
+### MCP servers
+
+Add them under **Tools → MCP servers**, as a command or a URL. One that can't be reached is tried again until it answers.
+For one that asks for a sign-in (OAuth), press **Sign in**: the bot then acts there as the account you choose, for
+everyone who may use its tools, and renews the sign-in by itself. If the dashboard is open over plain HTTP from another
+machine, the last step is pasting an address back, because sign-in servers only return to https or to your own machine.
+
 ### Reply details and `!` commands
 
 Under each reply is one line about it. **Apps → Reply details** on the message (right-click or long-press) shows the
